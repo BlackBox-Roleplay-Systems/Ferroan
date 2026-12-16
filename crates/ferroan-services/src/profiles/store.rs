@@ -34,8 +34,10 @@
 //!
 //! The eighteen operations of `IProfilesData.cs` 37-54, in the order the
 //! interface declares them. A MySQL pool runs [`super::store_mysql`], which
-//! follows `MySQLUserProfilesData.cs`; a SQLite pool runs the bodies below,
-//! which follow `SQLiteUserProfilesData.cs` at the line each comment names.
+//! follows `MySQLUserProfilesData.cs`; a PostgreSQL pool runs
+//! [`super::store_pgsql`], which follows `PGSQLUserProfilesData.cs`; a SQLite
+//! pool runs the bodies below, which follow `SQLiteUserProfilesData.cs` at the
+//! line each comment names.
 //! The five defects the row names are reproduced rather
 //! than corrected, and each has a row in
 //! [TRANQUILLITY_BUGS.md](../../../../docs/TRANQUILLITY_BUGS.md): the pick flags
@@ -129,9 +131,9 @@ pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 /// is bounded here before a byte of it is decoded.
 pub const MAX_ROW_TEXT_BYTES: usize = MAX_LIST_BYTES;
 
-/// The six tables the pin's SQLite and MySQL migrations create, under the same
-/// names on both. The store names them directly; there is no realm to
-/// interpolate.
+/// The six tables the pin's SQLite, MySQL and PostgreSQL migrations create,
+/// under the same names on all three. The store names them directly; there is
+/// no realm to interpolate.
 pub(super) const CLASSIFIEDS: &str = "classifieds";
 pub(super) const USERDATA: &str = "userdata";
 pub(super) const USERNOTES: &str = "usernotes";
@@ -143,7 +145,7 @@ pub(super) const USERSETTINGS: &str = "usersettings";
 pub enum StoreError {
     #[error("profiles database: {0}")]
     Db(#[from] sqlx::Error),
-    #[error("the profiles store is SQLite or MySQL; PostgreSQL is P1.11c")]
+    #[error("the profiles store is SQLite, MySQL or PostgreSQL")]
     Backend,
     #[error("a profiles list read passed its row bound")]
     Rows,
@@ -169,13 +171,13 @@ pub struct ProfilesStore {
 
 impl ProfilesStore {
     /// Build the store over a pool opened for the `UserProfiles` migration
-    /// store. A pool that is neither SQLite nor MySQL is refused: the table
-    /// names, the placeholder style, the column affinities and the connector's
-    /// own reading rules are the two plugins' below, and P1.11c adds the third.
+    /// store. A MySQL pool runs [`super::store_mysql`], a PostgreSQL pool runs
+    /// [`super::store_pgsql`], which follows `PGSQLUserProfilesData.cs` at the
+    /// line each of its comments names, and a SQLite pool runs the bodies below,
+    /// which follow `SQLiteUserProfilesData.cs`.
     pub fn new(pool: Pool) -> Result<Self, StoreError> {
         match pool.backend() {
-            Backend::Sqlite | Backend::Mysql => Ok(Self { pool }),
-            Backend::Postgres => Err(StoreError::Backend),
+            Backend::Sqlite | Backend::Mysql | Backend::Postgres => Ok(Self { pool }),
         }
     }
 
@@ -197,6 +199,10 @@ impl ProfilesStore {
         self.pool.mysql().ok_or_else(|| StoreError::Backend)
     }
 
+    fn pgsql(&self) -> Result<&sqlx::postgres::PgPool, StoreError> {
+        self.pool.postgres().ok_or_else(|| StoreError::Backend)
+    }
+
     // ---------------------------------------------------------------- reads
 
     /// `GetClassifiedRecords` (85-121): `classifieduuid` and `name` in scan
@@ -209,6 +215,9 @@ impl ProfilesStore {
     ) -> Result<Vec<ClassifiedRecord>, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_classified_records(self.mysql()?, creator_id).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_classified_records(self.pgsql()?, creator_id).await;
         }
         let pool = self.sqlite()?;
         let sql = list_sql(CLASSIFIEDS, "classifieduuid", "name", "creatoruuid");
@@ -251,6 +260,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_avatar_picks(self.mysql()?, avatar_id).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_avatar_picks(self.pgsql()?, avatar_id).await;
+        }
         let pool = self.sqlite()?;
         let sql = list_sql(USERPICKS, "pickuuid", "name", "creatoruuid");
         let mut guard = ListGuard::<PickRecord>::new();
@@ -286,6 +298,9 @@ impl ProfilesStore {
     ) -> Result<UserProfilePick, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_pick_info(self.mysql()?, avatar_id, pick_id).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_pick_info(self.pgsql()?, avatar_id, pick_id).await;
         }
         let pool = self.sqlite()?;
         // 348-365 materialise ten columns as owned text and the bound is charged
@@ -343,6 +358,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_avatar_notes(self.mysql()?, notes).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_avatar_notes(self.pgsql()?, notes).await;
+        }
         let pool = self.sqlite()?;
         // 494 materialises `notes` as owned text; the bound is charged over it
         // before it is decoded.
@@ -391,6 +409,9 @@ impl ProfilesStore {
     ) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_avatar_properties(self.mysql()?, props).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_avatar_properties(self.pgsql()?, props).await;
         }
         let pool = self.sqlite()?;
         // 577-587 materialise nine columns as owned text — the six `text_cell`
@@ -460,6 +481,9 @@ impl ProfilesStore {
     ) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_classified_info(self.mysql()?, ad).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_classified_info(self.pgsql()?, ad).await;
         }
         let pool = self.sqlite()?;
         // 263-276 materialise nine columns as owned text: the three UUID
@@ -533,6 +557,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_user_app_data(self.mysql()?, props, result).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_user_app_data(self.pgsql()?, props, result).await;
+        }
         let pool = self.sqlite()?;
         // 894-895 materialise `DataKey` and `DataVal`, the two nullable columns,
         // as owned text; the bound is charged over both before either is decoded.
@@ -580,6 +607,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_user_image_assets(self.mysql()?, avatar_id).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_user_image_assets(self.pgsql()?, avatar_id).await;
+        }
         let pool = self.sqlite()?;
         let id = avatar_id.to_string();
         let mut guard = ListGuard::<String>::new();
@@ -613,6 +643,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::get_user_preferences(self.mysql()?, pref, result).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::get_user_preferences(self.pgsql()?, pref, result).await;
+        }
         // The SQLite plugin's TB313 and TB314: the read always answers false
         // with the driver's own message, and no path on this backend ever
         // creates a `usersettings` row. The MySQL plugin's 873 and 877 spell
@@ -638,6 +671,9 @@ impl ProfilesStore {
     ) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::update_classified_record(self.mysql()?, ad).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_classified_record(self.pgsql()?, ad).await;
         }
         if ad.parcel_name.is_empty() {
             ad.parcel_name = "Unknown".to_string();
@@ -698,13 +734,18 @@ impl ProfilesStore {
     /// 235-240 logs, and the method answers false with `result` untouched and
     /// the row still there. Ferroan answers the same false and runs no
     /// statement, because the statement the pin builds is not one it can
-    /// execute; the cross-read compares the row that survives (TB312). The
-    /// MySQL plugin's 242 and 253 agree on `?recordId` and the delete runs;
-    /// [`super::store_mysql`] carries it.
+    /// execute; the cross-read compares the row that survives (TB312). The MySQL
+    /// plugin's 242 and 253 agree on `?recordId` and the delete runs;
+    /// [`super::store_mysql`] carries it. The PostgreSQL plugin's statement and
+    /// bind agree at 216-242, and [`super::store_pgsql`] carries that too.
     pub async fn delete_classified_record(&self, record_id: Uuid) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::delete_classified_record(self.mysql()?, record_id).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::delete_classified_record(self.pgsql()?, record_id).await;
+        }
+        let _ = &record_id;
         Ok(false)
     }
 
@@ -716,6 +757,9 @@ impl ProfilesStore {
     pub async fn update_picks_record(&self, pick: &UserProfilePick) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::update_picks_record(self.mysql()?, pick).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_picks_record(self.pgsql()?, pick).await;
         }
         let sql = format!(
             "INSERT OR REPLACE INTO {USERPICKS} (pickuuid, creatoruuid, toppick, parceluuid, \
@@ -757,6 +801,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::delete_picks_record(self.mysql()?, pick_id).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::delete_picks_record(self.pgsql()?, pick_id).await;
+        }
         let sql = format!("DELETE FROM {USERPICKS} WHERE pickuuid = ?");
         match run_bound(self.sqlite()?, &sql, &[pick_id.to_string()]).await {
             Ok(()) => Ok(true),
@@ -771,6 +818,9 @@ impl ProfilesStore {
     pub async fn update_avatar_notes(&self, note: &UserProfileNotes) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::update_avatar_notes(self.mysql()?, note).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_avatar_notes(self.pgsql()?, note).await;
         }
         let empty = note.notes.as_deref().unwrap_or("").is_empty();
         let outcome = if empty {
@@ -811,6 +861,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::update_avatar_properties(self.mysql()?, props).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_avatar_properties(self.pgsql()?, props).await;
+        }
         let sql = format!(
             "UPDATE {USERPROFILE} SET profileURL = ?, profileImage = ?, profileAboutText = ?, \
              profileFirstImage = ?, profileFirstText = ? WHERE useruuid = ?"
@@ -838,6 +891,9 @@ impl ProfilesStore {
     ) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::update_avatar_interests(self.mysql()?, up).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_avatar_interests(self.pgsql()?, up).await;
         }
         let sql = format!(
             "UPDATE {USERPROFILE} SET profileWantToMask = ?, profileWantToText = ?, \
@@ -868,6 +924,9 @@ impl ProfilesStore {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::update_user_preferences(self.mysql()?, pref).await;
         }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::update_user_preferences(self.pgsql()?, pref).await;
+        }
         let sql = format!(
             "UPDATE {USERSETTINGS} SET imviaemail = ?, visible = ?, email = ? WHERE useruuid = ?"
         );
@@ -892,6 +951,9 @@ impl ProfilesStore {
     pub async fn set_user_app_data(&self, props: &UserAppData) -> Result<bool, StoreError> {
         if self.backend() == Backend::Mysql {
             return super::store_mysql::set_user_app_data(self.mysql()?, props).await;
+        }
+        if self.backend() == Backend::Postgres {
+            return super::store_pgsql::set_user_app_data(self.pgsql()?, props).await;
         }
         let sql = format!(
             "UPDATE {USERDATA} SET TagId = ?, DataKey = ?, DataVal = ? \
@@ -1028,9 +1090,10 @@ pub(super) fn flag(value: bool) -> String {
 }
 
 /// `(int)(DateTime.Now - new DateTime(1970, 1, 1)).TotalSeconds`: the local
-/// clock read as if it were UTC, truncated toward zero. Both plugins compute
-/// it the same way (181-201 on MySQL, the SQLite plugin's own clock lines), so
-/// [`super::store_mysql`] shares this one.
+/// clock read as if it were UTC, truncated toward zero. All three plugins
+/// compute it the same way (181-201 on MySQL, 157-179 on PostgreSQL, the
+/// SQLite plugin's own clock lines), so [`super::store_mysql`] and
+/// [`super::store_pgsql`] share this one.
 pub(super) fn epoch_seconds(moment: chrono::NaiveDateTime, epoch: chrono::NaiveDateTime) -> i32 {
     let seconds = (moment - epoch).num_seconds();
     i32::try_from(seconds).unwrap_or(i32::MIN)
@@ -1322,10 +1385,11 @@ async fn collect_image_assets(
     Ok(())
 }
 
-/// The bounds one list read keeps, charged across every query it runs. Both
-/// backends' list reads carry it; the MySQL half never calls [`ListGuard::oversize`],
-/// because the six tables' declared column lengths put every row far under the
-/// byte bound and a flag that could never fire is dead code there.
+/// The bounds one list read keeps, charged across every query it runs. All
+/// three backends' list reads carry it; the MySQL half never calls
+/// [`ListGuard::oversize`], because the six tables' declared column lengths
+/// put every row far under the byte bound and a flag that could never fire is
+/// dead code there.
 pub(super) struct ListGuard<T> {
     rows: usize,
     bytes: usize,

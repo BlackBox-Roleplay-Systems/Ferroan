@@ -242,7 +242,19 @@ impl TaskBatch {
         self.materials.push(body);
     }
 
-    /// One `ObjectAnimation` body. The full or compressed update already reserved its bytes.
+    /// The dequeue reservation for an animations-only word (Q477): the same
+    /// `24 + 20 * count` the full and compressed pushes charge, for a part
+    /// whose `ScheduleUpdate(PrimUpdateFlags.Animations)` word carries no
+    /// entity update — the pin masks an animations-only word to None
+    /// (`LLClientView.cs` 5239-5244), so only the reservation and the
+    /// `ObjectAnimation` packet ride, and the reservation is charged even
+    /// when the packet is skipped.
+    pub fn push_animation_reservation(&mut self, animation_count: Option<usize>) {
+        self.charge_animations(animation_count);
+    }
+
+    /// One `ObjectAnimation` body. The full, compressed or animations-only
+    /// update already reserved its bytes.
     pub fn push_animation(&mut self, body: Vec<u8>) {
         self.animations.push(body);
     }

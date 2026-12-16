@@ -12,4 +12,4 @@ cd .scratch/region-trace-oracle/Release
 FERROAN_REF=$OLDPWD/.scratch/oracle-sources dotnet RegionTraceOracle.dll $OLDPWD/fixtures/region-trace
 ```
 
-It is not part of `cargo xtask check`. The full Phlox harness recording is `tools/script-oracle` (the P4.19 family, checked with `cargo xtask script-oracle verify`), which records the default script and the flood runs; this tool is the region-start slice beside it, recording what the region start itself runs.
+It is not part of `cargo xtask check`. The full Phlox harness recording is `tools/script-oracle` (the P4.19 family, checked with `cargo xtask script-oracle verify`), whose README lists every set it records and the row that recorded it — the list is that file's and not repeated here, because a copy goes stale every time a row adds a set; this tool is the region-start slice beside it, recording what the region start itself runs.

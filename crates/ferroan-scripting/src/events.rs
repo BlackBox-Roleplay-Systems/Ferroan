@@ -43,6 +43,14 @@
 
 //! One script's event queue.
 //!
+//! Each queued event carries the detect array it posts: Phlox's `PostedEvent`
+//! holds its `DetectVariables[]` beside the kind (`PostedEvent.cs` 22), the
+//! posting attaches the records when it posts the event (`PhloxEngine.cs`
+//! 1790) and the getters read them from the running event (`LSLSystemAPI.cs`
+//! 5198), so in Ferroan too the array rides the queued event and survives the
+//! push and the pop (P4.5). A touch carries its one record; a link message
+//! the empty array.
+//!
 //! Phlox drops an ordinary event once the queue holds
 //! [`EVENT_QUEUE_DEPTH`] events, and drops another script's answer once it
 //! holds [`OTHER_ANSWER_LIMIT`]. `on_rez`, `state_entry`, `state_exit` and
@@ -64,6 +72,8 @@
 
 use std::collections::VecDeque;
 
+use crate::detect::DetectVars;
+
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
 };
@@ -80,7 +90,8 @@ pub const OTHER_ANSWER_LIMIT: usize = EVENT_QUEUE_DEPTH / 2;
 /// Pin9 has no such cap. This is the resource bound.
 pub const EVENT_RETAIN: usize = 256;
 
-/// One posted event.
+/// The kind of one posted event: what the admission rules act on. The event
+/// itself is a [`PostedEvent`], the kind beside the detect array it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Posted {
     /// Anything that is not an overflow event or another script's answer.
@@ -110,10 +121,49 @@ impl Posted {
     }
 }
 
+/// One queued event: the kind the admission rules act on and the detect array
+/// the event carries. Phlox's `PostedEvent` holds its `DetectVariables[]`
+/// beside the kind (`PostedEvent.cs` 22): the posting attaches the records
+/// when it posts the event (`PhloxEngine.cs` 1790) and the getters read them
+/// from the running event (`LSLSystemAPI.cs` 5198), so in Ferroan the array
+/// travels with the queued event and survives the push and the pop. A touch
+/// carries its one record; a link message the empty array (P4.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostedEvent {
+    kind: Posted,
+    detect: DetectVars,
+}
+
+impl PostedEvent {
+    /// An event of `kind` carrying no detect records: the empty array a link
+    /// message posts (`ConvertDetectParams` of null, `PhloxEngine.cs` 2479).
+    pub fn new(kind: Posted) -> Self {
+        Self {
+            kind,
+            detect: DetectVars::empty(),
+        }
+    }
+
+    /// An event of `kind` carrying `detect`, the records the event posts.
+    pub fn with_detect(kind: Posted, detect: DetectVars) -> Self {
+        Self { kind, detect }
+    }
+
+    /// The event's kind.
+    pub fn kind(&self) -> Posted {
+        self.kind
+    }
+
+    /// The detect array the event carries.
+    pub fn detect(&self) -> &DetectVars {
+        &self.detect
+    }
+}
+
 /// The events still waiting for one script, in arrival order.
 #[derive(Debug, Default)]
 pub struct EventQueue {
-    items: VecDeque<Posted>,
+    items: VecDeque<PostedEvent>,
 }
 
 impl EventQueue {
@@ -135,13 +185,13 @@ impl EventQueue {
     }
 
     /// Take the oldest event. The next ordinary post can use that room.
-    pub fn pop(&mut self) -> Option<Posted> {
+    pub fn pop(&mut self) -> Option<PostedEvent> {
         self.items.pop_front()
     }
 
     /// Queue `event`. False when Phlox would drop it, or when the queue
     /// already holds [`EVENT_RETAIN`] events.
-    pub fn push(&mut self, event: Posted) -> bool {
+    pub fn push(&mut self, event: PostedEvent) -> bool {
         let depth = u64::try_from(self.items.len()).unwrap_or(u64::MAX);
         let retain = u64::try_from(EVENT_RETAIN).unwrap_or(u64::MAX);
         if depth >= retain {
@@ -154,7 +204,9 @@ impl EventQueue {
             );
             return false;
         }
-        if event.other_answer() && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX) {
+        if event.kind().other_answer()
+            && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX)
+        {
             drop_bound(
                 SCRIPT_OTHER_ANSWER,
                 Kind::Hard,
@@ -164,7 +216,9 @@ impl EventQueue {
             );
             return false;
         }
-        if depth >= u64::try_from(EVENT_QUEUE_DEPTH).unwrap_or(u64::MAX) && !event.overflows() {
+        if depth >= u64::try_from(EVENT_QUEUE_DEPTH).unwrap_or(u64::MAX)
+            && !event.kind().overflows()
+        {
             drop_bound(
                 SCRIPT_EVENT_QUEUE,
                 Kind::Hard,
@@ -191,7 +245,7 @@ impl EventQueue {
         let at = self
             .items
             .iter()
-            .position(|event| *event == Posted::Timer)?;
+            .position(|event| event.kind() == Posted::Timer)?;
         self.items.remove(at);
         Some(at)
     }
@@ -239,53 +293,381 @@ pub const POST_NAME_BYTES: usize = 255;
 /// bound, the same value `script.chat-bytes` reports.
 pub const POST_MESSAGE_BYTES: usize = 1024;
 
-/// One event posted to a held session's queue: a fired timer's `TIMER`, or a
-/// listen event with its four arguments.
+/// The five values one posted `remote_data` event carries beside the script
+/// item it belongs to: the event's type, the channel, the message id and the
+/// data, as the module's pump posts them to the one script they are for
+/// (`XmlRequest.CheckXMLRPCRequests`,
+/// `Source/Phlox.ScriptEngine/AsyncCommand/Plugins/XmlRequest.cs` 55-112 at
+/// Pin10 `7dbaf74dd6`), and as the open's own body posts them (`LSLSystemAPI.cs`
+/// 15484-15510). The `sender` argument the pin passes is `String.Empty` on all
+/// three kinds (the open's `string.Empty` at 15497, `XmlRequest.cs` 81 and 103),
+/// so the delivery pushes the empty string and the payload does not carry it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDataPost {
+    /// The event's type: 1 the channel opened (`LSLSystemAPI.cs` 15497's
+    /// `1`), 2 an inbound request (`XmlRequest.cs` 78), 3 an outbound send's
+    /// answer (`XmlRequest.cs` 100).
+    pub kind: i32,
+    /// The channel's text: the opened channel for kinds 1 and 2, and the
+    /// `llSendRemoteData` channel argument as the script passed it for kind 3
+    /// (`srdInfo.Channel`, `XmlRequest.cs` 101 — the raw text, which is the
+    /// method name when it is not a UUID, `XMLRPCModule.cs` 706-711). At most
+    /// [`POST_KEY_BYTES`] bytes.
+    pub channel: Vec<u8>,
+    /// The message id's text: the zero key for the open, the request's random
+    /// message id for the inbound (`RPCRequestInfo`'s `UUID.Random()`,
+    /// `XMLRPCModule.cs` 537), and the send's request id for the answer. At
+    /// most [`POST_KEY_BYTES`] bytes.
+    pub message_id: Vec<u8>,
+    /// The data's integer: the inbound request's `IntValue`, the answer's
+    /// reply integer or the fault code, and 0 for the open.
+    pub idata: i32,
+    /// The data's text: the inbound request's `StringValue`, the answer's
+    /// reply string or the failure's message, and the empty text for the open.
+    /// At most [`POST_DATA_BYTES`] bytes.
+    pub sdata: Vec<u8>,
+}
+
+/// The cap on a posted `remote_data` event's channel and message-id bytes.
+/// Ferroan's own bound, not the pin's: the pin's pump passes both as strings
+/// with no cap (`XmlRequest.cs` 79-80 and 101-102, every bare `XmlRequest.cs`
+/// citation in this file naming the Phlox pump the header above cites). A
+/// kind-1 or kind-2 channel and both message ids are UUID text on every path
+/// that posts them, and 64 is the cap the scene-call keys already ride under
+/// (`script.scene-key-bytes`, `crates/ferroan-scripting/src/scene.rs`). A
+/// kind-3 channel is the one slot that need not be a UUID: it is the script's
+/// own `llSendRemoteData` channel argument, the raw text the module puts on
+/// the wire as the method name when it is not a UUID (`XMLRPCModule.cs`
+/// 706-711), and the pin carries it at any length — the body takes it as a
+/// `string` and passes it on whole (`LSLSystemAPI.cs` 15511-15534, the call at
+/// 15525), `SendRemoteData` stores it in the request with no length test
+/// (`XMLRPCModule.cs` 383-400, the field at 637 and its assignment at 678),
+/// and the pump posts it back (`XmlRequest.cs` 101). Ferroan bounds the slot
+/// at this same 64 twice instead: the scene-call key reader refuses the
+/// argument past it and stops the script (`FERROAN_SCENE_KEY_BYTES`,
+/// `executor.cpp`, reported under `script.scene-key-bytes`), and this cap
+/// refuses the answer past it. A channel text over 64 bytes therefore runs at
+/// the pin and is refused here. That is a divergence, not a cap no pinned path
+/// reaches, and `docs/found/Q443.md` records it with its evidence.
+pub const POST_KEY_BYTES: usize = 64;
+
+/// The cap on a posted `remote_data` event's data bytes. Ferroan's own bound,
+/// not the pin's: the module bounds the inbound request's members at 8,192
+/// bytes when it parses them (`xmlrpc.value-bytes`,
+/// `crates/ferroan-region/src/xmlrpc.rs`) and bounds an answer's members the
+/// same way, but the send's failure text is the transport's own exception
+/// message with no cap at the pin (`SendRequest`'s catch, `XMLRPCModule.cs`
+/// 783-788, stores `we.Message` whole). 8,192 is that same number reused, so
+/// every text the module itself bounds rides through and only an unbounded
+/// transport failure text is refused, reported under
+/// `script.remote-data-post-bytes` before the copy.
+pub const POST_DATA_BYTES: usize = 8192;
+
+/// The nine object events a touch or a collision post carries (Q272, P4.20).
+/// Phlox raises them from three doors: the region's grab path posts
+/// `touch_start`, `touch` (a grab update, which the scheduler may fold) and
+/// `touch_end` (`PhloxEngine.cs` 1115-1156 at Pin10 `7dbaf74dd6`, the posts
+/// at 1126, 1144 and 1155); the scene's collision triggers post the three
+/// collision kinds with the filtered collider count (1229-1247); and the
+/// land triggers post the three land kinds with the ground position and the
+/// empty detect array (1292-1310). The engine's event table declares the
+/// nine handlers (`builtins.txt` 1615-1623 at the pinned slua), and the
+/// engine's own event numbers — the `LSLEvent` indices in
+/// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, `touch_start` third — are what the
+/// head crosses the boundary with ([`ObjectEvent::index`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectEvent {
+    /// `touch_start`: the region's grab path's first post (1125).
+    TouchStart,
+    /// `touch`: the `touch()` repeat's post, or a grab update the scheduler
+    /// did not fold (1144, the scheduler's fire at
+    /// `PhloxExecutionScheduler.cs` 1609-1620).
+    Touch,
+    /// `touch_end`: the region's degrab post (1155).
+    TouchEnd,
+    /// `collision_start` (1233).
+    CollisionStart,
+    /// `collision` (1240).
+    Collision,
+    /// `collision_end` (1247).
+    CollisionEnd,
+    /// `land_collision_start` (1295).
+    LandCollisionStart,
+    /// `land_collision` (1302).
+    LandCollision,
+    /// `land_collision_end` (1309).
+    LandCollisionEnd,
+}
+
+impl ObjectEvent {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (3 `touch_start` through 11 `land_collision_end`,
+    /// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1). The C
+    /// boundary refuses an index outside the nine. Constant so the handler
+    /// mask's touch bit can name the same index (Q272).
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::TouchStart => 3,
+            Self::Touch => 4,
+            Self::TouchEnd => 5,
+            Self::CollisionStart => 6,
+            Self::Collision => 7,
+            Self::CollisionEnd => 8,
+            Self::LandCollisionStart => 9,
+            Self::LandCollision => 10,
+            Self::LandCollisionEnd => 11,
+        }
+    }
+
+    /// The event's name as the recording's trace spells it: the Phlox event
+    /// type the tap's `Done.Type` prints (`SupportedEventList.Events`'
+    /// names, which the harness's `EventTap.Log` writes).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TouchStart => "TOUCH_START",
+            Self::Touch => "TOUCH",
+            Self::TouchEnd => "TOUCH_END",
+            Self::CollisionStart => "COLLISION_START",
+            Self::Collision => "COLLISION",
+            Self::CollisionEnd => "COLLISION_END",
+            Self::LandCollisionStart => "LAND_COLLISION_START",
+            Self::LandCollision => "LAND_COLLISION",
+            Self::LandCollisionEnd => "LAND_COLLISION_END",
+        }
+    }
+
+    /// True for the three land kinds: the vector argument and the empty
+    /// detect array (`PhloxEngine.cs` 1292-1310 post `detobj.posVector` with
+    /// `s_emptyDetectParams`).
+    pub fn is_land(self) -> bool {
+        matches!(
+            self,
+            Self::LandCollisionStart | Self::LandCollision | Self::LandCollisionEnd
+        )
+    }
+
+    /// True for the three touch kinds: the state machine the pin's scheduler
+    /// keeps beside the queue (`CheckAndResetTouchWait`,
+    /// `PhloxExecutionScheduler.cs` 1634-1668) acts on them.
+    pub fn is_touch(self) -> bool {
+        matches!(self, Self::TouchStart | Self::Touch | Self::TouchEnd)
+    }
+}
+
+/// One posted object event and the data it carries (Q272): the event, the
+/// ground position the three land kinds post, and the detect records the
+/// event rides — one for a touch, the collider records for a collision, the
+/// empty array for a land event (`PhloxEngine.cs` 1214's
+/// `s_emptyDetectParams`, the land posts at 1292-1310).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectPost {
+    /// The event the pin's subscription raises.
+    pub event: ObjectEvent,
+    /// True for a grab update posted as a `touch`: the scheduler decides at
+    /// dispatch whether it is data on the repeat already waiting or an event
+    /// of its own (`PostGrabUpdate`, `PhloxExecutionScheduler.cs` 762-770;
+    /// `FoldGrabUpdate`, 1691-1699).
+    pub grab_update: bool,
+    /// The ground position the land kinds post as their only argument
+    /// (`detobj.posVector`, `PhloxEngine.cs` 1292-1310). Zero for the other
+    /// six, which post the count.
+    pub pos: [f32; 3],
+    /// The detect records the event carries: `DetectVariables[]` on Phlox's
+    /// `PostedEvent` (`PostedEvent.cs` 22), filled by `ConvertDetectParams`
+    /// (`PhloxEngine.cs` 2477-2510) from what the grab path or the physics
+    /// dispatch saw.
+    pub detect: DetectVars,
+}
+
+impl ObjectPost {
+    /// The integer argument the engine posts with the event: the detect
+    /// record count. The pin posts the touch kinds with their one record's
+    /// count (`PostTouchEvent`'s `new object[] { 1 }`,
+    /// `PhloxEngine.cs` 1189-1190; `GrabUpdateParams`' the same, 1193-1196)
+    /// and the collision kinds with the filtered collider count
+    /// (`new object[] { det.Length }`, the posts at 1233, 1240 and 1247).
+    /// The land kinds post the position and no count; zero is that
+    /// argument's stand-in, which the drive never pushes for them.
+    pub fn count(&self) -> i32 {
+        if self.event.is_land() {
+            0
+        } else {
+            // The record count is at [`POST_DETECT_RECORDS`], refused past
+            // it before the copy, so the cast cannot overflow.
+            i32::try_from(self.detect.len()).unwrap_or(i32::MAX)
+        }
+    }
+}
+
+/// The detect records one touch or collision post may carry (Q272).
+/// Ferroan's own bound, not the pin's: `FilteredColliders` builds one record
+/// per collider with no cap (`PhloxEngine.cs` 1257-1276), and the touch posts
+/// carry one. The number is the crate's per-event count convention — the
+/// listen cap, the lane's event cap and the permission log's all ride 64 —
+/// and it sits above every count the recording and the pin's own dispatch
+/// produce for one prim. A post past it is refused before the copy and
+/// reported under `script.object-post-detect`.
+pub const POST_DETECT_RECORDS: usize = 64;
+
+/// The cap on the texts one detect record carries (Q272), as Ferroan's own
+/// bounds: the key, owner and group at [`POST_KEY_BYTES`] — UUID text on
+/// every path that fills them (`ConvertDetectParams` stores `Key.ToString()`,
+/// `Owner.ToString()` and `Group.ToString()`, `PhloxEngine.cs` 2486-2490) —
+/// and the name at [`POST_NAME_BYTES`], the pin's chat name field the agent
+/// name and the prim name already ride under. A longer field refuses the
+/// whole post before the copy, under `script.object-post-detect`.
+pub const POST_DETECT_KEY_BYTES: usize = POST_KEY_BYTES;
+pub const POST_DETECT_NAME_BYTES: usize = POST_NAME_BYTES;
+
+/// The two values one posted `dataserver` event carries: the query key and
+/// the answer's text, as the region's notecard fan-out posts them to every
+/// script of the prim once a fetch answer lands (`PostDataserverToPrim`,
+/// `PhloxEngine.cs` 2137-2163 at Pin10): the key the reader's call drew, and
+/// the answer's text — the line, the count, the segment or the EOF marker
+/// the notecard readers answer (`LSLSystemAPI.cs` 498-527, 5775-5845).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataserverPost {
+    /// Whether the answer belongs to another script of the prim. The pin
+    /// marks the post once, as it posts it: `answersOtherScript:
+    /// item.ItemID != asker` (`PhloxEngine.cs` 2160), and the asker's own
+    /// copy never carries the mark. The mark is what the scheduler's
+    /// pre-check acts on — a marked event drops once the queue holds
+    /// [`OTHER_ANSWER_LIMIT`] (`PhloxExecutionScheduler.cs` 1787, 1822) —
+    /// and [`SessionPost::posted`] turns it into [`Posted::OtherAnswer`].
+    pub other_script: bool,
+    /// The query key, 16 bytes: the key the asking reader's call drew.
+    pub key: [u8; 16],
+    /// The answer's text, at most [`POST_DATASERVER_BYTES`] bytes.
+    pub data: Vec<u8>,
+}
+
+/// The cap on a posted `dataserver` event's answer text. Ferroan's own
+/// bound, not the pin's: the fan-out posts the text whole
+/// (`PhloxEngine.cs` 2155-2163), and the text's own bound is the notecard
+/// the answer came from — a line answer cut to the region's
+/// `NotecardLineReadCharsMax` (65,535 at the most,
+/// `crates/ferroan-scene/src/notecard.rs`), a count, an EOF marker.
+/// 1 MiB is above sixteen times the largest line answer, so every line,
+/// count and EOF answer rides through, and only a segment of a card whose
+/// single line runs past the bound is refused where the pin would carry it
+/// whole; the refusal reports `script.dataserver-post-bytes` before the
+/// copy.
+pub const POST_DATASERVER_BYTES: usize = 1024 * 1024;
+
+/// One event posted to a held session's queue: a fired timer's `TIMER`, a
+/// listen event with its four arguments, a `remote_data` event with the
+/// module's five (Q443), a touch or collision event with its detect records
+/// (Q272), a `dataserver` event with the query key and the answer's text
+/// (Q375), or an `email` event with the mail's five (Q273a).
+#[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
     /// 1591-1596), with no arguments.
     Timer,
     /// A listen event, with the arguments its `listen()` handler reads.
     Listen(ListenPost),
+    /// A `remote_data` event, with the values its `remote_data()` handler
+    /// reads (Q443): the module's pump posts the drained requests and answers,
+    /// and the open's own body posts the opened channel.
+    RemoteData(RemoteDataPost),
+    /// A touch or collision event, with the detect records it rides
+    /// (Q272): the grab path's posts, the collision triggers' posts and the
+    /// `touch()` repeat a fired touch wake posts.
+    Object(ObjectPost),
+    /// A `dataserver` event, with the values its `dataserver()` handler
+    /// reads (Q375): the region's notecard fan-out posts the fetch answer to
+    /// every script of the prim, the asker's copy ordinary and the others'
+    /// marked, as the pin's `PostDataserverToPrim` posts them
+    /// (`PhloxEngine.cs` 2137-2163).
+    Dataserver(DataserverPost),
+    /// An `email` event, with the five values its `email()` handler reads
+    /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
+    /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
+    /// detect array is the empty one the pin passes
+    /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
+    Email(crate::service::ServiceMail),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event an ordinary one.
+    /// overflow kind, a listen event, a `remote_data` event, an object event,
+    /// the asker's own `dataserver` copy and an `email` event ordinary ones,
+    /// and a `dataserver` copy marked as another script's answer the
+    /// other-answer kind the half-depth pre-check drops
+    /// (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) | Self::Object(_) | Self::Email(_) => {
+                Posted::Ordinary
+            }
+            Self::Dataserver(post) => {
+                if post.other_script {
+                    Posted::OtherAnswer
+                } else {
+                    Posted::Ordinary
+                }
+            }
         }
     }
 }
 
+/// The payload beside a [`PostedQueue`] kind, in the queue's parallel deque.
+/// A timer's slot holds none.
+#[derive(Clone, Debug, PartialEq)]
+enum PostPayload {
+    /// A listen event's four arguments.
+    Listen(ListenPost),
+    /// A `remote_data` event's five values (Q443).
+    Remote(RemoteDataPost),
+    /// A touch or collision event with its detect records (Q272).
+    Object(ObjectPost),
+    /// A `dataserver` event's two values (Q375).
+    Dataserver(DataserverPost),
+    /// An `email` event's five values (Q273a).
+    Email(crate::service::ServiceMail),
+}
+
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
 /// deliver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PostRef<'a> {
     /// A fired timer's `TIMER`, with no arguments.
     Timer,
     /// A listen event, with its four arguments.
     Listen(&'a ListenPost),
+    /// A `remote_data` event, with its five values (Q443).
+    RemoteData(&'a RemoteDataPost),
+    /// A touch or collision event, with its detect records (Q272).
+    Object(&'a ObjectPost),
+    /// A `dataserver` event, with its two values (Q375).
+    Dataserver(&'a DataserverPost),
+    /// An `email` event, with its five values (Q273a).
+    Email(&'a crate::service::ServiceMail),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
 /// one owner of the pin's `RuntimeState.EventQueue` admission rules
 /// ([`EVENT_QUEUE_DEPTH`], [`EVENT_RETAIN`], the `script.event-queue` and
-/// `script.event-retain` readouts), and a listen event's arguments ride a
+/// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
-/// a `Timer` kind's slot holds no payload and a `Listen` kind's holds its
-/// arguments.
+/// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
+/// listen's arguments, a `RemoteData` kind's holds the event's values, an
+/// `Object` kind's holds the event's detect records (Q272), a
+/// `Dataserver` kind's holds the query key and the answer's text (Q375) and
+/// an `Email` kind's holds the mail's five (Q273a).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
-/// and a listen event waits in while its script is busy (P4.6). Delivery
-/// takes the front, as that queue runs.
+/// and a listen event waits in while its script is busy (P4.6), the queue a
+/// `remote_data` event waits in the same way (Q443), the queue a touch or
+/// collision event waits in while its script sleeps or runs (Q272), the
+/// queue a `dataserver` answer waits in while its script sleeps on the
+/// reader's own pause (Q375), and the queue an `email` event waits in
+/// (Q273a). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
-    payloads: VecDeque<Option<ListenPost>>,
+    payloads: VecDeque<Option<PostPayload>>,
 }
 
 impl PostedQueue {
@@ -311,7 +693,11 @@ impl PostedQueue {
     pub fn front(&self) -> Option<PostRef<'_>> {
         match self.payloads.front() {
             Some(None) => Some(PostRef::Timer),
-            Some(Some(listen)) => Some(PostRef::Listen(listen)),
+            Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
+            Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
+            Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
+            Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
+            Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             None => None,
         }
     }
@@ -319,12 +705,16 @@ impl PostedQueue {
     /// Queue `event`. False when the admission rules drop it, which
     /// [`EventQueue::push`] reports through its own limit id.
     pub fn push(&mut self, event: SessionPost) -> bool {
-        if !self.kinds.push(event.posted()) {
+        if !self.kinds.push(PostedEvent::new(event.posted())) {
             return false;
         }
         let payload = match event {
             SessionPost::Timer => None,
-            SessionPost::Listen(listen) => Some(listen),
+            SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
+            SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
+            SessionPost::Object(object) => Some(PostPayload::Object(object)),
+            SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
+            SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
         };
         self.payloads.push_back(payload);
         true
@@ -336,8 +726,24 @@ impl PostedQueue {
         self.kinds.pop()?;
         match self.payloads.pop_front()? {
             None => Some(SessionPost::Timer),
-            Some(listen) => Some(SessionPost::Listen(listen)),
+            Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
+            Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
+            Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
+            Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
+            Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
         }
+    }
+
+    /// True when a `touch()` event waits in the queue (Q272): what the pin's
+    /// `ResetTouchInterval` checks before it arms the next repeat, so a busy
+    /// script gets the next repeat when it takes the waiting one and not as
+    /// a backlog (`PhloxExecutionScheduler.cs` 1671-1684, the
+    /// `IsEventQueued(TOUCH)` guard at 1675). A grab update the
+    /// scheduler did not fold waits as this same event kind.
+    pub fn queued_touch(&self) -> bool {
+        self.payloads
+            .iter()
+            .any(|payload| matches!(payload, Some(PostPayload::Object(object)) if object.event == ObjectEvent::Touch))
     }
 
     /// Remove the oldest queued timer event, if one waits (pin9
@@ -353,12 +759,20 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event and `LISTEN` for a listen event, as
-    /// the harness's `QueueText` spells the event types.
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+    /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
+    /// touch or collision event (Q272), `DATASERVER` for a dataserver event
+    /// (Q375) and `EMAIL` for an `email` event (Q273a), as the harness's
+    /// `QueueText` spells the event types (`SupportedEventList.cs`'s
+    /// `DATASERVER`, the pin's enum member at 32).
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
-            Some(_) => "LISTEN",
+            Some(PostPayload::Listen(_)) => "LISTEN",
+            Some(PostPayload::Remote(_)) => "REMOTE_DATA",
+            Some(PostPayload::Object(object)) => object.event.name(),
+            Some(PostPayload::Dataserver(_)) => "DATASERVER",
+            Some(PostPayload::Email(_)) => "EMAIL",
         })
     }
 }
@@ -366,6 +780,7 @@ impl PostedQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect::{DetectRecord, DetectVars};
     use crate::lane::LaneArg;
     use crate::thread::{RegionNote, RegionSink, ScriptThread};
     use std::sync::{Arc, Mutex};
@@ -389,25 +804,25 @@ mod tests {
         // Source-derived from those two pin conditions, not from a second model.
         let mut queue = EventQueue::new();
         for _ in 0..parsed.depth {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(!queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
         for event in [
             Posted::OnRez,
             Posted::StateEntry,
             Posted::StateExit,
             Posted::Timer,
         ] {
-            assert!(queue.push(event));
+            assert!(queue.push(PostedEvent::new(event)));
         }
-        assert!(!queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
         assert_eq!(queue.len(), parsed.depth + 4);
 
         let mut other = EventQueue::new();
         for _ in 0..parsed.other {
-            assert!(other.push(Posted::OtherAnswer));
+            assert!(other.push(PostedEvent::new(Posted::OtherAnswer)));
         }
-        assert!(!other.push(Posted::OtherAnswer));
+        assert!(!other.push(PostedEvent::new(Posted::OtherAnswer)));
         assert_eq!(other.len(), parsed.other);
     }
 
@@ -415,11 +830,11 @@ mod tests {
     fn a_take_admits_the_next_ordinary_event() {
         let mut queue = EventQueue::new();
         for _ in 0..EVENT_QUEUE_DEPTH {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(!queue.push(Posted::Ordinary));
-        assert_eq!(queue.pop(), Some(Posted::Ordinary));
-        assert!(queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
+        assert_eq!(queue.pop(), Some(PostedEvent::new(Posted::Ordinary)));
+        assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
     }
 
@@ -427,17 +842,49 @@ mod tests {
     fn exceptional_posts_stop_at_the_retention_cap() {
         let mut queue = EventQueue::new();
         for _ in 0..EVENT_QUEUE_DEPTH {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(queue.push(Posted::Timer));
+        assert!(queue.push(PostedEvent::new(Posted::Timer)));
         while queue.len() < EVENT_RETAIN {
-            assert!(queue.push(Posted::OnRez));
+            assert!(queue.push(PostedEvent::new(Posted::OnRez)));
         }
         assert_eq!(queue.len(), EVENT_RETAIN);
-        assert!(!queue.push(Posted::Timer));
-        assert!(!queue.push(Posted::StateEntry));
+        assert!(!queue.push(PostedEvent::new(Posted::Timer)));
+        assert!(!queue.push(PostedEvent::new(Posted::StateEntry)));
         assert!(queue.pop().is_some());
-        assert!(queue.push(Posted::Timer));
+        assert!(queue.push(PostedEvent::new(Posted::Timer)));
+    }
+
+    /// P4.5 (Q239): the detect array rides the queued event, as
+    /// `PostedEvent.DetectVars` does in Phlox, and comes out with the event
+    /// it was posted with, in arrival order: each event keeps its own array,
+    /// and an event posted without one carries the empty array.
+    #[test]
+    fn the_queue_carries_each_events_detect_array() {
+        let record = |link: i32| DetectRecord {
+            link_number: link,
+            ..DetectRecord::default()
+        };
+        let mut queue = EventQueue::new();
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(record(7)),
+        )));
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(record(9)),
+        )));
+        assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
+
+        let first = queue.pop().expect("the first event is queued");
+        assert_eq!(first.kind(), Posted::Ordinary);
+        assert_eq!(first.detect().get(0).map(|r| r.link_number), Some(7));
+        let second = queue.pop().expect("the second event is queued");
+        assert_eq!(second.kind(), Posted::Ordinary);
+        assert_eq!(second.detect().get(0).map(|r| r.link_number), Some(9));
+        let third = queue.pop().expect("the third event is queued");
+        assert!(third.detect().is_empty());
+        assert!(queue.pop().is_none());
     }
 
     /// P4.2's flood against the Phlox recording (P4.19, `tools/script-oracle`).
@@ -472,7 +919,7 @@ mod tests {
                 ["post", index, name, outcome] => {
                     let index: usize = index.parse().unwrap();
                     assert_eq!(index, posts.len() + 1);
-                    let accepted = queue.push(kind(name));
+                    let accepted = queue.push(PostedEvent::new(kind(name)));
                     assert_eq!(
                         accepted,
                         *outcome == "queued",
@@ -498,7 +945,7 @@ mod tests {
         assert!(kept.len() > EVENT_QUEUE_DEPTH, "the flood passes the depth");
         let mut left = Vec::new();
         while let Some(event) = queue.pop() {
-            left.push(event);
+            left.push(event.kind());
         }
         assert_eq!(left, kept);
     }
@@ -524,7 +971,7 @@ mod tests {
                 assert_eq!(number.parse::<usize>().expect("a number"), posts + 1);
                 assert_eq!(kind, "TOUCH_START");
                 assert!(
-                    queue.push(Posted::Ordinary),
+                    queue.push(PostedEvent::new(Posted::Ordinary)),
                     "{section}: Phlox queued touch {}, the Rust queue refused it",
                     posts + 1
                 );
@@ -539,7 +986,7 @@ mod tests {
         );
         let mut left = Vec::new();
         while let Some(event) = queue.pop() {
-            left.push(event);
+            left.push(event.kind());
         }
         assert_eq!(
             left,
@@ -1115,6 +1562,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the start opens");
         lane_poll("the fault to reach the sink", || {
@@ -1249,6 +1697,7 @@ mod tests {
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -1266,6 +1715,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the parked start opens");
         assert!(start.lane_parked, "the parked call did not park the script");
@@ -1419,6 +1869,7 @@ mod tests {
                                 value: LaneAnswer::String(b"First User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else if key.ends_with(b"b270") {
                             body_second.run();
@@ -1426,6 +1877,7 @@ mod tests {
                                 value: LaneAnswer::String(b"Second User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else {
                             Err(LaneFault {
@@ -1448,6 +1900,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the deadline-first start opens");
         lane_poll("the first call to reach the gate", || {
@@ -1607,6 +2060,7 @@ mod tests {
                                 key,
                                 data: name.as_bytes().to_vec(),
                             }),
+                            email: None,
                         })
                     }),
                 },
@@ -1628,6 +2082,7 @@ mod tests {
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect("an async start opens");
         }
@@ -1767,6 +2222,30 @@ mod tests {
         })
     }
 
+    fn remote_data(tag: u8, kind: i32) -> SessionPost {
+        // `tag` is an ASCII digit byte: the fields carry the digit the way
+        // the test's literals read (`remote_data(b'1', 1)` posts
+        // "ch-1", idata 1), not the byte's value.
+        let digit = char::from(tag);
+        SessionPost::RemoteData(RemoteDataPost {
+            kind,
+            channel: format!("ch-{digit}").into_bytes(),
+            message_id: format!("msg-{digit}").into_bytes(),
+            idata: i32::from(digit as u8 - b'0'),
+            sdata: format!("s-{digit}").into_bytes(),
+        })
+    }
+
+    /// One posted dataserver event (Q375): the query key every post in the
+    /// tests shares, and the answer's text carrying the tag byte.
+    fn dataserver(other_script: bool, tag: u8) -> SessionPost {
+        SessionPost::Dataserver(DataserverPost {
+            other_script,
+            key: [0x71; 16],
+            data: vec![tag],
+        })
+    }
+
     /// The posted queue keeps arrival order with its arguments, takes the
     /// front, and reports the recorded phrase.
     #[test]
@@ -1796,6 +2275,51 @@ mod tests {
             Some(listen(b'a')),
             "the listen event lost its arguments"
         );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The `remote_data` events join the posted queue with their arguments,
+    /// as the pin's pump posts them (`XmlRequest.cs` 76-84 and 98-106 at
+    /// Pin10), report their recorded phrase beside the timer's and the
+    /// listen's, and the front ref names the payload the drive reads
+    /// (Q443).
+    #[test]
+    fn the_posted_queue_keeps_remote_data_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert!(queue.push(remote_data(b'1', 1)));
+        assert!(queue.push(remote_data(b'2', 2)));
+        assert!(queue.push(remote_data(b'3', 3)));
+        assert_eq!(queue.len(), 5);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            [
+                "TIMER",
+                "LISTEN",
+                "REMOTE_DATA",
+                "REMOTE_DATA",
+                "REMOTE_DATA"
+            ],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(queue.pop(), Some(listen(b'a')));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::RemoteData(&RemoteDataPost {
+                kind: 1,
+                channel: b"ch-1".to_vec(),
+                message_id: b"msg-1".to_vec(),
+                idata: 1,
+                sdata: b"s-1".to_vec(),
+            })),
+            "the front is not the queued open event with its arguments"
+        );
+        assert_eq!(queue.pop(), Some(remote_data(b'1', 1)));
+        assert_eq!(queue.pop(), Some(remote_data(b'2', 2)));
+        assert_eq!(queue.pop(), Some(remote_data(b'3', 3)));
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
     }
@@ -1860,5 +2384,86 @@ mod tests {
         );
         assert!(queue.pop().is_some());
         assert!(queue.push(SessionPost::Timer));
+    }
+
+    /// The `dataserver` events join the posted queue with their two values,
+    /// as the region's notecard fan-out posts them once a fetch answer
+    /// lands (`PhloxEngine.cs` 2137-2163 at Pin10), report the recorded
+    /// phrase beside the timer's and the listen's, and the front ref names
+    /// the payload the drive reads (Q375).
+    #[test]
+    fn the_posted_queue_keeps_dataserver_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert!(queue.push(dataserver(false, 1)));
+        assert!(queue.push(dataserver(true, 2)));
+        assert_eq!(queue.len(), 4);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "LISTEN", "DATASERVER", "DATASERVER"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(queue.pop(), Some(listen(b'a')));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Dataserver(&DataserverPost {
+                other_script: false,
+                key: [0x71; 16],
+                data: vec![1],
+            })),
+            "the front does not name the dataserver payload the drive reads"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(dataserver(false, 1)),
+            "the dataserver event lost its values"
+        );
+        assert_eq!(queue.pop(), Some(dataserver(true, 2)));
+        assert_eq!(queue.pop(), None);
+    }
+
+    /// A `dataserver` post's own admission (Q375): the asker's copy is an
+    /// ordinary event and the marked copy another script's answer, so the
+    /// marked ones drop at the half-depth pre-check while ordinary events
+    /// still fit the depth, as the pin's scheduler admits them
+    /// (`PhloxExecutionScheduler.cs` 1787, 1822 at Pin10).
+    #[test]
+    fn the_dataserver_posts_admit_under_their_own_marks() {
+        let mut marked = PostedQueue::new();
+        for at in 0..OTHER_ANSWER_LIMIT {
+            assert!(
+                marked.push(dataserver(true, at as u8)),
+                "marked post {at} was refused"
+            );
+        }
+        assert!(
+            !marked.push(dataserver(true, OTHER_ANSWER_LIMIT as u8)),
+            "a marked post past the half-depth was admitted"
+        );
+        assert_eq!(marked.len(), OTHER_ANSWER_LIMIT);
+        // The depth still holds room, and the asker's own copy is ordinary:
+        // it joins the marked ones past the half-depth.
+        assert!(marked.push(dataserver(false, 99)));
+        assert_eq!(marked.len(), OTHER_ANSWER_LIMIT + 1);
+        assert_eq!(
+            marked.kind_names().collect::<Vec<_>>(),
+            vec!["DATASERVER"; OTHER_ANSWER_LIMIT + 1]
+        );
+
+        let mut ordinary = PostedQueue::new();
+        for at in 0..EVENT_QUEUE_DEPTH {
+            assert!(ordinary.push(listen(at as u8)), "listen {at} was refused");
+        }
+        // The asker's copy queues as an ordinary event: the depth is full,
+        // so it drops on the depth like any ordinary event, and the room
+        // one pop makes admits the next.
+        assert!(!ordinary.push(dataserver(false, 7)));
+        assert!(ordinary.pop().is_some());
+        assert!(
+            ordinary.push(dataserver(false, 7)),
+            "the asker's copy was not admitted as an ordinary event"
+        );
     }
 }

@@ -545,7 +545,10 @@ pub fn bounding_box(group: &ObjectGroup) -> ([f32; 3], f32) {
 
 /// `Matrix4.CreateFromQuaternion(rot)`'s `AtAxis`, `LeftAxis` and `UpAxis`:
 /// the columns `(M11, M21, M31)`, `(M12, M22, M32)` and `(M13, M23, M33)`.
-fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
+/// `crate::stored_scene::group_bounding_box` reads the same three for
+/// `SceneObjectGroup.GetBoundingBox`, which takes them in that order for its
+/// X, Y and Z extents.
+pub(crate) fn matrix_axes(rot: [f32; 4]) -> [[f32; 3]; 3] {
     let [x, y, z, w] = rot;
     let (x2, y2, z2) = (x + x, y + y, z + z);
     let (wx2, wy2, wz2) = (w * x2, w * y2, w * z2);

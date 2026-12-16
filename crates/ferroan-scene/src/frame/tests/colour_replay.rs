@@ -44,7 +44,7 @@
 //! rather than compare one.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 use ferroan_types::TextureEntry;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -565,6 +565,8 @@ fn a_gone_part_answers_the_pins_null_host() {
                 SceneCall {
                     func: SCENE_GET_COLOUR,
                     owner,
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
                     args: SceneArgs {
                         ints: vec![0],
                         ..SceneArgs::default()
@@ -580,6 +582,8 @@ fn a_gone_part_answers_the_pins_null_host() {
                 SceneCall {
                     func: SCENE_GET_ALPHA,
                     owner,
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
                     args: SceneArgs {
                         ints: vec![0],
                         ..SceneArgs::default()
@@ -595,6 +599,8 @@ fn a_gone_part_answers_the_pins_null_host() {
                 SceneCall {
                     func: SCENE_GET_NUMBER_OF_SIDES,
                     owner,
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
                     args: SceneArgs::default(),
                 },
             ),
@@ -607,6 +613,8 @@ fn a_gone_part_answers_the_pins_null_host() {
                 SceneCall {
                     func: SCENE_GET_LINK_NUMBER_OF_SIDES,
                     owner,
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
                     args: SceneArgs {
                         ints: vec![-1],
                         ..SceneArgs::default()
@@ -628,6 +636,8 @@ fn a_gone_part_answers_the_pins_null_host() {
                     SceneCall {
                         func,
                         owner,
+                        session: SessionId::Item(Uuid::nil()),
+                        item: None,
                         args: SceneArgs {
                             ints: vec![-1, 0],
                             floats: vec![0.5],

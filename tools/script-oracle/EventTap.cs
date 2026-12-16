@@ -31,7 +31,7 @@ internal sealed class EventTap
     private readonly MethodInfo m_exeWork;
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
-    private readonly List<(SupportedEventList.Events Type, bool Ran, DetectVariables[] Detects)> m_done = new();
+    private readonly List<Done> m_done = new();
     private readonly List<PostedEvent> m_order = new();
     private readonly List<string> m_sawLog = new();
     private int m_hookCalls;
@@ -108,6 +108,16 @@ internal sealed class EventTap
         get { lock (m_done) return m_done.Select(d => d.Type + (d.Ran ? " ran" : " dropped")).ToArray(); }
     }
 
+    /// <summary>
+    /// The completed events in order, each with the posted event itself: its detect records and
+    /// arguments, which the touch run's sections record beside the event line. The posted event
+    /// is the one the scheduler completed — for a ran event, the one its handler read.
+    /// </summary>
+    public IReadOnlyList<Done> Dones
+    {
+        get { lock (m_done) return m_done.ToArray(); }
+    }
+
     /// <summary>The masks of the changed events the tap saw, in post order — each
     /// read from the posted event's own argument, not from the recorder.</summary>
     public List<int> ChangedMasks
@@ -154,6 +164,16 @@ internal sealed class EventTap
         while (DateTime.UtcNow < until)
             if (!PumpOnce()) Thread.Sleep(1);
     }
+
+    /// <summary>
+    /// One full pass — the loader's DoWork, the tap, the execution scheduler's DoWork and the
+    /// running-event check — exposed so a caller that has just moved the frozen clock past a
+    /// sleeper's wake can run the pass that processes it. <see cref="PumpUntil"/> returns
+    /// without a pass when its condition already holds, so a script that is asleep when a
+    /// settle loop begins would never be woken by one; the caller advances the clock and runs
+    /// this pass to make the wake due, then pumps the rest of the way.
+    /// </summary>
+    public bool Pass() => PumpOnce();
 
     /// <summary><see cref="PumpUntil"/> over a group of taps on one engine; false on the cap.</summary>
     public bool PumpGroupUntil(IReadOnlyList<EventTap> group, Func<bool> done, TimeSpan cap)
@@ -237,7 +257,7 @@ internal sealed class EventTap
                 evt.Completed = () =>
                 {
                     bool ran = ReferenceEquals(RunningEvent(), evt);
-                    lock (m_done) m_done.Add((evt.EventType, ran, detects));
+                    lock (m_done) m_done.Add(new Done(evt.EventType, ran, evt, detects));
                     earlier?.Invoke();
                 };
             }
@@ -291,3 +311,16 @@ internal sealed class EventTap
                   ?? status.GetType().GetProperty("WorkIsPending")?.GetValue(status)
                   ?? false);
 }
+
+/// <summary>
+/// One event the tap saw completed: its type, whether its handler ran (the event was the
+/// script's RunningEvent when Completed was called), the posted event itself, whose
+/// DetectVars and Args the touch run's sections record, and the snapshot of those detect
+/// records taken when the tap first saw the event in the pending list, which the sensor
+/// run's sweeps read through <c>DetectsOf</c>.
+/// </summary>
+internal sealed record Done(
+    SupportedEventList.Events Type,
+    bool Ran,
+    PostedEvent Evt,
+    DetectVariables[] Detects);

@@ -4,11 +4,16 @@
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
-//! every limit id is listed in `docs/LIMITS.md` and named from a call site,
-//! then runs formatting, clippy (warnings denied) and the workspace tests.
+//! every limit id is listed in `docs/limits/` (one file per id, D-Q790) and
+//! named from a call site, then runs formatting, clippy (warnings denied) and
+//! the workspace tests.
 //! It refuses a copyleft SPDX header and a copyleft-only locked dependency
 //! (D162). With `--docs-only` it stops after the Markdown, limit-id,
 //! login-gate, personal-path and licence-header checks.
+//!
+//! `docs <list>` prints the combined view of one of the one-file-per-entry
+//! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
+//! and `testing`. Nothing is written: no generated index is committed.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -29,6 +34,13 @@
 //!
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
+//! `login flow generate` and `login flow verify` construct the pinned
+//! `LLLoginService` itself from a `[LoginService]` shaped config with recorder
+//! stub services and record what its constructor read, what its admission
+//! answered and in what order it called its services, and what its exception
+//! path does, into `fixtures/login/flow`. The god-kill and the welcome
+//! download land on a loopback listener the tool runs, so neither starts a
+//! server or a region.
 //!
 //! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
 //! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
@@ -91,6 +103,27 @@
 //! `regionstore rotation-crosscheck` re-runs the 5000-rotation comparison of
 //! the pin's `Vector3 * Quaternion` operator against the matrix-form
 //! transcription `crates/ferroan-scene/src/obb.rs` ports.
+//! `regionstore environment-cell` writes the environment cell fixture, five
+//! cases sharing one file: the fixed environment, the missing-frames cell
+//! whose geometry rows carry the `FindSkies` arm the pin's branch structure
+//! took, the WindLight array, the generic cell whose every sky frame carries
+//! four non-zero rotation components so its recorded directions tell a
+//! pairwise `Quaternion.Normalize` sum from a left-to-right one, and the
+//! orphan-water cell no serializer can write, recorded as the array shape
+//! and every serializer's refusal. Each observation case carries the stored
+//! text and its round trip, the five tracks as the cell holds them and as
+//! `ToOSD` writes them, `FindTrack` at four altitudes, and `FindSkies` with
+//! the four `getPositions` forms at four day fractions and the sun and moon
+//! direction and rotation at each; a top-level `slerp` section carries ten
+//! vectors OpenMetaverse's `Quaternion.Slerp` answered.
+//! `regionstore environment-cell-verify` checks the file.
+//! `crates/ferroan-scene/src/viewer_environment.rs` reads the same fixture,
+//! so `cargo xtask check` compares the port against it without the .NET SDK;
+//! the verify task is the one that re-runs the pin.
+//! `regionstore reopen` runs the Q717 region-settings reopen proofs: the
+//! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
+//! by the pin's own store reader and writer and the region-write fixture's
+//! `flags` lines.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -148,6 +181,18 @@
 //! observed. The scene is in-process; the command does not start the live
 //! harness.
 //!
+//! `iar-save generate` and `verify` rebuild the IAR save oracle and diff
+//! `fixtures/iar-save`: the same module's `save iar` over a seeded inventory
+//! tree, recording the archive it wrote member by member, the log lines, the
+//! saved event, and the tree the pin places when it loads that archive back.
+//! The scene is in-process; the command does not start the live harness.
+//!
+//! `iar-save crosscheck` is the other direction of the same row's clause: the
+//! port saves every case of `fixtures/iar-save` that saved an archive, the
+//! pinned `load iar` loads each of those files, and the tree the pin places is
+//! compared with the round trip the fixture recorded. It needs a .NET SDK and a
+//! task-owned clone of the pin, and is not part of `cargo xtask check`.
+//!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
@@ -173,17 +218,24 @@
 //! plugin, reading both directions over the six `UserProfiles` tables.
 //! `profiles cross mysql` does the same against the shared MySQL server with
 //! the pinned `MySQLUserProfilesData`, and its filter also runs the list
-//! bounds' refusal test. `groups
+//! bounds' refusal test. `profiles cross postgres` runs the same pair against
+//! the pinned PGSQL plugin on the local schema-server container. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
-//! throwaway MySQL container of its own, and `groups cross postgres` over the
-//! version 6 schema on PostgreSQL. None of these starts a server or the live
-//! harness.
+//! throwaway MySQL container of its own — loaded from
+//! `fixtures/db/mysql/schema.sql` through the container's own client — and
+//! `groups cross postgres` over the version 6 schema on a database the
+//! operator loads from the same fixture. The MySQL and PostgreSQL entries run
+//! the Q33f replay of the 221 recorded exchanges through the connector their
+//! engine's stores build, after the cross-read has passed. None of these
+//! starts a server or the live harness.
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
-//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
-//! `fixtures/group-memberships` holds. Neither starts the live harness.
+//! the 221 `POST /groups` steps — the nine reads and the 137 write and
+//! readback steps, 133 of them carrying the dump of the eight
+//! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
+//! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -223,6 +275,7 @@ mod console_client;
 mod console_forms;
 mod diag_fetch;
 mod docker;
+mod docs;
 mod dotnet_ci;
 mod estate;
 mod experience_live;
@@ -235,11 +288,14 @@ mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
+mod grid_compare;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod groups_mysql;
+mod host_names;
 mod http_oracle;
+mod iar_save_crosscheck;
 mod inventory_pg;
 mod inventory_probe;
 mod inventory_service;
@@ -254,6 +310,7 @@ mod login_gate;
 mod memory;
 mod nodelay;
 mod oar;
+mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
 mod ossl_builtins;
@@ -287,6 +344,7 @@ const SKIP_DIRS: &[&str] = &[".git", "target", ".scratch"];
 fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
+       cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -305,6 +363,10 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask login generate
        cargo xtask login verify
+       cargo xtask login flow generate
+       cargo xtask login flow verify
+       cargo xtask remote-admin generate
+       cargo xtask remote-admin verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
@@ -313,6 +375,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
+       cargo xtask sound generate
+       cargo xtask sound verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -328,20 +392,30 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs cross
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
+       cargo xtask profiles cross postgres
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
+       cargo xtask experience connector-generate|connector-verify
+       cargo xtask experience reply-generate|reply-verify
+       cargo xtask experience connector-kv-generate|connector-kv-verify
+       cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
+       cargo xtask offlineim service-generate|service-verify
+       cargo xtask offlineim parsers-generate|parsers-verify
+       cargo xtask offlineim cross
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
+       cargo xtask grid host-names-generate|host-names-verify
+       cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -371,11 +445,14 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
        cargo xtask regionstore environment
+       cargo xtask regionstore environment-cell
+       cargo xtask regionstore environment-cell-verify
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
+       cargo xtask regionstore reopen   (the Q717 region-settings reopen proofs)
        cargo xtask regionstore unreadable-root
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
@@ -384,7 +461,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
+       cargo xtask iar-save generate|verify|crosscheck   (the IAR save oracle; scene in-process)
        cargo xtask terrain-member generate|verify
+       cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -400,6 +479,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
+       cargo xtask bot-persistence-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
@@ -410,16 +490,31 @@ usage: cargo xtask check [--docs-only]
        cargo xtask object-buy generate|verify
        cargo xtask take generate|verify
        cargo xtask rez generate|verify
+       cargo xtask give generate|verify
        cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
+       cargo xtask dynamic-texture-reuse generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
+       cargo xtask parcel-props generate|verify
+       cargo xtask dwell generate|verify
+       cargo xtask parcel-info generate|verify
+       cargo xtask parcel-props-cap generate|verify
+       cargo xtask return generate|verify
+       cargo xtask parcel-select generate|verify
+       cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask environment-module generate|verify
+       cargo xtask sit-oracle verify
+       cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
+       cargo xtask region-write generate|verify
+       cargo xtask estate-access generate|verify
+       cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -475,6 +570,8 @@ fn main() -> ExitCode {
     }
     match refs.as_slice() {
         ["check"] => check(false),
+        ["docs"] => docs::run(None),
+        ["docs", list] => docs::run(Some(list)),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -491,6 +588,18 @@ fn main() -> ExitCode {
         }
         ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
         ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
+        ["bot-persistence-oracle", "generate"] => access_oracle::run_into(
+            "bot-persistence",
+            "BotPersistenceOracle",
+            "bot-persistence",
+            true,
+        ),
+        ["bot-persistence-oracle", "verify"] => access_oracle::run_into(
+            "bot-persistence",
+            "BotPersistenceOracle",
+            "bot-persistence",
+            false,
+        ),
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -515,6 +624,8 @@ fn main() -> ExitCode {
         ["take", "verify"] => access_oracle::run("take", "TakeOracle", false),
         ["rez", "generate"] => access_oracle::run("rez", "RezOracle", true),
         ["rez", "verify"] => access_oracle::run("rez", "RezOracle", false),
+        ["give", "generate"] => access_oracle::run("give", "GiveOracle", true),
+        ["give", "verify"] => access_oracle::run("give", "GiveOracle", false),
         ["persist", "generate"] => persist::generate(),
         ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
@@ -533,6 +644,20 @@ fn main() -> ExitCode {
         ["vector-render", "verify"] => {
             access_oracle::run("vector-render", "VectorRenderOracle", false)
         }
+        // Q607's recording lives beside Q602's in the same fixture directory,
+        // which is also where the committed font file both sides name.
+        ["dynamic-texture-reuse", "generate"] => access_oracle::run_into(
+            "dynamic-texture-reuse",
+            "DynamicTextureReuseOracle",
+            "vector-render",
+            true,
+        ),
+        ["dynamic-texture-reuse", "verify"] => access_oracle::run_into(
+            "dynamic-texture-reuse",
+            "DynamicTextureReuseOracle",
+            "vector-render",
+            false,
+        ),
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -541,6 +666,32 @@ fn main() -> ExitCode {
         }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["parcel-props", "generate"] => {
+            access_oracle::run("parcel-props", "ParcelPropsOracle", true)
+        }
+        ["parcel-props", "verify"] => {
+            access_oracle::run("parcel-props", "ParcelPropsOracle", false)
+        }
+        ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
+        ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
+        ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
+        ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
+        ["parcel-props-cap", "generate"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", true)
+        }
+        ["parcel-props-cap", "verify"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
+        }
+        ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
+        ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["parcel-select", "generate"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", true)
+        }
+        ["parcel-select", "verify"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", false)
+        }
+        ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
+        ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -549,16 +700,45 @@ fn main() -> ExitCode {
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
         }
+        ["environment-module", "generate"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", true)
+        }
+        ["environment-module", "verify"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
+        }
+        ["region-write", "generate"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", true)
+        }
+        ["region-write", "verify"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", false)
+        }
+        ["estate-access", "generate"] => {
+            access_oracle::run("estate-access", "EstateAccessOracle", true)
+        }
+        ["estate-access", "verify"] => {
+            access_oracle::run("estate-access", "EstateAccessOracle", false)
+        }
+        ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
+        ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
+        // The Q198a sit oracles: the AvatarSitResponse wire layout (the
+        // package-version gate keeps it honest across a pin move) and the
+        // engine-seat height chain from the pin's own AvatarAppearance.
+        ["sit-oracle", "verify"] => access_oracle::run_sit_oracle_verify(),
+        ["sit-height", "generate"] => access_oracle::run("sit-height", "SitHeightOracle", true),
+        ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
+        ["iar-save", "generate"] => access_oracle::run("iar-save", "IarSaveOracle", true),
+        ["iar-save", "verify"] => access_oracle::run("iar-save", "IarSaveOracle", false),
+        ["iar-save", "crosscheck"] => iar_save_crosscheck::crosscheck(),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
@@ -600,6 +780,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/login"),
             "verify",
         ),
+        ["login", "flow", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/flow"),
+            "flow-generate",
+        ),
+        ["login", "flow", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/flow"),
+            "flow-verify",
+        ),
         ["xmlrpc", "generate"] => fixture_oracle::run(
             "xmlrpc",
             "XmlRpcOracle.csproj",
@@ -610,6 +802,18 @@ fn main() -> ExitCode {
             "xmlrpc",
             "XmlRpcOracle.csproj",
             &repo_root().join("fixtures/xmlrpc"),
+            "verify",
+        ),
+        ["remote-admin", "generate"] => fixture_oracle::run(
+            "remote-admin",
+            "RemoteAdminOracle.csproj",
+            &repo_root().join("fixtures/remote-admin"),
+            "generate",
+        ),
+        ["remote-admin", "verify"] => fixture_oracle::run(
+            "remote-admin",
+            "RemoteAdminOracle.csproj",
+            &repo_root().join("fixtures/remote-admin"),
             "verify",
         ),
         ["throttle", "generate"] => fixture_oracle::run(
@@ -684,6 +888,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/wind"),
             "verify",
         ),
+        ["sound", "generate"] => fixture_oracle::run(
+            "sound",
+            "SoundOracle.csproj",
+            &repo_root().join("fixtures/sound"),
+            "generate",
+        ),
+        ["sound", "verify"] => fixture_oracle::run(
+            "sound",
+            "SoundOracle.csproj",
+            &repo_root().join("fixtures/sound"),
+            "verify",
+        ),
         ["jolt", "substeps"] => jolt::substeps(true),
         ["jolt", "substeps-verify"] => jolt::substeps(false),
         ["jolt", "config"] => jolt::config(true),
@@ -710,6 +926,14 @@ fn main() -> ExitCode {
         ),
         ["grid", "service-generate"] => asset_oracle::grid_service(true),
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
+        ["grid", "host-names-generate"] => host_names::run(true),
+        ["grid", "host-names-verify"] => host_names::run(false),
+        ["world-map", "generate"] => {
+            access_oracle::run_into("world-map", "WorldMapOracle", "world-map", true)
+        }
+        ["world-map", "verify"] => {
+            access_oracle::run_into("world-map", "WorldMapOracle", "world-map", false)
+        }
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
@@ -727,6 +951,14 @@ fn main() -> ExitCode {
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["experience", "connector-generate"] => asset_oracle::experience_connector(true),
+        ["experience", "connector-verify"] => asset_oracle::experience_connector(false),
+        ["experience", "reply-generate"] => asset_oracle::experience_reply(true),
+        ["experience", "reply-verify"] => asset_oracle::experience_reply(false),
+        ["experience", "connector-kv-generate"] => asset_oracle::experience_connector_kv(true),
+        ["experience", "connector-kv-verify"] => asset_oracle::experience_connector_kv(false),
+        ["experience", "reply-kv-generate"] => asset_oracle::experience_reply_kv(true),
+        ["experience", "reply-kv-verify"] => asset_oracle::experience_reply_kv(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
         ["friends", "parse-generate"] => friends_oracle::parse(true),
@@ -738,6 +970,11 @@ fn main() -> ExitCode {
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
+        ["offlineim", "service-generate"] => offlineim_oracle::service(true),
+        ["offlineim", "service-verify"] => offlineim_oracle::service(false),
+        ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
+        ["offlineim", "parsers-verify"] => offlineim_oracle::parsers(false),
+        ["offlineim", "cross"] => offlineim_oracle::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -782,10 +1019,13 @@ fn main() -> ExitCode {
         ["regionstore", "parcels"] => regionstore::parcels(),
         ["regionstore", "settings"] => regionstore::settings(),
         ["regionstore", "environment"] => regionstore::environment_apply(),
+        ["regionstore", "environment-cell"] => regionstore::environment_cell(true),
+        ["regionstore", "environment-cell-verify"] => regionstore::environment_cell(false),
         ["regionstore", "coalesced"] => regionstore::coalesced(),
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),
         ["regionstore", "verify"] => regionstore::verify(),
+        ["regionstore", "reopen"] => regionstore::reopen(),
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
@@ -801,6 +1041,12 @@ fn main() -> ExitCode {
         }
         ["terrain-member", "verify"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", false)
+        }
+        ["terrain-brush", "generate"] => {
+            access_oracle::run("terrain-brush", "TerrainBrushOracle", true)
+        }
+        ["terrain-brush", "verify"] => {
+            access_oracle::run("terrain-brush", "TerrainBrushOracle", false)
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
@@ -1113,6 +1359,69 @@ mod tests {
         assert!(macos.contains(
             "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         ));
+        // A queued batch runs the same required checks on its merge commit:
+        // the trigger carries no branch filter, so this holds for a batch on
+        // any branch the merge queue is enabled on (today, main only). Both
+        // workflows trigger on merge_group, and the scope steps take the
+        // batch base when there is no pull request base. The macOS check
+        // stays skipped and reported as passed on a batch, so the queue is
+        // not blocked.
+        for workflow in [&live, &ci] {
+            assert!(workflow.contains("merge_group:"));
+            assert!(workflow.contains("types: [checks_requested]"));
+        }
+        // Every landing on main produces a push event, so the full live
+        // harness also runs after the merge: a landing that bypassed the
+        // merge queue (an admin merge, a direct push, or the queue switched
+        // off) cannot reach main with no live run at all. ci.yml has carried
+        // this trigger all along; live.yml gains it in the second review
+        // round of Q793. Both workflows keep exactly one push trigger,
+        // filtered to main, and it adds no load to a pull request.
+        for workflow in [&live, &ci] {
+            assert_eq!(workflow.matches("push:\n    branches: [main]").count(), 1);
+        }
+        // Q793: a draft pull request starts no job, and marking it ready
+        // re-runs the workflow through ready_for_review, so the required
+        // names report for real before a merge. Both workflows list that
+        // type. The guard skips a job on a draft pull request and lets every
+        // other event run: in ci.yml it guards scope (the needs edge then
+        // skips the Windows and macOS jobs), the Windows job next to its
+        // docs-only condition, and the Linux job, which has no needs edge;
+        // macOS keeps its schedule- and manual-only condition, which already
+        // excludes drafts. In live.yml it guards scope and the gate; the
+        // seven work jobs instead carry `github.event_name != 'pull_request'
+        // &&`, so a pull request never starts them and the full harness runs
+        // only in the merge queue, on the push a landing produces, nightly or
+        // by hand.
+        let draft_guard = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+        for workflow in [&live, &ci] {
+            assert!(workflow.contains("types: [opened, synchronize, reopened, ready_for_review]"));
+        }
+        assert_eq!(ci.matches(draft_guard).count(), 3);
+        assert_eq!(live.matches(draft_guard).count(), 2);
+        let work_guard =
+            "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
+        assert_eq!(live.matches(work_guard).count(), 7);
+        assert_eq!(
+            ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
+                .count(),
+            2
+        );
+        assert_eq!(
+            live.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
+                .count(),
+            1
+        );
+        // Each batch's concurrency group carries the merge group's head sha,
+        // so no push or later batch cancels a running batch and stalls the
+        // queue. The sha is empty on every other event, leaving those groups
+        // and their cancellation unchanged.
+        assert!(ci.contains(
+            "group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}"
+        ));
+        assert!(live.contains(
+            "group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}"
+        ));
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(
             live.matches("name: Build images and smoke the example grid")
@@ -1163,6 +1472,12 @@ mod tests {
         assert!(gate.contains("runs-on: ubuntu-latest"));
         assert!(!gate.contains("self-hosted"));
         assert!(!gate.contains("FERROAN_SELF_HOSTED"));
+        // Q793: the gate skips a draft, takes the quick path on a pull
+        // request and reads the event name to tell the two paths apart.
+        assert!(gate.contains(
+            "if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)"
+        ));
+        assert!(gate.contains("EVENT_NAME: ${{ github.event_name }}"));
         let setup = fs::read_to_string(root.join(".github/actions/live-setup/action.yml")).unwrap();
         assert!(setup.contains("cargo xtask ci ensure-sqlite"));
         assert!(!setup.contains("apt-get"));
@@ -1187,6 +1502,8 @@ mod tests {
             "       cargo xtask live object-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seated-cross grid --physics basicphysics\n",
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
+            "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
+            "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
             "       cargo xtask live run parcel-timing grid --physics basicphysics\n",
             "       cargo xtask live run parcel-timing grid --region ferroan\n",
             "       cargo xtask live parcel-timing-fixtures <capture-dir>\n",

@@ -34,11 +34,13 @@
 //! database must already be a MuteListStore: SQLite version 1, MySQL version 1,
 //! or PostgreSQL version 2. An inventory database must already be a
 //! XInventoryStore: SQLite version 3, the only backend the inventory service
-//! reads have. This program does not create or migrate those
-//! files. User aliases need a table the pin does not ship for SQLite; the
-//! process refuses to start that section until the table exists.
-//! Authorization does not open a database. The estate, Experience and
-//! inventory connectors are served only when listed in `[ServiceList]` or
+//! reads have. An offline IM database must already be an IM_Store: SQLite
+//! version 1, MySQL version 5, or PostgreSQL version 3. This program does not
+//! create or migrate those files. User aliases need a table the pin does not
+//! ship for SQLite; the process refuses to start that section until the table
+//! exists. Authorization does not open a database. The estate, Experience,
+//! inventory and offline IM connectors are served only when listed in
+//! `[ServiceList]` or
 //! `[Startup] ServiceConnectors` (or, with no list, when their section is
 //! present). The shipped grid ini comments the first two out and lists the
 //! inventory one on the port `[Network]` itself uses, so it serves
@@ -56,7 +58,8 @@
 //! The Groups V2 connector serves `POST /groups` and is selected the way the
 //! estate and Experience connectors are; it opens a SQLite `os_groups_Store`
 //! (version 2) and the grid-user store its `[GridUserService]` section names.
-//! Its write methods are P1.10e and answer an unknown method until then.
+//! It serves the nine reads and the eleven writes (Q33e); the change notifier
+//! the pin's `[Groups] SecretKey` selects is P1.10f.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -69,11 +72,11 @@ use ferroan_services::bakes::Bakes;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
     EstateHttp, ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp,
-    LoginSetup, MuteListHttp, PresenceHttp, authorization_router, listen_address, network_port,
-    open_authorization,
+    LoginSetup, MuteListHttp, OfflineImHttp, PresenceHttp, authorization_router, listen_address,
+    network_port, open_authorization,
 };
 
-mod status;
+use ferroan_robust::status;
 use tokio::net::TcpListener;
 
 fn main() -> ExitCode {
@@ -140,6 +143,7 @@ fn run() -> Result<(), String> {
         let mutelist = config
             .section_names()
             .any(|name| name == "MuteListService");
+        let offlineim = OfflineImHttp::selected(config);
         let estates = EstateHttp::selected(config, port).map_err(|error| error.to_string())?;
         let experiences =
             ExperienceHttp::selected(config, port).map_err(|error| error.to_string())?;
@@ -158,6 +162,7 @@ fn run() -> Result<(), String> {
             && !friends
             && !inventory
             && !mutelist
+            && !offlineim
             && !estates
             && !experiences
             && !groups
@@ -166,7 +171,7 @@ fn run() -> Result<(), String> {
             && appearance.is_none()
         {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService, EstateDataRobustConnector, ExperienceServiceConnector, GroupsServiceRobustConnector, GridUserService, GridService, FriendsService, InventoryService, MuteListService or LoginService section, and no offline IM connector"
                     .to_string(),
             );
         }
@@ -275,6 +280,19 @@ fn run() -> Result<(), String> {
             let http = GridHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
+            // The six console commands the pin's `GridService` constructor
+            // registers when console commands are not suppressed
+            // (`GridService.cs` 92–135), on this process's remote console.
+            // The wiring — gate, loop and closure — lives in
+            // `register_grid_console_commands` so the crate's tests drive
+            // both arms of the gate; a row the pin's handler would throw on
+            // is logged and answered as the rows written before it
+            // (`grid/console.rs`, D242).
+            ferroan_robust::console_wiring::register_grid_console_commands(
+                &log_guard,
+                http.service().clone(),
+                &tokio::runtime::Handle::current(),
+            );
             pools = pools.grid(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid service on {listen}:{port}");
@@ -309,6 +327,14 @@ fn run() -> Result<(), String> {
             pools = pools.mutelist(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: mute list service on {listen}:{port}");
+        }
+        if offlineim {
+            let http = OfflineImHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.offlineim(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: offline IM service on {listen}:{port}");
         }
         if estates {
             let http = EstateHttp::open(config)

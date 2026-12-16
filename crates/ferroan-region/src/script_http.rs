@@ -321,6 +321,34 @@ impl ScriptHttp {
         allowed_absolute(&mut self.filter, url, self.now_seconds, dns)
     }
 
+    /// `llSendRemoteData`'s outbound pre-check
+    /// (`LSLSystemAPI.cs` 15521-15522): the body asks the world's HTTP module
+    /// before the XML-RPC module runs, and this is the answer — the body's
+    /// own gates first, `OutboundAllowed` 15193-15202: a text
+    /// `Uri.TryCreate(url, UriKind.Absolute)` does not accept is admitted
+    /// (15196), and so is any scheme but http and https (15197), the module
+    /// opening nothing else. What remains runs `CheckAllowed`
+    /// (`HttpRequestModule.cs` 452-455 over `OutboundUrlFilter` 432-463) —
+    /// the same authority parse and host/port check
+    /// [`ScriptHttp::check_allowed_absolute`] runs, and the same
+    /// `CheckAllowed`'s catch allowing a failed lookup, which
+    /// [`ferroan_outbound::allowed_absolute`] answers `Some(true)`. Only
+    /// `Some(false)` refuses; the caller answers the refusal's shape (the
+    /// empty text, the one-second sleep and the YEngine-form shout,
+    /// 15199-15201).
+    pub fn check_outbound_allowed(&mut self, url: &str, dns: &Dns) -> bool {
+        let Some(parts) = parse_absolute_url(url) else {
+            return true;
+        };
+        if parts.scheme != "http" && parts.scheme != "https" {
+            return true;
+        }
+        !matches!(
+            allowed_absolute(&mut self.filter, url, self.now_seconds, dns),
+            Some(false)
+        )
+    }
+
     pub fn connect(
         &mut self,
         url: &str,
