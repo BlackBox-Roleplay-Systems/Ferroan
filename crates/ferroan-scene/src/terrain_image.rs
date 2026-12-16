@@ -583,27 +583,52 @@ fn probe(bytes: &[u8]) -> Result<(i32, i32), TerrainError> {
 /// a 15 by 16 image throws `IndexOutOfRangeException` on its first cell exactly as
 /// a 4 by 1 one does. Testing only `width.max(height)` would accept it.
 ///
-/// The readout names the edge that crossed: the short side when either is under
-/// the floor, which is the side the taint array cannot size, and the long side
-/// when either is past the ceiling.
+/// The readout names the bound that was crossed and the edge that crossed it,
+/// which [`edge_readout`] answers; the short side is the one named under the
+/// floor, because that is the side the taint array cannot size, and the long side
+/// past the ceiling.
 fn check_image_edge(width: i32, height: i32) -> Result<(), TerrainError> {
+    match edge_readout(width, height) {
+        None => Ok(()),
+        Some((configured, observed)) => {
+            refuse(TERRAIN_IMAGE_EDGE, Kind::Hard, configured, observed, ROUTE);
+            Err(TerrainError::Image)
+        }
+    }
+}
+
+/// The bound a `terrain.image-edge` refusal reads out and the edge that crossed
+/// it, or `None` while both edges are inside [`MIN_IMAGE_EDGE`] and
+/// [`MAX_IMAGE_EDGE`].
+///
+/// The first field is the bound **actually crossed** — the floor for an edge
+/// under [`MIN_IMAGE_EDGE`], the ceiling for one past [`MAX_IMAGE_EDGE`] — and
+/// not the ceiling always, which is what this reported before. A 4 by 1 body
+/// read as `configured=4096 observed=1` says the body is under a limit it is
+/// under and gives an operator nothing to tell a too-small body from a too-large
+/// one; the pair now reads as a floor when `observed` is below `configured` and
+/// as a ceiling when it is above, and `docs/limits/terrain.image-edge.md`
+/// carries both ends either way.
+///
+/// The floor is tested first, so a body crossing both ends names the short side
+/// and reports the floor. That is the side the pin's taint array cannot size, and
+/// it is the throw the pin answers for it before any size question arises.
+///
+/// The second field is the edge itself and never a sentinel. [`probe`] saturates
+/// a header dimension at [`i32::MAX`], so a negative edge cannot reach here; the
+/// clamp at zero is what keeps the readout a real edge rather than a `u64::MAX`
+/// if that ever changes, and a zero edge reads `0` against the floor instead.
+fn edge_readout(width: i32, height: i32) -> Option<(u64, u64)> {
     let in_range = |edge: i32| (MIN_IMAGE_EDGE..=MAX_IMAGE_EDGE).contains(&edge);
     if width > 0 && height > 0 && in_range(width) && in_range(height) {
-        return Ok(());
+        return None;
     }
-    let edge = if width < MIN_IMAGE_EDGE || height < MIN_IMAGE_EDGE {
-        width.min(height)
+    let (configured, edge) = if width < MIN_IMAGE_EDGE || height < MIN_IMAGE_EDGE {
+        (MIN_IMAGE_EDGE as u64, width.min(height))
     } else {
-        width.max(height)
+        (MAX_IMAGE_EDGE as u64, width.max(height))
     };
-    refuse(
-        TERRAIN_IMAGE_EDGE,
-        Kind::Hard,
-        MAX_IMAGE_EDGE as u64,
-        u64::try_from(edge).unwrap_or(u64::MAX),
-        ROUTE,
-    );
-    Err(TerrainError::Image)
+    Some((configured, u64::try_from(edge.max(0)).unwrap_or(0)))
 }
 
 /// Decode the body and check the decoder answered the size the header declared.
@@ -1396,6 +1421,19 @@ mod tests {
             crate::parcels::limit_hits("terrain.image-edge", "refuse"),
             before + 1
         );
+        // The readout names the bound that was crossed and not the ceiling: this
+        // is a body under the floor, 4 by 1 against 16, and the ring's line says
+        // so. Only this test reports the id in the binary, so the line it keeps
+        // is this test's first refusal — `take_log` logs one line per id per
+        // minute and suppresses the rest — which is why the ceiling and the zero
+        // edge below are read off [`edge_readout`] and not off the ring.
+        let reported =
+            "limit terrain.image-edge hard refuse configured=16 observed=1 route=terrain.image";
+        let rendered = ferroan_diag::render();
+        assert!(
+            rendered.contains(reported),
+            "the ring carries the floor refusal; looking for\n{reported}\nin\n{rendered}"
+        );
         let pin = recorded(&cases, "load TIFF translucent ").join(" ");
         assert!(
             pin.contains("IndexOutOfRangeException"),
@@ -1411,6 +1449,27 @@ mod tests {
             crate::parcels::limit_hits("terrain.image-edge", "refuse"),
             before + 3
         );
+        // Each end reports itself, and the observed edge is the one that crossed
+        // and never a sentinel: the floor for the short side, the ceiling for the
+        // long, `0` for a zero edge rather than `u64::MAX`, the floor first when
+        // a body crosses both, and nothing at all inside.
+        assert_eq!(edge_readout(4, 1), Some((16, 1)), "the recording's body");
+        assert_eq!(edge_readout(15, 16), Some((16, 15)), "one side under");
+        assert_eq!(edge_readout(0, 0), Some((16, 0)), "a zero edge reads 0");
+        assert_eq!(edge_readout(0, 20), Some((16, 0)), "one side zero");
+        // A negative edge cannot reach here, because [`probe`] saturates a header
+        // dimension at [`i32::MAX`]; the assertion is the clamp's own proof, and
+        // the sentinel this converted with before would answer `u64::MAX` for it.
+        assert_eq!(edge_readout(-1, 16), Some((16, 0)), "a negative edge");
+        assert_eq!(edge_readout(5000, 16), Some((4096, 5000)), "the ceiling");
+        assert_eq!(
+            edge_readout(MAX_IMAGE_EDGE + 1, 1),
+            Some((16, 1)),
+            "the floor is tested first"
+        );
+        assert_eq!(edge_readout(MIN_IMAGE_EDGE, MIN_IMAGE_EDGE), None);
+        assert_eq!(edge_readout(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), None);
+        assert_eq!(edge_readout(MAX_IMAGE_EDGE, MIN_IMAGE_EDGE), None);
     }
 
     /// The committed TIFF body, parsed and held to the layout the fixture's
