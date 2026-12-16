@@ -408,11 +408,16 @@ pub(crate) fn seed_library_database() -> Result<PathBuf, String> {
 }
 
 /// Databases one `ferroan-robust` may open for the grid `--rust` services.
+///
+/// `grid` is a flag, not a database: the grid service runs the Null region
+/// store in this process, because the SQLite harness has no region store to
+/// share (Q29f).
 #[cfg(target_os = "linux")]
 pub(crate) struct GridServiceDatabases<'a> {
     pub(crate) asset: Option<&'a Path>,
     pub(crate) account: Option<&'a Path>,
     pub(crate) auth: Option<&'a Path>,
+    pub(crate) grid: bool,
     pub(crate) griduser: Option<&'a Path>,
     pub(crate) agentprefs: Option<&'a Path>,
     pub(crate) avatar: Option<&'a Path>,
@@ -434,26 +439,7 @@ pub(crate) fn start_grid_services(
     ini_path: &Path,
     docker: bool,
 ) -> Result<Owned, String> {
-    let GridServiceDatabases {
-        asset: asset_database,
-        account: account_database,
-        auth: auth_database,
-        griduser: griduser_database,
-        agentprefs: agentprefs_database,
-        avatar: avatar_database,
-    } = databases;
-    if asset_database.is_none()
-        && account_database.is_none()
-        && auth_database.is_none()
-        && griduser_database.is_none()
-        && agentprefs_database.is_none()
-        && avatar_database.is_none()
-    {
-        return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs or avatar database"
-                .to_string(),
-        );
-    }
+    let ini = services_ini(databases, port, metrics_port)?;
     let binary = if docker {
         PathBuf::new()
     } else {
@@ -465,6 +451,93 @@ pub(crate) fn start_grid_services(
         .join("rust-empty");
     fs::create_dir_all(&empty)
         .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
+    live::write_secret(ini_path, &ini)?;
+    let ini_arg = ini_path.to_str().ok_or("service ini path is not utf-8")?;
+    let empty_arg = empty.to_str().ok_or("service config path is not utf-8")?;
+    let mut server = if docker {
+        let workdir = ini_path.parent().ok_or("service ini path has no parent")?;
+        let args = vec![
+            "--inimaster".to_string(),
+            ini_arg.to_string(),
+            "--inidirectory".to_string(),
+            empty_arg.to_string(),
+        ];
+        let live_root = live::live_root();
+        let logdata = crate::docker::host_log_dir(crate::docker::NAME_ASSETS);
+        let mounts = vec![
+            crate::docker::Mount {
+                host: live_root.clone(),
+                container: live_root,
+                read_only: false,
+            },
+            crate::docker::Mount {
+                host: logdata,
+                container: PathBuf::from("/app/logdata"),
+                read_only: false,
+            },
+        ];
+        let attached = crate::docker::launch(crate::docker::LaunchRequest {
+            name: crate::docker::NAME_ASSETS,
+            image: crate::docker::ROBUST_IMAGE,
+            entrypoint: None,
+            args: &args,
+            workdir,
+            log,
+            pipe_stdin: false,
+            detach: false,
+            mounts: &mounts,
+            track: true,
+            redact: &[],
+        })?;
+        owned_from_attached(attached)?
+    } else {
+        spawn_owned(
+            &binary,
+            &["--inimaster", ini_arg, "--inidirectory", empty_arg],
+            &repo_root(),
+            log,
+            false,
+            true,
+        )?
+    };
+    if let Err(error) = wait_service(&mut server, "ferroan", port, log) {
+        stop_owned(&mut server);
+        return Err(error);
+    }
+    Ok(server)
+}
+
+/// The `ferroan-robust` ini for the services `databases` names, built in the
+/// order the sections appear in the file. Split out of `start_grid_services`
+/// so the grid flag line and the section separators carry a unit test (Q29f).
+#[cfg(target_os = "linux")]
+fn services_ini(
+    databases: GridServiceDatabases<'_>,
+    port: u16,
+    metrics_port: Option<u16>,
+) -> Result<String, String> {
+    let GridServiceDatabases {
+        asset: asset_database,
+        account: account_database,
+        auth: auth_database,
+        grid: grid_service,
+        griduser: griduser_database,
+        agentprefs: agentprefs_database,
+        avatar: avatar_database,
+    } = databases;
+    if !grid_service
+        && asset_database.is_none()
+        && account_database.is_none()
+        && auth_database.is_none()
+        && griduser_database.is_none()
+        && agentprefs_database.is_none()
+        && avatar_database.is_none()
+    {
+        return Err(
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs or avatar database, or the grid service"
+                .to_string(),
+        );
+    }
     let mut ini = format!("[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n");
     if let Some(database) = asset_database {
         let db = database.display();
@@ -546,65 +619,37 @@ pub(crate) fn start_grid_services(
              ConnectionString = \"Data Source={db};Version=3;\"\n"
         ));
     }
+    if grid_service {
+        if asset_database.is_some()
+            || account_database.is_some()
+            || auth_database.is_some()
+            || griduser_database.is_some()
+            || agentprefs_database.is_some()
+            || avatar_database.is_some()
+        {
+            ini.push('\n');
+        }
+        // The grid service keeps its registrations in this process: the
+        // SQLite harness has no region store to share, and Robust's own
+        // `[GridService]` section runs the same Null provider. The flag line
+        // is the shared constant, so the home region carries its
+        // `DefaultRegion` bit whichever grid service the regions register
+        // with (Q29f).
+        ini.push_str(&format!(
+            "[GridService]\n    \
+             LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"\n    \
+             ;; SQLite has no IRegionData. Null keeps the region table in this process.\n    \
+             StorageProvider = \"OpenSim.Data.Null.dll\"\n    \
+             {flag}\n",
+            flag = crate::grid::GRID_HOME_FLAG_LINE
+        ));
+    }
     if let Some(metrics) = metrics_port {
         ini.push_str(&format!(
             "\n[Monitoring]\n    Metrics = true\n    Listen = \"127.0.0.1:{metrics}\"\n"
         ));
     }
-    live::write_secret(ini_path, &ini)?;
-    let ini_arg = ini_path.to_str().ok_or("service ini path is not utf-8")?;
-    let empty_arg = empty.to_str().ok_or("service config path is not utf-8")?;
-    let mut server = if docker {
-        let workdir = ini_path.parent().ok_or("service ini path has no parent")?;
-        let args = vec![
-            "--inimaster".to_string(),
-            ini_arg.to_string(),
-            "--inidirectory".to_string(),
-            empty_arg.to_string(),
-        ];
-        let live_root = live::live_root();
-        let logdata = crate::docker::host_log_dir(crate::docker::NAME_ASSETS);
-        let mounts = vec![
-            crate::docker::Mount {
-                host: live_root.clone(),
-                container: live_root,
-                read_only: false,
-            },
-            crate::docker::Mount {
-                host: logdata,
-                container: PathBuf::from("/app/logdata"),
-                read_only: false,
-            },
-        ];
-        let attached = crate::docker::launch(crate::docker::LaunchRequest {
-            name: crate::docker::NAME_ASSETS,
-            image: crate::docker::ROBUST_IMAGE,
-            entrypoint: None,
-            args: &args,
-            workdir,
-            log,
-            pipe_stdin: false,
-            detach: false,
-            mounts: &mounts,
-            track: true,
-            redact: &[],
-        })?;
-        owned_from_attached(attached)?
-    } else {
-        spawn_owned(
-            &binary,
-            &["--inimaster", ini_arg, "--inidirectory", empty_arg],
-            &repo_root(),
-            log,
-            false,
-            true,
-        )?
-    };
-    if let Err(error) = wait_service(&mut server, "ferroan", port, log) {
-        stop_owned(&mut server);
-        return Err(error);
-    }
-    Ok(server)
+    Ok(ini)
 }
 
 #[cfg(target_os = "linux")]
@@ -1008,6 +1053,84 @@ mod tests {
         assert!(owned.child.try_wait().unwrap().is_none());
         drop(owned);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_grid_service_ini_names_the_module_and_the_shared_flag_line() {
+        // Grid alone: the ini is the [Network] block and the [GridService]
+        // section one blank line apart, no ConnectionString anywhere, and
+        // the flag line is the same constant `robust_ini` writes under its
+        // local section, so the home region carries its `DefaultRegion` bit
+        // whichever grid service it registers with (Q29f).
+        let grid_only = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: true,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+            },
+            8080,
+            None,
+        )
+        .unwrap();
+        assert!(grid_only.starts_with(
+            "[Network]\n    port = 8080\n    bind_ip_address = \"127.0.0.1\"\n\n[GridService]\n"
+        ));
+        assert!(
+            grid_only
+                .contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
+        );
+        assert!(grid_only.contains("StorageProvider = \"OpenSim.Data.Null.dll\""));
+        // The full emitted line, newline-anchored so the indent counts: the
+        // emitter's format string carries the section's four spaces and the
+        // constant none, and a doubled indent must not slide past `ends_with`.
+        assert!(grid_only.ends_with("\n    Region_Ferroan_Test = \"DefaultRegion\"\n"));
+        assert!(!grid_only.contains("ConnectionString"));
+        assert!(!grid_only.contains("[Monitoring]"));
+
+        // Behind another service the section separator lands, and metrics
+        // follow the grid section.
+        let behind = services_ini(
+            GridServiceDatabases {
+                asset: Some(Path::new("asset.db")),
+                account: None,
+                auth: None,
+                grid: true,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+            },
+            8080,
+            Some(8081),
+        )
+        .unwrap();
+        assert!(behind.contains("Version=3;\"\n\n[GridService]"));
+        assert!(
+            behind
+                .ends_with("\n[Monitoring]\n    Metrics = true\n    Listen = \"127.0.0.1:8081\"\n")
+        );
+
+        // The grid flag alone satisfies the guard that needs at least one
+        // service; with nothing named the message still ends on it.
+        let error = services_ini(
+            GridServiceDatabases {
+                asset: None,
+                account: None,
+                auth: None,
+                grid: false,
+                griduser: None,
+                agentprefs: None,
+                avatar: None,
+            },
+            8080,
+            None,
+        )
+        .expect_err("no service named");
+        assert!(error.contains("or the grid service"));
     }
 
     fn capture(request: &[u8], response: &[u8]) -> Vec<u8> {
