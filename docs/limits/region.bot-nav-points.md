@@ -1,0 +1,5 @@
+# `region.bot-nav-points`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.bot-nav-points` | 1,024 waypoints per navigation set; the travel-mode list rides the same id | `crates/ferroan-scene/src/bot.rs` (the bound), `crates/ferroan-scene/src/frame.rs` (`set_bot_navigation_points`) | hard | no | No matching cap: the pin keeps both lists as given (`BotManager.cs` 628–629), the poll walks the list it holds (749–837) and the teleport mode recurses through `MoveToNextNavPoint` (713–720), so a list of any length would grow the record, the per-poll walk and the recursion depth without bound. Charged before either list is kept or any movement stops, under route `bot.navigation`, by the navigation door; the mode list rides the same script input and is charged against the same id because the pin indexes it only while the index stays below the waypoint count (706–708). A set past the cap is refused whole and leaves the record as it was; a set past both lists reports once, the waypoint list first, as the bound's argument order runs. |
