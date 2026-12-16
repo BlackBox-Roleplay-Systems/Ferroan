@@ -50865,7 +50865,7 @@ mod tests {
             request.ray_end = [spot[0], spot[1], 25.0];
             frame.object_add(viewer, request).unwrap();
         }
-        wait_until(&frame, |frame| {
+        wait_until(frame, |frame| {
             frame.objects.runtime_ids().len() == before.len() + 2
         });
         let mut added: Vec<u32> = frame
@@ -50882,8 +50882,8 @@ mod tests {
         );
         let (root, child) = (added[0], added[1]);
         frame.object_link(viewer, root, vec![child]).unwrap();
-        wait_frames(&frame, 2);
-        wait_until(&frame, |frame| {
+        wait_frames(frame, 2);
+        wait_until(frame, |frame| {
             frame.objects.group_local_ids(child) == Some(vec![root, child])
         });
         (root, child)
