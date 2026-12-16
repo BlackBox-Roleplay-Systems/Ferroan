@@ -1840,35 +1840,37 @@ mod tests {
                     per_region,
                     "rate",
                     rate,
-                ] => out.caps = (
-                    per_script.parse().unwrap(),
-                    per_region.parse().unwrap(),
-                    rate.parse().unwrap(),
-                ),
-                ["ranges", "whisper", w, "say", s, "shout", h] => out.ranges = (
-                    w.parse().unwrap(),
-                    s.parse().unwrap(),
-                    h.parse().unwrap(),
-                ),
+                ] => {
+                    out.caps = (
+                        per_script.parse().unwrap(),
+                        per_region.parse().unwrap(),
+                        rate.parse().unwrap(),
+                    )
+                }
+                ["ranges", "whisper", w, "say", s, "shout", h] => {
+                    out.ranges = (w.parse().unwrap(), s.parse().unwrap(), h.parse().unwrap())
+                }
                 ["debug", channel] => out.debug_channel = channel.parse().unwrap(),
                 ["owner", id] => out.owner = id.parse().unwrap(),
-                ["seat", name, id, "at", x, y, z] => out
-                    .seats
-                    .push(((*name).to_owned(), id.parse().unwrap(), vec3(&[x, y, z]))),
+                ["seat", name, id, "at", x, y, z] => {
+                    out.seats
+                        .push(((*name).to_owned(), id.parse().unwrap(), vec3(&[x, y, z])))
+                }
                 ["section", name] => {
                     if !section.name.is_empty() {
                         out.sections.push(std::mem::take(&mut section));
                     }
                     section.name = (*name).to_owned();
                 }
-                ["speaker", name, id, "at", x, y, z] => section.speaker = Some((
+                ["speaker", name, id, "at", x, y, z] => {
+                    section.speaker =
+                        Some(((*name).to_owned(), id.parse().unwrap(), vec3(&[x, y, z])))
+                }
+                ["listener", name, id, "at", x, y, z] => section.listeners.push((
                     (*name).to_owned(),
                     id.parse().unwrap(),
                     vec3(&[x, y, z]),
                 )),
-                ["listener", name, id, "at", x, y, z] => section
-                    .listeners
-                    .push(((*name).to_owned(), id.parse().unwrap(), vec3(&[x, y, z]))),
                 [
                     "line",
                     kind,
@@ -1928,9 +1930,9 @@ mod tests {
                         message: unhex(message),
                     },
                 )),
-                ["packet", which, datagram] => section
-                    .packets
-                    .push(((*which).to_owned(), unhex(datagram))),
+                ["packet", which, datagram] => {
+                    section.packets.push(((*which).to_owned(), unhex(datagram)))
+                }
                 ["heard", listener, channel, name, key, message] => section.heard.push(WssHeard {
                     listener: (*listener).to_owned(),
                     channel: channel.parse().unwrap(),
@@ -1938,15 +1940,22 @@ mod tests {
                     key: unhex(key),
                     message: unhex(message),
                 }),
-                ["cut", label, "in", in_bytes, in_sha, "out", out_bytes, out_sha] => {
-                    section.cuts.push(WssCut {
-                        label: (*label).to_owned(),
-                        in_bytes: in_bytes.parse().unwrap(),
-                        in_sha: (*in_sha).to_owned(),
-                        out_bytes: out_bytes.parse().unwrap(),
-                        out_sha: (*out_sha).to_owned(),
-                    })
-                }
+                [
+                    "cut",
+                    label,
+                    "in",
+                    in_bytes,
+                    in_sha,
+                    "out",
+                    out_bytes,
+                    out_sha,
+                ] => section.cuts.push(WssCut {
+                    label: (*label).to_owned(),
+                    in_bytes: in_bytes.parse().unwrap(),
+                    in_sha: (*in_sha).to_owned(),
+                    out_bytes: out_bytes.parse().unwrap(),
+                    out_sha: (*out_sha).to_owned(),
+                }),
                 ["queue", count] => out.queue = Some(count.parse().unwrap()),
                 _ => panic!("unknown line in whisper-say-shout.txt: {line}"),
             }
@@ -2007,7 +2016,10 @@ mod tests {
         // owner every one of its lines carries.
         let mut parts = Vec::new();
         for section in &rec.sections {
-            let (name, uuid, at) = section.speaker.clone().expect("a section names its speaker");
+            let (name, uuid, at) = section
+                .speaker
+                .clone()
+                .expect("a section names its speaker");
             let mut part = ferroan_scene::blank_part();
             part.uuid = uuid;
             part.name = name;
@@ -2086,13 +2098,28 @@ mod tests {
                     .expect("the frame computed the line")
                     .expect("the speaking part is in the frame");
                 let tag = format!("the {} section's {} line", section.name, line.kind);
-                assert_eq!(chat.kind, wss_pin_type(&line.kind), "{tag}: the spoken type");
+                assert_eq!(
+                    chat.kind,
+                    wss_pin_type(&line.kind),
+                    "{tag}: the spoken type"
+                );
                 assert_eq!(chat.channel, line.channel, "{tag}: the channel");
-                assert_eq!(chat.message.as_bytes(), line.message.as_slice(), "{tag}: the cut text");
+                assert_eq!(
+                    chat.message.as_bytes(),
+                    line.message.as_slice(),
+                    "{tag}: the cut text"
+                );
                 assert_eq!(chat.speaker, line.from, "{tag}: the speaking part");
-                assert_eq!(chat.name.as_bytes(), line.name.as_slice(), "{tag}: the speaker's name");
+                assert_eq!(
+                    chat.name.as_bytes(),
+                    line.name.as_slice(),
+                    "{tag}: the speaker's name"
+                );
                 assert_eq!(chat.position, line.at, "{tag}: the speaking part's pose");
-                assert_eq!(chat.owner, line.owner, "{tag}: the owner the debug rule keeps");
+                assert_eq!(
+                    chat.owner, line.owner,
+                    "{tag}: the owner the debug rule keeps"
+                );
                 delivered.push(chat);
             }
 
@@ -2107,7 +2134,12 @@ mod tests {
                     "empty" => String::new(),
                     other => panic!("the recording carries a {other} cut"),
                 };
-                assert_eq!(input.len(), cut.in_bytes, "the {} input's length", cut.label);
+                assert_eq!(
+                    input.len(),
+                    cut.in_bytes,
+                    "the {} input's length",
+                    cut.label
+                );
                 assert_eq!(
                     sha256_hex(input.as_bytes()),
                     cut.in_sha,
@@ -2119,7 +2151,12 @@ mod tests {
                     .expect("the frame computed the cut")
                     .expect("the speaking part is in the frame");
                 let cut_text = chat.message.as_bytes();
-                assert_eq!(cut_text.len(), cut.out_bytes, "the {} cut's length", cut.label);
+                assert_eq!(
+                    cut_text.len(),
+                    cut.out_bytes,
+                    "the {} cut's length",
+                    cut.label
+                );
                 assert_eq!(
                     sha256_hex(cut_text),
                     cut.out_sha,
@@ -2177,7 +2214,10 @@ mod tests {
                     want.len()
                 );
                 for (packet, call) in got.iter().zip(&want) {
-                    assert_eq!(packet.chat_data.chat_type, call.chat_type, "{tag}: the type");
+                    assert_eq!(
+                        packet.chat_data.chat_type, call.chat_type,
+                        "{tag}: the type"
+                    );
                     assert_eq!(
                         packet.chat_data.source_type, call.source_type,
                         "{tag}: the source type"
@@ -2213,7 +2253,11 @@ mod tests {
                 let event = router
                     .take(*item)
                     .unwrap_or_else(|| panic!("{} heard nothing", heard.listener));
-                assert_eq!(event.channel, heard.channel, "{}: the channel", heard.listener);
+                assert_eq!(
+                    event.channel, heard.channel,
+                    "{}: the channel",
+                    heard.listener
+                );
                 assert_eq!(
                     event.name.as_bytes(),
                     heard.name.as_slice(),
