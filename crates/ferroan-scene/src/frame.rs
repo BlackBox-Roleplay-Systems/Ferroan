@@ -61217,13 +61217,16 @@ mod tests {
     /// seam's own parameters, which is what makes it the call site's proof.
     ///
     /// Every recorded argument is asserted against the value the pin or the
-    /// fixture names, so each mutation the first-pass review lists turns this
-    /// red: deleting the call empties the sink; swapping `owner_id` and
-    /// `object_id` interchanges two asserted uuids; passing the request's own
-    /// `object_id` where the part's owner belongs lands `prim` where `owner`
-    /// belongs; passing the unclamped volume lands 2.5 where the fixture's
-    /// clamp answer 1.0 belongs; and swapping the two booleans at the
-    /// 389–395 build crosses the word, SYNC_SLAVE where SYNC_MASTER belongs.
+    /// fixture names, so each of the six mutations turns this red: deleting
+    /// the call empties the sink; swapping `owner_id` and `object_id`
+    /// interchanges two asserted uuids; passing the request's own `object_id`
+    /// where the part's owner belongs lands `prim` where `owner` belongs;
+    /// passing the unclamped volume lands 2.5 where the fixture's upper-band
+    /// answer 1.0 belongs; swapping the two booleans at the 389–395 build
+    /// crosses the word, SYNC_SLAVE where SYNC_MASTER belongs; and passing
+    /// the origin's position lands [0, 0, 0] where the part's
+    /// `AbsolutePosition`, 128, 128, 30, belongs. The review's four are the
+    /// first four; the crossed word and the position are added beside them.
     /// (`part.UUID` and the request's `object_id` are the same uuid by
     /// construction — the lookup resolved it — so substituting one for the
     /// other changes no observable value and is not a mutation this test can
