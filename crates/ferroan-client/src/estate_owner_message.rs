@@ -1815,13 +1815,26 @@ mod tests {
         assert_eq!(omv_uuid_ctor(&format!("{flat}\t")), Some(expected));
         assert_eq!(omv_uuid_ctor(&format!("{hyphenated} tail")), Some(expected));
         // The throws: short bodies, interior white and tabs, non-hex,
-        // misplaced dashes, braces and URNs.
+        // misplaced dashes, braces and URNs, and the three leading
+        // whitespace characters the pin does not skip. The constructor takes
+        // leading ASCII spaces and nothing else, which
+        // `fixtures/xmlrpc/literals.json`'s `uuid-constructor-spellings` case
+        // records on the assembly the pin links: its `tab` row is a leading
+        // tab and answers `ctor=FormatException`
+        // (`tools/xmlrpc-oracle/Program.cs`). The estate-delta fixture's own
+        // `uuid260 tab` row is an interior one and its `leading-spaces` row
+        // only two spaces, so without these three rows a constructor that
+        // trimmed every `char::is_whitespace` character would answer the same
+        // as this one on every row the fixture and this table carry.
         for bad in [
             "",
             flat.strip_suffix('b').unwrap(),
             "00000000-0000-0000-0000-00000000002",
             "0000000000000000000000000 00002b",
             "00000000-0000-0000-0000\t00000000002b",
+            "\t00000000-0000-0000-0000-00000000002b",
+            "\u{A0}00000000-0000-0000-0000-00000000002b",
+            "\u{3000}00000000-0000-0000-0000-00000000002b",
             "0000000000000000000000000000002g",
             "{00000000-0000-0000-0000-00000000002b}",
             "urn:uuid:00000000-0000-0000-0000-00000000002b",
@@ -2110,6 +2123,17 @@ mod tests {
             ("zzd3965aad78bf43699bbff8eca6c975", None),
             ("", None),
             (" ", None),
+            // The same three leading characters the pin does not skip, and
+            // the same measurement: `fixtures/xmlrpc/literals.json`'s
+            // `uuid-constructor-spellings` case records a leading tab as
+            // `ctor=FormatException` on the assembly the pin links. This copy
+            // carries the rule the other one does, so it carries the rows
+            // that hold it: without them a constructor that trimmed every
+            // `char::is_whitespace` character would answer the same on every
+            // row above.
+            ("\tb8d3965aad78bf43699bbff8eca6c975", None),
+            ("\u{A0}b8d3965aad78bf43699bbff8eca6c975", None),
+            ("\u{3000}b8d3965aad78bf43699bbff8eca6c975", None),
             ("not a uuid", None),
         ];
         for (text, expected) in cases {
