@@ -3439,6 +3439,7 @@ enum TeleportProbeLeg {
     Away,
 }
 
+#[cfg(target_os = "linux")]
 struct RegionStart {
     ferroan: bool,
     login_only: bool,
