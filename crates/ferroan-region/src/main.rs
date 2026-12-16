@@ -3555,16 +3555,30 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                             .await;
                         // The wiring logs the two branches that reach the
                         // service or would have reached it (`FetchHeld`,
-                        // `FetchFailed`); a firing that stopped before them
-                        // says why here, so a closed gate is told apart from a
-                        // wiring that never ran. The branches do not overlap,
-                        // so one line is logged per firing.
+                        // `FetchFailed`), and when the fetch runs it logs the
+                        // count it forwarded; a firing that stopped before
+                        // them says why here, so a closed gate is told apart
+                        // from a wiring that never ran. The three stops are
+                        // named rather than caught: a catch-all would also
+                        // bind `Fetched`, whose forwarding the wiring has
+                        // already logged, and that firing would carry a
+                        // second line denying the first. `Fetched` cannot
+                        // arrive while `FORWARD_DELIVERS` is false, and the
+                        // row that turns it owns this arm's next change.
                         match outcome {
                             ArrivalOutcome::FetchHeld | ArrivalOutcome::FetchFailed => {}
-                            stopped => tracing::debug!(
+                            stopped @ (
+                                ArrivalOutcome::ConnectorClosed
+                                | ArrivalOutcome::NoSeat
+                                | ArrivalOutcome::GateClosed
+                            ) => tracing::debug!(
                                 "ferroan-region: the Hypergrid arrival ran no handler for {}: {stopped:?}",
                                 agent.expect.agent_id
                             ),
+                            // The fetch ran and the core forwarded it, and the
+                            // wiring logged the count and each message's own
+                            // report, so this arm adds no line.
+                            ArrivalOutcome::Fetched(_) => {}
                         }
                     };
                     tokio::pin!(firing);
