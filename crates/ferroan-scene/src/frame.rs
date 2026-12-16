@@ -197,7 +197,7 @@ use crate::stored_scene::{
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
 };
-use crate::{InventoryItem, ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
+use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 
 // The figures the region's status layer publishes (Q700).
 pub use crate::sim_stats::StatsSnapshot;
