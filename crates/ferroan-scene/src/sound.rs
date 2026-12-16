@@ -799,6 +799,12 @@ mod tests {
     /// where the two clamps disagree must *not* match the other one, so a port
     /// that resolved `Utils` to `Util` lands red on those cases rather than
     /// passing on a document that happened to agree.
+    ///
+    /// The disagreeing set itself is asserted, not just its non-emptiness:
+    /// the patterns below are the fixture's own for the negative zero and the
+    /// NaN, and a regeneration in which the two clamps parted on any other
+    /// set — or on one case fewer — would otherwise leave the count green
+    /// over documents that name the two.
     #[test]
     fn send_sounds_clamp_is_the_pinned_utils_clamp_and_not_the_framework_one() {
         let document = recorded();
@@ -815,6 +821,7 @@ mod tests {
 
         let mut seen = 0;
         let mut differed = 0;
+        let mut differing_bits: Vec<&str> = Vec::new();
         for case in cases {
             let name = case["value"].as_str().unwrap_or("?");
             let value = number(case.get("value").expect("value"), name);
@@ -858,6 +865,11 @@ mod tests {
             );
             if control != bits64(&case["utils_bits"]) {
                 differed += 1;
+                differing_bits.push(
+                    case["value_bits"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name}: the case carries no value_bits")),
+                );
                 assert_ne!(
                     pinned.to_bits(),
                     control,
@@ -875,6 +887,16 @@ mod tests {
         assert!(
             differed > 0,
             "the two clamps agree everywhere, so the control proves nothing"
+        );
+        // The two patterns are the fixture's own for the `-0` and `NaN`
+        // inputs — `fixtures/sound/geometry.json` `volume_clamp`, generated at
+        // the pin and re-derived by `cargo xtask sound verify` — and they are
+        // the two cases F1, the crate's entry and the oracle's comment name.
+        differing_bits.sort_unstable();
+        assert_eq!(
+            differing_bits,
+            vec!["8000000000000000", "fff8000000000000"],
+            "the cases that tell the two clamps apart are not the two the prose names"
         );
     }
 
