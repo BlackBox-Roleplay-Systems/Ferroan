@@ -1353,6 +1353,91 @@ mod tests {
         assert_eq!(head[2], sha256_hex(STRIPE_PNG));
     }
 
+    /// TB391's evidence, gated: the pin's JPEG terrain save throws for every
+    /// input because the palette file is in neither pin's tree.
+    ///
+    /// [TB391](../../../docs/tranquillity-bugs/tb391-createbitmapfrommap-decodes-defaultstripe-png.md)
+    /// and [docs/found/Q730.md](../../../docs/found/Q730.md) quote these lines and
+    /// nothing read them. The Rust side took the quantisation tables, the JPEG
+    /// load refusal and the stripe's digest, and `cargo xtask terrain-image
+    /// verify` compares `cases.txt` as one whole file against `digest.txt`, so a
+    /// fixture regenerated in a working directory that happens to carry
+    /// `defaultstripe.png` would verify against its own new digest and turn all
+    /// three refusals into successful saves, leaving the row's headline claim
+    /// quoted in the docs and measured nowhere. This test reads the three lines
+    /// and the two lookups beside them, so that regeneration reddens it.
+    ///
+    /// The contrast line is here because it is what makes the throw the absent
+    /// file's and not a broken call's: the oracle's own comment at
+    /// `Program.cs` 231-239 is that it writes the recovered blob into a temporary
+    /// directory, sets it as the process directory and runs the same
+    /// `JPEG.SaveStream`, and the same call then answers bytes.
+    #[test]
+    fn the_pins_jpeg_save_throws_because_the_palette_file_is_absent() {
+        let cases = cases();
+        // The two places `JPEG.CreateBitmapFromMap` (193) resolves
+        // `defaultstripe.png` from, both asked and both empty when the recording
+        // was made. The oracle does not record either absolute path, so these two
+        // fields are the whole of the absence and TB391's "with the working
+        // directory's and the assembly's both lacking the file".
+        for (lookup, name) in [
+            ("stripe in cwd ", "the working directory"),
+            (
+                "stripe beside assembly ",
+                "the directory the oracle's own assemblies live in",
+            ),
+        ] {
+            let fields = recorded(&cases, lookup);
+            assert_eq!(
+                fields.last().map(String::as_str),
+                Some("false"),
+                "{name} carried the palette file when the recording was made, so \
+                 the throws below are not the throws TB391 files; the line read is \
+                 {fields:?}"
+            );
+        }
+        // The throw three times: straight at the `JPEG` loader, from the directory
+        // the oracle's own assemblies live in so the answer does not depend on
+        // which directory the run started in, and through `TerrainModule`'s loader
+        // table. The first two share a prefix with their own `head` and `decoded`
+        // lines, which the oracle writes only when the save answered bytes, and
+        // `module save .jpg ` is also the prefix of the `module save .jpg gate `
+        // line at the end of the module block; `recorded` takes the first match,
+        // which in each case is the save itself.
+        for label in [
+            "save JPEG ladder ",
+            "save JPEG ladder at base ",
+            "module save .jpg ",
+        ] {
+            let line = recorded(&cases, label).join(" ");
+            assert!(
+                line.contains(" threw NullReferenceException:"),
+                "the line under `{label}` is not the null reference TB391 files: {line}"
+            );
+            // `SaveToStream`'s handler is `catch (NotImplementedException)` at
+            // 575, which does not cover this type, so the throw reaches the caller
+            // instead of becoming the `TerrainException` at 578.
+            assert!(
+                !line.contains("TerrainException"),
+                "the line under `{label}` became the handler's own exception: {line}"
+            );
+        }
+        // The same call with the file present, which is the contrast that makes
+        // the three refusals above about the file and not about the call. Its
+        // label is four words where the TIFF save's is three, so `wrote` lands at
+        // index 4 here and at index 3 on `save TIFF ladder wrote `.
+        let with_stripe = recorded(&cases, "save JPEG with stripe wrote ");
+        assert_eq!(
+            with_stripe[4], "wrote",
+            "the contrast line: {with_stripe:?}"
+        );
+        assert_eq!(with_stripe[6], "bytes", "the unit beside the count");
+        let count: usize = with_stripe[5]
+            .parse()
+            .unwrap_or_else(|error| panic!("the byte count on {with_stripe:?}: {error}"));
+        assert!(count > 0, "the pin wrote a body with the stripe present");
+    }
+
     #[test]
     fn the_stripe_index_clamps_as_the_pins_cast_and_clamp_do() {
         // `(int)(Math.Max(Math.Min(1.0, h / 512.0), 0.0) * 511)` over the
