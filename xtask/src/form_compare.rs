@@ -1779,6 +1779,45 @@ const GROUP_FORM_LABELS: &[&str] = &[
     "members member requester",
 ];
 
+/// The write forms the compare selects by label, each resolved against the
+/// fixture's own steps: exactly one step per label — a missing or duplicated
+/// label fails here, loudly, instead of silently posting the first match's
+/// body — and no selected body carries a `<` placeholder. The compare posts
+/// every form verbatim to both servers and answers on their HTTP records
+/// alone, so a placeholder body would post a non-UUID to both sides, which
+/// answer two identical refusals, and the comparison would pass on nothing;
+/// every id in the compare's forms is the client's own, the invariant the
+/// label list's record states.
+#[cfg(any(target_os = "linux", test))]
+fn selected_write_forms(
+    steps: &[serde_json::Value],
+    labels: &[&str],
+) -> Result<Vec<String>, String> {
+    let mut forms: Vec<String> = Vec::new();
+    for label in labels {
+        let matches: Vec<&serde_json::Value> = steps
+            .iter()
+            .filter(|step| step["label"].as_str() == Some(label))
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "the fixture carries {} steps labelled {label:?}; the compare needs exactly one",
+                matches.len()
+            ));
+        }
+        let body = matches[0]["body"]
+            .as_str()
+            .ok_or_else(|| format!("the step labelled {label:?} carries no body"))?;
+        if body.contains('<') {
+            return Err(format!(
+                "the step labelled {label:?} carries a placeholder body; every id in the compare's forms is the client's own"
+            ));
+        }
+        forms.push(body.to_string());
+    }
+    Ok(forms)
+}
+
 /// The compare's forms: every recorded read step, then [`GROUP_FORM_LABELS`],
 /// each looked up by its label so a renamed step fails loudly instead of
 /// posting the wrong body.
@@ -1814,18 +1853,7 @@ fn groups_forms() -> Result<Vec<String>, String> {
                 .to_string(),
         );
     }
-    for label in GROUP_FORM_LABELS {
-        let step = steps
-            .iter()
-            .find(|step| step["label"].as_str() == Some(label))
-            .ok_or_else(|| format!("the fixture carries no step labelled {label:?}"))?;
-        forms.push(
-            step["body"]
-                .as_str()
-                .ok_or("a selected step carries no body")?
-                .to_string(),
-        );
-    }
+    forms.extend(selected_write_forms(steps, GROUP_FORM_LABELS)?);
     Ok(forms)
 }
 
@@ -2321,7 +2349,8 @@ fn groups_storage(database: &Path, section: &str, module: Option<&str>) -> Resul
 mod tests {
     use super::{
         GROUP_FORM_LABELS, agentprefs_forms, clip, fold_griduser_xml, griduser_forms, groups_forms,
-        presence_database_names, presence_null_forms, time_token, valid_db_name,
+        presence_database_names, presence_null_forms, selected_write_forms, time_token,
+        valid_db_name,
     };
 
     #[test]
@@ -2430,6 +2459,49 @@ mod tests {
             forms
                 .last()
                 .is_some_and(|body| body.starts_with("METHOD=GETGROUPMEMBERS"))
+        );
+    }
+
+    #[test]
+    fn the_selected_write_forms_refuse_a_duplicated_missing_or_placeholder_step() {
+        // A clean fixture selects every label's own body, in label order.
+        let clean = serde_json::json!([
+            {
+                "label": "one",
+                "body": "METHOD=GETGROUPMEMBERS&GroupID=00000000-0000-4000-8000-00000000000a"
+            },
+            {"label": "two", "body": "METHOD=PUTROLE&OP=ADD&Name=Mentor&"}
+        ]);
+        let steps = clean.as_array().expect("an array");
+        let forms = selected_write_forms(steps, &["one", "two"]).expect("a clean fixture selects");
+        assert_eq!(forms.len(), 2);
+        assert_eq!(forms[0], steps[0]["body"].as_str().expect("a body"));
+        assert_eq!(forms[1], steps[1]["body"].as_str().expect("a body"));
+
+        // A duplicated label fails instead of silently taking the first match.
+        let dup = serde_json::json!([
+            {"label": "one", "body": "METHOD=A"},
+            {"label": "one", "body": "METHOD=B"},
+            {"label": "two", "body": "METHOD=C"}
+        ]);
+        let error = selected_write_forms(dup.as_array().expect("an array"), &["one"])
+            .expect_err("a duplicated label refuses");
+        assert!(error.contains("2 steps labelled"), "{error}");
+
+        // A missing label fails loudly, naming it.
+        let missing = selected_write_forms(steps, &["three"]).expect_err("a missing label refuses");
+        assert!(missing.contains("three"), "{missing}");
+
+        // A placeholder body is refused with its label named: posting it to
+        // both sides would answer two identical refusals and pass on nothing.
+        let placeholder = serde_json::json!([
+            {"label": "one", "body": "METHOD=PUTGROUP&GroupID=<group>&GroupName=x"}
+        ]);
+        let error = selected_write_forms(placeholder.as_array().expect("an array"), &["one"])
+            .expect_err("a placeholder body refuses");
+        assert!(
+            error.contains("one") && error.contains("placeholder"),
+            "{error}"
         );
     }
 
