@@ -2621,6 +2621,36 @@ struct CameraWait {
     reply: mpsc::Receiver<ferroan_physics::CameraReply>,
 }
 
+/// One `PlayAttachedSound` call site's six arguments as the seam receives
+/// them, recorded by [`Scene::play_attached_sound`]'s test-only write into
+/// [`Scene::attached_seam`] and read back through
+/// [`TerrainFrame::attached_sound_seam_records`].
+///
+/// The pin's call at `SoundModule.cs` 396 and 423 is
+/// `PlayAttachedSound(soundID, part.OwnerID, part.UUID, volume, position,
+/// bflags)` into the signature at 122–124 — `(UUID soundID, UUID ownerID,
+/// UUID objectID, double gain, Vector3 position, byte flags)` — and while
+/// the body is Q613's empty seam the record is the only way a test sees
+/// what the call site passed: it is written from the seam's own parameters,
+/// so deleting the call empties the sink and reordering, swapping,
+/// substituting or unclamping any argument shows up here. The sink is
+/// test-only — the production build carries no field and no write — and
+/// its bound is the test's own post count. Q613 replaces the body and the
+/// record with it; its delivery then carries five of the six on the wire
+/// (`SendPlayAttachedSound(soundID, objectID, ownerID, (float)gain,
+/// flags)`, 147–148 and 158–159), and the test that pinned the sixth —
+/// `position`, which the pin's body never reads — hands the pinning over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
+struct AttachedSoundSeamRecord {
+    sound_id: Uuid,
+    owner_id: Uuid,
+    object_id: Uuid,
+    gain: f64,
+    position: [f32; 3],
+    flags: u8,
+}
+
 /// The presences, the attached viewers and the board their blocks read.
 struct Scene {
     presences: HashMap<Uuid, Avatar>,
@@ -3095,6 +3125,16 @@ struct Scene {
     /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
     /// as `time_dilation` is shared with the region.
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// The attached-sound seam's record sink (Q612's first-pass review,
+    /// check 4): the six arguments [`Self::send_sound`]'s attached branch
+    /// passes to [`Self::play_attached_sound`], recorded by the seam's
+    /// test-only write so [`TerrainFrame::attached_sound_seam_records`] can
+    /// pin them while the body is Q613's. The same [`Arc`] the frame's
+    /// handle holds, as `wall_override` is shared. Tests only: the
+    /// production build carries no field and no write, so nothing bounds
+    /// the sink from outside — its bound is the test's own post count.
+    #[cfg(test)]
+    attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
@@ -3467,6 +3507,17 @@ pub struct TerrainFrame {
     /// handle side exists for the tests alone.
     #[cfg(test)]
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// The attached-sound seam's record sink (Q612's first-pass review,
+    /// check 4), the same [`Arc`] [`Scene::attached_seam`] holds and
+    /// [`Scene::play_attached_sound`]'s test-only write pushes into: the
+    /// six arguments the `SendSound` attached call site passes to
+    /// `PlayAttachedSound` (`SoundModule.cs` 396, 423), in arrival order.
+    /// The frame never writes it and the production code never reads it
+    /// from this side, as [`Self::wall_override`] is; the handle side
+    /// exists for [`Self::attached_sound_seam_records`] and the tests
+    /// alone.
+    #[cfg(test)]
+    attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
     /// The reporter's shared sums, the same [`Arc`] the frame thread holds and
     /// the stats timer publishes into. The region's status layer reads the
     /// last published figures and the last frame's scene counts through it
@@ -3673,6 +3724,12 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        // The attached-sound seam's record sink (Q612's first-pass review,
+        // check 4), shared with the frame's handle so a test reads back the
+        // six arguments the attached call site passed while the body is
+        // Q613's. Tests only: the production build has no field to fill.
+        #[cfg(test)]
+        let attached_seam = Arc::new(Mutex::new(Vec::new()));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -3824,6 +3881,8 @@ impl TerrainFrame {
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
+            #[cfg(test)]
+            attached_seam: Arc::clone(&attached_seam),
             wind,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -3885,6 +3944,8 @@ impl TerrainFrame {
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            #[cfg(test)]
+            attached_seam,
             stats,
         })
     }
@@ -6561,6 +6622,21 @@ impl TerrainFrame {
             .wall_override
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = nanos;
+    }
+
+    /// The `PlayAttachedSound` arguments the frame's attached-sound seam has
+    /// received so far, in arrival order — the six the `SendSound` attached
+    /// call site passed (`SoundModule.cs` 396, 423), each as the seam's own
+    /// parameters carry it. Tests only, and read after the posts have been
+    /// drained: the record is the call site's proof while [`Scene::play_attached_sound`]'s
+    /// body is Q613's, and the shared Mutex is the hand-over, as
+    /// [`Self::wall_override`] is (Q612's first-pass review, check 4).
+    #[cfg(test)]
+    fn attached_sound_seam_records(&self) -> Vec<AttachedSoundSeamRecord> {
+        self.attached_seam
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// One part's flag state, read the way the recording's flags lines carry
@@ -10193,8 +10269,10 @@ impl Scene {
     /// 389–395 and hands it to `PlayAttachedSound` (396, 423), which is
     /// P5.73a (Q613) and Ferroan does not have yet, so this branch refuses
     /// nothing and sends nothing; [`crate::sound::send_sound_flags`] holds the
-    /// word's arithmetic and the fixture proves it. The deviation is recorded
-    /// in docs/found/Q612.md.
+    /// word's arithmetic and the fixture proves it, and the six arguments the
+    /// call passes are pinned at the seam by
+    /// [`Self::play_attached_sound`]'s test-only record. The deviation is
+    /// recorded in docs/found/Q612.md.
     fn send_sound(&self, request: &crate::sound::SendSound) {
         let crate::sound::SendSound {
             object_id,
@@ -10260,6 +10338,20 @@ impl Scene {
     /// arrive exactly as the pin passes them, `bflags` already built at
     /// 389–395, and the body sends nothing. Q613 replaces the body; the call
     /// site and the word stay. The deviation is recorded in docs/found/Q612.md.
+    ///
+    /// While the body is a seam the six arguments are observable only from
+    /// inside it, so the test build records them here — from the seam's own
+    /// parameters, which is what makes the record the call site's proof:
+    /// deleting the call empties the sink, and reordering, swapping,
+    /// substituting or unclamping any argument shows up in it. The frame
+    /// test `the_attached_call_site_passes_the_pins_six_arguments_to_the_seam`
+    /// reads the sink back and pins all six, each against the value the pin
+    /// or the fixture names (Q612's first-pass review, check 4). The record
+    /// and the field are `cfg(test)`; the production build carries neither,
+    /// and Q613 replaces the body and the record with it — its delivery then
+    /// carries five of the six on the wire, and `position`, which the pin's
+    /// body never reads, is the one the handing-over test must keep pinning
+    /// from the call site's side.
     fn play_attached_sound(
         &self,
         _sound_id: Uuid,
@@ -10269,6 +10361,18 @@ impl Scene {
         _position: [f32; 3],
         _flags: u8,
     ) {
+        #[cfg(test)]
+        self.attached_seam
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(AttachedSoundSeamRecord {
+                sound_id: _sound_id,
+                owner_id: _owner_id,
+                object_id: _object_id,
+                gain: _gain,
+                position: _position,
+                flags: _flags,
+            });
     }
 
     /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
@@ -21968,6 +22072,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            attached_seam: Arc::new(Mutex::new(Vec::new())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -40162,6 +40267,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            attached_seam: Arc::new(Mutex::new(Vec::new())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -60392,6 +60498,131 @@ mod tests {
         assert!(
             sounds_in(&feeds[1].1).is_empty(),
             "150 m out, past the squared radius at 199"
+        );
+    }
+
+    /// The `SendSound` attached call site's six arguments, pinned at the seam:
+    /// the pin's call at `SoundModule.cs` 396 and 423 is
+    /// `PlayAttachedSound(soundID, part.OwnerID, part.UUID, volume, position,
+    /// bflags)` into the 122–124 signature `(UUID soundID, UUID ownerID,
+    /// UUID objectID, double gain, Vector3 position, byte flags)`. The body
+    /// is Q613's empty seam and sends nothing, so the arguments are
+    /// observable only through the record the seam pushes — written from the
+    /// seam's own parameters, which is what makes it the call site's proof.
+    ///
+    /// Every recorded argument is asserted against the value the pin or the
+    /// fixture names, so each mutation the first-pass review lists turns this
+    /// red: deleting the call empties the sink; swapping `owner_id` and
+    /// `object_id` interchanges two asserted uuids; passing the request's own
+    /// `object_id` where the part's owner belongs lands `prim` where `owner`
+    /// belongs; passing the unclamped volume lands 2.5 where the fixture's
+    /// clamp answer 1.0 belongs; and swapping the two booleans at the
+    /// 389–395 build crosses the word, SYNC_SLAVE where SYNC_MASTER belongs.
+    /// (`part.UUID` and the request's `object_id` are the same uuid by
+    /// construction — the lookup resolved it — so substituting one for the
+    /// other changes no observable value and is not a mutation this test can
+    /// catch, nor one the pin's answer distinguishes.) The attached calls
+    /// record and send no packet; the triggered call sends its packet and
+    /// records nothing, so a branch crossed in either direction shows up as
+    /// a missing or extra entry on one side or the other.
+    #[test]
+    fn the_attached_call_site_passes_the_pins_six_arguments_to_the_seam() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000bu64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        // Four attached calls — a clamped 2.5, the two asymmetric
+        // master/slave cases the pin's crossed names at 389–395 tell apart,
+        // and a NaN at the clamp's answer — then a triggered call that must
+        // record nothing.
+        let send =
+            |sound_id: u128, volume: f64, triggered: bool, use_master: bool, is_master: bool| {
+                frame
+                    .send_sound(crate::sound::SendSound {
+                        object_id: prim,
+                        sound_id: Uuid::from_u128(sound_id),
+                        volume,
+                        triggered,
+                        use_master,
+                        is_master,
+                    })
+                    .unwrap()
+            };
+        send(0x520, 2.5, false, true, true);
+        send(0x521, 0.5, false, true, false);
+        send(0x522, -3.0, false, false, true);
+        send(0x523, f64::NAN, false, false, false);
+        send(0x524, 0.5, true, false, false);
+        wait_frames(&frame, 3);
+
+        let records = frame.attached_sound_seam_records();
+        assert_eq!(
+            records.len(),
+            4,
+            "the four attached calls and nothing else: the triggered one records nothing"
+        );
+        let ids: Vec<Uuid> = records.iter().map(|record| record.sound_id).collect();
+        assert_eq!(
+            ids,
+            (0x520..=0x523).map(Uuid::from_u128).collect::<Vec<_>>(),
+            "the records arrive in call order"
+        );
+
+        // The first record, argument by argument against the pin.
+        let first = records[0];
+        assert_eq!(first.sound_id, Uuid::from_u128(0x520));
+        assert_eq!(first.owner_id, owner, "396: part.OwnerID, not the caller's");
+        assert_eq!(first.object_id, prim, "396: part.UUID");
+        assert_eq!(
+            first.gain, 1.0,
+            "380+396: 2.5 arrives clamped, per the fixture"
+        );
+        assert_eq!(
+            first.position,
+            [128.0, 128.0, 30.0],
+            "382+396: part.AbsolutePosition"
+        );
+        assert_eq!(
+            first.flags,
+            crate::sound::FLAG_SYNC_MASTER | crate::sound::FLAG_SYNC_SLAVE,
+            "389–395: isMaster writes SYNC_MASTER and useMaster SYNC_SLAVE"
+        );
+
+        // The crossed names, one bit per call: useMaster alone is
+        // SYNC_SLAVE, isMaster alone is SYNC_MASTER, neither is the empty
+        // word — and the two clamped volumes and the NaN's answer ride the
+        // same records.
+        assert_eq!(
+            records[1].flags,
+            crate::sound::FLAG_SYNC_SLAVE,
+            "393: useMaster alone"
+        );
+        assert_eq!(
+            records[2].flags,
+            crate::sound::FLAG_SYNC_MASTER,
+            "391: isMaster alone"
+        );
+        assert_eq!(records[3].flags, 0, "neither master bit is the empty word");
+        assert_eq!(records[2].gain, 0.0, "380+396: -3 arrives clamped to zero");
+        assert_eq!(
+            records[3].gain, 1.0,
+            "380+396: the NaN arrives at the clamp's answer, 1"
+        );
+
+        // The triggered call took the other door: one packet in the feed,
+        // and its id among none of the records.
+        let served = sounds_in(&feed);
+        assert_eq!(
+            served.len(),
+            1,
+            "the triggered call serves the root beside it and nothing else"
+        );
+        assert_eq!(served[0].sound_id, Uuid::from_u128(0x524));
+        assert!(
+            !ids.contains(&Uuid::from_u128(0x524)),
+            "the trigger branch records nothing"
         );
     }
 
