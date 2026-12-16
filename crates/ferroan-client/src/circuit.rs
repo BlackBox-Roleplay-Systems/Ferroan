@@ -102,11 +102,11 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReturnObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
-    logout_reply, packet_ack, start_ping_check,
+    PacketAck, ParcelBuy, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest,
+    ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
+    SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -448,6 +448,12 @@ pub enum SceneCall {
         local_id: i32,
         args: ferroan_scene::parcels::edit::LandUpdateArgs,
     },
+    /// `ParcelBuy` (Q659). The packet's buy fields as `LandBuyArgs`, with the
+    /// circuit's own agent id the way `HandleParcelBuyRequest`
+    /// (`LLClientView.cs` 8958-8966) passes it; the five fields no input
+    /// carries keep `LandBuyArgs`' defaults, the pin's field initializers
+    /// (`EventManager.cs` 1115-1146). One post, no answer.
+    ParcelBuy(ferroan_scene::parcels::buy::LandBuyArgs),
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
@@ -2478,6 +2484,29 @@ impl State {
                         local_id: request.parcel_data.local_id,
                         args: parcel_update_args(&request.parcel_data),
                     },
+                );
+            }
+        } else if packet.id == ParcelBuy::ID {
+            // HandleParcelBuyRequest (LLClientView.cs 8958-8966) reads the
+            // Data and ParcelData blocks and passes the circuit's own agent
+            // id; the general id check already covered the packet's
+            // AgentData, and the handler hardcodes `authenticated` false
+            // (8965). The blocks carry no text, so the S32 price and area
+            // are the only values, and i32 bounds them.
+            if let Ok(request) = packet.decode::<ParcelBuy>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelBuy(ferroan_scene::parcels::buy::LandBuyArgs {
+                        agent_id: expect.agent_id,
+                        group_id: request.data.group_id,
+                        final_: request.data.final_,
+                        group_owned: request.data.is_group_owned,
+                        remove_contribution: request.data.remove_contribution,
+                        parcel_local_id: request.data.local_id,
+                        parcel_area: request.parcel_data.area,
+                        parcel_price: request.parcel_data.price,
+                        ..Default::default()
+                    }),
                 );
             }
         } else if packet.id == ParcelSetOtherCleanTime::ID {
@@ -5973,6 +6002,7 @@ mod tests {
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::ParcelBuy(_)
                 | SceneCall::SetRegionInfo(_)
                 | SceneCall::SetTerrainTextures(_)
                 | SceneCall::SetTerrainHeights(_)

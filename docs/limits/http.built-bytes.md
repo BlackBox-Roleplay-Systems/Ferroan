@@ -1,0 +1,5 @@
+# `http.built-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `http.built-bytes` | 2 MiB | `crates/ferroan-http/src/query.rs` | hard | no | `BuildQueryString` appends to a `StringBuilder` with no cap. Ferroan refuses a built query past this size and reports it. Every term is charged before it is encoded, against the exact length `url_encode` would produce counted with `encoded_len`, so no encoded term is allocated for a query that will be refused and one list cannot carry the output past the cap. A `Field::Map` value is written to JSON before its length can be charged, so that one intermediate is built at the size of the map's own content, and its encoding can triple it, while both of its encodes are charged before they allocate. The only map an outside input can put here is a reply-parsed one, bounded by `http.xml-chars` and nested no deeper than `http.xml-depth`: `ParseQueryString` builds no map at all, only strings and lists, and a handler's own map is as deep as the handler writes it. The built query itself is never past the cap. |

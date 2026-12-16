@@ -1,0 +1,5 @@
+# `groups.ban-entries`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `groups.ban-entries` | 4,096 entries per `BAN` request | `crates/ferroan-services/src/groups/http.rs` | hard | no | `HandleBan` (Pin10 `7dbaf74dd6`, `GroupsServiceRobustConnector.cs` 561–578) splits `AgentIDs` on the comma with no count bound (571), and `BanAgents` (1284) and `UnbanAgents` (1328) run a store statement per entry, so the body bound (`groups.request-bytes`) caps the bytes a request may carry and not the statements one request runs: a 1 MiB body of one-character ids carries some 500,000 entries, each of them a read or a delete. Ferroan bounds the split itself: a `take` builds at most 4,097 entries whatever the body carries, the request is refused past 4,096 before the first statement, the capped count is reported as the store's bounds report one more than their cap, and the answer is the failure document as `groups.query-bytes` does. The cap is above any list the service can act on — a group holds 500 bans at most (`groups.max-bans`) — and above every entry count the fixture records. |
