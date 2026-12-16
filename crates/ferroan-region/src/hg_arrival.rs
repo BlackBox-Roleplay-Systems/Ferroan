@@ -124,15 +124,16 @@
 //! the default region's gate stays closed and never reaches the fetch at all.
 //!
 //! The reply bound is the region's existing service-call allowance
-//! (`http.response-bytes` at 1 MiB, `docs/LIMITS.md`); the pin's connector
-//! reads the whole reply. Where the fetch does run, a stored set whose reply
-//! crosses the bound is refused after the service has already deleted the rows,
-//! logged through the limit's readout, and forwarded as nothing — a Ferroan
-//! divergence for the offline-IM delivery rows to revisit, and one more reason
-//! the hold-back stands. The channel the circuit fires on is bounded and drops
-//! on full: a dropped firing costs nothing today, because no firing fetches,
-//! and once the fetch runs again its rows stay for a later arrival, since the
-//! service deletes only inside a `GetMessages` that answers them.
+//! (`http.response-bytes` at 1 MiB, `docs/limits/http.response-bytes.md`); the
+//! pin's connector reads the whole reply. Where the fetch does run, a stored
+//! set whose reply crosses the bound is refused after the service has already
+//! deleted the rows, logged through the limit's readout, and forwarded as
+//! nothing — a Ferroan divergence for the offline-IM delivery rows to revisit,
+//! and one more reason the hold-back stands. The channel the circuit fires on
+//! is bounded and drops on full: a dropped firing costs nothing today, because
+//! no firing fetches, and once the fetch runs again its rows stay for a later
+//! arrival, since the service deletes only inside a `GetMessages` that answers
+//! them.
 //!
 //! No new bound of its own: the fetch reply is bounded by the read above and
 //! the store's own reads (`offlineim.get-bytes`), each message is bounded
