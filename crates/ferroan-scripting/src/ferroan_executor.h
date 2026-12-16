@@ -193,21 +193,26 @@ extern "C" {
  * DATASERVER (Q375; the lane's own dataserver events report it too, the
  * code having been 0 — unreported — until the row, and 8 having been Q272's
  * TOUCH by the time this merge landed), the email event Q273a delivers:
- * 17 EMAIL, and the link message Q243 delivers: 18 LINK_MESSAGE. The minimum
- * event delay's post entry (P4.10) takes the TOUCH_START and CHANGED codes as
- * its two posted stimulus kinds, and the drive report's handler starts name
- * their events with the same codes, so the Rust side never reads the engine's
- * own event numbers. The pin posts a touch with the detected count 1
- * (`PhloxEngine.cs` PostTouchEvent, `new object[] { 1 }`, at Pin10
+ * 17 EMAIL, 18 ON_REZ (Q450b: the rez's own post, which the pin raises
+ * with the load — `PhloxExecutionScheduler.cs` 542-549 at Pin10
+ * `7dbaf74dd6` — and which a region start never carries; code 17 was the
+ * email's by the time this merge landed, so the rez's post moved to 18
+ * behind it), and the link message Q243 delivers: 19 LINK_MESSAGE. The
+ * minimum event delay's post entry (P4.10) takes the TOUCH_START and CHANGED
+ * codes as its two posted stimulus kinds, and the drive report's handler
+ * starts name their events with the same codes, so the Rust side never reads
+ * the engine's own event numbers. The pin posts a touch with the detected
+ * count 1 (`PhloxEngine.cs` PostTouchEvent, `new object[] { 1 }`, at Pin10
  * `7dbaf74dd6`); a changed event carries its mask. Keep these equal to
  * RAN_TOUCH_START / RAN_CHANGED and the ran codes in src/executor.rs. The
  * link message is Q243's and takes the code after the email event's: the rows
- * were cut apart and each claimed the next free code, four times — over 7,
+ * were cut apart and each claimed the next free code, five times — over 7,
  * which main's published TOUCH_START kept and moved this row to 8, over 8,
  * which main's published TOUCH and its eight siblings took and moved this row
  * to 16, over 16, which origin/main's Q375 publishes for its dataserver
- * event, and over 17, which origin/main's Q273a publishes for its email
- * event; main's is the published one each time, so this row moves to 18 here. */
+ * event, over 17, which origin/main's Q273a publishes for its email
+ * event, and over 18, which origin/main's Q450b publishes for its rez
+ * post; main's is the published one each time, so this row moves to 19 here. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -225,12 +230,13 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION_END 15
 #define FERROAN_RAN_DATASERVER 16
 #define FERROAN_RAN_EMAIL 17
+#define FERROAN_RAN_ON_REZ 18
 /* The link message takes the code after the email event's: the rows
  * were cut apart and each claimed the next free code, and main's is the
  * published one each time — 8 by Q272's touch family, then 16 by origin/main's
- * Q375 dataserver, then 17 by origin/main's Q273a email — so this row holds
- * 18. */
-#define FERROAN_RAN_LINK_MESSAGE 18
+ * Q375 dataserver, then 17 by origin/main's Q273a email, then 18 by
+ * origin/main's Q450b rez post — so this row holds 19. */
+#define FERROAN_RAN_LINK_MESSAGE 19
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -324,13 +330,31 @@ typedef struct FerroanUrlBridge {
 } FerroanUrlBridge;
 
 /*
- * One fresh region start of one LSL script. Compiles the source, builds the
- * image and instantiates the script, and keeps them in the returned handle:
+ * One fresh start of one LSL script — a region start or a rez (Q450b).
+ * Compiles the source, builds the image and instantiates the script, and
+ * keeps them in the returned handle:
  * the queued events are the state_entry every fresh start posts plus changed
- * when the default state handles it. run != 0 also drives the start sequence
- * as far as it goes: the staged main, then the pending state bits (a state
- * change runs the departing state's state_exit when the engine pended it and
- * commits with the engine's nextState()), then the posted changed while no
+ * when the start brings an arrival change (a non-zero `change`) and the
+ * default state handles it. `start_parameter` and `post_on_rez` are the
+ * rez's two load facts (the pin's `PhloxLoadRequest.StartParam` and
+ * `PostOnRez`, `PhloxEngine.cs` OnRezScript at Pin10 `7dbaf74dd6`): the
+ * instance keeps `start_parameter` for its whole life — the pin's
+ * `ScriptState.StartParameter`, `PhloxExecutionScheduler.cs` 368, which
+ * `llGetStartParameter` (Q508) will read — and a non-zero `post_on_rez`
+ * posts the `on_rez` with it after `state_entry` and before the changed
+ * (542-549), whether or not the state handles it: the pin posts unconditionally
+ * and the delivery drops a post no handler takes, and a state change takes
+ * the pending post with it. The two doors: a region start passes
+ * `post_on_rez` 0, `change` = `CHANGED_REGION_START` (0x400) and a zero
+ * `start_parameter` — it runs the `state_entry` and the arrival changed
+ * when the default state handles it, and no `on_rez`; a rez passes
+ * `post_on_rez` 1, a zero `change` (the `NewRez` arrival change defaults
+ * to 0) and the rez's start parameter — the agent door's is 0
+ * (`InventoryAccessModule.cs` 1114). run != 0 also drives
+ * the start sequence as far as it goes: the staged main, then the pending
+ * state bits (a state change runs the departing state's state_exit when the
+ * engine pended it and commits with the engine's nextState()), then the
+ * posted on_rez while the load posted one, then the posted changed while no
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
@@ -383,12 +407,14 @@ typedef struct FerroanUrlBridge {
  * counter back drained.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
-                                            int run, float sim_fps, float time_dilation,
+                                            int32_t start_parameter, int post_on_rez, int run,
+                                            float sim_fps, float time_dilation,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
-                                            int *queued_changed, int *ran_state_entry,
-                                            int *ran_changed, float *sleep, int *finished,
+                                            int *queued_changed, int *queued_on_rez,
+                                            int *ran_state_entry, int *ran_changed,
+                                            int *ran_on_rez, float *sleep, int *finished,
                                             int *killed, int *min_delay_ms, int *start_count,
                                             int *start_events, int *start_floors,
                                             int *state_changed, int *timer_requested,
@@ -534,8 +560,9 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
-                                     int *queued_changed, int *ran_state_entry,
-                                     int *ran_changed, float *sleep, int *finished,
+                                     int *queued_changed, int *queued_on_rez,
+                                     int *ran_state_entry, int *ran_changed,
+                                     int *ran_on_rez, float *sleep, int *finished,
                                      int *min_delay_ms, int *start_count,
                                      int *start_events, int *start_floors,
                                      int *state_changed, int *head_outcome,
@@ -570,8 +597,9 @@ int ferroan_executor_region_post(FerroanRegion *region, int32_t kind, int32_t ar
                                  uint8_t *says, size_t says_cap, size_t *says_len,
                                  int *truncated, int *trunc_says, int *trunc_bytes,
                                  size_t *trunc_observed, int *queued_state_entry,
-                                 int *queued_changed, int *ran_state_entry,
-                                 int *ran_changed, float *sleep, int *finished,
+                                 int *queued_changed, int *queued_on_rez,
+                                 int *ran_state_entry, int *ran_changed,
+                                 int *ran_on_rez, float *sleep, int *finished,
                                  int *min_delay_ms, int *start_count,
                                  int *start_events, int *start_floors,
                                  int *state_changed, int *timer_requested,

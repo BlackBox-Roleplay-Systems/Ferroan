@@ -690,6 +690,14 @@ enum Command {
         asset: Uuid,
         source: Receiver<Vec<u8>>,
         change: i32,
+        /// The load's `PostOnRez` (Q450b): the rez posts `on_rez` with its
+        /// `start_parameter` after `state_entry` and before the arrival
+        /// changed. A region start passes false.
+        post_on_rez: bool,
+        /// The load's `StartParam` (Q450b): the integer `on_rez` carries and
+        /// the instance keeps for `llGetStartParameter` (Q508). A region
+        /// start passes 0.
+        start_parameter: i32,
         run: bool,
         sink: RegionSink,
         /// The part, flags and engine layout the YEngine-only refusal names
@@ -4154,6 +4162,8 @@ impl ScriptThread {
             asset,
             source,
             change,
+            false,
+            0,
             run,
             sink,
             routing,
@@ -4196,6 +4206,8 @@ impl ScriptThread {
             asset,
             source,
             change,
+            false,
+            0,
             run,
             sink,
             routing,
@@ -4222,6 +4234,17 @@ impl ScriptThread {
     /// (Q347), which the thread holds for every drive; `None` drives with
     /// the nil host and no item, as [`Self::region_start`] does.
     ///
+    /// `post_on_rez` and `start_parameter` are the rez's two load facts
+    /// (Q450b): the pin's `PhloxLoadRequest.PostOnRez` and `StartParam`.
+    /// A non-zero `post_on_rez` posts `on_rez` with the load — after
+    /// `state_entry` and before the arrival changed, the pin's post order
+    /// (`PhloxExecutionScheduler.cs` 536-549 at Pin10) — carrying
+    /// `start_parameter`, which the instance keeps for `llGetStartParameter`
+    /// (Q508's read; the pin does not persist it, SVC-2251). The agent-
+    /// inventory rez door passes `0` and true
+    /// (`InventoryAccessModule.cs` 1114); a region start passes false and 0,
+    /// as [`Self::region_start`] does for its callers.
+    ///
     /// `url` is the region's URL module for the session's four URL calls
     /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer
     /// the pin's no-module returns, as they do on [`Self::region_start`].
@@ -4232,6 +4255,8 @@ impl ScriptThread {
         asset: Uuid,
         source: &[u8],
         change: i32,
+        post_on_rez: bool,
+        start_parameter: i32,
         run: bool,
         sink: RegionSink,
         routing: StartRouting,
@@ -4256,6 +4281,8 @@ impl ScriptThread {
             asset,
             source: body_rx,
             change,
+            post_on_rez,
+            start_parameter,
             run,
             sink,
             routing,
@@ -5561,6 +5588,8 @@ fn script_main(
                 asset,
                 source,
                 change,
+                post_on_rez,
+                start_parameter,
                 run,
                 mut sink,
                 routing,
@@ -5651,7 +5680,16 @@ fn script_main(
                                     SessionId::Item(item),
                                     Some(item),
                                 );
-                                executor::region_open(&source, change, run, clock, facts, url)
+                                executor::region_open(
+                                    &source,
+                                    change,
+                                    post_on_rez,
+                                    start_parameter,
+                                    run,
+                                    clock,
+                                    facts,
+                                    url,
+                                )
                             };
                             // A parcel-paused start (`run` false) ran nothing
                             // and folds nothing, as a pin slice that never ran
@@ -5907,19 +5945,26 @@ fn script_main(
                             // planned open takes the original.
                             let url_fresh = url.clone();
                             let fresh = |failure: Option<DocumentError>| {
-                                executor::region_open(&source, change, run, clock, facts, url_fresh)
-                                    .map(|(session, start, drive)| {
-                                        (
-                                            session,
-                                            DocumentStart {
-                                                start,
-                                                plan: None,
-                                                failure,
-                                                current_state: 0,
-                                            },
-                                            drive,
-                                        )
-                                    })
+                                // The remote-load command carries no rez load
+                                // facts, and a refused document's fresh start
+                                // re-runs the pin's default state with no
+                                // on_rez post: the same false and 0 pair the
+                                // synchronous wrappers pass.
+                                executor::region_open(
+                                    &source, change, false, 0, run, clock, facts, url_fresh,
+                                )
+                                .map(|(session, start, drive)| {
+                                    (
+                                        session,
+                                        DocumentStart {
+                                            start,
+                                            plan: None,
+                                            failure,
+                                            current_state: 0,
+                                        },
+                                        drive,
+                                    )
+                                })
                             };
                             // The document open's wall clock, which folds into
                             // the session's decaying execution time when the
@@ -7248,6 +7293,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
     const REGION_START_WITH_REZ: &[u8] = b"default {\
         state_entry() { llSay(0, \"entered\"); }\
         on_rez(integer param) { llSay(2, \"rez\"); }\
+        changed(integer change) { llSay(1, (string)change); }\
+    }";
+    /// The rez-start script (Q450b): the three handlers, the `on_rez`
+    /// saying the load's parameter back, so the parameter rides the says and
+    /// the post order reads off them.
+    const REGION_START_REZ_SCRIPT: &[u8] = b"default {\
+        state_entry() { llSay(0, \"entered\"); }\
+        on_rez(integer param) { llSay(2, \"rez \" + (string)param); }\
         changed(integer change) { llSay(1, (string)change); }\
     }";
 
@@ -9756,8 +9809,201 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         assert!(start.ran_state_entry);
         assert!(start.ran_changed);
+        assert!(!start.queued_on_rez, "a region start posts no on_rez");
+        assert!(!start.ran_on_rez);
         assert_eq!(start.says.len(), 2);
         assert!(start.says.iter().all(|say| say.message != b"rez"));
+        thread.stop().unwrap();
+    }
+
+    /// One rez start through the async entry, waited for: the async form's
+    /// `post_on_rez` and `start_parameter` are the rez's two load facts
+    /// (Q450b), which the synchronous wrappers pass as false and 0.
+    fn rez_start(
+        thread: &ScriptThread,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        change: i32,
+        post_on_rez: bool,
+        start_parameter: i32,
+    ) -> RegionStart {
+        let (reply, rx) = mpsc::channel();
+        thread
+            .region_start_async(
+                item,
+                asset,
+                source,
+                change,
+                post_on_rez,
+                start_parameter,
+                true,
+                none(),
+                test_routing(),
+                None,
+                None,
+                Box::new(move |result| {
+                    let _ = reply.send(result);
+                }),
+            )
+            .unwrap();
+        rx.recv().unwrap().unwrap()
+    }
+
+    /// The agent-inventory rez's load (Q450b): `state_entry`, then `on_rez`
+    /// with the load's start parameter — the post order
+    /// (`PhloxExecutionScheduler.cs` 536-549 at Pin10) — and no changed:
+    /// `ArrivalChange`'s default for `NewRez` is 0 (619-638), so the pin
+    /// posts no changed even with the handler. The parameter rides the
+    /// event, and the script says it back.
+    #[test]
+    fn a_rez_start_runs_on_rez_after_state_entry_with_the_parameter() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = rez_start(
+            &thread,
+            item(121),
+            asset(121),
+            REGION_START_REZ_SCRIPT,
+            0,
+            true,
+            7,
+        );
+        assert!(start.queued_state_entry);
+        assert!(start.queued_on_rez);
+        assert!(!start.queued_changed);
+        assert!(start.ran_state_entry);
+        assert!(start.ran_on_rez);
+        assert!(!start.ran_changed);
+        assert!(start.finished);
+        assert_eq!(start.sleep, 0.0);
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                },
+                HostSay {
+                    channel: 2,
+                    message: b"rez 7".to_vec(),
+                },
+            ],
+            "the pin's post order, and the load's parameter on the event"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The post the load raises carries no handler gate (`PhloxExecutionScheduler.cs`
+    /// 542-549): a state without `on_rez` still gets the post, and the
+    /// delivery drops it where no handler takes it (ProcessEventQueue's
+    /// FindEventHandler null, ~1810). The record holds the drop as the
+    /// queued-without-ran pair — the post went out, nothing ran — as the
+    /// pin's trace never runs a dropped event.
+    #[test]
+    fn a_rez_start_drops_the_on_rez_post_the_state_does_not_handle() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = rez_start(
+            &thread,
+            item(122),
+            asset(122),
+            REGION_START_ENTRY_ONLY,
+            0,
+            true,
+            0,
+        );
+        assert!(start.queued_on_rez, "the load posts on_rez regardless");
+        assert!(!start.ran_on_rez, "the drop leaves no ran entry");
+        assert!(start.ran_state_entry);
+        assert_eq!(start.says.len(), 1);
+        assert_eq!(start.says[0].message, b"entered");
+        thread.stop().unwrap();
+    }
+
+    /// The two posts together: a load that carries both the `on_rez` post and
+    /// a non-zero arrival change runs `on_rez` before the changed — the
+    /// pin's comment at 536-541 gives the order — and the changed carries
+    /// the arrival change. The two doors Ferroan has do not combine these
+    /// (a rez's change is 0, a region start posts no `on_rez`); the engine
+    /// takes them as the pin's load would, and the order reads off the says.
+    #[test]
+    fn a_rez_start_runs_on_rez_before_the_arrival_changed() {
+        let mut thread = ScriptThread::start().unwrap();
+        let start = rez_start(
+            &thread,
+            item(123),
+            asset(123),
+            REGION_START_REZ_SCRIPT,
+            executor::CHANGED_REGION_START,
+            true,
+            0,
+        );
+        assert!(start.queued_on_rez);
+        assert!(start.queued_changed);
+        assert!(start.ran_on_rez);
+        assert!(start.ran_changed);
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                },
+                HostSay {
+                    channel: 2,
+                    message: b"rez 0".to_vec(),
+                },
+                HostSay {
+                    channel: 1,
+                    message: b"1024".to_vec(),
+                },
+            ],
+            "state_entry, then on_rez, then the arrival changed"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The state change inside `state_entry` (Q450b's recording's
+    /// `rez-state-change` section): the pin's `OnStateChange` clears the
+    /// script's queue and drops the pending posts with it
+    /// (`PhloxExecutionScheduler.cs` 3082-3113), so the `on_rez` post goes
+    /// with them — dropped, never run — and the new state's `state_entry` is
+    /// what runs. The new state carries the `on_rez` handler on purpose: the
+    /// pin drops the post at `StateChangePrep`, before the state the script
+    /// entered matters, so a start that kept the post owed across the state
+    /// change would run it under the new state's handler and say the `rez`
+    /// line this test must not hold — with no handler in the new state the
+    /// handler-bit drop would answer alike and the test would prove nothing.
+    #[test]
+    fn a_rez_start_state_change_takes_the_on_rez_post_with_it() {
+        // The state declaration is a global statement (`LSL.g4` 37-47:
+        // `stateDef` sits beside `default`, and a state block holds event
+        // defs only), and the change inside the handler is the
+        // `stateChangeStmt` at 93.
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); state other; }\
+            on_rez(integer param) { llSay(2, \"rez \" + (string)param); }\
+        }\
+        state other { state_entry() { llSay(0, \"other-entry\"); } on_rez(integer param) { llSay(2, \"rez \" + (string)param); } }";
+        let mut thread = ScriptThread::start().unwrap();
+        let start = rez_start(&thread, item(124), asset(124), source, 0, true, 0);
+        assert!(start.queued_on_rez, "the load posted it");
+        assert!(!start.ran_on_rez, "the state change took it");
+        assert!(start.ran_state_entry);
+        assert!(start.finished);
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"entered".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"other-entry".to_vec(),
+                },
+            ],
+            "the departing state's entry and the new state's, and no on_rez"
+        );
         thread.stop().unwrap();
     }
 
@@ -11885,6 +12131,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
             let (session, state, _drive) = executor::region_open(
                 source,
                 executor::CHANGED_REGION_START,
+                false,
+                0,
                 true,
                 clock,
                 None,
