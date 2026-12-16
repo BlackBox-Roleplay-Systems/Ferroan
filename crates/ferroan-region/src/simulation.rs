@@ -270,9 +270,13 @@ pub struct SimulationState {
     objects: Arc<Vec<ferroan_scene::ObjectGroup>>,
     /// The frame, when this process has one. Child hops skip its physics tick.
     scene: Option<Arc<ferroan_scene::TerrainFrame>>,
-    /// `RegionLoaded` for the stored environment. Shared by every clone.
-    /// Startup does not rewrite a WindLight array.
-    region_environment: Arc<ferroan_scene::AppliedRegionEnvironment>,
+    /// The environment module `Initialise` and `RegionLoaded` produced: the
+    /// cap gate, the default day asset, the stored row with its WindLight
+    /// migration, the clock reset, and the lookups and getters the 2.5 s
+    /// delivery (Q5.80e), the cap handlers (Q5.80f) and the stage-2 sun rows
+    /// (Q461) read. Shared by every clone; the mutex guards the state, and
+    /// the stores that will write it at runtime are Q5.80f's.
+    environment: Arc<Mutex<ferroan_scene::EnvironmentModule>>,
     /// The UDP listener, once `serve` has bound it. Accept reserves the
     /// circuit code there, before the group and avatar lookups.
     circuit: Arc<OnceLock<CircuitServer>>,
@@ -659,7 +663,10 @@ impl SimulationState {
             admissions: Arc::new(Mutex::new(HashMap::new())),
             features: Default::default(),
             scene: None,
-            region_environment: Arc::new(ferroan_scene::AppliedRegionEnvironment::absent()),
+            environment: Arc::new(Mutex::new(ferroan_scene::EnvironmentModule::new(
+                config.id,
+                config.name.clone(),
+            ))),
             circuit: Arc::new(OnceLock::new()),
             login_connect_wait: config.login_connect_wait,
         }
@@ -888,18 +895,16 @@ impl SimulationState {
         (self.objects.len(), prims)
     }
 
-    /// Install the environment `RegionLoaded` produced. Call this before the
-    /// state is cloned onto another task.
-    pub fn set_region_environment(
-        &mut self,
-        environment: Arc<ferroan_scene::AppliedRegionEnvironment>,
-    ) {
-        self.region_environment = environment;
+    /// Install the environment module `Initialise` and `RegionLoaded`
+    /// produced. Call this before the state is cloned onto another task.
+    pub fn set_environment(&mut self, environment: ferroan_scene::EnvironmentModule) {
+        self.environment = Arc::new(Mutex::new(environment));
     }
 
-    /// The environment applied at startup.
-    pub fn region_environment(&self) -> Arc<ferroan_scene::AppliedRegionEnvironment> {
-        Arc::clone(&self.region_environment)
+    /// The environment module shared by every clone. The lock guards the
+    /// state; nothing writes it at runtime until Q5.80f's cap handlers.
+    pub fn environment(&self) -> Arc<Mutex<ferroan_scene::EnvironmentModule>> {
+        Arc::clone(&self.environment)
     }
 
     pub fn apply_estate(&mut self, access: ferroan_scene::EstateAccess) {
@@ -1138,8 +1143,11 @@ impl SimulationState {
             roots: Arc::clone(&self.roots),
             prepared: Arc::clone(&self.prepared),
         };
-        let (seeds_sent, object_animations, supports_pbr) =
-            self.caps.seed_flags(fields.agent_id).unwrap_or_default();
+        // The terrain PBR bit rides the same set; the (260) terrain writes
+        // read it from the registry per packet (main.rs
+        // `supports_terrain_pbr`). The material path below carries only the
+        // PBR bit, as the pin's `m_SupportPBR` does.
+        let seed_flags = self.caps.seed_flags(fields.agent_id).unwrap_or_default();
         let accepted_at = tokio::time::Instant::now();
         let expect = CircuitExpect {
             agent_id: fields.agent_id,
@@ -1180,9 +1188,9 @@ impl SimulationState {
             service_urls: fields.service_urls,
             appearance: fields.appearance,
             return_slot: slot,
-            seeds_sent,
-            object_animations,
-            supports_pbr,
+            seeds_sent: seed_flags.seeds_sent,
+            object_animations: seed_flags.object_animations,
+            supports_pbr: seed_flags.supports_pbr,
             cancelled,
             _lease: lease,
             _circuit_hold: circuit_hold,

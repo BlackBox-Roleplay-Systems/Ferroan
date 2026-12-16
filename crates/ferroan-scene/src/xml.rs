@@ -141,7 +141,7 @@ use xml_float::format_f64;
 
 #[path = "xml_read.rs"]
 mod xml_read;
-pub use xml_read::blank_part;
+pub use xml_read::{blank_item, blank_part};
 
 #[path = "coalesced.rs"]
 mod coalesced;
@@ -150,8 +150,6 @@ pub use coalesced::{
 };
 
 pub(crate) use coalesced::check_prim_count;
-#[cfg(test)]
-pub(crate) use xml_read::blank_item;
 pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
@@ -497,7 +495,11 @@ fn write_part(
     out.elem("SoundGain", &format_f64(part.sound_gain));
     out.display("SoundFlags", part.sound_flags);
     out.elem("SoundRadius", &format_f64(part.sound_radius));
-    out.bool("SoundQueueing", false);
+    // `SceneObjectSerializer.cs` 1817 writes `SoundQueueing.ToString().ToLower()`,
+    // so the stored value goes out as it stands; before Q612 this emitted a
+    // fixed `false` and the reader dropped the element, which lost the flag an
+    // archive carried.
+    out.bool("SoundQueueing", part.sound_queueing);
     if let Some(anims) = &part.animations {
         let bytes = animation_bytes(anims);
         if !bytes.is_empty() {

@@ -202,6 +202,48 @@ pub(crate) fn deserialize_document(text: &str) -> Result<Osd, ()> {
     json_document(text)
 }
 
+/// `OSDParser.Deserialize(byte[])` — the default day asset's entry
+/// (`EnvironmentModule.cs` 159 deserializes `defEnv.Data`, the asset's raw
+/// bytes), following the libopenmetaverse tree at `a3596616c`'s
+/// `StructuredData.cs` 2395-2415. The 1.2.9 package the pin builds carries no
+/// sources, and the JSON arm's recorded answers — the pin deserializing the
+/// fixture's day-asset bytes — are what `fixtures/environment-module/module.json`
+/// holds.
+///
+/// The dispatch is the string entry's — the same five headers, case-ignored,
+/// read off the first 15 bytes as ASCII — but the body reaches each reader as
+/// the original bytes, so a binary LLSD asset is not put through a text
+/// conversion on its way to [`ferroan_llsd::from_binary`]. The JSON arm is
+/// the one place the bytes and the string entry part company:
+/// `DeserializeJson(byte[])` is `Encoding.UTF8.GetString` and then LitJSON
+/// (`OSDJson.cs` 20-23), so invalid sequences become U+FFFD before the parse
+/// and the lossy conversion here reproduces that — outside a string a
+/// U+FFFD fails both parsers, and inside one both read the replacement
+/// character as an ordinary one. The `Err` is the pin's throw, which the
+/// module's `try` (157-167) catches into the decode warning.
+pub(crate) fn deserialize_asset(data: &[u8]) -> Result<Osd, ()> {
+    let starts = |prefix: &[u8]| {
+        data.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    if starts(b"<llsd>") || starts(b"<?xml") || starts(b"<? llsd/xml") {
+        return ferroan_llsd::from_xml(data)
+            .map(|value| osd_from_llsd(&value))
+            .map_err(|_| ());
+    }
+    if starts(b"<? llsd/notatio") {
+        return ferroan_llsd::from_notation(data)
+            .map(|value| osd_from_llsd(&value))
+            .map_err(|_| ());
+    }
+    if starts(b"<? llsd/binary") {
+        return ferroan_llsd::from_binary(data)
+            .map(|(value, _)| osd_from_llsd(&value))
+            .map_err(|_| ());
+    }
+    json_document(&String::from_utf8_lossy(data))
+}
+
 /// The fold a parsed document goes through before the cell reads it. It takes a
 /// reference so a caller that already holds the [`Llsd`] — [`ViewerEnvironment::from_wlosd`]
 /// does, and the document came from a packet rather than from `Deserialize` —

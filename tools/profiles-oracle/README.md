@@ -15,8 +15,8 @@ and the LitJson reader are read here only by running them. That is what
 
 The build needs the .NET SDK and a task-owned clone of the pin
 (`FERROAN_REF`, prepared by `oracle_reference::prepare`), which
-`cargo xtask profiles cross sqlite` checks out at `.scratch/oracle-sources`
-before it builds. Build products go under `.scratch/profiles-oracle/`, never
+`cargo xtask profiles cross sqlite` and `cargo xtask profiles cross postgres`
+check out at `.scratch/oracle-sources` before they build. Build products go under `.scratch/profiles-oracle/`, never
 into the reference checkout.
 
 ```sh
@@ -34,18 +34,128 @@ dotnet build tools/profiles-oracle/ProfilesOracle.csproj -c Release \
 `NBGV_SetCloudBuildVersionVars=false` and `ContinuousIntegrationBuild=true`
 are the CI shield the other oracles use; a shallow clone cannot satisfy
 Nerdbank.GitVersioning's version-height walk without them, so the task clone
-must carry enough history.
+must carry enough history. `oracle_reference::prepare` clones the shared
+checkout, and a shared checkout made with `--depth 1` carries that boundary
+into the clone, so where the walk fails the task clone has to be made from the
+repository URL the way `.github/actions/live-setup/action.yml` makes it —
+`git clone --filter=blob:none`, which keeps every commit and fetches the trees
+at checkout — and then checked out at the pin. The `version.json` blobs the
+height walk reads are the only ones it needs, and the action's
+`git log -m --raw --no-renames` list fetches them.
 
 ```sh
 # The OSD member forms of the six model classes, printed as JSON.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll members
 ```
 
-`members` writes one JSON object. For each class it gives `serialized` (the
-`OSD.SerializeMembers` text), `types` (each key's `OSDType`), `round_trip`
-(the same map deserialized into a fresh instance and serialized again) and
-`same`. It also runs every class at its C# defaults, which is how the
-serializer's dropping of default values is observed.
+`members` writes one JSON object with four arrays. `members` itself gives, for
+each class, `serialized` (the `OSD.SerializeMembers` text), `types` (each key's
+`OSDType`), `round_trip` (the same map deserialized into a fresh instance and
+serialized again) and `same`. It also runs every class at its C# defaults, which
+is how the serializer's dropping of default values is observed.
+
+The other three are about a map whose member is the wrong OSD type for the field
+it lands in, because `OSD.DeserializeMembers` reads a field by the type the field
+declares and coerces rather than skipping: `mismatch` is one map per class in
+which every member carries the same type and records what the instance holds
+afterwards, `coerce` is one row per (declared kind, form a body can carry that
+field) and records the field, and `coerce_numbers` is the JSON number texts a
+body can carry where an `int` field is expected, the OSD type each becomes and
+the field's value after the read. A Real in `coerce` carries its `bits` as well
+as its text, because `NaN` and the two infinities have no JSON number that round
+trips to them.
+
+The string forms carry the spellings that decide the text-to-number rule: the
+whole infinity word with or without a sign and in any casing, which the pin takes
+as a number, beside the `inf` abbreviation with or without a sign, which it
+refuses and leaves the field at its default. Rust's float parse takes every one
+of them, so the rule is only visible by measuring it. `"42."`, `".5"` and
+`"42 "` are recorded beside them because the two sides agree on those, and a rule
+measured only where it differs cannot show an agreement.
+
+```sh
+# The OSD scalar forms the wire layer writes and reads, printed as JSON.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
+```
+
+`scalars` writes one JSON object with seven arrays and needs no database, no
+server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
+deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
+is its stdout byte for byte.
+
+`reals` gives, for each of the thirty-two doubles, `bits`
+(`BitConverter.DoubleToInt64Bits`, so a negative zero, `NaN` and the subnormal
+survive the record), `as_string` (`OSD.AsString`, the text the reply's `id`
+carries when the request sent a number), `json` (`OSDParser.SerializeJsonString`
+of the same value) and the two .NET texts the port's own doc comment names,
+`to_string_invariant` and `to_string_g_invariant`. Recording the .NET texts
+beside the OSD ones is what tells a divergence from the OSD writer apart from a
+reading of the wrong target: the two are not the same text.
+
+`uuid_text` gives, for each of the thirty-one texts, `try_parse`
+(`UUID.TryParse`), `new_uuid` (`new UUID(string)`) and `field` — the
+`ClassifiedId` of a fresh `UserClassifiedAdd` after `OSD.DeserializeMembers` read
+the text as a map member, which is the form a request body carries a UUID field
+in. The thirty-six-character bodies whose hyphens are not at indexes 8, 13, 18
+and 23 are there because they decide between the two readings of the rule, and
+the tab, newline, NUL and space tails because they decide which characters are
+trimmed.
+
+`json_id` gives, for each of the sixteen `id` literals a request body can send,
+what `OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433 makes — boxes
+it as and what `OSD.AsString` of that value is, which is the text
+`HandleJsonRpcRequests` copies into the reply's `id`. Nine are numbers spanning
+.NET's exponent window and one past `double`'s range; seven are the forms that
+are not a Real — a boolean both ways, an integer, a JSON string, and the `null`,
+`{}` and `[]` bodies — because the handler calls `AsString` whatever the value
+turned out to be, and the port's model of that call is per OSD type. A body the
+reader refuses is recorded as `{ok: false, error, message}` together with
+`json_exception`, whether the throw is the one type the catch clause names; that
+flag is what decides between the `-32604` a caught throw answers and the 500 with
+no body an escaping one does, and the array carries the literal `service.json`'s
+"number past long" step already records so the mapping is checked against the
+capture rather than assumed.
+
+`osd_as_string` gives `OSD.AsString` of each OSD type a body can carry, beside
+the JSON the same value writes as, with the Real's `bits` where a decimal text
+would not round trip. The row that decides the port's Boolean arm is the first
+one: the pin answers `"1"` and `"0"`, not Rust's word for it.
+
+`string_bodies` gives 31 request bodies whose `v` member carries one escape form,
+each recorded three ways because one is not enough: `units` is what the .NET
+string holds, `utf8_hex` is what .NET puts on the wire and `serialized_hex` is
+what `SerializeJsonString` gives back — all three hex or numeric, so a lone
+surrogate cannot break the record's own encoding. It measures the reader's
+escapes and the writer's, which are not the same rule, and it is what showed the
+writer escaping less than the pin does: the pin escapes every character outside
+`0x20..=0x7E` with upper-case digits.
+
+`malformed_bodies` gives 17 bodies the handler answers for, each as the throw it
+raises: the exception's full name, its message — which is what the reply's
+`error.message` carries — and whether the type is the one the catch clause names.
+Two read, one throws a cast that escapes the catch clause, and ten of the
+fourteen caught refusals carry a message the port does not send.
+
+`decoder_bodies` gives nine bodies in the four byte orders a request can arrive
+in — a UTF-16LE, a UTF-16BE and a UTF-32LE body carrying an astral character or
+an accent or a NUL, beside the two UTF-8 ones — each recorded with `body_hex`,
+the bytes the pin actually read, so a test drives that body rather than one it
+re-encodes. All nine read: the pinned reader honours every byte order mark, and
+the rows are what shows the port's decoder is not adding a tolerance. They also
+decide the reader's surrogate rejoin, because a UTF-16 body carries U+1F600 as
+two units and the pin rejoins them into the one character.
+
+The array's first run measured nothing and concluded the opposite. `Encoding`'s
+`GetBytes` does not write the preamble — only `GetPreamble` carries the mark —
+so every "with BOM" row went out unmarked, the pin read them as UTF-8 full of
+NUL bytes and refused all six, and the record appeared to say the pin ignores
+UTF-16 and UTF-32. Each row now carries `body_hex` and the test asserts a mark
+is present, which is what makes a row a decoder row.
+
+`json_id`'s `id_json` is the reply's opening for that `id`, serialized by the
+pin's own writer from `OSD.FromString(AsString)`. It is recorded separately
+because the two texts differ: `1e400`'s `AsString` is U+221E and the wire carries
+the escape for it.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.
@@ -91,10 +201,23 @@ delete path.
 # type System.Data.SQLite gives each one.
 FERROAN_PROFILES_BACKEND=sqlite FERROAN_PROFILES_ADO='Data Source=/tmp/x.db;Version=3;' \
   dotnet .../ProfilesOracle.dll dump
+
+# The same six tables over Npgsql, scoped to the ids the run owns.
+echo '{"owned": ["34c00000-0000-4000-8000-000000000001"]}' \
+  | FERROAN_PROFILES_BACKEND=postgres \
+    FERROAN_PROFILES_ADO='Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false' \
+    dotnet .../ProfilesOracle.dll dump
 ```
 
-`dump` reads the tables through `System.Data.SQLite`, the driver the pinned
-plugin opens and not sqlx, and needs no stdin. It reports `columns`, `rows`
+`dump` reads the tables through the driver the pinned plugin opens for the
+backend `FERROAN_PROFILES_BACKEND` names and not sqlx. On SQLite that is
+`System.Data.SQLite` and the mode needs no stdin. On PostgreSQL it is
+Npgsql 10.0.4 and the body names the ids the run owns —
+`{"owned": [ids]}`, at most 256 entries of at most 64 characters, every one
+a uuid the driver can bind — because the server is shared and the dump scopes
+itself to one creator's rows. Each table is scoped by the uuid key its owner
+column is: `creatoruuid` for `classifieds` and `userpicks`, `"UserId"` for
+`userdata` and `useruuid` for the other three. It reports `columns`, `rows`
 (each with `$types`, SQLite's own `typeof()` of the column, and `$clr`, the type
 the value was materialised as), `truncated_rows` and `missing`, bounded at 64
 rows, 32 columns and 4,096 text bytes per cell. It exists because `IProfilesData`
@@ -194,7 +317,12 @@ drops. Three points it settles that no reading of the source can:
 `cargo xtask profiles cross sqlite` builds this project through
 [`xtask/src/asset_oracle.rs`](../../xtask/src/asset_oracle.rs), sets
 `FERROAN_PROFILES_ORACLE` to the built DLL and `FERROAN_PROFILES_CROSS=1`, and
-runs `profiles_sqlite_cross_read` in `ferroan-services`. A second test,
+runs `profiles_sqlite_cross_read` in `ferroan-services`.
+`cargo xtask profiles cross postgres` does the same with
+`FERROAN_PROFILES_POSTGRES_CROSS=1`, and also sets `FERROAN_POSTGRES_URL` for
+the Rust store's own pool and `FERROAN_PROFILES_ADO_POSTGRES` for the plugin's,
+both pointing at the schema-server container's `ferroan` database; it runs
+`profiles_pgsql_cross_read`. A second test,
 `the_profiles_list_bounds_refuse_instead_of_truncating`, needs no oracle: it
 drives both list bounds from both sides and asserts the refusal and the limit id
 `ferroan-diag` reports.

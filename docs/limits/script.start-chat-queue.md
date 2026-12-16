@@ -1,0 +1,5 @@
+# `script.start-chat-queue`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.start-chat-queue` | 64 notes or lines | `crates/ferroan-region/src/region_scripts.rs` | hard | no | No matching queue at the pin, which sends each `llSay` to scene chat inside the script's call (`LSLSystemAPI.cs:1542`). Two sinks feed the queue: a started item's say sink runs on the script thread and only queues its drive's says, and the frame's scene-chat sink (P4.F3.1, Q364) runs on the frame thread inside each `llWhisper` and `llShout` scene call and only queues the computed chat line, so neither the script thread nor the frame ever waits on the region's one chat delivery thread. A note or a line that finds 64 already waiting is dropped with this readout. A region whose walk starts no item never opens the route, and a line from a script it later rezzes drops on the empty slot with no readout of its own — the production region has no caller of the rez path yet, and the row that wires it carries the obligation to open the route or bound the drop (`docs/found/Q364.md`). |

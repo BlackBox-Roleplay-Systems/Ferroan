@@ -1,0 +1,35 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script driver 753933e7f9cbe29ad752cca61dd58042f45dde47accad410fe2a05ac4e499a57
+script hearer 8d0c33fc7f684fe5e79ff06c2d630026f32420633bc9a9e3e12ef5421e1ea229
+script silent ea006f63a74aa9df4fd5fe6f7c72f373a933334c377b0f5b651dfab387c63eb7
+section mail
+said driver after
+said hearer ready
+said silent ready
+said driver email 1700000000 sender@example.com subj body 2
+said hearer email 1700000000 sender@example.com subj body 2
+asked 1
+asked-object prim
+asked-sender (empty)
+asked-subject (empty)
+sends 0
+arg 0 String 1700000000
+arg 1 String sender@example.com
+arg 2 String subj
+arg 3 String body
+arg 4 Int32 2
+detect 0
+posted 3
+driver log STATE_ENTRY ran,EMAIL ran
+hearer log STATE_ENTRY ran,EMAIL ran
+silent log STATE_ENTRY ran,EMAIL dropped
+driver queue 0
+states Waiting Waiting Waiting
+section no-module
+said driver after
+said hearer ready
+said silent ready
+posted 0
+driver log STATE_ENTRY ran
+states Waiting Waiting Waiting

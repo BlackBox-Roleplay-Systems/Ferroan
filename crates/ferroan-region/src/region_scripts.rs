@@ -237,7 +237,7 @@ type SharedAudience = Arc<Mutex<Option<AudienceSource>>>;
 /// When the rez wiring lands, that row either opens the route before the
 /// first rez or keeps this drop: in a region whose walk started no item a
 /// rezzed script's whisper and shout find the slot empty, and the line is
-/// dropped, the shape the empty audience's (D240).
+/// dropped, the shape the empty audience's (D-Q364-empty-route-drops-rezzed-chat).
 type SharedChatTx = Arc<Mutex<Option<SyncSender<ChatMsg>>>>;
 
 /// The started items' chat route: the bounded queue their sinks feed, the
@@ -718,7 +718,7 @@ fn deliver_scene_chat(
 /// building its packet and reaching no viewer by distance. The map answers
 /// the seated agents only; the router's prim-keyed lookups — the listening
 /// and the speaking prims — miss on it until Q366 gives the resolver scene
-/// poses (D241).
+/// poses (D-Q364-chat-resolver-poses).
 fn chat_places(
     frame: &TerrainFrame,
     audience: &ChatAudience,
@@ -1541,7 +1541,7 @@ mod tests {
     /// whisper two metres from a registered listener reaches it nowhere, and
     /// the pin's listeners hear it — `PhloxListenManager.cs` 543-557 resolves
     /// the listening prim's `ChatPosition` per delivery (599-608, the
-    /// attachment case included). D241 records the gap and Q366's obligation;
+    /// attachment case included). D-Q364-chat-resolver-poses records the gap and Q366's obligation;
     /// this test exercises it so the gap cannot hide behind the client tests'
     /// hand-built maps. When Q366 gives the resolver scene object poses this
     /// test reddens — that is the signal to update it to the pin's heard
@@ -1657,7 +1657,7 @@ mod tests {
         );
         assert!(
             !places.contains_key(&listener_prim),
-            "the listening prim is not — the gap D241 records"
+            "the listening prim is not — the gap D-Q364-chat-resolver-poses records"
         );
         assert!(!places.contains_key(&speaker_id), "nor the speaking prim");
         let mut router = ListenRouter::new(ListenLimits::default());
@@ -1670,7 +1670,7 @@ mod tests {
             0,
             "the whisper inside the range misses the listener: the resolver \
              answers seated agents only and the miss fails the ranged check \
-             open to not-heard (D241)"
+             open to not-heard (D-Q364-chat-resolver-poses)"
         );
         assert!(router.take(listen_item).is_none());
     }
@@ -1732,7 +1732,7 @@ mod tests {
     /// production caller of the rez path exists yet, so this pins the drop
     /// the future rez wiring inherits as an obligation: it opens the route
     /// before the first rez, or the rezzed scripts' chat stays silent here —
-    /// the divergence D240 records.
+    /// the divergence D-Q364-empty-route-drops-rezzed-chat records.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_region_that_started_no_item_drops_a_rezzed_scripts_whisper() {
         // A part with no LSL item: the walk starts nothing and opens no route.
