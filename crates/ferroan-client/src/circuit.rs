@@ -105,9 +105,9 @@ use ferroan_protocol::msgs::{
     ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelBuy, ParcelInfoRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
     ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
-    force_object_select, logout_reply, packet_ack, start_ping_check,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RezObject, SetAlwaysRun,
+    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, force_object_select, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -566,6 +566,17 @@ pub enum SceneCall {
     /// the shared two-minute cooldown and the regeneration, answering with
     /// the case's alert to this client; a refused post waits on nothing.
     RefreshMapVisibility,
+    /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714).
+    /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts the
+    /// packet to read its `AgentData` and then invokes `OnRegionInfoRequest`
+    /// with the client and nothing else, so no field of the packet reaches the
+    /// region: the reply is built from the region's own live model. The
+    /// template gives this message an `AgentData` block with both ids, so
+    /// `NeedValidateIDs` is true and `valid_packet_ids` above already dropped
+    /// a packet whose agent or session is not this circuit's. One post, no
+    /// answer: the frame's `RegionInfo` packet is the reply and goes to this
+    /// viewer alone.
+    RequestRegionInfo,
     /// `EstateOwnerMessage` with the method `setregiondebug`, the three words
     /// converted at the circuit (LLClientView.cs 11207–11209) (Q741). The
     /// region gates it, stores the three `RegionSettings` disable flags, moves
@@ -3161,6 +3172,20 @@ impl State {
                     // would drop the answer's future before it ran.
                     self.forward_region_debug(expect, debug).await?;
                 }
+            }
+        } else if packet.id == RequestRegionInfo::ID {
+            // `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts
+            // the packet to reach `AgentData` and then invokes
+            // `OnRegionInfoRequest` with the client alone: the block is read
+            // and discarded, and no field of it reaches the region. The decode
+            // here is that cast — a body that does not decode posts nothing,
+            // as a packet the pin could not deserialize never reaches its
+            // handler. The ids were already checked: the template gives this
+            // message both of them, so `valid_packet_ids` above dropped a
+            // mismatched packet before this arm, and the handler reads no
+            // permission of its own (8527 registers it for every UDP client).
+            if packet.decode::<RequestRegionInfo>().is_ok() {
+                self.post_scene(expect.agent_id, SceneCall::RequestRegionInfo);
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -6064,6 +6089,7 @@ mod tests {
                 | SceneCall::SetTerrainTextures(_)
                 | SceneCall::SetTerrainHeights(_)
                 | SceneCall::RefreshMapVisibility
+                | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),

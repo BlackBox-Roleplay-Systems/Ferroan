@@ -1384,6 +1384,15 @@ pub(crate) enum Request {
         members: std::collections::BTreeSet<Uuid>,
         reply: oneshot::Sender<Vec<crate::parcels::OverlayPacket>>,
     },
+    /// Whether the live parcel map still holds this local id, for the
+    /// `ParcelPropertiesUpdate` cap's land-list lookup (Q660): the pin reads
+    /// `m_landList` on the HTTP thread (LandManagementModule.cs 2125-2136),
+    /// and the id set is what a subdivide or a join moves, so the answer
+    /// comes from the map the frame holds now, not the load-time copy.
+    ParcelKnown {
+        local_id: i32,
+        reply: oneshot::Sender<bool>,
+    },
     /// A hop away reached its destination.
     MovedAway {
         agent: Uuid,
@@ -2442,6 +2451,21 @@ enum Inbound {
     /// inbound slot, no answer: the case replies to nothing but the alert,
     /// so a refused post is lost.
     RefreshMapVisibility {
+        agent: Uuid,
+    },
+    /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
+    /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
+    /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
+    /// `EventManager_OnNewClient` (2333, wired at 2355) binds to
+    /// `HandleRegionInfoRequest` (1894-1920). That builds one
+    /// `RegionInfoForEstateMenuArgs` from `Scene.RegionInfo` and calls
+    /// `remote_client.SendRegionInfoToEstateMenu(args)` (6635-6677), so the
+    /// reply is one packet to the client that asked and to no one else. No
+    /// estate gate runs on this path, unlike the (260) `getinfo` of P5.13c:
+    /// the packet handler at 8527 registers for every UDP client and the
+    /// handler reads no permission. One inbound slot, no answer: the packet
+    /// is the reply, so a refused post is lost.
+    RequestRegionInfo {
         agent: Uuid,
     },
 }
@@ -5456,6 +5480,17 @@ impl TerrainFrame {
         self.push(Inbound::RefreshMapVisibility { agent })
     }
 
+    /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714).
+    /// One inbound slot, no answer: the reply is the `RegionInfo` packet
+    /// itself, so a refused post is lost. No gate runs before this post — the
+    /// pin's handler at `LLClientView.cs` 11352-11356 reads no permission and
+    /// `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920)
+    /// checks none — so the region's dispatch closure routes the call straight
+    /// here, unlike the (260) methods whose gate runs first.
+    pub fn request_region_info(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestRegionInfo { agent })
+    }
+
     /// Install the region's world map module registration from the resolved
     /// `[Map]`/`[Startup]` `WorldMapModule` key (Q740). The region calls this
     /// once at startup, before logins, as the pin's `WorldMapModule.Initialise`
@@ -5995,6 +6030,18 @@ impl TerrainFrame {
             members: members.clone(),
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// Whether the live parcel map holds this local id (Q660): the
+    /// `ParcelPropertiesUpdate` cap answers the pin's 404 from the same
+    /// lookup its `m_landList.TryGetValue` makes (LandManagementModule.cs
+    /// 2125-2136), and the frame answers from the map every edit drained
+    /// before it, as [`arrival_overlay`](Self::arrival_overlay) does. This
+    /// does not take an inbound slot.
+    pub fn parcel_known(&self, local_id: i32) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ParcelKnown { local_id, reply })?;
         Ok(answer)
     }
 
@@ -7012,6 +7059,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
+        Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -7444,6 +7492,16 @@ fn answer(
                 None => Vec::new(),
             };
             let _ = reply.send(packets);
+        }
+        Request::ParcelKnown { local_id, reply } => {
+            // The live map's id set, as the cap's `m_landList` lookup reads
+            // it (Q660): an edit replaces a parcel's contents, and the id
+            // set only a subdivide, a join or a restore moves.
+            let known = scene
+                .parcels
+                .as_ref()
+                .is_some_and(|map| map.by_local_id(local_id).is_some());
+            let _ = reply.send(known);
         }
         Request::MovedAway { agent, away, reply } => {
             // `MakeChildAgent` resets the animations.
@@ -12947,6 +13005,39 @@ impl Scene {
         sent
     }
 
+    /// `SendRegionInfoToEstateMenu`'s body (Q714) for the client that asked:
+    /// one `RegionInfo` packet, the Region tab's read.
+    ///
+    /// The packet is the same one [`Self::send_region_info_to_all`] offers
+    /// every viewer, built by the same
+    /// [`RegionInfoModel::packet`](crate::region_info::RegionInfoModel::packet)
+    /// from the same live model, because the pin reaches it through the same
+    /// call: `SendRegionInfoPacketToAll`
+    /// (`EstateManagementModule.cs` 2202-2209) walks the clients and calls
+    /// `HandleRegionInfoRequest` (1894-1920) per client, which is exactly the
+    /// method a `RequestRegionInfo` packet reaches through
+    /// `OnRegionInfoRequest` (`LLClientView.cs` 11355, wired at
+    /// `EstateManagementModule.cs` 2355). Only the recipient set differs: here
+    /// it is the one viewer who asked, so no walk runs and no other client is
+    /// offered a packet.
+    ///
+    /// The `is_open` guard is the fan-out's, for the same reason and on the
+    /// same state: the frame applies an inbound post after the packet arrived,
+    /// so the viewer may have gone in between, and a packet offered to a
+    /// closed circuit has nobody to read it. `LLClientView.SessionId` is the
+    /// circuit's own session, which the scene never holds, so `AgentData`
+    /// carries nil and the circuit stamps it when it encodes, as the fan-out's
+    /// packets do.
+    fn send_region_info_to_client(&self, agent: Uuid) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        self.send(
+            &agent,
+            AvatarPacket::RegionInfo(Box::new(self.region_info.packet(agent, Uuid::nil()))),
+        );
+    }
+
     /// `sendRegionHandshakeToAll`'s body (Q621): `SendRegionHandshake`
     /// (`EstateManagementModule.cs` 2211-2214) to every open client, the
     /// terrain write's fan-out.
@@ -13814,7 +13905,22 @@ impl Scene {
     /// Ferroan walks the viewers by local id so a replay is deterministic,
     /// and the parcel's sequence clock (`parcel_seq`) absorbs the ordering
     /// the same way it absorbs any later request.
+    ///
+    /// The walk's last line is the property setter (1676-1677), run for
+    /// every root whose stamped parcel is the edited one: it recomputes the
+    /// hide from the parcel under the avatar and runs the cross-check with
+    /// `checksame` ([`recheck_parcel_flags`], Q660). On the UDP path
+    /// `SeeAVs` never moves and the setter is inert — docs/found/Q647.md's
+    /// TB328 entry — and on the cap path it is the visibility half of a
+    /// `see_avs` edit.
     fn send_land_update(&mut self, local_id: i32, need_overlay: bool) {
+        // The edited parcel's id, as the wrapper reads it before the walk
+        // (1652): an edit replaces the parcel's contents, not its id.
+        let edited = self
+            .parcels
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id))
+            .map(|parcel| parcel.id);
         let order = self.viewer_order();
         for (agent, _local) in order {
             let Some(avatar) = self.presences.get(&agent) else {
@@ -13846,12 +13952,118 @@ impl Scene {
                     Some(_) => Some((local_id, -10000, false)),
                 }
             };
-            let Some((id, sequence, snap)) = send else {
-                continue;
+            // A root over no parcel at its position gets no send
+            // (1668-1669), and the pin still runs the setter for it when its
+            // stamped parcel is the edited one (1676-1677), so the send is an
+            // `if let` and not a `continue`.
+            if let Some((id, sequence, snap)) = send {
+                let seq = self.land_sequence(id, sequence, snap);
+                if let Some(element) = self.parcel_element_with(id, seq, snap) {
+                    self.emit_parcel(agent, &element);
+                }
+            }
+            if let Some(edited) = edited
+                && !child
+            {
+                let on_edited = self
+                    .presences
+                    .get(&agent)
+                    .is_some_and(|avatar| avatar.parcel == Some(edited));
+                if on_edited {
+                    self.recheck_parcel_flags(agent, edited);
+                }
+            }
+        }
+    }
+
+    /// The `currentParcelUUID` setter the wrapper's walk runs for every root
+    /// stamped on the edited parcel — the 1676 guard reads the stamp, not the
+    /// parcel under the avatar (LandManagementModule.cs 1676-1677;
+    /// ScenePresence.cs 203-230): the assigned id equals the stamped one, so
+    /// the dwell tick and the previous fields do not move and `checksame`
+    /// stays true (211-218), `m_currentParcelHide` is reset (220) and
+    /// recomputed from the parcel under the avatar — `GetLandObject(
+    /// AbsolutePosition)` (222-224), not the edited parcel, and no land
+    /// there leaves the hide false — and `ParcelCrossCheck` runs (226-227).
+    ///
+    /// The child guard here is the wrapper's: a child returns at 1662-1666
+    /// before the setter, and the cross-check's child term answers the same
+    /// (7424-7425). The pin's `IsInTransit` term has no counterpart in this
+    /// crate for any cross-check; the movement path's does not read it
+    /// either.
+    fn recheck_parcel_flags(&mut self, subject: Uuid, current: Uuid) {
+        let hide = {
+            let Some(avatar) = self.presences.get(&subject) else {
+                return;
             };
-            let seq = self.land_sequence(id, sequence, snap);
-            if let Some(element) = self.parcel_element_with(id, seq, snap) {
-                self.emit_parcel(agent, &element);
+            if avatar.body.is_child() {
+                return;
+            }
+            let position = avatar.pose.position;
+            self.parcels
+                .as_ref()
+                .and_then(|map| map.at_metres(position[0], position[1]))
+                .is_some_and(|parcel| !parcel.see_avs)
+        };
+        let Some(avatar) = self.presences.get_mut(&subject) else {
+            return;
+        };
+        let old_hide = avatar.parcel_hide;
+        avatar.parcel_hide = hide;
+        // The setter always runs the cross-check with checksame (226-227);
+        // the check itself returns when the hide did not flip (7430-7431).
+        if old_hide != hide {
+            self.parcel_flags_cross_check(subject, current, old_hide);
+        }
+    }
+
+    /// `ParcelCrossCheck` with `check` true (ScenePresence.cs 7427-7464):
+    /// the flag edit, not a crossing. Only the "to" direction fills — views
+    /// to every presence off the parcel when the subject became public (7435-
+    /// 7449, the god test is not in this arm), kills to every presence off
+    /// the parcel that is not a viewer's god when it became private (7450-
+    /// 7463) — and the walk order is the viewers' local id, as the crossing
+    /// check's is. The direction is `old_hide` alone: the caller flips the
+    /// stored hide before calling, so `old_hide` true is "now public" (the
+    /// views arm) and `old_hide` false is "now private" (the kills arm).
+    fn parcel_flags_cross_check(&self, subject: Uuid, current: Uuid, old_hide: bool) {
+        if self
+            .presences
+            .get(&subject)
+            .is_some_and(|avatar| avatar.body.is_child())
+        {
+            return;
+        }
+        let mut others: Vec<(Uuid, Option<Uuid>)> = self
+            .presences
+            .iter()
+            .filter_map(|(agent, avatar)| {
+                if *agent == subject || !self.is_open(agent) {
+                    return None;
+                }
+                Some((*agent, avatar.parcel))
+            })
+            .collect();
+        others.sort_by_key(|(agent, _)| {
+            self.viewers
+                .get(agent)
+                .map(|viewer| viewer.local_id)
+                .unwrap_or(u32::MAX)
+        });
+        if old_hide {
+            // Was private, now public: the presences off the parcel see it.
+            for (agent, parcel) in others {
+                if parcel != Some(current) {
+                    self.send_view_to(subject, agent);
+                }
+            }
+        } else {
+            // Was public, now private: the presences off the parcel stop
+            // seeing it, except a viewer's god.
+            for (agent, parcel) in others {
+                if parcel != Some(current) && !self.viewer_is_god(agent) {
+                    self.kill_hidden(subject, agent);
+                }
             }
         }
     }
@@ -39769,6 +39981,136 @@ mod tests {
         assert_eq!(queued[0].region_info.max_agents, 88);
     }
 
+    /// `RequestRegionInfo` (141, Q714) through the real inbound queue and the
+    /// real feed the circuit drains: one `RegionInfo` packet, and it reaches
+    /// the viewer who asked and no one else.
+    ///
+    /// Every assertion here is load-bearing, which the two negatives cost
+    /// care. The neighbour never asks, so it is the assertion that tells this
+    /// row's path apart from the fan-out it shares a packet builder with:
+    /// `send_region_info_to_all` offers every open client the packet, while a
+    /// request reaches `HandleRegionInfoRequest` through `OnRegionInfoRequest`,
+    /// which `LLClientView.cs` 11355 invokes on the one client `c`. An
+    /// implementation that answered the request with the fan-out would put a
+    /// second packet on the neighbour's feed and fail here.
+    ///
+    /// The closed viewer asks too, because a viewer that never asks is
+    /// silent whatever the gate does: only a request from it can exercise
+    /// [`Scene::is_open`]. That guard is the frame's own — the pin's handler
+    /// runs on a connected client, whose circuit is open by construction — and
+    /// it covers the race the queue introduces, a circuit closing between the
+    /// packet arriving and the frame applying the post. The values are read
+    /// back out of the queued packet, so a post that reached the frame but
+    /// built its packet from a model that was never installed, or installed
+    /// after the post, fails on the fields and not on the count alone.
+    #[test]
+    fn a_region_info_request_reaches_only_the_viewer_who_asked() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let asker = Uuid::from_u128(81);
+        let neighbour = Uuid::from_u128(82);
+        let closed = Uuid::from_u128(83);
+        let (_, asker_feed, _) = attach(&frame, asker);
+        let (_, neighbour_feed, _) = attach(&frame, neighbour);
+        let closed_feed = attach_closed(&frame, closed);
+
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q714 Request".to_owned(),
+            region_type: "Basic".to_owned(),
+            agent_capacity: 250,
+            object_capacity: 12_345,
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 77,
+                maturity: 2,
+                water_height: 33.5,
+                object_bonus: 2.5,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                parent_estate_id: 7,
+                price_per_meter: 3,
+                billable_factor: 1.25,
+                allow_voice: false,
+                ..Default::default()
+            },
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The post, not the send: this is the path a viewer's packet takes.
+        // The closed viewer posts too, so the guard below is exercised by a
+        // request rather than assumed.
+        frame.request_region_info(asker).unwrap();
+        frame.request_region_info(closed).unwrap();
+        let queued = wait_for_region_infos(&asker_feed);
+        assert_eq!(queued.len(), 1, "one RegionInfo to the viewer who asked");
+        let info = &queued[0];
+        assert_eq!(
+            info.agent_data.agent_id, asker,
+            "the packet is addressed to the requester"
+        );
+        assert_eq!(info.region_info.sim_name, b"Q714 Request\0");
+        assert_eq!(info.region_info2.product_name, b"Basic\0");
+        assert_eq!(info.region_info2.hard_max_agents, 250);
+        assert_eq!(info.region_info2.hard_max_objects, 12_345);
+        assert_eq!(info.region_info2.max_agents32, 77);
+        assert_eq!(info.region_info.max_agents, 77);
+        assert_eq!(info.region_info.sim_access, 42);
+        assert_eq!(info.region_info.estate_id, 120);
+        assert_eq!(info.region_info.parent_estate_id, 7);
+        assert_eq!(info.region_info.price_per_meter, 3);
+        assert_eq!(info.region_info.billable_factor, 1.25);
+        assert_eq!(info.region_info.water_height, 33.5);
+        assert_eq!(info.region_info.object_bonus_factor, 2.5);
+        assert_eq!(
+            info.region_info.region_flags & (1 << 28),
+            0,
+            "the installed estate row turned AllowVoice off"
+        );
+
+        // The two negatives run after the positive landed and four more
+        // frames, which is when a fan-out that answered every client, or a
+        // request that ignored the closed circuit, would have delivered its
+        // extra packet too.
+        wait_frames(&frame, 4);
+        assert!(
+            region_infos_of(neighbour_feed.take_avatar_packets(usize::MAX)).is_empty(),
+            "a request reaches the requester alone, not the other open viewers"
+        );
+        assert!(
+            region_infos_of(closed_feed.take_avatar_packets(usize::MAX)).is_empty(),
+            "a request from a circuit that has not opened is dropped"
+        );
+    }
+
+    /// A viewer's feed polled until it holds a `RegionInfo` packet, then every
+    /// packet it holds. The wait is on the positive so the test does not race
+    /// the frame thread on a loaded host.
+    fn wait_for_region_infos(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::RegionInfo> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            seen.extend(region_infos_of(feed.take_avatar_packets(usize::MAX)));
+            if !seen.is_empty() || std::time::Instant::now() >= deadline {
+                return seen;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn region_infos_of(packets: Vec<AvatarPacket>) -> Vec<ferroan_protocol::msgs::RegionInfo> {
+        packets
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Q616's write through the real feed: `WriteRegionInfo` moves the
     /// installed model, and the next fan-out is the packet every client gets
     /// with the new values — the shape [`a_reinstalled_model_changes_the_next_send`]
@@ -42426,6 +42768,534 @@ mod tests {
             "the root over no parcel hears no ParcelProperties element"
         );
         assert_eq!(count(owner), 1, "the editor hears one send");
+    }
+
+    /// The kill/view kinds a feed holds, dropping the overlay chunks a
+    /// see-av edit's `needOverlay` resends to every presence (the Q647
+    /// overlay test covers those).
+    fn visibility_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
+        packet_kinds(feed)
+            .into_iter()
+            .filter(|(kind, _)| matches!(kind, 'K' | 'F' | 'A' | 'M'))
+            .collect()
+    }
+
+    /// The owner and the other root of one edited parcel, a stranger over
+    /// West, a god over the private East, a root over no parcel and a view
+    /// child under the owner: the cast the setter re-check tests share.
+    /// Returns the parcel under (128, 128) and the feeds by agent.
+    async fn recheck_cast(
+        scene: &mut Scene,
+    ) -> (
+        crate::parcels::Parcel,
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        Arc<ViewerFeed>,
+        Arc<ViewerFeed>,
+        Arc<ViewerFeed>,
+        Arc<ViewerFeed>,
+        Arc<ViewerFeed>,
+        Arc<ViewerFeed>,
+    ) {
+        let parcels = loaded_region_parcels().await;
+        *scene = scene_with(&parcels);
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(61);
+        let god = Uuid::from_u128(62);
+        let mate = Uuid::from_u128(63);
+        let ghost = Uuid::from_u128(64);
+        let child = Uuid::from_u128(65);
+        let (owner_feed, _) = open_viewer_flags(scene, owner, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(scene, stranger, true, 1 << 7);
+        let (god_feed, _) = open_viewer_god_flags(scene, god, true, 1 << 7, true);
+        let (mate_feed, _) = open_viewer_flags(scene, mate, true, 1 << 7);
+        let (ghost_feed, _) = open_viewer_flags(scene, ghost, true, 1 << 7);
+        let (child_feed, _) = open_viewer_flags(scene, child, true, 0);
+        arrive_in(scene, owner, [128.0, 128.0, 25.0]);
+        // (120, 128) is the same "Your Parcel": a second root on the edited
+        // parcel, whose setter the pin runs too (1676).
+        arrive_in(scene, mate, [120.0, 128.0, 25.0]);
+        arrive_in(scene, stranger, [6.0, 2.0, 25.0]);
+        arrive_in(scene, god, [10.0, 2.0, 25.0]);
+        // Out of the region: no stamped parcel, so the cross-check counts it
+        // as off the parcel like the pin's zero id does.
+        arrive_in(scene, ghost, [-56.0, 128.0, 25.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner,
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        // Drain the arrival traffic: what follows is the edit's own.
+        for feed in [
+            &owner_feed,
+            &stranger_feed,
+            &god_feed,
+            &mate_feed,
+            &ghost_feed,
+            &child_feed,
+        ] {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+        let edited = parcels.at_metres(128.0, 128.0).unwrap().clone();
+        (
+            edited,
+            owner,
+            stranger,
+            god,
+            mate,
+            ghost,
+            child,
+            owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        )
+    }
+
+    /// A cap edit's see-av flip runs the wrapper's setter re-check (1676-
+    /// 1677) for every root stamped on the edited parcel — here the owner
+    /// and the root at (120, 128) — and the flipped hide runs
+    /// `ParcelCrossCheck` with `checksame` (ScenePresence.cs 7427-7464):
+    /// the kills go to every other open presence off the parcel, including
+    /// the root over no parcel and the child, never to a god and never to a
+    /// root sharing the parcel. The child itself is never re-checked: the
+    /// wrapper's child branch returns before the setter (1662-1666), so its
+    /// stored hide stays false.
+    #[tokio::test]
+    async fn turning_a_parcel_private_rechecks_every_root_on_it() {
+        let mut scene = bare_scene();
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            _ghost,
+            child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
+        let owner_local = scene.viewers[&owner].local_id;
+        let mate_local = scene.viewers[&mate].local_id;
+        assert!(edited.see_avs, "the fixture parcel starts public");
+
+        // The cap path clears `without_media_details` and writes the three
+        // avatar keys (LandManagementModule.cs 2168-2180): here the one the
+        // hide reads, see-avs.
+        let mut args = echo_args(&edited, edited.flags);
+        args.without_media_details = false;
+        args.see_avs = false;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(edited.local_id)
+            .cloned()
+            .unwrap();
+        assert!(!stored.see_avs, "the stored bit flips");
+        assert!(
+            scene.presences[&owner].parcel_hide && scene.presences[&mate].parcel_hide,
+            "both roots on the parcel flip with it"
+        );
+        assert!(
+            !scene.presences[&child].parcel_hide,
+            "the child is never re-checked"
+        );
+        // Walk order is attach order: the owner's kill lands first, then the
+        // mate's. The god hears neither: the kill arm carries the
+        // `IsViewerUIGod` test (7458), unlike the views arm. The roots
+        // sharing the parcel hear neither other's; the editor is not sent to
+        // itself.
+        assert_eq!(
+            visibility_kinds(&stranger_feed),
+            [
+                ('K', u128::from(owner_local)),
+                ('K', u128::from(mate_local))
+            ]
+        );
+        assert!(
+            visibility_kinds(&god_feed).is_empty(),
+            "a god is not killed on the flip: the kill arm skips IsViewerUIGod"
+        );
+        assert_eq!(
+            visibility_kinds(&ghost_feed),
+            [
+                ('K', u128::from(owner_local)),
+                ('K', u128::from(mate_local))
+            ],
+            "the root over no parcel is killed like the pin's zero id"
+        );
+        assert_eq!(
+            visibility_kinds(&child_feed),
+            [
+                ('K', u128::from(owner_local)),
+                ('K', u128::from(mate_local))
+            ],
+            "the check branch has no child filter on the receiver"
+        );
+        assert!(
+            visibility_kinds(&mate_feed).is_empty(),
+            "a root sharing the parcel keeps the avatar"
+        );
+    }
+
+    /// The flip back, the views arm (ScenePresence.cs 7435-7449): every
+    /// other open presence off the parcel receives the full update, the
+    /// appearance and the animations of each root whose hide flipped, gods
+    /// included — the arm carries no god test — and the two roots on the
+    /// parcel hear nothing.
+    #[tokio::test]
+    async fn turning_a_parcel_public_again_sends_the_views() {
+        let mut scene = bare_scene();
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            _ghost,
+            _child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
+
+        // First the flip down, drained, so the flip back is the only traffic.
+        let mut down = echo_args(&edited, edited.flags);
+        down.without_media_details = false;
+        down.see_avs = false;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: down,
+            },
+            &mut scene,
+        );
+        for feed in [
+            &stranger_feed,
+            &god_feed,
+            &mate_feed,
+            &ghost_feed,
+            &child_feed,
+        ] {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+
+        let mut up = echo_args(&edited, edited.flags);
+        up.without_media_details = false;
+        up.see_avs = true;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: up,
+            },
+            &mut scene,
+        );
+        assert!(
+            !scene.presences[&owner].parcel_hide && !scene.presences[&mate].parcel_hide,
+            "both roots flip back"
+        );
+        let views = |agent: Uuid| {
+            [
+                ('F', agent.as_u128()),
+                ('A', agent.as_u128()),
+                ('M', agent.as_u128()),
+            ]
+        };
+        let both = [views(owner), views(mate)].concat();
+        assert_eq!(
+            visibility_kinds(&stranger_feed),
+            both,
+            "the god-free views arm reaches the other root"
+        );
+        assert_eq!(
+            visibility_kinds(&god_feed),
+            both,
+            "a god is shown on the views arm: it carries no god test"
+        );
+        assert_eq!(visibility_kinds(&ghost_feed), both);
+        assert_eq!(
+            visibility_kinds(&child_feed),
+            both,
+            "the receiver filter has no child term on this arm"
+        );
+        assert!(
+            visibility_kinds(&mate_feed).is_empty(),
+            "the roots on the parcel keep each other"
+        );
+    }
+
+    /// The setter's guard reads the stamp, not the position (1676 compares
+    /// `currentParcelUUID` with the edited id), and the setter runs outside
+    /// the `aland is not null` block (1669): a root stamped on the edited
+    /// parcel but standing over no parcel is re-checked too, its hide
+    /// recomputed from the parcel under the avatar — none there, so the hide
+    /// leaves false — and its flip runs the same god-free views arm as the
+    /// roots on the parcel's. The fixture builds the divergence directly: the
+    /// vagrant arrives while the parcel is private, so the arrival stamps the
+    /// id and the hide by the machinery, then its pose moves out of the
+    /// region without a crossing. It hears no element — the position lookup
+    /// finds no parcel — which is what the send's `if let` buys: a
+    /// `continue` there would skip the re-check with it.
+    #[tokio::test]
+    async fn the_stamped_root_over_no_parcel_is_rechecked_too() {
+        let mut scene = bare_scene();
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            ghost,
+            _child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
+        // After the cast: the recorder lives on the scene it replaces.
+        let sent = record_parcels_by_agent(&mut scene);
+
+        // First the flip down, so the vagrant arrives onto a private parcel.
+        let mut down = echo_args(&edited, edited.flags);
+        down.without_media_details = false;
+        down.see_avs = false;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: down,
+            },
+            &mut scene,
+        );
+
+        let vagrant = Uuid::from_u128(660);
+        let (vagrant_feed, _) = open_viewer_flags(&mut scene, vagrant, true, 1 << 7);
+        arrive_in(&mut scene, vagrant, [128.0, 128.0, 25.0]);
+        assert_eq!(
+            scene.presences[&vagrant].parcel,
+            Some(edited.id),
+            "the arrival stamps the edited id"
+        );
+        assert!(
+            scene.presences[&vagrant].parcel_hide,
+            "the arrival stamps the private parcel's hide"
+        );
+        // The pose moves out of the region without a crossing: the stamp stays.
+        scene.presences.get_mut(&vagrant).unwrap().pose.position = [-56.0, 128.0, 25.0];
+        for feed in [
+            &stranger_feed,
+            &god_feed,
+            &mate_feed,
+            &ghost_feed,
+            &child_feed,
+            &vagrant_feed,
+        ] {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+        sent.lock().unwrap().clear();
+
+        let mut up = echo_args(&edited, edited.flags);
+        up.without_media_details = false;
+        up.see_avs = true;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: up,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(edited.local_id)
+            .cloned()
+            .unwrap();
+        assert!(stored.see_avs, "the stored bit flips back");
+        assert!(
+            !scene.presences[&owner].parcel_hide
+                && !scene.presences[&mate].parcel_hide
+                && !scene.presences[&vagrant].parcel_hide,
+            "all three stamped roots recompute, and the vagrant's hide leaves false with no land under its new position"
+        );
+        let views = |agent: Uuid| {
+            [
+                ('F', agent.as_u128()),
+                ('A', agent.as_u128()),
+                ('M', agent.as_u128()),
+            ]
+        };
+        // The subject walk is the local id order: the owner, the mate, the
+        // vagrant, which attached last.
+        let all = [views(owner), views(mate), views(vagrant)].concat();
+        assert_eq!(
+            visibility_kinds(&stranger_feed),
+            all,
+            "the off-parcel root hears the vagrant's flip too"
+        );
+        assert_eq!(
+            visibility_kinds(&god_feed),
+            all,
+            "a god is shown on the views arm: it carries no god test"
+        );
+        assert_eq!(visibility_kinds(&ghost_feed), all);
+        assert_eq!(
+            visibility_kinds(&child_feed),
+            all,
+            "the receiver filter has no child term on this arm"
+        );
+        assert!(
+            visibility_kinds(&mate_feed).is_empty(),
+            "the roots on the parcel keep each other"
+        );
+        assert!(
+            visibility_kinds(&vagrant_feed).is_empty(),
+            "the vagrant hears neither its own flip nor the parcel's roots"
+        );
+        let queued = sent.lock().unwrap();
+        let count = |agent: Uuid| queued.iter().filter(|(to, _)| *to == agent).count();
+        assert_eq!(
+            count(vagrant),
+            0,
+            "the root over no parcel at its position hears no element, and is re-checked anyway: the send is an `if let`, not a `continue`"
+        );
+        assert_eq!(count(ghost), 0, "the unstamped control hears none either");
+        assert_eq!(count(owner), 1, "the editor hears the element");
+    }
+
+    /// The setter re-check is inert on the UDP path (docs/found/Q647.md's
+    /// TB328 note): a name-only edit leaves `see_avs` stored as it is, the
+    /// recomputed hide equals the stored one, the flip guard (7430-7431)
+    /// returns, and no feed hears a kill or a view. The parcel still stores
+    /// the edit and still sends its element.
+    #[tokio::test]
+    async fn a_udp_style_edit_leaves_the_hide_alone_and_sends_no_visibility() {
+        let mut scene = bare_scene();
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            _ghost,
+            _child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
+        // After the cast: the recorder lives on the scene it replaces.
+        let sent = record_parcels_by_agent(&mut scene);
+
+        // First make the parcel private, so the roots stand with the hide
+        // on: a UDP edit over a hidden parcel must not unhide it.
+        let mut down = echo_args(&edited, edited.flags);
+        down.without_media_details = false;
+        down.see_avs = false;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: down,
+            },
+            &mut scene,
+        );
+        assert!(scene.presences[&owner].parcel_hide && scene.presences[&mate].parcel_hide);
+        for feed in [
+            &stranger_feed,
+            &god_feed,
+            &mate_feed,
+            &ghost_feed,
+            &child_feed,
+        ] {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+        sent.lock().unwrap().clear();
+
+        // The UDP shape: `without_media_details` stays true, the avatar keys
+        // are not written, and only the name moves.
+        let mut args = echo_args(&edited, edited.flags);
+        args.name = "Still Private".into();
+        assert!(args.without_media_details);
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(edited.local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.name, "Still Private");
+        assert!(!stored.see_avs, "the stored bit stays false");
+        assert!(
+            scene.presences[&owner].parcel_hide && scene.presences[&mate].parcel_hide,
+            "the hide stays on"
+        );
+        for feed in [
+            &stranger_feed,
+            &god_feed,
+            &mate_feed,
+            &ghost_feed,
+            &child_feed,
+        ] {
+            assert!(
+                packet_kinds(feed).is_empty(),
+                "no overlay, kill or view without a flag or see-av move"
+            );
+        }
+        let queued = sent.lock().unwrap();
+        let count = |agent: Uuid| queued.iter().filter(|(to, _)| *to == agent).count();
+        assert_eq!(count(owner), 1, "the editor still hears the element");
+        assert_eq!(count(mate), 1, "so does the other root on the parcel");
     }
 
     /// `SetParcelOtherCleanTime` (LandManagementModule.cs 2375-2390): the
