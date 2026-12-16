@@ -190,6 +190,17 @@ pub enum AvatarPacket {
     /// on the land category as a reliable, zero-coded packet; the circuit
     /// carries it on the task outbox the way `ParcelOverlay` does.
     ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer, `LLClientView.cs`
+    /// 6920-6962. C# writes it on the task category, reliable: the pin sets
+    /// only `ResetList`, `Data` and `Header.Zerocoded` (6959) and never clears
+    /// the reliable bit the constructed header carries. The circuit zero-codes
+    /// it and `build_raw` clears the flag when coding does not help, as
+    /// `SendPacketData` does (`LLUDPServer.cs` 774-783).
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
     /// `SendTriggeredSound` (`LLClientView.cs` 3327–3339): `OutPacket` on the
     /// task category. The generated `SoundTriggerPacket` sets
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and

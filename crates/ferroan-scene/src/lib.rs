@@ -112,6 +112,7 @@ pub mod health;
 mod height;
 pub mod iar;
 mod initial;
+pub mod instant_message;
 pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
