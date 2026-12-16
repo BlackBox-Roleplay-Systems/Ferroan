@@ -576,12 +576,26 @@ fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
 /// sink against the recording for that reason, as `scale_replay.rs` 459 does,
 /// and asserts the prefix here.
 ///
-/// Every case in this set says three lines inside one `state_entry`, so on an
-/// unloaded host the two lists read equal and the prefix is all of it. Under a
-/// loaded one the start's drives split and the answer comes up short — the
-/// main-side replay family that shape belongs to, and not a difference between
-/// these two lists. An earlier draft of this test compared them for equality
-/// and went red three runs in five at load average 78 on the same test binary
+/// Every case in this set says its lines inside one `state_entry`: three on
+/// channel 0, and one more on DEBUG_CHANNEL ahead of them where the pin
+/// refuses the call. The recording holds ninety-five cases, eighty-six of
+/// them three lines and nine four — `type-invalid-six`,
+/// `type-invalid-negative`, `float-invalid-code`, `float-nan`,
+/// `float-infinite`, `vector-18-nan`, `vector-invalid-code`,
+/// `rotation-invalid-code` and `rotation-nan` — because `Set/Vehicle.cs`
+/// 81-85 records every `said` line, the DEBUG_CHANNEL refusals included:
+/// `LSLError` (Pin10 `LSLSystemAPI.cs` 277) runs `ScriptShoutError`
+/// (269-272), which runs `ShoutError` (658-662), and that puts
+/// `Script error: LSL Runtime Error: ...` on DEBUG_CHANNEL, 2147483647
+/// (`SlConst.cs` 77), and lets the script run on. A recording that dropped
+/// those lines could not tell a refused call from one that stored nothing, so
+/// the prefix is asserted against four as well as three, and
+/// [`ferroan_scripting::START_SAYS`] is 128, past both counts: on an unloaded
+/// host the two lists read equal and the prefix is all of it. Under a loaded
+/// one the start's drives split and the answer comes up short — the main-side
+/// replay family that shape belongs to, and not a difference between these
+/// two lists. An earlier draft of this test compared them for equality and
+/// went red three runs in five at load average 78 on the same test binary
 /// hash, green on the retry (`.scratch/test-vehicle8.log`,
 /// `.scratch/retry1.log`, `.scratch/retry2.log`, `.scratch/retry3.log`).
 fn run_case(
