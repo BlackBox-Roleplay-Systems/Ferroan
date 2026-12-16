@@ -10,7 +10,7 @@
 // answers the empty text, and one that parses is read as a key alone. The
 // argument is the LSL `key` the signature table declares
 // (Defaults.cs 6598-6602, `ParamTypes = { VarType.Key }`; the compiled form is
-// slua-patch/ossl-builtins.txt 342), while the pin's glue crosses it as the
+// slua-patch/ossl-builtins.txt 401), while the pin's glue crosses it as the
 // text a script's `(string)k` gives (`SyscallShim.cs` 9108-9113 pops the
 // argument through `ConvToString`, 53-58), so the shim renders the engine's
 // key to that text and the frame parses it with the pin's own `UUID.TryParse`
