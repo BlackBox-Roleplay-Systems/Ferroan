@@ -39,9 +39,10 @@ on a prim whose `_vehicle` is the split-test rig's controller and writes
 `motor-stop.txt`: the controller's words before the call, after it and after the
 host's next Update, for a deferred host, a host that does not defer, an InWorldz
 car banked by its roll and a prim that is not crossing. The recording backend
-accepts the vehicle restore's own body calls (friction-min, allow-sleeping,
-continuous collision, activation) under its crossing flag, as it accepts the
-ordinary restore's. It calls `VehicleController` type, preset and
+accepts the ordinary restore's own body calls under its crossing flag, and the
+vehicle restore's additional ones (friction-min, allow-sleeping, continuous
+collision, activation) under a vehicle-restore flag only the vehicle capture
+sets, so the ordinary crossing capture keeps throwing on them. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.
 It calls the pinned `VehicleController` step path through the split-test rig,
 with the body reads and writes logged in order, and the saved vehicle's two

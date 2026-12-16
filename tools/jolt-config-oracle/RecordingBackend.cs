@@ -115,12 +115,16 @@ sealed class RecordingBackend : IPhysicsBackend
     // only while this is set, so a character compile still fails closed.
     internal bool RecordGravity;
     // Off unless the crossing capture is restoring a parked body or removing one.
-    // Those calls are accepted and not stored as gravity writes. A vehicle prim's
-    // restore also applies the vehicle's own body params (JoltPrim.cs 2755-2767):
-    // the friction-min, sleeping, continuous-collision and activation calls are
-    // accepted the same way; the step provider is never attached, because the
-    // capture's prim never steps one.
+    // Those calls are accepted and not stored as gravity writes.
     internal bool RecordCrossing;
+    // Off unless the vehicle capture is restoring a parked body under a vehicle
+    // prim. A vehicle prim's restore also applies the vehicle's own body params
+    // (JoltPrim.cs 2755-2767): the friction-min, sleeping, continuous-collision
+    // and activation calls are accepted under this flag alone, so the ordinary
+    // crossing capture, whose prim has no vehicle and whose pin makes none of
+    // these calls, keeps throwing on them. The step provider is never attached,
+    // because the capture's prim never steps one.
+    internal bool RecordVehicleRestore;
     internal int RebuildRequests;
     internal readonly List<uint> RemovedBodies = new();
     internal int Activates;
@@ -447,7 +451,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyFrictionMin(BodyId body, bool min)
     {
-        if (!RecordGravity && !RecordCrossing)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public float GetShapeVolume(ShapeId shape)
@@ -508,7 +512,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void ActivateBody(BodyId body)
     {
-        if (!RecordGravity && !RecordCrossing)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
         Activates++;
     }
@@ -518,12 +522,12 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyAllowSleeping(BodyId body, bool allow)
     {
-        if (!RecordGravity && !RecordCrossing)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public void SetBodyContinuousCollision(BodyId body, ContinuousCollision mode)
     {
-        if (!RecordGravity && !RecordCrossing)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public void SetBodyWantsContactEvents(BodyId body, bool wants)

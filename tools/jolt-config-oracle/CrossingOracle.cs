@@ -170,7 +170,7 @@ static class CrossingOracle
     static VehicleFailure RecordVehicleFailure(Type primType, Quaternion orientation, Vector3 linear, Vector3 angular, Vector3 position, bool defer, bool banking, string away)
     {
         var scene = new JoltScene();
-        var backend = new RecordingBackend { RecordCrossing = true };
+        var backend = new RecordingBackend { RecordCrossing = true, RecordVehicleRestore = true };
         SetRegion(scene, 256, 256);
         object prim = Prim(primType, scene, backend, away, position, linear, angular, orientation, 0u, 1u);
         var rig = MakeVehicleRig(defer, banking);
