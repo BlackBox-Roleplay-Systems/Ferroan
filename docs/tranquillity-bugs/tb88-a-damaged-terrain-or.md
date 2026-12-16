@@ -1,0 +1,5 @@
+# TB88
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB88 | 25 Nov 2026, Q82 review | `Source/OpenSim.Framework/TerrainData.cs` (constructor 496, `FromCompressedTerrainSerializationV2D` 759–765, `FromCompressedTerrainSerializationV2DGZip` 822–828, the `catch` at 586–589, `FromCompressedTerrainSerialization2D` 671–713) and `Source/OpenSim.Region.Framework/Scenes/Scene.cs` `LoadWorldMap` (2313–2385) (`c401bceecd`) | A damaged `terrain` or `bakedterrain` blob loads as a zeroed or partial heightmap, logged as "terrain may be damaged", and the region runs on it. A damaged baked row is kept and copied into `terrain` when that row is missing, so the damage is persisted. Only a NULL cell (SQLite; MySQL and PostgreSQL read it as no map), a NULL revision, an out-of-range revision or a truncated Compressed2D blob throws; then the row is logged and overwritten | Nobody: a viewer or server gets no use from a zeroed map | Ferroan refuses to start on a damaged `terrain` or `bakedterrain` row and writes nothing (D72) | Not filed yet |
