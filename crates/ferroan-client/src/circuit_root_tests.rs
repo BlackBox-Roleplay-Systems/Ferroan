@@ -653,13 +653,13 @@ async fn a_view_child_and_a_child_complete_movement_fire_the_arrival_listener() 
     }
 }
 
-/// A full listener channel drops the event and the packet loop moves on: the
-/// listener's fetch consumes the stored set, so a firing queued behind an
-/// in-flight one would find the list empty anyway. The dropped firing is the
-/// bound hit, so its readout reports the channel's configured depth — the
-/// bound the `docs/limits/region.movement-listener.md` entry names — and not
-/// the live remaining capacity, which is 0 at the instant the full send
-/// failed. A channel whose receiver is gone is closed rather than full: its
+/// A full listener channel drops the event and the packet loop moves on: a
+/// dropped firing costs nothing, because the region's wiring holds its fetch
+/// back while its forward delivers nothing, so no firing consumes the stored
+/// set. The dropped firing is the bound hit, so its readout reports the
+/// channel's configured depth — the bound the
+/// `docs/limits/region.movement-listener.md` entry names — and not the live
+/// remaining capacity, which is 0 at the instant the full send failed. A channel whose receiver is gone is closed rather than full: its
 /// drop is not a bound hit and reports nothing. Both phases live in one test
 /// because the counter is process-global and no other test in this binary
 /// raises the id.

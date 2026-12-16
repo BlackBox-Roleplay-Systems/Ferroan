@@ -98,34 +98,41 @@
 //! just completed movement), the NPC test (169) is false because a seated NPC
 //! gets no viewer circuit (`crates/ferroan-scene`'s `npc.rs`), the circuit
 //! word is the accepted login's `teleport_flags` (171–172) — and only an open
-//! gate fetches, so a closed gate never consumes the stored set. The fetch is
-//! the service's read-then-delete (`OfflineIMService.cs` 107–117): the first
-//! firing delivers, and a later one is answered the empty list. Each message
-//! of the answer is forwarded through a [`MessageTransfer`] carrying the
-//! visitor's own seat as its one presence page: the store keys its rows by the
-//! recipient (`store_message` counts and writes `im.toAgentID`), so every
+//! gate reaches the fetch, so a closed gate never consumes the stored set. The
+//! fetch is the service's read-then-delete (`OfflineIMService.cs` 107–117): the
+//! first call drains the set and a later one is answered the empty list. Each
+//! message of the answer is forwarded through a [`MessageTransfer`] carrying
+//! the visitor's own seat as its one presence page: the store keys its rows by
+//! the recipient (`store_message` counts and writes `im.toAgentID`), so every
 //! answered message is addressed to this visitor and the pin's
 //! `GetScenePresence` lookup can find no one else here. The pin's
 //! `SendInstantMessage` viewer packet and its XML-RPC grid transport are Q331's
 //! later rows, so a send here is the decision core's report, logged beside the
 //! message it carried; the pin's callback ignores the result either way.
 //!
-//! Until those rows land, a region configured with the offline module and a URL
-//! consumes the visitor's stored set on arrival and forwards each message as this
-//! report only: the message does not reach the viewer, and the row is gone
-//! regardless. The shipped `RegionServerDefaults.ini` leaves `[Messaging]`'s
+//! Because the fetch is the only destructive step on this path and the pin's
+//! grammar has no read that leaves the rows, it runs only where the forward
+//! delivers — [`FORWARD_DELIVERS`]'s question, and today no. So a region
+//! configured with the offline module and a URL holds every arrival's fetch
+//! back: the gates run, the firing is logged, the stored set stays the
+//! visitor's copy, and nothing is forwarded, because a forward that reaches no
+//! one would delete what it could not deliver. The row that gives the transfer
+//! module its viewer packet or its XML-RPC transport turns the fetch back on;
+//! D266 records the withdrawal of the consumption an earlier round booked. The
+//! shipped `RegionServerDefaults.ini` leaves `[Messaging]`'s
 //! `OfflineMessageModule` and `OfflineMessageURL` commented out (1057–1058), so
-//! the default region's gate stays closed and consumes nothing; D266 books the
-//! consequence for a configured region.
+//! the default region's gate stays closed and never reaches the fetch at all.
 //!
 //! The reply bound is the region's existing service-call allowance
 //! (`http.response-bytes` at 1 MiB, `docs/LIMITS.md`); the pin's connector
-//! reads the whole reply. A stored set whose reply crosses the bound is
-//! refused after the service has already deleted the rows, logged through the
-//! limit's readout, and forwarded as nothing — a Ferroan divergence for the
-//! offline-IM delivery rows to revisit. The channel the circuit fires on is
-//! bounded and drops on full: the listener's fetch consumes the stored set, so
-//! a firing queued behind an in-flight one would find the list empty anyway.
+//! reads the whole reply. Where the fetch does run, a stored set whose reply
+//! crosses the bound is refused after the service has already deleted the rows,
+//! logged through the limit's readout, and forwarded as nothing — a Ferroan
+//! divergence for the offline-IM delivery rows to revisit, and one more reason
+//! the hold-back stands. The channel the circuit fires on is bounded and drops
+//! on full: a dropped firing costs nothing today, because no firing fetches,
+//! and once the fetch runs again its rows stay for a later arrival, since the
+//! service deletes only inside a `GetMessages` that answers them.
 //!
 //! No new bound of its own: the fetch reply is bounded by the read above and
 //! the store's own reads (`offlineim.get-bytes`), each message is bounded
@@ -154,6 +161,35 @@ const TRANSFER_MODULE: &str = "MessageTransferModule";
 /// plugin id, read as `Setup_<id>` at `RegionModulesControllerPlugin.cs`
 /// 154–158).
 const HG_SETUP_KEY: &str = "Setup_GroupsServiceHGConnectorModule";
+
+/// Whether the forwarding half of this path puts a message where the pin's
+/// puts it: on the present viewer's circuit through
+/// `ScenePresence.ControllingClient.SendInstantMessage`
+/// (`MessageTransferModule.cs` 168 for a root and 177 for a child), or on
+/// another region over XML-RPC through `SendGridInstantMessageViaXMLRPC` (183).
+///
+/// `false`, and the two halves that would answer true are Q331's pending rows,
+/// not this one's: [`MessageTransfer::send`] answers the pin's decision for a
+/// recipient present in this scene and encodes no viewer packet
+/// (`instant_message.rs` 42, "The viewer packet is a later row, and it stays
+/// unencoded"), and the wiring builds the module with the visitor's own seat as
+/// its only presence and no grid transport, so `deliver_grid` finds no region
+/// to send to and answers undeliverable.
+///
+/// The fetch is the only destructive step on this path, and the pin's grammar
+/// has no read that leaves the rows behind: the service deletes inside
+/// `GetMessages` (`OfflineIMService.cs` 116–117, "Then, delete them") and the
+/// connector's `GET` (82–104) is its only read, so a fetch whose forward is a
+/// report only destroys the visitor's only copy of every stored message. While
+/// the forward cannot deliver, [`HgArrival::on_movement_complete`] therefore
+/// holds the fetch back: the gates still run, the firing is logged, and the
+/// stored set stays for the row that installs the delivery. That is the
+/// independent review's FIX 1 of 15 December 2026, which withdraws the
+/// consumption [D266](../../../docs/DECISIONS.md) once booked.
+///
+/// The row that gives `MessageTransfer` its viewer packet or its XML-RPC
+/// transport turns this to `true`; until then no configured region fetches.
+const FORWARD_DELIVERS: bool = false;
 
 /// Why the fetch answered nothing. The pin's connector turns a failed request
 /// into the empty list; the region logs the failure instead of swallowing it,
@@ -194,8 +230,11 @@ impl OfflineImClient {
     /// the pin's empty list; a map is decoded entry by entry, each value that
     /// is itself a map becoming one message and each other value skipped
     /// (100–103). The service deletes the rows inside this call
-    /// (`OfflineIMService.cs` 116–117), so the first firing delivers and a
-    /// later one is answered the empty list.
+    /// (`OfflineIMService.cs` 116–117), so running it destroys the set it
+    /// answers: the first caller delivers and a later one is answered the empty
+    /// list. That is why [`HgArrival::on_movement_complete`] holds this call
+    /// back while [`FORWARD_DELIVERS`] is false. The client is the pin's
+    /// connector and is unchanged for the row that installs the delivery.
     pub async fn get_messages(
         &self,
         principal: Uuid,
@@ -340,6 +379,14 @@ impl HgArrival {
                     "absent"
                 },
             );
+            if offline.is_some() && !FORWARD_DELIVERS {
+                // The operator who set both keys is the one whose visitors'
+                // stored messages stay put, so the hold-back is said once here
+                // rather than only in the per-firing debug line.
+                tracing::warn!(
+                    "ferroan-region: the Hypergrid arrival is configured with the offline IM service, but its forward reaches no one yet — the transfer module's viewer packet and grid transport are later rows — so arrivals hold their fetch back and the stored messages stay in the offline store"
+                );
+            }
         }
         Ok(Self {
             connector,
@@ -362,9 +409,10 @@ impl HgArrival {
     /// off `GetAgentCircuitData(client.AgentId)` (171).
     ///
     /// The answer is the core's report, or `None` when a gate closed, the
-    /// fetch failed or the seat could not be read — nothing fetched, nothing
-    /// forwarded, and the stored set left in place, in every one of those
-    /// cases. The report is logged here; the caller drops it.
+    /// fetch was held back because the forward delivers nothing
+    /// ([`FORWARD_DELIVERS`]), the fetch failed or the seat could not be read —
+    /// nothing fetched, nothing forwarded, and the stored set left in place, in
+    /// every one of those cases. The report is logged here; the caller drops it.
     pub async fn on_movement_complete(
         &self,
         frame: Option<&TerrainFrame>,
@@ -421,9 +469,25 @@ impl HgArrival {
         if !hg_groups::reaches_fetch(&probe) {
             return None;
         }
-        // 175: `GetMessages`. The service reads the set, decodes it and only
-        // then deletes the rows, so a fetch that failed leaves the set in
-        // place; a fetch that answered consumed it.
+        // The hold-back, and the reason it is here rather than at a gate: 175
+        // is the pin's destructive step and the only one this path takes. The
+        // service deletes the rows inside the `GET` it answers
+        // (`OfflineIMService.cs` 116–117) and the connector has no read that
+        // leaves them (82–104), so a fetch whose forward reaches no one
+        // destroys the visitor's only copy. FIX 1 of the independent review of
+        // 15 December 2026; D266's consumption is withdrawn.
+        if !FORWARD_DELIVERS {
+            tracing::debug!(
+                "ferroan-region: the Hypergrid arrival for {agent_id} is held back: its stored messages stay in the offline store because the forward delivers nothing yet"
+            );
+            return None;
+        }
+        // 175: `GetMessages`. The service deletes the rows inside the call,
+        // after it has read them (`OfflineIMService.cs` 107–117), so a fetch
+        // that fails on the way back — a refused status, a transport error, a
+        // reply over the region's bound, a stored document the parser refuses —
+        // can leave the set deleted and undelivered. Nothing on this path puts
+        // them back: the connector's `STORE` is P6.50's.
         let Some(client) = self.offline.as_ref() else {
             // Unreachable behind `reaches_fetch`; the binding keeps the types
             // honest without an unwrap on a value the gate just proved.
@@ -494,7 +558,6 @@ impl HgArrival {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::instant_message::Delivery;
     use ferroan_http::{build_xml_response, post_form};
     use ferroan_scene::Presence;
     use ferroan_services::offlineim::OfflineImHttp;
@@ -997,82 +1060,78 @@ mod tests {
         frame
     }
 
-    /// The row's close, end to end through the real components: an open gate
-    /// fetches the visitor's set from the compiled-behaviour service, forwards
-    /// every message in the answer's order through the transfer core, and the
-    /// service's delete-on-read leaves no row behind.
+    /// The row's close held back at its one destructive step, end to end
+    /// through the real components: an open gate runs the wiring's gates,
+    /// answers `None` without fetching, and leaves the visitor's two rows where
+    /// they are. The service this world runs is the one that deletes on a
+    /// read (`OfflineIMService.cs` 116–117), and the last two assertions are
+    /// the control that says so: asked directly, its `GET` answers both stored
+    /// documents in order and leaves none behind. So the two rows that survived
+    /// the firing survived because no `GET` ran, not because the store is inert,
+    /// and a wiring that fetched would drain them and fail here.
     #[tokio::test]
-    async fn an_open_gate_fetches_forwards_and_consumes_the_stored_set() {
+    async fn an_open_gate_holds_the_fetch_back_and_leaves_the_stored_set() {
         let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
-        let report = wiring(&world)
-            .on_movement_complete(
-                Some(frame.as_ref()),
-                uuid(VISITOR),
-                crate::hg_groups::VIA_HG_LOGIN,
-            )
+        assert!(
+            wiring(&world)
+                .on_movement_complete(
+                    Some(frame.as_ref()),
+                    uuid(VISITOR),
+                    crate::hg_groups::VIA_HG_LOGIN,
+                )
+                .await
+                .is_none(),
+            "the hold-back answered the core's report"
+        );
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
+        let answered = world
+            .client
+            .get_messages(uuid(VISITOR))
             .await
-            .expect("the firing ran");
-        assert!(report.fetched);
-        assert_eq!(report.forwarded.len(), 2);
+            .expect("the get");
         assert_eq!(
-            report
-                .forwarded
+            answered
                 .iter()
-                .map(|row| row.message.from_agent_id)
+                .map(|row| row.from_agent_id)
                 .collect::<Vec<Uuid>>(),
             vec![uuid(0xF1), uuid(0xF2)]
         );
         assert_eq!(
-            report
-                .forwarded
+            answered
                 .iter()
-                .map(|row| row.message.message.as_str())
+                .map(|row| row.message.as_str())
                 .collect::<Vec<&str>>(),
             ["first", "second"]
         );
-        for row in &report.forwarded {
-            let send = row.send.as_ref().expect("no cap refused a stored message");
-            assert_eq!(send.result, Some(true));
-            assert_eq!(send.delivery, Delivery::Root);
-        }
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
-        assert!(
-            world
-                .client
-                .get_messages(uuid(VISITOR))
-                .await
-                .expect("the get")
-                .is_empty()
-        );
         world.stop().await;
     }
 
+    /// A demoted seat holds the fetch back the same way: the hold-back is the
+    /// forward's and not the seat's, and the frame's child flag is read on the
+    /// way to it. The routing that flag decides is the transfer core's own
+    /// (`Delivery::Child`, `instant_message.rs` 348–355), which
+    /// `fixtures/instant-message`'s `child-only` case records at the pin; this
+    /// path cannot reach it while `FORWARD_DELIVERS` is false.
     #[tokio::test]
-    async fn a_child_seat_forwards_to_the_child() {
+    async fn a_child_seat_holds_the_fetch_back_too() {
         let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         let frame = seated_frame(uuid(VISITOR), true).await;
-        let report = wiring(&world)
-            .on_movement_complete(
-                Some(frame.as_ref()),
-                uuid(VISITOR),
-                crate::hg_groups::VIA_HG_LOGIN,
-            )
-            .await
-            .expect("the firing ran");
-        assert!(report.fetched);
-        assert_eq!(report.forwarded.len(), 1);
-        assert_eq!(
-            report.forwarded[0]
-                .send
-                .as_ref()
-                .expect("the send")
-                .delivery,
-            Delivery::Child
+        assert!(
+            wiring(&world)
+                .on_movement_complete(
+                    Some(frame.as_ref()),
+                    uuid(VISITOR),
+                    crate::hg_groups::VIA_HG_LOGIN,
+                )
+                .await
+                .is_none()
         );
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 1);
         world.stop().await;
     }
 
@@ -1160,36 +1219,34 @@ mod tests {
         world.stop().await;
     }
 
-    /// The pin's repeated-firing semantics: the first firing delivers because
-    /// `GetMessages` deletes the rows before it returns, and a later firing is
-    /// answered the empty list (OfflineIMService.cs 116–117, 104–105).
+    /// A repeat firing holds the fetch back the same way, so the visitor's set
+    /// is still whole after two of them and nothing accumulates or drains
+    /// between them. The pin's own repeated-firing semantics — the first
+    /// `GetMessages` deletes and a later one is answered the empty list
+    /// (`OfflineIMService.cs` 116–117, 104–105) — are the service's, read off
+    /// the compiled pin's recording by
+    /// `the_consumed_column_states_the_pins_observed_delete` in
+    /// `tests/hg_arrival_fixtures.rs`; this path runs no fetch to test them
+    /// against while the hold-back stands.
     #[tokio::test]
-    async fn a_later_firing_is_answered_the_empty_list() {
+    async fn a_later_firing_leaves_the_stored_set_too() {
         let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
-        let first = wiring(&world)
-            .on_movement_complete(
-                Some(frame.as_ref()),
-                uuid(VISITOR),
-                crate::hg_groups::VIA_HG_LOGIN,
-            )
-            .await
-            .expect("the first firing ran");
-        assert!(first.fetched);
-        assert_eq!(first.forwarded.len(), 2);
-        let second = wiring(&world)
-            .on_movement_complete(
-                Some(frame.as_ref()),
-                uuid(VISITOR),
-                crate::hg_groups::VIA_HG_LOGIN,
-            )
-            .await
-            .expect("the second firing ran");
-        assert!(second.fetched);
-        assert!(second.forwarded.is_empty());
-        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
+        for _ in 0..2 {
+            assert!(
+                wiring(&world)
+                    .on_movement_complete(
+                        Some(frame.as_ref()),
+                        uuid(VISITOR),
+                        crate::hg_groups::VIA_HG_LOGIN,
+                    )
+                    .await
+                    .is_none()
+            );
+        }
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
         world.stop().await;
     }
 }

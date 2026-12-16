@@ -3143,10 +3143,14 @@ async fn dispatch<T, F, R>(
 }
 
 /// How many movement-complete events one circuit may queue for the region's
-/// Hypergrid arrival listener before a full channel drops one. The wiring's
-/// fetch consumes the stored set, so a dropped firing would find the list
-/// empty anyway; the UDP loop never waits on the listener, and the drop
-/// carries the `region.movement-listener` readout
+/// Hypergrid arrival listener before a full channel drops one. A dropped
+/// firing costs nothing the pin would have delivered: the wiring holds its
+/// fetch back while the forward delivers nothing (`hg_arrival.rs`'s
+/// `FORWARD_DELIVERS`), so no firing consumes, and once the fetch runs again
+/// the rows a dropped firing would have answered stay for a later arrival,
+/// because the service deletes only inside a `GetMessages` that answers them
+/// (`OfflineIMService.cs` 116–117). The UDP loop never waits on the listener,
+/// and the drop carries the `region.movement-listener` readout
 /// (`docs/limits/region.movement-listener.md`).
 const MOVEMENT_LISTENER_DEPTH: usize = 4;
 
@@ -3551,10 +3555,11 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         continue;
                     }
                     // The pin raises the handler for this packet
-                    // (`LLClientView.cs` 9456–9463). The wiring's fetch and
-                    // forwarding run to completion before the circuit is
-                    // dropped, as the root-arrival arm does for its service
-                    // work, and the report is logged inside the wiring.
+                    // (`LLClientView.cs` 9456–9463). The wiring runs to
+                    // completion before the circuit is dropped, as the
+                    // root-arrival arm does for its service work; what it runs
+                    // today is the gates and the hold-back, and the report or
+                    // its absence is logged inside the wiring.
                     let firing = async {
                         config
                             .hg_arrival
@@ -5125,17 +5130,92 @@ mod tests {
         count
     }
 
-    /// The row's close on the real path (Q756's review fix): an HG visitor's
-    /// `CompleteAgentMovement` packet raises the circuit's movement event —
-    /// the pin's `OnCompleteMovementToRegion` scope, `LLClientView.cs`
-    /// 9456–9463 — the region's select arm runs the arrival wiring against the
-    /// scene frame, and the wiring's fetch is the real service's
-    /// read-then-delete (`OfflineIMService.cs` 107–117): the visitor's two
-    /// stored rows drain. The seat the wiring reads is the one the serve setup
-    /// posted through `attach_chat`; the frame answers requests in order, so a
-    /// query behind that post sees the seat.
+    /// A `MakeWriter` collecting everything the subscriber formats, as
+    /// `terrain_save.rs`'s capture harness does, so the wiring's hold-back is
+    /// an observed fact and not a window that expired. The subscriber is this
+    /// thread's default, set before the region starts: the test's runtime is
+    /// current-thread, so the region's dispatch and its per-circuit tasks are
+    /// polled on this thread and their events reach it. A global install would
+    /// be process-wide state shared with every other test in this binary, and
+    /// one subscriber per process is all there is.
+    #[derive(Clone, Default)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// Wait, bounded, for the wiring's own line about `agent`, so the
+    /// assertions after it cannot pass on a region whose movement arm never
+    /// ran: the firing is observed, and the row count that follows is the
+    /// wiring's doing rather than an arm that stayed idle.
+    async fn wait_for_hold_back(lines: &CapturedLines, agent: Uuid) -> String {
+        let needle = format!("the Hypergrid arrival for {agent}");
+        let start = tokio::time::Instant::now();
+        loop {
+            let out = String::from_utf8(
+                lines
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .expect("the subscriber formats UTF-8");
+            if out.contains(&needle) {
+                return out;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                panic!("the wiring never logged the hold-back within 20 s; captured:\n{out}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The row's close on the real path, at the step the independent review of
+    /// 15 December 2026 marked FIX 1: an HG visitor's `CompleteAgentMovement`
+    /// packet raises the circuit's movement event — the pin's
+    /// `OnCompleteMovementToRegion` scope, `LLClientView.cs` 9456–9463 — the
+    /// region's select arm runs the arrival wiring against the scene frame, the
+    /// wiring's gates open on the `ViaHGLogin` bit with both modules set, and
+    /// the fetch is held back rather than run, because the service's
+    /// read-then-delete (`OfflineIMService.cs` 107–117) would destroy the
+    /// visitor's only copy of a forward that reaches no one. The visitor's two
+    /// rows are therefore still there when the wiring's own hold-back line has
+    /// been observed, and the direct `GET` at the end is the control that the
+    /// service in this test does delete: two rows left behind are the
+    /// hold-back's doing and not an inert store. A wiring that fetched would
+    /// drain them and fail at the count.
+    ///
+    /// The seat the wiring reads is the one the serve setup posted through
+    /// `attach_chat`; the frame answers requests in order, so a query behind
+    /// that post sees the seat.
     #[tokio::test]
-    async fn a_completed_hg_movement_consumes_the_stored_messages() {
+    async fn a_completed_hg_movement_leaves_the_stored_messages() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .finish();
+        // This thread's default, set before the region starts; the
+        // current-thread runtime polls the region's tasks here.
+        let _guard = tracing::subscriber::set_default(subscriber);
         let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
@@ -5147,19 +5227,33 @@ mod tests {
         let socket = open(&harness, visitor).await;
         movement(&socket, visitor, 2).await;
         wait_arrival(&socket).await;
-        // The firing runs on the region's select arm after the packet; the
-        // rows drain on that fetch, so the probe polls to zero inside the
-        // bound. A firing that never ran leaves the rows counted.
-        let drained = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if stored_message_count(&service, visitor.agent_id).await == 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await;
-        assert!(drained.is_ok(), "the stored set was not consumed");
+        wait_for_hold_back(&lines, visitor.agent_id).await;
+        assert_eq!(
+            stored_message_count(&service, visitor.agent_id).await,
+            2,
+            "the arrival consumed the visitor's stored messages"
+        );
+        // The control: the same service, asked directly, answers the set and
+        // deletes it, so the count above is the wiring's hold-back and not a
+        // store that never removes a row.
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_string(), Field::Str("GET".to_string()));
+        fields.insert(
+            "PrincipalID".to_string(),
+            Field::Str(visitor.agent_id.to_string()),
+        );
+        let reply = ferroan_http::post_form(&format!("http://{}/offlineim", service.addr), &fields)
+            .await
+            .expect("the get");
+        assert!(
+            matches!(reply.get("RESULT"), Some(Field::Map(_))),
+            "the direct get did not answer a set: {reply:?}"
+        );
+        assert_eq!(
+            stored_message_count(&service, visitor.agent_id).await,
+            0,
+            "the direct get left the rows the pin's delete removes"
+        );
         harness.finish().await.unwrap();
         service.stop().await;
     }
@@ -5168,10 +5262,11 @@ mod tests {
     /// the listener per circuit, not per login — and the wiring's gate closes
     /// at the pin's bit test (`Constants.cs` 152,
     /// `GroupsServiceHGConnectorModule.cs` 171–172), so the fetch never runs
-    /// and the stored set stays
-    /// in place for a later HG arrival. The window is the positive test's
-    /// polling loop run backwards: three seconds past the arrival with the
-    /// rows still counted.
+    /// and the stored set stays in place for a later HG arrival. The window is
+    /// three seconds past the arrival with the rows still counted. This gate
+    /// closes before the hold-back's own line, so the line the positive test
+    /// above waits for is absent here and the window is the whole proof: a
+    /// wiring that fetched past the bit would drain the rows inside it.
     #[tokio::test]
     async fn a_completed_movement_without_the_hg_bit_consumes_nothing() {
         let mut service = offline_service().await;

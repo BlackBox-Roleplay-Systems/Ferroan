@@ -2362,12 +2362,15 @@ impl State {
                 // (`LLClientView.cs` 9456–9463), so the region's arrival
                 // listener sees a view child's packet and a second root packet
                 // exactly as it sees the first root's. A full or closed channel
-                // drops the event and the UDP loop moves on: the listener's
-                // fetch consumes the stored set, so the firings that would
-                // queue behind an in-flight one would find the list empty
-                // anyway (`OfflineIMService.cs` 116–117), and the first firing
-                // cannot be dropped because the channel starts empty. Only a
-                // full channel is the bound the
+                // drops the event and the UDP loop moves on: a dropped firing
+                // costs nothing, because the region's wiring holds its fetch
+                // back while the forward delivers nothing
+                // (`ferroan-region`'s `hg_arrival.rs`), so no firing consumes
+                // the stored set, and once the fetch runs again the rows a
+                // dropped firing would have answered stay for a later arrival
+                // (`OfflineIMService.cs` 104–105, 116–117), and the first
+                // firing cannot be dropped because the channel starts empty.
+                // Only a full channel is the bound the
                 // `docs/limits/region.movement-listener.md` entry names, and
                 // only its drop carries the `region.movement-listener`
                 // readout: the channel's configured depth as the bound and one

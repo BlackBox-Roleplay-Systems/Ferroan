@@ -79,7 +79,10 @@
 //! `CompleteAgentMovement` whose circuit code matches, with no root-or-child
 //! guard (`LLClientView.cs` 9456–9463) — and with either handle missing that
 //! is the pin's null-module case: nothing fetched, nothing forwarded, nothing
-//! consumed.
+//! consumed. While the forward reaches no one the caller does not reach the
+//! fetch either (`crate::hg_arrival`'s `FORWARD_DELIVERS`): the fetch is the
+//! destructive step and this core answers the pin's decision for a send that
+//! encodes no packet, so a set consumed against it would be gone.
 //! [docs/found/Q756.md](../../../docs/found/Q756.md) records the chain and
 //! what is still missing.
 //!
