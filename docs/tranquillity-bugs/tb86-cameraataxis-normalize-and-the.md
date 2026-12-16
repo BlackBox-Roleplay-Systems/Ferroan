@@ -1,0 +1,5 @@
+# TB86
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB86 | 25 Nov 2026, Q46b review | `Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs` `HandleAgentUpdate` (line 3043) and `Lookat` (648–655), with libopenmetaverse `Vector3.Normalize` (`OpenMetaverse.Types/Vector3.cs` 227–262 at `a3596616c1`) (`c401bceecd`) | `CameraAtAxis.Normalize()`, and the same call on the left and up axes, runs on a copy of the auto-property and changes nothing, so the stored camera axes are the packet's, not unit vectors. `Lookat` then normalises the flattened at axis; on the SSE4.1 path it divides by the length, on the scalar path it multiplies by the reciprocal, so the last bit of GridUser's `LastLookAt` depends on the CPU | Nobody: the at axis a viewer sends is already a unit vector, and `Lookat` normalises again | Ferroan stores the at axis as sent and computes `Lookat` the SSE way, so GridUser gets the bits an x86-64 C# region stores. The other uses of the camera axes are unchanged | Not filed yet |
