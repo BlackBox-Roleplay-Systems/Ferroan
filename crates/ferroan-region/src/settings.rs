@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Apply stored region settings to the handshake and keep the spawn points.
+//! Apply stored region settings to the handshake, keep the spawn points, and
+//! build the `RegionInfo` packet's model over the stored row.
 //!
 //! SQLite, MySQL and PostgreSQL all read an existing row. A missing file, and a
 //! missing MySQL or PostgreSQL row, stay on the fresh handshake defaults.
@@ -79,6 +80,35 @@ fn handshake_of(settings: &RegionSettings) -> StoredHandshake {
 fn narrow(value: f64) -> f32 {
     let narrow = value as f32;
     if narrow.is_finite() { narrow } else { 0.0 }
+}
+
+/// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
+/// from `serve` for the reason `parcel_region` in the binary is extracted:
+/// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
+/// parameters, so a call site that swaps them compiles, and every viewer would
+/// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
+/// agent bound with nothing red. `RegionType` is the region section's own key,
+/// which the handshake already carries as its product name (`config.rs` 592,
+/// 631), and `RegionName` is the section name.
+///
+/// Q717 moved it here from the binary, where only the binary's own tests could
+/// reach it: the region-settings reopen proofs build the model through this
+/// function — the production startup install's own call — instead of beside
+/// it, so a dropped row, a swapped capacity pair or a wrong name reddens the
+/// proofs rather than only the binary's tests.
+pub fn region_info_model_for(
+    config: &crate::config::RegionConfig,
+    settings: Option<&RegionSettings>,
+    estate: Option<&ferroan_scene::StoredEstate>,
+) -> ferroan_scene::RegionInfoModel {
+    ferroan_scene::RegionInfoModel::new(
+        &config.name,
+        &config.handshake.product_name,
+        config.agent_capacity,
+        config.object_capacity,
+        settings,
+        estate,
+    )
 }
 
 #[cfg(test)]
