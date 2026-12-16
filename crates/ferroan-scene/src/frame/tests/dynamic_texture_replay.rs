@@ -530,6 +530,16 @@ fn the_chat_arm_writes_the_pins_error_chat_and_caches_nothing() {
 /// registering, and the answer the script gets is the throw's either way.
 #[test]
 fn a_refused_walk_registers_nothing_and_the_url_bound_answers_zero() {
+    // The 9000-byte URL below raises `modules.image-url-bytes`, and
+    // `dynamic_texture.rs`'s `a_url_past_the_bound_is_refused_under_its_own_id`
+    // deltas that same counter from the same lib test binary. This test reads
+    // the answer and the registry and never the counter, but it takes the
+    // crate's counter lock so its raise cannot land inside that test's window.
+    // The recording's own two URL cases carry 24-byte URLs, under the bound, so
+    // they raise nothing and the pair above is the whole competitor set;
+    // `ferroan-modules`'s `from_url` raises the id too but lives in another
+    // crate's test binary.
+    let _limits = crate::parcels::limits_lock();
     let document = recording();
     let (mut scene, prim) = recorded_scene(&document);
 

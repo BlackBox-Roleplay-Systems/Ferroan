@@ -882,6 +882,17 @@ mod tests {
 
     #[test]
     fn a_url_past_the_bound_is_refused_under_its_own_id() {
+        // The delta reads a process-global counter, and the other over-bound
+        // URL raiser in this binary is the replay's refused walk
+        // (`frame/tests/dynamic_texture_replay.rs`,
+        // `a_refused_walk_registers_nothing_and_the_url_bound_answers_zero`),
+        // which sends the same 9000-byte URL through the same bound. Both
+        // take the crate's counter lock, so neither lands inside the other's
+        // window; without it cargo's parallel threads let the delta read
+        // `before + 2` under load. `ferroan-modules`'s own `from_url` raises
+        // the same id but lives in another crate's test binary, so it cannot
+        // reach this window.
+        let _limits = crate::parcels::limits_lock();
         let before = hits(IMAGE_URL_BYTES, "refuse");
         assert!(url_within_bound("http://example.test/ok"));
         assert!(!url_within_bound(&"u".repeat(9000)));
