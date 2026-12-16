@@ -705,7 +705,19 @@ struct RuntimeObjects {
     look_at: HashMap<u32, LookAtArm>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
-    /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
+    /// `RootPart.Rezzed` in `DateTime` ticks (Q707): stamped when the region
+    /// admits a part this session ([`Self::insert_runtime`], the pin's part
+    /// constructor at `SceneObjectPart.cs` 461, which every new part chains to),
+    /// when a duplicate stamps its copy's root (`SceneGraph.cs` 2202, via
+    /// [`Self::stamp_rezzed`]) and after a non-root shape edit
+    /// (`SceneObjectPart.cs` 5237). Absent means the group arrived with the
+    /// region: a restored part's `Rezzed` is its restore time (the same
+    /// constructor), which the frame answers with its start — the autoreturn
+    /// sweep reads the pair. A delinked solo carries the old root's value the
+    /// way the pin's `DelinkFromGroup` hands it over (`SceneObjectGroup.cs`
+    /// 4632, via [`Self::carry_rezzed`]); a stored group's root carries no
+    /// session stamp, so its delinked solo falls back to the start like a
+    /// restored group (docs/found/Q71.md).
     rezzed: HashMap<u32, i64>,
     /// An admitted part after a move, rotation or scale. The startup snapshot stays.
     posed: HashMap<u32, PosedPart>,
@@ -2682,11 +2694,23 @@ impl StoredScene {
         Some((position, part.name.clone(), part.owner_id))
     }
 
-    /// Root local id of a live part. A child and its root share that id. A
-    /// runtime linkset member resolves through the runtime layer's `link_of`
-    /// as [`Self::describe`] does (Q71): the parcel tally and the removal
-    /// stand-up walks key every record by the linkset's root, so a member
-    /// answering its own local id would match no record (Q656).
+    /// Root local id of a live part. A child and its root share that id, in
+    /// either layer: the stored map answers through [`Self::describe`], and the
+    /// runtime layer walks `link_of` the way `describe`'s runtime branch does.
+    /// A prim rezzed or duplicated this session is absent from `by_uuid` —
+    /// [`Self::admit`] is the map's only insert — so answering the part's own
+    /// local id names a link member as its own group's root, and the reads that
+    /// would miss every runtime link child are the autoreturn sitter set, the
+    /// three removal stand-up walks, the properties family's root, the
+    /// pay-price lookup (Q707) and the parcel tally's sitting roots (Q656). A
+    /// runtime part with no `link_of` entry is a solo and answers its own id,
+    /// the reading [`Self::return_candidates`] takes.
+    ///
+    /// The hidden mark stays out of the runtime branch, although [`Self::describe`]
+    /// applies it at its head: the stand-up walks read a seat's part while its
+    /// group is leaving, and dropping a hidden part's seat would leave the
+    /// sitter the pin stands up (`DeleteGroupFromScene` 3014-3032) seated on a
+    /// part that has gone.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
         if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
             return self.describe(local_id).map(|facts| facts.root_local_id);
@@ -2695,8 +2719,9 @@ impl StoredScene {
         let local_id = runtime
             .parts
             .values()
-            .find(|prim| prim.part.uuid == uuid)
-            .map(|prim| prim.part.local_id)?;
+            .find(|prim| prim.part.uuid == uuid)?
+            .part
+            .local_id;
         Some(runtime.link_of.get(&local_id).copied().unwrap_or(local_id))
     }
 
@@ -3461,6 +3486,12 @@ impl StoredScene {
         } else {
             self.stamp_changed(&mut runtime, local_id, window);
         }
+        // `SceneObjectPart.cs` 461: every constructed part carries
+        // `Rezzed = DateTime.UtcNow`, the main constructor chaining to the
+        // no-arg one, and the autoreturn age reads it (`persist.rs`), so a
+        // part admitted this session ages from its admission. The wall clock,
+        // as the shape-edit stamp above the map reads it (Q387).
+        runtime.rezzed.insert(local_id, viewer_cache::utc_ticks());
         runtime.parts.insert(
             local_id,
             RuntimePrim {
@@ -6093,11 +6124,57 @@ impl StoredScene {
         LinksetUpdateFlags::from_parts(root, children)
     }
 
-    /// `RootPart.Rezzed` after a child shape edit. Zero means the group has not had one.
+    /// `RootPart.Rezzed` for the group `local_id` belongs to, in ticks, the
+    /// autoreturn sweep's read (Q707). `None` is the group the region admitted
+    /// at startup — a restored part's `Rezzed` is its restore time — and the
+    /// caller answers it with its own start.
+    pub(crate) fn rezzed_ticks(&self, local_id: u32) -> Option<i64> {
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.runtime().rezzed.get(&root).copied()
+    }
+
+    /// Stamps `RootPart.Rezzed` for a root the region just made this session:
+    /// `SceneGraph.DuplicateObject` 2202's `copy.RootPart.Rezzed =
+    /// DateTime.UtcNow` on the duplicate's copy (Q707). The wall clock, as the
+    /// map's other writers read it (Q387).
+    pub(crate) fn stamp_rezzed(&self, root: u32) {
+        self.runtime()
+            .rezzed
+            .insert(root, viewer_cache::utc_ticks());
+    }
+
+    /// Hands a part the `RootPart.Rezzed` the group it left carried: the
+    /// delink's `DelinkFromGroup` writes the old root's value onto the
+    /// unlinked part once the scene has stood the new group up around it
+    /// (`SceneObjectGroup.cs` 4632 in the part overload, which
+    /// `SceneGraph.DelinkObjects` calls at 2071 and 2094; the list overload's
+    /// 4735 sits inside the commented-out block that runs 4678-4781 and does
+    /// not compile), so a delinked solo ages from the group it left and not
+    /// from the region's start (Q707). The delink's commits retire the entries
+    /// first — [`Self::commit_link`] drops a member's and [`Self::commit_solo`]
+    /// the part it installs as a solo's — and the frame writes them back with
+    /// the old root's stamp.
+    pub(crate) fn carry_rezzed(&self, local_id: u32, ticks: i64) {
+        self.runtime().rezzed.insert(local_id, ticks);
+    }
+
+    /// `RootPart.Rezzed` for the group `local_id` belongs to. Zero means the
+    /// group has not had one.
     #[cfg(test)]
     pub(crate) fn rezzed_for_test(&self, local_id: u32) -> i64 {
         let root = self.root_local(local_id).unwrap_or(local_id);
         self.runtime().rezzed.get(&root).copied().unwrap_or(0)
+    }
+
+    /// Writes the `RootPart.Rezzed` entry the production writers would have
+    /// written — [`Self::stamp_rezzed`] and the shape-edit stamp write the wall
+    /// clock at the rez or the edit — at a tick the test picks, so the
+    /// autoreturn sweep tests (Q707) age a box across the `OtherCleanTime`
+    /// threshold inside one run instead of waiting out the minutes the pin's
+    /// block compares.
+    #[cfg(test)]
+    pub(crate) fn set_rezzed_for_test(&self, root: u32, ticks: i64) {
+        self.runtime().rezzed.insert(root, ticks);
     }
 
     /// Hide every part of the group whose root has `root_local_id`.
@@ -10268,6 +10345,120 @@ mod link_runtime_tests {
         // The untouched solo still snapshots, as its admitted branch reads.
         let solo = scene.snapshot_group(solo_id).expect("the solo's snapshot");
         assert_eq!(solo.parts.len(), 1);
+    }
+
+    /// A rezzed part admitted nowhere: the runtime layer's own prim, carrying
+    /// the uuid and local id a rez gives it, as [`Self::insert_runtime`] leaves
+    /// it while no store row exists for it.
+    fn rezzed_part(uuid: u128, local_id: u32) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.local_id = local_id;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        part
+    }
+
+    /// The link commit member a rez and a link leave behind for a rezzed part:
+    /// the part with the update its own rez wrote.
+    fn rezzed_member(part: &ObjectPart) -> LinkMember {
+        let linkset = LinksetUpdateFlags::from_parts(part, &[]);
+        LinkMember {
+            update: Arc::new(StoredPrimUpdate::from_rez(
+                part,
+                &linkset,
+                part.local_id,
+                false,
+            )),
+            part: part.clone(),
+            flags: FULL_UPDATE,
+        }
+    }
+
+    /// A rezzed part lives only in the runtime layer, so [`Self::root_of_uuid`]
+    /// answers it there: a link child gives its group's root, as the stored map
+    /// gives it through [`Self::describe`], a solo gives its own id, and a child
+    /// delinked out of the set gives its own id again (Q707).
+    ///
+    /// This is the helper's own witness for the runtime branch, the level the
+    /// fix was made at, and the branch six production readers share: the
+    /// autoreturn sitter set, the three removal stand-up walks, the properties
+    /// family's root and the pay-price lookup. Two of those readers are carried
+    /// end to end at the frame — the sitter set by
+    /// `a_sitter_on_a_session_linkset_child_keeps_the_group` and the stand-up by
+    /// `a_removal_under_a_session_linkset_child_stands_its_sitter_up`.
+    #[test]
+    fn a_runtime_link_child_answers_its_group_root() {
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let (root, child, solo) = (
+            rezzed_part(0x7070_0001, 20),
+            rezzed_part(0x7070_0002, 21),
+            rezzed_part(0x7070_0003, 22),
+        );
+        assert!(scene.commit_link(
+            vec![rezzed_member(&root), rezzed_member(&child)],
+            (Uuid::nil(), None)
+        ));
+        scene.insert_runtime(
+            solo.clone(),
+            StoredPrimUpdate::from_rez(
+                &solo,
+                &LinksetUpdateFlags::from_parts(&solo, &[]),
+                solo.local_id,
+                false,
+            ),
+            FULL_UPDATE,
+            false,
+        );
+
+        // The premise of the runtime branch: not one of the three uuids is in
+        // the store's map, whose only insert is the load.
+        for part in [&root, &child, &solo] {
+            assert!(
+                !scene.by_uuid.contains_key(&part.uuid),
+                "the rezzed part {} is runtime-only",
+                part.local_id
+            );
+        }
+
+        assert_eq!(scene.root_of_uuid(root.uuid), Some(20));
+        assert_eq!(
+            scene.root_of_uuid(child.uuid),
+            Some(20),
+            "a rezzed link child answers its group's root"
+        );
+        assert_eq!(
+            scene.describe(21).map(|facts| facts.root_local_id),
+            Some(20),
+            "and the runtime layer's own describe walks link_of the same way"
+        );
+        assert_eq!(
+            scene.root_of_uuid(solo.uuid),
+            Some(22),
+            "a runtime solo with no link_of entry answers its own id"
+        );
+        assert_eq!(scene.root_of_uuid(Uuid::from_u128(9)), None);
+
+        // The delink takes the child out of the set, and it answers its own id
+        // again — the reading [`Self::return_candidates`] takes for a runtime
+        // part with no `link_of` entry.
+        assert!(scene.commit_solo(rezzed_member(&child), (Uuid::nil(), None)));
+        assert_eq!(scene.root_of_uuid(child.uuid), Some(21));
+        assert_eq!(scene.root_of_uuid(root.uuid), Some(20));
+        assert_eq!(scene.group_local_ids(20), Some(vec![20]));
     }
 
     #[test]
