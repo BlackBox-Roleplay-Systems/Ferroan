@@ -1213,13 +1213,21 @@ fn parse_uuid(text: &str) -> Option<Uuid> {
 /// OpenMetaverse `UUID.TryParse`: dashed or compact hex, with ASCII space
 /// padding. A tab, braces and `urn:uuid:` fail, and the result is nil.
 pub fn omv_uuid(text: &str) -> Uuid {
+    omv_uuid_parsed(text).unwrap_or(Uuid::nil())
+}
+
+/// [`omv_uuid`]'s parse split from its nil collapse: `Some` carries the parsed
+/// id — the zero key parses to the nil value, as `UUID.TryParse` parses it —
+/// and `None` is the failure the pin's `TryParse` returns false for. A caller
+/// that must tell an unparseable key from an explicit zero answers them
+/// differently (Q452's `llRemoteLoadScriptPin` shouts the first and looks the
+/// second up as the part no scene holds).
+pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
     let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36)
-        && let Ok(id) = Uuid::parse_str(text)
-    {
-        return id;
+    if matches!(text.len(), 32 | 36) {
+        return Uuid::parse_str(text).ok();
     }
-    Uuid::nil()
+    None
 }
 
 fn required_f32(row: &SqliteRow, name: &str) -> Result<f32, ()> {
