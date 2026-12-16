@@ -1,0 +1,72 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section rez-order
+engine InWorldz.Phlox
+script ad87e63cb758e88aac3d68ed66c7f01d086a9a75adffee35287a49bbdd86df1b
+asset 00000000-0000-0000-0000-0000450b0001
+item 00000000-0000-0000-0000-0000450c0001
+door 0 true 1
+started 1
+event STATE_ENTRY ran
+event ON_REZ ran
+on-rez-arg 0
+said 0 656e7465726564
+said 0 72657a2030
+state Waiting
+queue 0
+section rez-param
+engine InWorldz.Phlox
+script ad87e63cb758e88aac3d68ed66c7f01d086a9a75adffee35287a49bbdd86df1b
+asset 00000000-0000-0000-0000-0000450b0002
+item 00000000-0000-0000-0000-0000450c0002
+door 7 true 1
+started 1
+event STATE_ENTRY ran
+event ON_REZ ran
+on-rez-arg 7
+said 0 656e7465726564
+said 0 72657a2037
+state Waiting
+queue 0
+section rez-no-handler
+engine InWorldz.Phlox
+script c72e8703256b3c16db452b4dc91a13e66434cacf5b8022fcf89b62d25916a6fa
+asset 00000000-0000-0000-0000-0000450b0003
+item 00000000-0000-0000-0000-0000450c0003
+door 0 true 1
+started 1
+event ON_REZ dropped
+event STATE_ENTRY ran
+on-rez-arg 0
+said 0 656e7465726564
+state Waiting
+queue 0
+section rez-state-change
+engine InWorldz.Phlox
+script 0c45fee42bf7b427b104faa2ef132b8905a4c91424b2e06d54953713ad002ad9
+asset 00000000-0000-0000-0000-0000450b0004
+item 00000000-0000-0000-0000-0000450c0004
+door 0 true 1
+started 1
+event ON_REZ dropped
+event STATE_ENTRY ran
+event STATE_EXIT dropped
+event STATE_ENTRY ran
+on-rez-arg 0
+said 0 656e7465726564
+said 0 6f746865722d656e747279
+state Waiting
+queue 0
+section region-start
+engine InWorldz.Phlox
+script ad87e63cb758e88aac3d68ed66c7f01d086a9a75adffee35287a49bbdd86df1b
+asset 00000000-0000-0000-0000-0000450b0005
+item 00000000-0000-0000-0000-0000450c0005
+door 0 false 0
+started 1
+event STATE_ENTRY ran
+event CHANGED ran
+changed-mask 1024
+said 0 656e7465726564
+said 0 6368616e6765642031303234
+state Waiting
+queue 0

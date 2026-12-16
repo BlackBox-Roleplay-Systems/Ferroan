@@ -52,6 +52,13 @@ static class Program
 
     static int Main(string[] args)
     {
+        // Q36b's flow mode records what LLLoginService itself decides — its
+        // constructor's reads, its admission's reply and call order and its
+        // exception path — and writes to fixtures/login/flow instead of to the
+        // wire layer's fixtures beside it.
+        if (args.Length > 0 && (args[0] == "flow-generate" || args[0] == "flow-verify"))
+            return FlowOracle.Run(args);
+
         var writing = false;
         var revision = "";
         var fixtures = "";
