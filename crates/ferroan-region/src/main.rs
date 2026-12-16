@@ -655,6 +655,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.handle(),
         config.id,
     ));
+    // The same handler registers ParcelPropertiesUpdate on every agent
+    // (LandManagementModule.cs 2087-2091, Q660): the viewer's About Land
+    // panel writes the parcel through it. The presence read, the land-list
+    // lookup and the queued edit all go through the same frame.
+    let parcel_props_caps =
+        Arc::new(ferroan_region::parcel_properties::ParcelPropertiesCaps::new(terrain.clone()));
     // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
     // on every region's cap set (`BunchOfCaps.cs` 231-232). Its write runs on
     // the region's write worker, and the (260) setregioninfo method queues
@@ -696,7 +702,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
-                        parcel_caps.service(),
+                        ferroan_region::viewer_bakes::compose(
+                            parcel_props_caps.service(),
+                            parcel_caps.service(),
+                        ),
                         region_info_caps.service(),
                     ),
                     estate_access_caps.service(),
@@ -2794,6 +2803,15 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // run.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
+        // gate ahead of it. `HandleRequestRegionInfo`
+        // (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
+        // `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920)
+        // reads no permission, so unlike the (260) methods above there is no
+        // `CanIssueEstateCommand` to run and nothing for the login-scene
+        // closure to intercept. The frame answers with one `RegionInfo` packet
+        // to the viewer who asked.
+        SceneCall::RequestRegionInfo => queued(frame.request_region_info(agent)),
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
         // `OnSoundTrigger` with the circuit's agent id as the owner, the
         // object and the parent, so all three are this agent. The packet's own
@@ -13026,5 +13044,95 @@ mod tests {
         assert_eq!(packet.handle, handle);
         assert_eq!(packet.position, position);
         assert_eq!(packet.gain, gain);
+    }
+
+    /// `RequestRegionInfo` (141, Q714) through `scene_call`: the arm routes to
+    /// the frame, and the frame answers with one `RegionInfo` packet to the
+    /// agent that asked.
+    ///
+    /// Three arms of this match are stubs that refuse, and they cover four
+    /// variants between them — `SetRegionInfo`, the two (260) terrain writes,
+    /// which share one arm through its `|` pattern, and
+    /// `refreshmapvisibility`. The login-scene closure intercepts all four
+    /// before the frame, so an arm written as another stub would leave the
+    /// suite green while every viewer's Region tab stayed empty. This drives
+    /// the call through `scene_call` and reads the packet back out of the
+    /// requester's own feed.
+    ///
+    /// The agent is nobody in particular: not the estate owner and not a
+    /// manager, and no gate is consulted on this route. That is the pin's
+    /// shape, not an oversight — `HandleRequestRegionInfo`
+    /// (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
+    /// `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920) reads
+    /// no permission, so every client that can ask can read the Region tab.
+    /// Q715's `getinfo` is the row that gates on `CanIssueEstateCommand`
+    /// (`LLClientView.cs` 11025), and a gate added here would make this test
+    /// red for the wrong reason.
+    #[tokio::test]
+    async fn a_region_info_request_through_scene_call_reaches_the_requester() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x714);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Region".to_owned(),
+                        last_name: "Info".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .set_region_info_model(ferroan_scene::RegionInfoModel {
+                sim_name: "Q714 Route".to_owned(),
+                region_type: "Basic".to_owned(),
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        scene_call(&frame, agent, SceneCall::RequestRegionInfo)
+            .reply()
+            .await
+            .unwrap();
+        // A round trip through the frame thread, so the post above has been
+        // served by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heard.len(), 1, "one RegionInfo to the viewer who asked");
+        assert_eq!(heard[0].agent_data.agent_id, agent);
+        assert_eq!(heard[0].region_info.sim_name, b"Q714 Route\0");
+        assert_eq!(heard[0].region_info2.product_name, b"Basic\0");
     }
 }
