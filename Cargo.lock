@@ -831,6 +831,7 @@ dependencies = [
  "ferroan-diag",
  "ferroan-http",
  "ferroan-llsd",
+ "ferroan-regex",
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
