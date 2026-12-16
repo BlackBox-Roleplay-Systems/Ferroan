@@ -34,7 +34,14 @@ mirrored, a 64×64 sphere, a 128×128 torus and a missing image, and writes
 clone with the same package reference and its sculpt bytes did not move).
 Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
-`fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
+`fixtures/jolt-file/crossing`. The vehicle variant (Q204) calls `CrossingFailure`
+on a prim whose `_vehicle` is the split-test rig's controller and writes
+`motor-stop.txt`: the controller's words before the call, after it and after the
+host's next Update, for a deferred host, a host that does not defer, an InWorldz
+car banked by its roll and a prim that is not crossing. The recording backend
+accepts the vehicle restore's own body calls (friction-min, allow-sleeping,
+continuous collision, activation) under its crossing flag, as it accepts the
+ordinary restore's. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.
 It calls the pinned `VehicleController` step path through the split-test rig,
 with the body reads and writes logged in order, and the saved vehicle's two
@@ -44,7 +51,11 @@ fall-through, InWorldz's hover law, the vertical attractor with banking, both
 mouselook paths, the rest rule and the hold, the linear motor's offset turn,
 the motors carried across a region border, the boat ground drag, the sled's
 slope assist, InWorldz's motor-height rule with its rays hitting and missing,
-and Halcyon's cut of an engine-side velocity spike, and writes
+Halcyon's cut of an engine-side velocity spike, and the failed crossing's motor
+stop in the pin's own state-queue orderings — the queued stop reported off at
+once and landed at the next Update, the stop that acts at once, the motor set
+that runs after a queued stop, the motor set a queued stop drops, and the
+banking pair an InWorldz car's stop zeroes — and writes
 `fixtures/jolt-file/vehicle-step`. The provider path
 is not recorded: its `OnStep` needs the engine's native `StepBody`, which is
 not built; the `vehicle_body.rs` unit tests log the ordered reads and the
