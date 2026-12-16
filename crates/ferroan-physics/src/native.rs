@@ -43720,11 +43720,11 @@ mod tests {
     // =================================================================
 
     /// One heartbeat's sample of the carturn recording: the pose, the two
-    /// velocities and the rotation the harness read after the step, and what
-    /// the engine's awake-body count said. The recording's `touching` is the
-    /// actor's `IsColliding`; the car rides the ground and it is true there,
-    /// but the host's ground check is not this row's and the replay does not
-    /// read it.
+    /// velocities and the rotation the harness read after the step, what the
+    /// engine's awake-body count said, and the recording's `touching` - the
+    /// actor's `IsColliding` (`Harness.cs` 2016), the ground check this row
+    /// ports (`BodyHadContact`, `JoltPrim.cs` 2621), which the replay reads
+    /// off the host and holds to at every sample.
     #[derive(Clone, Copy, Debug)]
     struct CarTurnSample {
         position: [f32; 3],
@@ -44545,10 +44545,18 @@ mod tests {
         // of the distance this one has travelled from the start, with a quarter
         // of a metre under it, on every position axis; 2 percent of the steady
         // speed plus 3 percent of the recorded speed on every velocity axis; and
-        // the same on the angular velocity, whose recorded magnitude is the
-        // turn's own.
+        // on the angular velocity the same shape with the turn's own scale - 2
+        // percent of the largest per-sample angular magnitude the recording
+        // carries, plus 3 percent of the recorded angular velocity on every
+        // axis. The linear steady speed is a metre figure and sets no angular
+        // band of its own.
         let speed_room = 0.02 * run.steady_speed;
-        let angular_room = 0.02 * run.steady_speed;
+        let turn_rate = run
+            .samples
+            .iter()
+            .map(|sample| crate::vehicle_math::len(sample.angular))
+            .fold(0.0f32, f32::max);
+        let angular_room = 0.02 * turn_rate;
         let mut travelled = 0.0f32;
         let mut worst_p = 0.0f32;
         let mut worst_v = 0.0f32;
@@ -44593,6 +44601,10 @@ mod tests {
             assert_eq!(
                 got.awake, want.awake,
                 "sample {index}: the body's awake state"
+            );
+            assert_eq!(
+                got.touching, want.touching,
+                "sample {index}: the ground check's word against the recording's `touching`"
             );
             let widest = |a: [f32; 3], b: [f32; 3]| {
                 (0..3)
