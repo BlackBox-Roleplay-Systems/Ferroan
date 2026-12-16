@@ -47,17 +47,18 @@ pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_script_say};
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
-    LoginReservation, LoginScene, MAX_NAME_REPLIES, ObjectEdit, PENDING_LOGINS, ParcelQuery,
-    PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall, SceneDeparture,
-    SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
+    LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, PENDING_LOGINS,
+    ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall,
+    SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest,
+    UdpCounters,
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
-    agent_alert_message, alert_message, avatar_animation, blue_box_message, coarse_update,
-    kill_packets, triggered_sound,
+    agent_alert_message, alert_message, attached_sound_gain_change, avatar_animation,
+    blue_box_message, coarse_update, kill_packets, triggered_sound,
 };
 pub use estate_owner_message::{
-    SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};

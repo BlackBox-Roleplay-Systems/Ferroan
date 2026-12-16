@@ -486,9 +486,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
+       cargo xtask dynamic-texture-reuse generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask return generate|verify
@@ -632,6 +634,20 @@ fn main() -> ExitCode {
         ["vector-render", "verify"] => {
             access_oracle::run("vector-render", "VectorRenderOracle", false)
         }
+        // Q607's recording lives beside Q602's in the same fixture directory,
+        // which is also where the committed font file both sides name.
+        ["dynamic-texture-reuse", "generate"] => access_oracle::run_into(
+            "dynamic-texture-reuse",
+            "DynamicTextureReuseOracle",
+            "vector-render",
+            true,
+        ),
+        ["dynamic-texture-reuse", "verify"] => access_oracle::run_into(
+            "dynamic-texture-reuse",
+            "DynamicTextureReuseOracle",
+            "vector-render",
+            false,
+        ),
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
@@ -646,6 +662,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
+        ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
