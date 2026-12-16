@@ -60,6 +60,13 @@ const VEHICLE_PHYSICAL_UUID: u128 = 0x4720_0002;
 const VEHICLE_LINK_ROOT_UUID: u128 = 0x4720_0003;
 const VEHICLE_LINK_CHILD_UUID: u128 = 0x4720_0004;
 
+/// An owner no live part carries, in both shapes the pin's null host turns on:
+/// a UUID and a local id. No recording carries one — the oracle's harness
+/// always holds a group — so `a_gone_part_answers_the_null_host_on_all_seven`
+/// is the only thing that measures the order below.
+const VEHICLE_GONE_OWNER: u128 = 0x4720_0099;
+const VEHICLE_GONE_LOCAL: u64 = 0x4720_0099;
+
 /// The item id base of the replay, distinct per case.
 const VEHICLE_ITEM_BASE: u128 = 0x4720_0100;
 
@@ -836,16 +843,17 @@ fn the_linkset_section_matches_the_phlox_recording() {
 // ── The forward to the worker, which no recording can carry ───────────────────
 
 /// One scene call on the frame's request channel — the bridge's own shape
-/// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
-fn vehicle_call(
+/// (`FrameBridge::deliver`) — and the answer the frame's loop gave, for an
+/// owner in either shape the pin's null host turns on.
+fn vehicle_call_owner(
     frame: &TerrainFrame,
-    local: u32,
+    owner: ferroan_scripting::SceneOwner,
     func: i32,
     args: ferroan_scripting::SceneArgs,
 ) -> SceneAnswer {
     let call = SceneCall {
         func,
-        owner: ferroan_scripting::SceneOwner::Local(local as u64),
+        owner,
         session: ferroan_scripting::SessionId::Item(Uuid::nil()),
         item: None,
         args,
@@ -855,6 +863,22 @@ fn vehicle_call(
         .request(Request::ScriptScene { call, reply: tx })
         .expect("the frame is running");
     rx.recv_timeout(VEHICLE_WAIT).expect("the frame answered")
+}
+
+/// The same call on a part's own local id, the shape a rezzed script's bridge
+/// posts (`SceneObjectPartInventory.cs` 557-558).
+fn vehicle_call(
+    frame: &TerrainFrame,
+    local: u32,
+    func: i32,
+    args: ferroan_scripting::SceneArgs,
+) -> SceneAnswer {
+    vehicle_call_owner(
+        frame,
+        ferroan_scripting::SceneOwner::Local(local as u64),
+        func,
+        args,
+    )
 }
 
 fn vehicle_args(
@@ -1280,5 +1304,171 @@ fn an_invalid_type_is_shouted_and_stores_nothing() {
     assert!(
         vehicle_forwarded(&frame).is_empty(),
         "a refused call forwarded to the worker"
+    );
+}
+
+/// One call whose value the pin's guard refuses, with the arguments the
+/// recording's own case sends and the shout the recording carries for it: the
+/// row's four guarding calls. Both halves come from the fixture and not from
+/// here — the inputs are what `vehicle-scripts.lsl` sends for `type-invalid-six`,
+/// `float-nan`, `vector-18-nan` and `rotation-nan`, and the texts are those
+/// cases' first `said` line on DEBUG_CHANNEL in `vehicle.txt`.
+fn vehicle_refusal_cases() -> Vec<(
+    &'static str,
+    i32,
+    ferroan_scripting::SceneArgs,
+    &'static str,
+)> {
+    vec![
+        (
+            "llSetVehicleType",
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+            vehicle_args(vec![6], Vec::new(), Vec::new(), Vec::new()),
+            "Script error: LSL Runtime Error: llSetVehicleType(6) is not valid.",
+        ),
+        (
+            "llSetVehicleFloatParam",
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
+            vehicle_args(vec![24], vec![f32::NAN], Vec::new(), Vec::new()),
+            "Script error: LSL Runtime Error: llSetVehicleFloatParam(24, NaN) is not valid.",
+        ),
+        (
+            "llSetVehicleVectorParam",
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_VECTOR_PARAM,
+            vehicle_args(vec![18], Vec::new(), vec![[f32::NAN, 0.0, 0.0]], Vec::new()),
+            "Script error: LSL Runtime Error: llSetVehicleVectorParam(18, <NaN, 0, 0>) is not valid.",
+        ),
+        (
+            "llSetVehicleRotationParam",
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_ROTATION_PARAM,
+            vehicle_args(
+                vec![44],
+                Vec::new(),
+                Vec::new(),
+                vec![[f32::NAN, 0.0, 0.0, 1.0]],
+            ),
+            "Script error: LSL Runtime Error: llSetVehicleRotationParam(44, <NaN, 0, 0, 1>) is not valid.",
+        ),
+    ]
+}
+
+/// A call whose part is gone answers the pin's null host on all seven, and the
+/// order that makes it so is the row's own: every guarding body carries the
+/// group-present test as its first condition (2559, 2575-2576 and
+/// 2591-2592) or is preceded by the group test (2607, 2619 and 2625, and the
+/// read's at 22350), so a call whose owner names no live part never reaches a
+/// guard, never shouts and stores nothing — the float and vector bodies
+/// included, which is the claim this row's own comments had backwards.
+///
+/// The second surface is what makes the test a test of the order and not of
+/// the void: the same call on the live part refuses with the recording's own
+/// text, so a guard moved ahead of the owner lookup turns the gone owner's
+/// line red instead of leaving both green. The two flag calls, which guard
+/// nothing, and the read are on the gone owner alone, answering the void and
+/// the 0 the pin answers there.
+///
+/// No recording carries the gone owner — the oracle's harness always holds a
+/// group — which is why the claim could stand unmeasured until a review read
+/// the pin's lines against the comments.
+#[test]
+fn a_gone_part_answers_the_null_host_on_all_seven() {
+    let live = Uuid::from_u128(VEHICLE_ROOT_UUID);
+    let gone_uuid = Uuid::from_u128(VEHICLE_GONE_OWNER);
+    let frame = vehicle_groups(vec![vec![vehicle_part(live, 0, 0)]]);
+    let local = frame.objects.local_id_of_uuid(live).expect("the root");
+    let gone_owners = [
+        ferroan_scripting::SceneOwner::Part(gone_uuid),
+        ferroan_scripting::SceneOwner::Local(VEHICLE_GONE_LOCAL),
+    ];
+
+    // The four guarding calls, on both surfaces: silent for a part the scene
+    // no longer holds, and the pin's shout for the one it does.
+    for (name, func, args, shout) in vehicle_refusal_cases() {
+        for owner in gone_owners {
+            let answer = vehicle_call_owner(&frame, owner, func, args.clone());
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "{name} on a gone part answered {answer:?}. The pin's guard carries the group test, so a call it cannot resolve answers silently and shouts nothing"
+            );
+        }
+        let answer = vehicle_call(&frame, local, func, args);
+        match answer {
+            SceneAnswer::ValueDelayed {
+                value,
+                sleep_ms,
+                shout: raised,
+            } => {
+                assert_eq!(
+                    value,
+                    SceneValue::Void,
+                    "{name} answered {value:?} on the live part"
+                );
+                assert_eq!(sleep_ms, 0, "{name} slept on the live part");
+                assert_eq!(
+                    raised.as_deref(),
+                    Some(shout),
+                    "{name} on the live part did not refuse with the recording's text"
+                );
+            }
+            other => panic!("{name} on the live part answered {other:?}, not a shouted void"),
+        }
+    }
+
+    // The two flag calls, which guard nothing, and the read.
+    for (name, func) in [
+        (
+            "llSetVehicleFlags",
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLAGS,
+        ),
+        (
+            "llRemoveVehicleFlags",
+            ferroan_scripting::scene_ids::SCENE_REMOVE_VEHICLE_FLAGS,
+        ),
+    ] {
+        for owner in gone_owners {
+            let answer = vehicle_call_owner(
+                &frame,
+                owner,
+                func,
+                vehicle_args(vec![-1], Vec::new(), Vec::new(), Vec::new()),
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "{name} on a gone part answered {answer:?}, not the pin's void"
+            );
+        }
+    }
+    for owner in gone_owners {
+        let answer = vehicle_call_owner(
+            &frame,
+            owner,
+            ferroan_scripting::scene_ids::SCENE_GET_VEHICLE_FLAGS,
+            vehicle_args(Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Int(0)),
+            "the gone part's read answered {answer:?}, not the pin's 0 (22350)"
+        );
+    }
+
+    // Nothing stored on the live part and nothing forwarded: the gone calls
+    // wrote past it and the refusals stopped where the pin stops.
+    assert!(
+        frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten()
+            .is_none(),
+        "a gone part's call left a store on the live part"
+    );
+    let forwarded = vehicle_forwarded(&frame);
+    assert!(
+        forwarded.is_empty(),
+        "a gone part's call forwarded {forwarded:?} to the worker"
     );
 }
