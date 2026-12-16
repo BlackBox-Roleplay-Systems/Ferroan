@@ -469,6 +469,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
+       cargo xtask bot-persistence-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
@@ -488,6 +489,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask prim-count generate|verify
@@ -576,6 +578,18 @@ fn main() -> ExitCode {
         }
         ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
         ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
+        ["bot-persistence-oracle", "generate"] => access_oracle::run_into(
+            "bot-persistence",
+            "BotPersistenceOracle",
+            "bot-persistence",
+            true,
+        ),
+        ["bot-persistence-oracle", "verify"] => access_oracle::run_into(
+            "bot-persistence",
+            "BotPersistenceOracle",
+            "bot-persistence",
+            false,
+        ),
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -634,6 +648,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
+        ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
