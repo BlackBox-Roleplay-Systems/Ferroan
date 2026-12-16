@@ -91,6 +91,36 @@ public static class Program
         }
     }
 
+    /// A viewer that records the one call `HandleRegionInfoRequest` makes.
+    /// `IClientAPI` declares well over a hundred members and the handler ends
+    /// with a single call — `remote_client.SendRegionInfoToEstateMenu(args)`
+    /// (`EstateManagementModule.cs` 1919) — so a dispatch proxy stands in for
+    /// the client and keeps the args the pin's own module built. `Other` names
+    /// any member the handler reaches besides that one, which stays `-` on
+    /// every row: the read touches nothing else on the client.
+    ///
+    /// Not sealed. `DispatchProxy.Create` generates a type that subclasses
+    /// this one at runtime, so a sealed base compiles and then throws
+    /// `ArgumentException` at the first `Create` call.
+    public class RegionInfoCapture : DispatchProxy
+    {
+        public RegionInfoForEstateMenuArgs Args;
+        public int Calls;
+        public string Other;
+
+        protected override object Invoke(MethodInfo targetMethod, object[] args)
+        {
+            if (targetMethod.Name == "SendRegionInfoToEstateMenu")
+            {
+                Calls++;
+                Args = (RegionInfoForEstateMenuArgs)args[0];
+                return null;
+            }
+            Other ??= targetMethod.Name;
+            return null;
+        }
+    }
+
     public static int Main(string[] args)
     {
         CultureInfo.CurrentCulture = new CultureInfo("en-US");
@@ -137,6 +167,7 @@ public static class Program
         TerrainCases(cases, world);
         TerrainConvertCases(cases);
         SniffCases(cases);
+        RequestCases(cases, world);
         // Q715 (P5.13c) appends its own group last, so Q616's rows keep the
         // positions and the line numbers this fixture's comments cite.
         FloaterCases(cases, world);
@@ -1495,6 +1526,275 @@ public static class Program
             return bytes.ToArray();
         }
     }
+    /// The nineteen args `HandleRegionInfoRequest` assigns, in the order
+    /// `RegionInfoForEstateMenuArgs.cs` 30-50 declares them, the invariant
+    /// culture on the five floats, and `regionFlags` in decimal as the `uint`
+    /// it is. `simName` and `regionType` are the pin's own strings: the packet
+    /// cuts them at `LLClientView.cs` 6656 and 6663.
+    static string SnapshotArgs(RegionInfoForEstateMenuArgs a) =>
+        $"billable_factor={Float(a.billableFactor)} estate_id={a.estateID} " +
+        $"max_agents={a.maxAgents} object_bonus_factor={Float(a.objectBonusFactor)} " +
+        $"parent_estate_id={a.parentEstateID} price_per_meter={a.pricePerMeter} " +
+        $"redirect_grid_x={a.redirectGridX} redirect_grid_y={a.redirectGridY} " +
+        $"region_flags={a.regionFlags} sim_access={a.simAccess} sun_hour={Float(a.sunHour)} " +
+        $"terrain_lower_limit={Float(a.terrainLowerLimit)} " +
+        $"terrain_raise_limit={Float(a.terrainRaiseLimit)} use_estate_sun={a.useEstateSun} " +
+        $"water_height={Float(a.waterHeight)} sim_name={a.simName} region_type={a.regionType} " +
+        $"agent_capacity={a.AgentCapacity} objects_capacity={a.ObjectsCapacity} " +
+        $"sim_bytes={Hex(Utils.StringToBytes(a.simName))} " +
+        $"product_bytes={Hex(Util.StringToBytes256(a.regionType))}";
+
+    static string Float(float value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+    /// The two text conversions the packet performs, as lowercase hex:
+    /// `Utils.StringToBytes` for `RegionInfo.SimName` (`LLClientView.cs` 6656,
+    /// the one-argument overload in the `UtopiaSkye.OpenMetaverse` assembly the
+    /// pin links, which counts the whole UTF-8 text and appends a NUL with no
+    /// length limit) and `Util.StringToBytes256` for `RegionInfo2.ProductName`
+    /// (6663, `Util.cs` 2880-2883, which is `Utils.StringToBytes(str, 255)`).
+    /// Recording the pin's own bytes is what lets the Rust side compare the
+    /// packet's two text fields against the reference instead of against
+    /// Ferroan's own cut of them.
+    static string Hex(byte[] bytes) =>
+        bytes.Length == 0 ? "-" : Convert.ToHexString(bytes).ToLowerInvariant();
+
+    /// Q714 (P5.13b), the Region tab's read: the pin's own
+    /// `EstateManagementModule.HandleRegionInfoRequest` (1894-1920), reached
+    /// the way a `RequestRegionInfo` packet reaches it. That packet's handler
+    /// (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest`, which
+    /// `EventManager_OnNewClient` binds to this method at 2355, and the method
+    /// builds one `RegionInfoForEstateMenuArgs` from `Scene.RegionInfo` and
+    /// hands it to the client. Every value below is therefore the pin's own
+    /// assignment from the pin's own scene object: a Ferroan model that reads
+    /// a different setting, reads one the handler does not read, or drops a
+    /// field differs here.
+    ///
+    /// The handler reads no permission, so there is no gate row: that absence
+    /// is the observation, and Q715's `getinfo` is the row that has one
+    /// (`LLClientView.cs` 11025). `GetRegionFlags` (134-191) contributes
+    /// `regionFlags`, and each of its nineteen conditions is flipped once from
+    /// the fresh defaults so a bit is attributable to the field that sets it.
+    /// `FixedSun` is commented out at 165-166 and the `estate-fixed_sun` row
+    /// is vacuous by the pin's own construction: the estate field's setter
+    /// hard-codes `m_FixedSun = false` (`EstateSettings.cs` 126-131), so the
+    /// seed cannot make it true, and the commented-out condition reads
+    /// `Scene.RegionInfo.RegionSettings.FixedSun` (`RegionSettings.cs`
+    /// 397-401), whose getter always answers false. The row records the same
+    /// no-`SunFixed`-bit word `fresh` does.
+    ///
+    /// The scene has no clients, so the args are the whole observable: they are
+    /// what `SendRegionInfoToEstateMenu` (6635-6677) turns into the packet, and
+    /// the packet's own encoding is pinned separately by
+    /// `fixtures/oracle/packet/RegionInfo.bin`.
+    static void RequestCases(List<string> cases, World world)
+    {
+        var client = DispatchProxy.Create<IClientAPI, RegionInfoCapture>();
+        var capture = (RegionInfoCapture)(object)client;
+
+        void Request(string name)
+        {
+            capture.Calls = 0;
+            capture.Args = null;
+            capture.Other = null;
+            string outcome;
+            try
+            {
+                world.Estate.HandleRegionInfoRequest(client);
+                outcome = capture.Args is null
+                    ? $"calls={capture.Calls} args=none"
+                    : $"calls={capture.Calls} other={capture.Other ?? "-"} {SnapshotArgs(capture.Args)}";
+            }
+            catch (Exception error)
+            {
+                outcome = $"EX:{error.GetType().Name}";
+            }
+            cases.Add($"request {name} -> {outcome}");
+        }
+
+        // One fresh pair per case, so every row isolates the field it names.
+        void Seed(Action<RegionSettings> settings, Action<EstateSettings> estate)
+        {
+            world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            world.Scene.RegionInfo.EstateSettings = new EstateSettings();
+            settings(world.Scene.RegionInfo.RegionSettings);
+            estate(world.Scene.RegionInfo.EstateSettings);
+        }
+
+        void Nothing(RegionSettings settings) { }
+
+        void NothingEstate(EstateSettings estate) { }
+
+        Request("fresh");
+        Seed(s => s.AllowDamage = true, NothingEstate);
+        Request("settings-allow_damage");
+        Seed(s => s.BlockTerraform = true, NothingEstate);
+        Request("settings-block_terraform");
+        Seed(s => s.AllowLandResell = false, NothingEstate);
+        Request("settings-allow_land_resell_false");
+        Seed(s => s.DisableCollisions = true, NothingEstate);
+        Request("settings-disable_collisions");
+        Seed(s => s.DisableScripts = true, NothingEstate);
+        Request("settings-disable_scripts");
+        Seed(s => s.DisablePhysics = true, NothingEstate);
+        Request("settings-disable_physics");
+        Seed(s => s.BlockFly = true, NothingEstate);
+        Request("settings-block_fly");
+        Seed(s => s.RestrictPushing = true, NothingEstate);
+        Request("settings-restrict_pushing");
+        Seed(s => s.AllowLandJoinDivide = false, NothingEstate);
+        Request("settings-allow_land_join_divide_false");
+        Seed(s => s.BlockShowInSearch = true, NothingEstate);
+        Request("settings-block_show_in_search");
+        Seed(s => s.GodBlockSearch = true, NothingEstate);
+        Request("settings-god_block_search");
+        Seed(s => s.Casino = true, NothingEstate);
+        Request("settings-casino");
+        Seed(s => s.Sandbox = true, NothingEstate);
+        Request("settings-sandbox");
+        Seed(s => s.AgentLimit = 77, NothingEstate);
+        Request("settings-agent_limit_77");
+        Seed(s => s.ObjectBonus = 2.5, NothingEstate);
+        Request("settings-object_bonus_2.5");
+        Seed(s => s.Maturity = 2, NothingEstate);
+        Request("settings-maturity_2");
+        Seed(s => s.WaterHeight = 33.5, NothingEstate);
+        Request("settings-water_height_33.5");
+        Seed(s => s.TerrainRaiseLimit = 55, NothingEstate);
+        Request("settings-terrain_raise_limit_55");
+        Seed(s => s.TerrainLowerLimit = -40, NothingEstate);
+        Request("settings-terrain_lower_limit_-40");
+
+        Seed(Nothing, e => e.EstateID = 120);
+        Request("estate-estate_id_120");
+        Seed(Nothing, e => e.ParentEstateID = 7);
+        Request("estate-parent_estate_id_7");
+        Seed(Nothing, e => e.PricePerMeter = 3);
+        Request("estate-price_per_meter_3");
+        Seed(Nothing, e => e.RedirectGridX = 5);
+        Request("estate-redirect_grid_x_5");
+        Seed(Nothing, e => e.RedirectGridY = -6);
+        Request("estate-redirect_grid_y_-6");
+        Seed(Nothing, e => e.BillableFactor = 1.25f);
+        Request("estate-billable_factor_1.25");
+        Seed(Nothing, e => e.AllowVoice = false);
+        Request("estate-allow_voice_false");
+        Seed(Nothing, e => e.AllowLandmark = false);
+        Request("estate-allow_landmark_false");
+        Seed(Nothing, e => e.AllowSetHome = false);
+        Request("estate-allow_set_home_false");
+        Seed(Nothing, e => e.BlockDwell = true);
+        Request("estate-block_dwell");
+        Seed(Nothing, e => e.ResetHomeOnTeleport = true);
+        Request("estate-reset_home_on_teleport");
+        Seed(Nothing, e => e.AllowEnvironmentOverride = true);
+        Request("estate-allow_environment_override");
+        // Vacuous by the pin's construction, kept because the row names the
+        // commented-out condition at 165-166: `EstateSettings.FixedSun`'s
+        // setter hard-codes `m_FixedSun = false` (EstateSettings.cs 126-131),
+        // so the field cannot be made true, and that condition reads
+        // `Scene.RegionInfo.RegionSettings.FixedSun` (RegionSettings.cs
+        // 397-401), whose getter always answers false. The row records the
+        // same no-SunFixed-bit word the `fresh` row does.
+        Seed(Nothing, e => e.FixedSun = true);
+        Request("estate-fixed_sun");
+
+        // The boundaries the packet's own casts move: 6643 truncates
+        // `maxAgents` to a byte and 6660-6662 cast the capacities unchecked,
+        // so the args keep the whole int and the truncation is the packet's.
+        Seed(s => s.AgentLimit = 300, NothingEstate);
+        Request("boundary-agent_limit_300");
+        Seed(s => s.AgentLimit = -5, NothingEstate);
+        Request("boundary-agent_limit_negative");
+        Seed(s => s.AgentLimit = 255, NothingEstate);
+        Request("boundary-agent_limit_255");
+        foreach (int maturity in new[] { -1, 0, 13, 14, 21, 22, 100 })
+        {
+            Seed(s => s.Maturity = maturity, NothingEstate);
+            Request($"boundary-maturity_{maturity}");
+        }
+        Seed(s => s.ObjectBonus = -1.5, NothingEstate);
+        Request("boundary-object_bonus_negative");
+        Seed(s => s.WaterHeight = 0, NothingEstate);
+        Request("boundary-water_height_zero");
+
+        // 1915-1916 read the two capacities off `Scene.RegionInfo`, not off
+        // the settings: `AgentCapacity` is the region section's `MaxAgents`
+        // and `ObjectCapacity` its `MaxPrims`. The scene's own `ObjectCapacity`
+        // is what the test harness loaded, so it is recorded rather than set.
+        world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+        world.Scene.RegionInfo.EstateSettings = new EstateSettings();
+        world.Scene.RegionInfo.AgentCapacity = 250;
+        Request("capacity-agent_capacity_250");
+        world.Scene.RegionInfo.AgentCapacity = -1;
+        Request("capacity-agent_capacity_negative");
+        world.Scene.RegionInfo.AgentCapacity = 100;
+
+        // Every condition on at once: the word with all nineteen bits set,
+        // which is the row a per-bit table cannot stand in for. Three of the
+        // estate conditions are already true on a fresh `EstateSettings`, so
+        // this row also names the fields the fresh defaults leave set.
+        Seed(
+            s =>
+            {
+                s.AllowDamage = true;
+                s.BlockTerraform = true;
+                s.AllowLandResell = false;
+                s.DisableCollisions = true;
+                s.DisableScripts = true;
+                s.DisablePhysics = true;
+                s.BlockFly = true;
+                s.RestrictPushing = true;
+                s.AllowLandJoinDivide = true;
+                s.BlockShowInSearch = true;
+                s.GodBlockSearch = true;
+                s.Casino = true;
+                s.Sandbox = true;
+            },
+            e =>
+            {
+                e.AllowVoice = true;
+                e.AllowLandmark = true;
+                e.AllowSetHome = true;
+                e.BlockDwell = true;
+                e.ResetHomeOnTeleport = true;
+                e.AllowEnvironmentOverride = true;
+            });
+        Request("flags-all_nineteen_set");
+
+        Seed(
+            s =>
+            {
+                s.AllowDamage = true;
+                s.BlockTerraform = true;
+                s.AllowLandResell = true;
+                s.DisableCollisions = true;
+                s.DisableScripts = true;
+                s.DisablePhysics = true;
+                s.BlockFly = true;
+                s.RestrictPushing = true;
+                s.AllowLandJoinDivide = true;
+                s.BlockShowInSearch = true;
+                s.GodBlockSearch = true;
+                s.Casino = true;
+                s.Sandbox = true;
+                s.AgentLimit = 77;
+                s.ObjectBonus = 2.5;
+                s.Maturity = 2;
+                s.WaterHeight = 33.5;
+                s.TerrainRaiseLimit = 55;
+                s.TerrainLowerLimit = -40;
+            },
+            e =>
+            {
+                e.EstateID = 120;
+                e.ParentEstateID = 7;
+                e.PricePerMeter = 3;
+                e.RedirectGridX = 5;
+                e.RedirectGridY = -6;
+                e.BillableFactor = 1.25f;
+            });
+        Request("every_field_distinct");
+    }
     // ------------------------------------------------------------------
     // Q715 (P5.13c): the estate floater's `getinfo` reply.
     //
@@ -2131,7 +2431,6 @@ public static class Program
         return builder.ToString();
     }
 
-    static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
 
     /// Two fires compared with the random transaction id left out: the method,
     /// the invoice, the agent and the session and every parameter of every
