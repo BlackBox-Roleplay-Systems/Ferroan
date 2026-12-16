@@ -332,6 +332,9 @@ pub enum RanEvent {
     /// answer the region's notecard fan-out posted, the asker's own copy or
     /// another script's marked one alike.
     Dataserver,
+    /// A posted `email` event ran to completion (Q273a): the mail one script
+    /// took off the prim's queue, posted to every script of that prim.
+    Email,
     /// The rez's `on_rez` ran to completion (Q450b): the post the load
     /// raised with it (`PhloxExecutionScheduler.cs` 542-549 at Pin10), in
     /// the pin's order between `state_entry` and the arrival changed. A
@@ -371,12 +374,13 @@ impl RanEvent {
             | Self::Listen
             | Self::RemoteData
             | Self::Dataserver
+            | Self::Email
             | Self::OnRez => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these seventeen). The
+    /// (the drive's own completion list only carries these eighteen). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -396,7 +400,8 @@ impl RanEvent {
             14 => Some(Self::LandCollision),
             15 => Some(Self::LandCollisionEnd),
             16 => Some(Self::Dataserver),
-            17 => Some(Self::OnRez),
+            17 => Some(Self::Email),
+            18 => Some(Self::OnRez),
             _ => None,
         }
     }
@@ -421,6 +426,7 @@ impl fmt::Display for RanEvent {
             Self::LandCollision => "LAND_COLLISION",
             Self::LandCollisionEnd => "LAND_COLLISION_END",
             Self::Dataserver => "DATASERVER",
+            Self::Email => "EMAIL",
             Self::OnRez => "ON_REZ",
         })
     }
@@ -2106,6 +2112,36 @@ fn region_continue_inner(
             head_pos_y = 0.0;
             head_pos_z = 0.0;
         }
+        // An email head (Q273a) carries none of the listen, remote_data,
+        // object or dataserver payload: its five values ride the packed
+        // buffer below, which the boundary checks for its own kind
+        // (FERROAN_HEAD_EMAIL in `ferroan_executor.h`, kind 6 — Q375's
+        // dataserver event holds 5, and Q272's object event holds 4).
+        Some(crate::events::PostRef::Email(_)) => {
+            head_kind = 6;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -2132,6 +2168,36 @@ fn region_continue_inner(
             head_ds_data_len = 0;
         }
     }
+    // The `email` head's packed mail (Q273a). The four texts are not one
+    // contiguous run in the queue's payload, so this is the one head whose
+    // payload is packed rather than borrowed: four
+    // `[u32 little-endian length][bytes]` runs in the event's own order, then
+    // one `i32 little-endian` `numLeft`, the shape `push_email_args` in
+    // executor.cpp walks. The pack cannot overflow: the four texts together are
+    // bounded at `EMAIL_POST_BYTES` before the event is posted
+    // (`admit_email_post`), and the overhead is four lengths and one integer,
+    // which is the cap the shim checks the buffer at
+    // (`FERROAN_EXECUTOR_EMAIL_POST_BYTES + 20`). A non-email head passes a
+    // null buffer and no length, as the boundary refuses one for its kind.
+    let mut email_wire: Vec<u8> = Vec::new();
+    let (head_email, head_email_len);
+    if let Some(crate::events::PostRef::Email(mail)) = head {
+        for text in [
+            &mail.time[..],
+            &mail.sender[..],
+            &mail.subject[..],
+            &mail.message[..],
+        ] {
+            email_wire.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            email_wire.extend_from_slice(text);
+        }
+        email_wire.extend_from_slice(&mail.num_left.to_le_bytes());
+        head_email = email_wire.as_ptr();
+        head_email_len = email_wire.len();
+    } else {
+        head_email = core::ptr::null();
+        head_email_len = 0;
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
@@ -2151,9 +2217,11 @@ fn region_continue_inner(
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375), checked when the
-    // event was posted. An object head's `head_count` is the detect record
-    // count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
-    // `head_event` is one the shim checks against the engine's
+    // event was posted, and `EMAIL_POST_BYTES` plus its twenty bytes of
+    // headers for an email, Q273a, checked when the event was posted and
+    // again at the boundary. An object head's `head_count` is the
+    // detect record count (bounded by `POST_DETECT_RECORDS` when posted,
+    // Q272) and `head_event` is one the shim checks against the engine's
     // touch-to-land-collision range; the three `head_pos_*` floats are the
     // post's vector argument and hold finite values the post checked.
     // `ran_codes` is the ran-event array,
@@ -2191,6 +2259,8 @@ fn region_continue_inner(
             head_ds_key,
             head_ds_data,
             head_ds_data_len,
+            head_email,
+            head_email_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -4556,6 +4626,8 @@ unsafe extern "C" {
         head_ds_key: *const u8,
         head_ds_data: *const u8,
         head_ds_data_len: usize,
+        head_email: *const u8,
+        head_email_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
