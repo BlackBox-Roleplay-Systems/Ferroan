@@ -890,8 +890,9 @@ fn the_physical_section_matches_the_phlox_recording() {
     // The store is all the pin leaves on a physical part too: no body of the
     // row consults a physics flag, and the harness makes no actor. What the
     // section carries that the root's does not is the forward, which
-    // `the_forward_reaches_a_worker_only_for_a_physical_root` checks directly
-    // and the recording cannot show.
+    // `the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical`
+    // checks directly on a physical root and a plain one alike, and the
+    // recording cannot show.
     replay_section(section, VEHICLE_PHYSICAL_UUID, crate::prim_flags::PHYSICS);
 }
 
