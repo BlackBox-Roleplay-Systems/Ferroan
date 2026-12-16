@@ -289,16 +289,19 @@ fn resolve_user(built: &mut Built, lookup: &mut impl FnMut(&str, &str) -> Option
 ///
 /// `save_console` parses `save oar` with the same `NDesk.Options` rules, so this
 /// is shared rather than written twice.
-pub(super) struct Parts {
-    pub(super) flag: &'static str,
-    pub(super) name: String,
+pub(crate) struct Parts {
+    pub(crate) flag: &'static str,
+    pub(crate) name: String,
     /// `=` or `:` when the argument had one. A short bundle keeps it.
-    pub(super) separator: Option<char>,
+    pub(crate) separator: Option<char>,
     /// `None` when the argument has no `=` or `:`. `Some("")` is an empty value.
-    pub(super) value: Option<String>,
+    pub(crate) value: Option<String>,
 }
 
-pub(super) fn option_parts(argument: &str) -> Option<Parts> {
+/// The NDesk option token the two console tables share. `crate::iar::save_console`
+/// parses the `save iar` line with the same split the OAR load and save use, so
+/// the two tables cannot drift apart on `--`, `=` and `:`.
+pub(crate) fn option_parts(argument: &str) -> Option<Parts> {
     let (flag, rest) = if let Some(rest) = argument.strip_prefix("--") {
         ("--", rest)
     } else if let Some(rest) = argument.strip_prefix('-') {
