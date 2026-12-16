@@ -1403,36 +1403,78 @@ fn an_invalid_type_is_shouted_and_stores_nothing() {
     );
 }
 
+/// The shout the recording carries for one named case, read out of
+/// `vehicle.txt` through the same parse the section replays use: the case's
+/// first `said` line on DEBUG_CHANNEL, 2147483647 (`SlConst.cs` 77), where the
+/// pin's `ShoutError` (`LSLSystemAPI.cs` 658-662) puts `"Script error: " +
+/// errorText` and `tools/script-oracle/Sets/Vehicle.cs` 81-85 records it.
+///
+/// A panic names the case and what the recording lacks, which is the fixture's
+/// defect and not this test's: the four cases below are recorded, each with
+/// exactly one DEBUG_CHANNEL line ahead of its channel-0 lines.
+fn vehicle_recorded_shout(case_name: &str) -> String {
+    const DEBUG_CHANNEL: i32 = 2147483647;
+    let (sections, _listed) = vehicle_recording();
+    let mut found: Option<&HostSay> = None;
+    for section in &sections {
+        for case in &section.cases {
+            if case.name != case_name {
+                continue;
+            }
+            for say in &case.says {
+                if say.channel != DEBUG_CHANNEL {
+                    continue;
+                }
+                assert!(
+                    found.is_none(),
+                    "case {case_name} carries a DEBUG_CHANNEL line in more than one section"
+                );
+                found = Some(say);
+            }
+        }
+    }
+    let say = found.unwrap_or_else(|| {
+        panic!(
+            "no case {case_name} in the recording carries a said line on DEBUG_CHANNEL, \
+             so its refusal has no fixture-backed text"
+        )
+    });
+    String::from_utf8(say.message.clone()).unwrap_or_else(|error| {
+        panic!("case {case_name}'s DEBUG_CHANNEL line is not UTF-8: {error}")
+    })
+}
+
 /// One call whose value the pin's guard refuses, with the arguments the
 /// recording's own case sends and the shout the recording carries for it: the
 /// row's four guarding calls. Both halves come from the fixture and not from
-/// here — the inputs are what `vehicle-scripts.lsl` sends for `type-invalid-six`,
-/// `float-nan`, `vector-18-nan` and `rotation-nan`, and the texts are those
-/// cases' first `said` line on DEBUG_CHANNEL in `vehicle.txt`.
-fn vehicle_refusal_cases() -> Vec<(
-    &'static str,
-    i32,
-    ferroan_scripting::SceneArgs,
-    &'static str,
-)> {
+/// here. The shout is [`vehicle_recorded_shout`]'s, read out of `vehicle.txt`
+/// at run time rather than written down, so the comparison below is against
+/// the pin's own bytes and a spelling this file restated wrongly cannot stay
+/// green; the inputs are what `vehicle-scripts.lsl` sends for
+/// `type-invalid-six`, `float-nan`, `vector-18-nan` and `rotation-nan`, and
+/// those four stay literals — one integer, one NaN float, one NaN vector and
+/// one NaN rotation each, with no fixture parse behind them. The section
+/// replays tie the handler's own says to the recording's for the same four
+/// cases, so an input that stopped matching the script would go red there.
+fn vehicle_refusal_cases() -> Vec<(&'static str, i32, ferroan_scripting::SceneArgs, String)> {
     vec![
         (
             "llSetVehicleType",
             ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
             vehicle_args(vec![6], Vec::new(), Vec::new(), Vec::new()),
-            "Script error: LSL Runtime Error: llSetVehicleType(6) is not valid.",
+            vehicle_recorded_shout("type-invalid-six"),
         ),
         (
             "llSetVehicleFloatParam",
             ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
             vehicle_args(vec![24], vec![f32::NAN], Vec::new(), Vec::new()),
-            "Script error: LSL Runtime Error: llSetVehicleFloatParam(24, NaN) is not valid.",
+            vehicle_recorded_shout("float-nan"),
         ),
         (
             "llSetVehicleVectorParam",
             ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_VECTOR_PARAM,
             vehicle_args(vec![18], Vec::new(), vec![[f32::NAN, 0.0, 0.0]], Vec::new()),
-            "Script error: LSL Runtime Error: llSetVehicleVectorParam(18, <NaN, 0, 0>) is not valid.",
+            vehicle_recorded_shout("vector-18-nan"),
         ),
         (
             "llSetVehicleRotationParam",
@@ -1443,7 +1485,7 @@ fn vehicle_refusal_cases() -> Vec<(
                 Vec::new(),
                 vec![[f32::NAN, 0.0, 0.0, 1.0]],
             ),
-            "Script error: LSL Runtime Error: llSetVehicleRotationParam(44, <NaN, 0, 0, 1>) is not valid.",
+            vehicle_recorded_shout("rotation-nan"),
         ),
     ]
 }
@@ -1503,8 +1545,9 @@ fn a_gone_part_answers_the_null_host_on_all_seven() {
                 assert_eq!(sleep_ms, 0, "{name} slept on the live part");
                 assert_eq!(
                     raised.as_deref(),
-                    Some(shout),
-                    "{name} on the live part did not refuse with the recording's text"
+                    Some(shout.as_str()),
+                    "{name} on the live part did not refuse with the text the recording \
+                     carries for its case on DEBUG_CHANNEL"
                 );
             }
             other => panic!("{name} on the live part answered {other:?}, not a shouted void"),
