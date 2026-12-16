@@ -61290,10 +61290,14 @@ mod tests {
     /// the frame loop's later delivery the multi-pass design exists for — in a
     /// synchronous harness no production mutation can land an offer strictly
     /// between drain passes, so this test spawns the offer itself:
-    /// `ViewerFeed::offer_full` is the feed's public enqueue, and the +25 ms
-    /// thread sits inside the 400 ms window the helper settles through. Under
-    /// the pre-fix early return the helper returns at one entry and this
-    /// assertion is red — mutation M3 of the round-13 battery.
+    /// `ViewerFeed::offer_full` is the feed's public enqueue, and the spawned
+    /// thread waits for the first drain pass to consume the legitimate update
+    /// — the queue emptying, `has_updates` turning false — before offering, so
+    /// the offer lands inside the settle window by handoff rather than by a
+    /// fixed sleep on any host speed. The wait is bounded (5 s, then it offers
+    /// regardless) so the thread cannot hang. Under the pre-fix early return
+    /// the helper returns at one entry and this assertion is red — mutation M3
+    /// of the round-13 battery.
     #[test]
     fn full_sound_parts_settle_window_observes_a_late_offer() {
         let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_000au64, false, 0.0);
@@ -61316,7 +61320,13 @@ mod tests {
         let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
         let late_feed = Arc::clone(&feed);
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(25));
+            // The first drain pass consumes the legitimate update; the queue
+            // emptying is the handoff signal. Bounded so the thread cannot
+            // hang: it offers regardless at 5 s.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while late_feed.has_updates() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             late_feed.offer_full(0, local_id);
         });
 
