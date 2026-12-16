@@ -1,0 +1,278 @@
+format 1
+channel backend
+scenario avatar-size
+baseline det-886e0886-linux-x64
+source JoltCharacter.cs 391-407
+source_capsule JoltCharacter.cs 115-121
+source_mass JoltCharacter.cs 125-145
+source_shape JoltPhysicsBackend.cs 3867-3902
+source_mass_store JoltPhysicsBackend.cs 3904-3912
+source_replace JoltPhysicsBackend.cs 3917-3932
+source_penetration JoltPhysicsBackend.cs 3862-3865
+source_actor PhysicsActor.cs 243-248
+source_caller ScenePresence.cs 2227
+native_file libjoltc.so
+native_size 2701768
+native_sha256 27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B
+native_rid linux-x64
+native_origin Rebuilt
+user_data 4245
+ray_up 40000000
+ray_max 41200000
+case shrink
+  size_from 3F666666 3F666666 400CCCCD
+  size_to 3EE66666 3F19999A 40066666
+  slope 3F5F66F3
+  step_height 3EE66666
+  push_strength 3F800000
+  jump_speed 40800000
+  friction 3F000000
+  wants_contact_events 0
+  desc_position 43000000 43000000 41F00000
+  desc_orientation 00000000 00000000 00000000 3F800000
+  marker_layer AvatarQuery
+  marker_motion Kinematic
+  ray 0 43000000 43000000 42000000 00000000 00000000 BF800000
+  ray 1 4300599A 43000000 42000000 00000000 00000000 BF800000
+  before_half_height 3F266667
+  before_radius 3EE66666
+  before_support_radius 3EE66666
+  before_plane_distance BEE66666
+  before_rec_mass 40F3D05B
+  before_ctrl_mass 40F3D05B
+  before_actor_half_height 3F266667
+  before_actor_radius 3EE66666
+  before_actor_mass 40F3D05B
+  before_stand_half 3F8CCCCD
+  before_actor_size 3F666666 3F666666 400CCCCD
+  before_marker_body 00800000
+  before_marker_handle 16777216
+  before_rays_0 1
+  before_hit_0 16777216 4245 3F666666 41F8CCCD 3F800000
+  before_rays_1 1
+  before_hit_1 16777216 4245 3F8898DA 41F77672 3F20E6CD
+  after_half_height 3F533332
+  after_radius 3E666666
+  after_support_radius 3E666666
+  after_plane_distance BE666666
+  after_rec_mass 3FFA3AE2
+  after_ctrl_mass 3FFA3AE2
+  after_actor_half_height 3F533332
+  after_actor_radius 3E666666
+  after_actor_mass 3FFA3AE2
+  after_stand_half 3F866666
+  after_actor_size 3EE66666 3F19999A 40066666
+  after_marker_body 00800000
+  after_marker_handle 16777216
+  after_controller_replaced 1
+  after_shapes_replaced 1
+  after_rays_0 1
+  after_hit_0 16777216 4245 3F733339 41F86666 3F800000
+  after_rays_1 0
+case grow
+  size_from 3EE66666 3F19999A 40066666
+  size_to 3F99999A 3F99999A 4019999A
+  slope 3F5F66F3
+  step_height 3EE66666
+  push_strength 3F800000
+  jump_speed 40800000
+  friction 3F000000
+  wants_contact_events 0
+  desc_position 43000000 43000000 41F00000
+  desc_orientation 00000000 00000000 00000000 3F800000
+  marker_layer AvatarQuery
+  marker_motion Kinematic
+  ray 0 43000000 43000000 42000000 00000000 00000000 BF800000
+  ray 1 43006666 43000000 42000000 00000000 00000000 BF800000
+  before_half_height 3F533332
+  before_radius 3E666666
+  before_support_radius 3E666666
+  before_plane_distance BE666666
+  before_rec_mass 3FFA3AE2
+  before_ctrl_mass 3FFA3AE2
+  before_actor_half_height 3F533332
+  before_actor_radius 3E666666
+  before_actor_mass 3FFA3AE2
+  before_stand_half 3F866666
+  before_actor_size 3EE66666 3F19999A 40066666
+  before_marker_body 00800000
+  before_marker_handle 16777216
+  before_rays_0 1
+  before_hit_0 16777216 4245 3F733339 41F86666 3F800000
+  before_rays_1 0
+  after_half_height 3F19999A
+  after_radius 3F19999A
+  after_support_radius 3F19999A
+  after_plane_distance BF19999A
+  after_rec_mass 41642146
+  after_ctrl_mass 41642146
+  after_actor_half_height 3F19999A
+  after_actor_radius 3F19999A
+  after_actor_mass 41642146
+  after_stand_half 3F99999A
+  after_actor_size 3F99999A 3F99999A 4019999A
+  after_marker_body 00800000
+  after_marker_handle 16777216
+  after_controller_replaced 1
+  after_shapes_replaced 1
+  after_rays_0 1
+  after_hit_0 16777216 4245 3F4CCCCB 41F9999A 3F800000
+  after_rays_1 1
+  after_hit_1 16777216 4245 3F73E972 41F860B4 3F3ED034
+case radius-kept
+  size_from 3F666666 3F666666 400CCCCD
+  size_to 3F666666 3F666666 3FCCCCCD
+  slope 3F5F66F3
+  step_height 3EE66666
+  push_strength 3F800000
+  jump_speed 40800000
+  friction 3F000000
+  wants_contact_events 0
+  desc_position 43000000 43000000 41F00000
+  desc_orientation 00000000 00000000 00000000 3F800000
+  marker_layer AvatarQuery
+  marker_motion Kinematic
+  ray 0 43000000 43000000 42000000 00000000 00000000 BF800000
+  ray 1 4300599A 43000000 42000000 00000000 00000000 BF800000
+  before_half_height 3F266667
+  before_radius 3EE66666
+  before_support_radius 3EE66666
+  before_plane_distance BEE66666
+  before_rec_mass 40F3D05B
+  before_ctrl_mass 40F3D05B
+  before_actor_half_height 3F266667
+  before_actor_radius 3EE66666
+  before_actor_mass 40F3D05B
+  before_stand_half 3F8CCCCD
+  before_actor_size 3F666666 3F666666 400CCCCD
+  before_marker_body 00800000
+  before_marker_handle 16777216
+  before_rays_0 1
+  before_hit_0 16777216 4245 3F666666 41F8CCCD 3F800000
+  before_rays_1 1
+  before_hit_1 16777216 4245 3F8898DA 41F77672 3F20E6CD
+  after_half_height 3EB33334
+  after_radius 3EE66666
+  after_support_radius 3EE66666
+  after_plane_distance BEE66666
+  after_rec_mass 40A6D1EE
+  after_ctrl_mass 40F3D05B
+  after_actor_half_height 3EB33334
+  after_actor_radius 3EE66666
+  after_actor_mass 40A6D1EE
+  after_stand_half 3F4CCCCD
+  after_actor_size 3F666666 3F666666 3FCCCCCD
+  after_marker_body 00800000
+  after_marker_handle 16777216
+  after_controller_replaced 0
+  after_shapes_replaced 1
+  after_rays_0 1
+  after_hit_0 16777216 4245 3F99999B 41F66666 3F800000
+  after_rays_1 1
+  after_hit_1 16777216 4245 3FAEFF44 41F5100C 3F20E6DE
+case floor
+  size_from 3F666666 3F666666 400CCCCD
+  size_to 3DCCCCCD 3E99999A 3FE66666
+  slope 3F5F66F3
+  step_height 3EE66666
+  push_strength 3F800000
+  jump_speed 40800000
+  friction 3F000000
+  wants_contact_events 0
+  desc_position 43000000 43000000 41F00000
+  desc_orientation 00000000 00000000 00000000 3F800000
+  marker_layer AvatarQuery
+  marker_motion Kinematic
+  ray 0 43000000 43000000 42000000 00000000 00000000 BF800000
+  ray 1 43004CCD 43000000 42000000 00000000 00000000 BF800000
+  ray 2 43002666 43000000 42000000 00000000 00000000 BF800000
+  before_half_height 3F266667
+  before_radius 3EE66666
+  before_support_radius 3EE66666
+  before_plane_distance BEE66666
+  before_rec_mass 40F3D05B
+  before_ctrl_mass 40F3D05B
+  before_actor_half_height 3F266667
+  before_actor_radius 3EE66666
+  before_actor_mass 40F3D05B
+  before_stand_half 3F8CCCCD
+  before_actor_size 3F666666 3F666666 400CCCCD
+  before_marker_body 00800000
+  before_marker_handle 16777216
+  before_rays_0 1
+  before_hit_0 16777216 4245 3F666666 41F8CCCD 3F800000
+  before_rays_1 1
+  before_hit_1 16777216 4245 3F81DE2B 41F7E21D 3F3ECF36
+  before_rays_2 1
+  before_hit_2 16777216 4245 3F6CFCE3 41F89819 3F715C40
+  after_half_height 3F333333
+  after_radius 3E4CCCCD
+  after_support_radius 3E4CCCCD
+  after_plane_distance BE4CCCCD
+  after_rec_mass 3FA8FC33
+  after_ctrl_mass 3FA8FC33
+  after_actor_half_height 3F333333
+  after_actor_radius 3E4CCCCD
+  after_actor_mass 3FA8FC33
+  after_stand_half 3F666666
+  after_actor_size 3DCCCCCD 3E99999A 3FE66666
+  after_marker_body 00800000
+  after_marker_handle 16777216
+  after_controller_replaced 1
+  after_shapes_replaced 1
+  after_rays_0 1
+  after_hit_0 16777216 4245 3F8CCCCD 41F73333 3F800000
+  after_rays_1 0
+  after_rays_2 1
+  after_hit_2 16777216 4245 3F957760 41F6A88A 3F29563E
+case same
+  size_from 3F666666 3F666666 400CCCCD
+  size_to 3F666666 3F666666 400CCCCD
+  slope 3F5F66F3
+  step_height 3EE66666
+  push_strength 3F800000
+  jump_speed 40800000
+  friction 3F000000
+  wants_contact_events 0
+  desc_position 43000000 43000000 41F00000
+  desc_orientation 00000000 00000000 00000000 3F800000
+  marker_layer AvatarQuery
+  marker_motion Kinematic
+  ray 0 43000000 43000000 42000000 00000000 00000000 BF800000
+  ray 1 4300599A 43000000 42000000 00000000 00000000 BF800000
+  before_half_height 3F266667
+  before_radius 3EE66666
+  before_support_radius 3EE66666
+  before_plane_distance BEE66666
+  before_rec_mass 40F3D05B
+  before_ctrl_mass 40F3D05B
+  before_actor_half_height 3F266667
+  before_actor_radius 3EE66666
+  before_actor_mass 40F3D05B
+  before_stand_half 3F8CCCCD
+  before_actor_size 3F666666 3F666666 400CCCCD
+  before_marker_body 00800000
+  before_marker_handle 16777216
+  before_rays_0 1
+  before_hit_0 16777216 4245 3F666666 41F8CCCD 3F800000
+  before_rays_1 1
+  before_hit_1 16777216 4245 3F8898DA 41F77672 3F20E6CD
+  after_half_height 3F266667
+  after_radius 3EE66666
+  after_support_radius 3EE66666
+  after_plane_distance BEE66666
+  after_rec_mass 40F3D05B
+  after_ctrl_mass 40F3D05B
+  after_actor_half_height 3F266667
+  after_actor_radius 3EE66666
+  after_actor_mass 40F3D05B
+  after_stand_half 3F8CCCCD
+  after_actor_size 3F666666 3F666666 400CCCCD
+  after_marker_body 00800000
+  after_marker_handle 16777216
+  after_controller_replaced 0
+  after_shapes_replaced 0
+  after_rays_0 1
+  after_hit_0 16777216 4245 3F666666 41F8CCCD 3F800000
+  after_rays_1 1
+  after_hit_1 16777216 4245 3F8898DA 41F77672 3F20E6CD

@@ -111,6 +111,7 @@ pub mod health;
 mod height;
 pub mod iar;
 mod initial;
+pub mod instant_message;
 pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
@@ -143,6 +144,7 @@ mod raw32;
 pub mod region_info;
 mod region_start;
 pub mod remote_data;
+pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
@@ -259,7 +261,8 @@ pub use oar::{
 pub use object_change::PrimEdit;
 pub use objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, ObjectGroup, ObjectPart, ObjectRaw,
-    ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, open_objects,
+    ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, omv_uuid_parsed,
+    open_objects,
 };
 pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
