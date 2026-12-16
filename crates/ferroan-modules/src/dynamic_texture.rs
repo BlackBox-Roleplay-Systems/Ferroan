@@ -288,11 +288,15 @@ pub enum StoreOutcome {
     /// Stored under the digest of the key; the entry expires
     /// [`CACHE_TTL`] after the `now` it was stored at.
     Stored,
-    /// The key was already held. The pin's `Store` does nothing when the
-    /// index holds the key and the flags carry no `AllowUpdate` (Cache.cs
-    /// 449–462, and the module's two-argument `Store` at 419 carries none):
-    /// the first value wins, and the second store neither replaces it nor
-    /// refreshes its expiry.
+    /// The key was already held **and its entry still live** at `now`: the
+    /// first value wins, and the second store neither replaces it nor refreshes
+    /// its expiry. The pin's `Store` does nothing when the index holds the key
+    /// and the flags carry no `AllowUpdate` (Cache.cs 449–462, and the module's
+    /// two-argument `Store` at 419 carries none), but its `Expire` runs before
+    /// the contains test (449, 451) and sweeps only when `m_nextExpire` is due,
+    /// so an entry at or past its expiry is replaced here instead — the
+    /// qualifier [`ReuseCache::store`]'s own doc carries, and the rule
+    /// `an_expired_entry_never_blocks_the_store_that_replaces_it` holds.
     AlreadyPresent,
     /// The cache holds [`MAX_CACHE_ENTRIES`] entries and evicting the expired
     /// freed nothing. The refusal reported
@@ -565,8 +569,10 @@ pub enum Finish {
     /// The gate opened and the cache took the entry under the digest of the
     /// store key.
     Stored,
-    /// The gate opened and the key was already held: first value wins, as the
-    /// recording's store-without-update fact holds.
+    /// The gate opened and the key was already held **with its entry still
+    /// live**: first value wins, as the recording's store-without-update fact
+    /// holds. An entry at or past its expiry is replaced rather than answered
+    /// this way, which is [`StoreOutcome::AlreadyPresent`]'s own qualifier.
     AlreadyPresent,
     /// The gate opened and the cache was past its cap with nothing expired to
     /// evict: the store was refused and reported, and the texture stands.
