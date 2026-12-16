@@ -17547,10 +17547,10 @@ impl Scene {
     /// 315-335) is `(!phantom || physical || volume) && !attachment &&
     /// path_curve != FLEXIBLE`, the pin's 2356-2358, and `place_prim` gives a
     /// placed non-physical part its static body
-    /// (`crates/ferroan-physics/src/native.rs` 4065-4074). "The worker holds
+    /// (`crates/ferroan-physics/src/native.rs` 4115-4123). "The worker holds
     /// this local" is therefore the `PhysActor != null` test, and only the
     /// worker knows it: `set_prim_vehicle_type` refuses a local the scene does
-    /// not hold (native.rs 13496-13501) and the four parameter setters go
+    /// not hold (native.rs 13594-13600) and the four parameter setters go
     /// through `with_vehicle`, which answers false for a local with no
     /// controller. A second rule here would be a flag test the pin does not
     /// have, and it is the one that kept a script's controller from existing

@@ -1232,7 +1232,7 @@ fn a_script_vehicle_on_a_nonphysical_root_reaches_the_worker_and_survives_the_to
 
     // A plain box root and nothing else: `blank_part` carries no flags, so
     // `actor_clamps_scale`'s `!phantom` half admits it and the worker places it
-    // on the static layer (`place_prim`, native.rs 4065-4074). High enough that
+    // on the static layer (`place_prim`, native.rs 4115-4123). High enough that
     // one heartbeat leaves it airborne, as the Q138 test's group is.
     let owner = Uuid::from_u128(0x4720_0201);
     let group = named_group(0x4720_0202, "Q472 worker root", owner, [64.5, 96.5, 120.0]);
