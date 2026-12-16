@@ -120,9 +120,11 @@ pub struct Prim {
     pub pcode: u8,
     /// `part.Shape.Textures.DefaultTexture.RGBA`, or `None` for the pin's
     /// null skip. The alpha is read by neither side: the pin takes R, G and B
-    /// only (335–337). A channel the pin's `(int)` cast would refuse — NaN or
-    /// outside `int32` once scaled — fails the tile as
-    /// `TileFailure::TextureChannel`, where the pin's cast throws.
+    /// only (335–337). A channel this port refuses — NaN or outside `int32`
+    /// once scaled — fails the tile as `TileFailure::TextureChannel`; the
+    /// pin's own cast throws nothing there and its tile draws the wrapped
+    /// dot, so the refusal is Ferroan's, reported through
+    /// `maptile.texture-channel`.
     pub texture_rgba: Option<[f32; 4]>,
 }
 
@@ -258,8 +260,9 @@ pub fn draw_object_volume(
             continue;
         };
         // 335–354: the dot is the texture's inverse, or the default grey when
-        // the inverse is white. A channel the pin's cast refuses fails the
-        // tile here, before the position filters, as the pin's throw does.
+        // the inverse is white. A channel this port refuses fails the tile
+        // here, before the position filters; the pin's cast saturates and its
+        // tile draws the wrapped dot.
         let colour = dot_colour(texture)?;
         // 365–374: the position filters, in the pin's order.
         // `PositionIsInCurrentRegion` (`Scene.cs` 3074–3085) rejects a
@@ -312,11 +315,14 @@ pub fn draw_object_volume(
         let extent = rotate(lscale, prim.rotation);
         let extent = [extent[0].abs(), extent[1].abs(), extent[2].abs()];
         // 406–409: the pin casts each bound `(int)` — its `scale` there being
-        // the rotated half-extent, the `extent` above — and C#'s cast throws
-        // on a NaN bound or one outside `int32`, which its catch turns into a
-        // null tile. A bound the pin's cast refuses fails the tile here,
-        // before the edge check, as the pin's throw does; Rust's cast would
-        // saturate a NaN bound to 0 and keep a prim the pin fails.
+        // the rotated half-extent, the `extent` above. C#'s cast throws
+        // nothing: .NET 9 on x64 saturates a NaN bound to 0, which passes the
+        // edge check below and draws the prim with a NaN extent, and an
+        // infinite or huge bound to an `int32` end, where the edge check
+        // skips the prim and the tile still draws. A bound this port refuses
+        // fails the tile here, before the edge check: Ferroan's own bound,
+        // reported through `maptile.edge-bound`, in the style of
+        // `maptile.prim-count`.
         let bounds = [
             pos[0] - extent[0],
             pos[1] - extent[1],
@@ -325,6 +331,13 @@ pub fn draw_object_volume(
         ];
         for &bound in &bounds {
             if past_the_cast(bound) {
+                ferroan_diag::refuse(
+                    ferroan_diag::MAPTILE_EDGE_BOUND,
+                    ferroan_diag::Kind::Hard,
+                    2147483648,
+                    bound.to_bits() as u64,
+                    "maptile",
+                );
                 return Err(TileFailure::EdgeBound { value: bound });
             }
         }
@@ -451,16 +464,20 @@ fn raster_map(map: &Bitmap) -> Result<Pixmap, TileFailure> {
     })
 }
 
-/// True when C#'s `(int)` cast on this `f32` throws `OverflowException`: NaN
-/// included — every comparison against NaN is false, so the test is written
-/// as the refusals directly — and either end of `int32` excluded, the bounds
-/// being exact in `f32`. The pin casts at two sites: the dot colour's
+/// True when this port refuses this `f32` for a cast site: NaN included —
+/// every comparison against NaN is false, so the test is written as the
+/// refusals directly — and either end of `int32` excluded, the bounds being
+/// exact in `f32`. The pin casts at two sites: the dot colour's
 /// `channel * 255` (335–354) and the four `mapdraw` bounds, `pos.X/Y ±
 /// scale.X/Y` (406–409), where the pin's `scale` is `lscale * rot` made
-/// absolute at 398–403 — the port's `extent` — and `CreateMapTile`'s
-/// catch (137–141) turns the throw into a null tile. Both sites refuse
-/// here instead of letting Rust's cast saturate, which would answer a
-/// value the pin never produces.
+/// absolute at 398–403 — the port's `extent`. The pin's casts throw nothing:
+/// .NET 9 on x64 saturates them in both directions — `i32::MAX` above the
+/// range, `i32::MIN` below it and 0 for a NaN — which is Rust's own `as
+/// i32`, the measurement the crate README's `colour::Hsv` paragraph records.
+/// Both sites refuse here instead of casting and drawing what the pin draws:
+/// the refusal is Ferroan's own bound, reported through
+/// `maptile.texture-channel` and `maptile.edge-bound`, in the style of
+/// [`MAX_PRIMS`].
 fn past_the_cast(value: f32) -> bool {
     value.is_nan() || value < -2147483648.0 || value >= 2147483648.0
 }
@@ -471,21 +488,32 @@ fn past_the_cast(value: f32) -> bool {
 /// instead. A white texture inverts to black and is drawn black, as the code
 /// does beside its comment claiming the grey is for white.
 ///
-/// The cast is the pin's own: C#'s `(int)` on a `float` throws
-/// `OverflowException` on a NaN channel or one whose `channel * 255` falls
-/// outside `int32`, and `CreateMapTile`'s catch (137–141) turns the throw into
-/// a null tile, so those channels are answered as
-/// [`TileFailure::TextureChannel`] instead of being cast — Rust's cast
-/// saturates where the pin throws, and `255 - i32::MIN` would overflow. The
-/// pin's subtraction itself is unchecked C# and wraps, so the inverse uses
-/// `wrapping_sub` and the byte casts below wrap as C#'s unchecked byte casts
-/// do; a channel whose `* 255` is inside `int32` is drawn, wrapped, exactly
-/// as the pin draws it.
+/// The cast is the pin's own, and throws nothing: .NET 9 on x64 saturates it
+/// in both directions — which is Rust's own `as i32`, the measurement the
+/// crate README's `colour::Hsv` paragraph records — so the pin's channel is
+/// `255` minus a saturated cast, its subtraction unchecked C# that wraps, and
+/// its `(byte)` casts wrap too; a NaN channel's product saturates to 0 and
+/// inverts to 255, and the pin draws the tile with that dot. This port
+/// refuses a NaN channel or one whose `* 255` falls outside `int32` as
+/// [`TileFailure::TextureChannel`] instead, reported through
+/// `maptile.texture-channel`: Ferroan's own guard on caller-supplied texture
+/// data, in the style of [`MAX_PRIMS`], and not a reproduction of a pin
+/// throw. Where both sides cast, the arithmetic is the pin's: the inverse
+/// uses `wrapping_sub` as C#'s unchecked subtraction does and the byte casts
+/// below wrap as C#'s unchecked byte casts do, so a channel whose `* 255` is
+/// inside `int32` is drawn, wrapped, exactly as the pin draws it.
 fn dot_colour(texture: [f32; 4]) -> Result<Rgba, TileFailure> {
     let mut cast = [0i32; 3];
     for (index, channel) in texture.iter().take(3).enumerate() {
         let scaled = channel * 255.0;
         if past_the_cast(scaled) {
+            ferroan_diag::refuse(
+                ferroan_diag::MAPTILE_TEXTURE_CHANNEL,
+                ferroan_diag::Kind::Hard,
+                2147483648,
+                scaled.to_bits() as u64,
+                "maptile",
+            );
             return Err(TileFailure::TextureChannel { value: *channel });
         }
         cast[index] = scaled as i32;
@@ -638,6 +666,27 @@ mod tests {
         }
     }
 
+    /// The counter `ferroan_diag::metrics()` carries for one limit id, or 0 when
+    /// no row carries it. `refuse` keys the counter by `(id, action)` and these
+    /// ids have only the refuse action, so the first row is the one.
+    ///
+    /// `limit_hits` reads a counter `ferroan_diag` carries for the whole process,
+    /// and cargo runs one binary's tests on parallel threads, so an exact delta
+    /// is sound only where no other test raises the id between the two reads.
+    /// Each of the two ids the refusal tests below raise is raised by exactly
+    /// that one test, so each delta is exact without the serialising guard
+    /// `textured.rs` carries for the id two of its tests raise.
+    fn limit_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\"");
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(rest) = line.strip_prefix(&prefix) {
+                let (_, count) = rest.split_once("} ").expect("a metrics row");
+                return count.parse().expect("a metrics count");
+            }
+        }
+        0
+    }
+
     #[test]
     fn the_rotation_is_open_metavises_operator_to_the_bit() {
         // `fixtures/maptile/rotprobe.txt` records the shipped
@@ -717,12 +766,14 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_past_the_pins_int_cast_fails_the_tile() {
-        // C#'s `(int)` throws OverflowException on NaN and on a value outside
-        // int32, and CreateMapTile's catch turns the throw into a null tile;
-        // the port answers the same refusal instead of saturating the cast to
-        // i32::MIN and overflowing the subtraction, which panics in the debug
-        // and overflow-checks profiles.
+    fn a_channel_past_the_cast_range_fails_the_tile() {
+        // The pin's `(int)` cast throws nothing: .NET 9 on x64 saturates a
+        // NaN product to 0 and an out-of-range one to an `int32` end, as
+        // Rust's own cast does, and the pin draws the tile with the wrapped
+        // dot. This port refuses instead — Ferroan's own guard on
+        // caller-supplied texture data — and each refusal leaves a readout,
+        // which the delta at the end pins.
+        let before = limit_hits(ferroan_diag::MAPTILE_TEXTURE_CHANNEL);
         for value in [f32::NEG_INFINITY, f32::INFINITY, -1e10, 1e10] {
             for position in 0..3 {
                 let mut texture = [0.0f32, 0.0, 0.0, 1.0];
@@ -741,8 +792,9 @@ mod tests {
             Err(TileFailure::TextureChannel { value }) => assert!(value.is_nan()),
             other => panic!("the NaN channel answered {other:?}"),
         }
-        // The bounds are the pin's, but where they bite is set by the f32
-        // product's rounding, not by the decimal: 8421505 * 255 is 2147483775
+        // The bounds are the `int32` range, which the pin's cast and this
+        // port's share, but where they bite is set by the f32 product's
+        // rounding, not by the decimal: 8421505 * 255 is 2147483775
         // exactly, and that rounds to +2^31, one past the castable range, so
         // the positive side refuses at 8421505. The same product negated
         // rounds to exactly -2^31, which C# casts, so the negative side is in
@@ -753,19 +805,29 @@ mod tests {
         assert!(dot_colour([-8421505.0, 0.0, 0.0, 1.0]).is_ok());
         assert!(dot_colour([8421505.0, 0.0, 0.0, 1.0]).is_err());
         assert!(dot_colour([-8421506.0, 0.0, 0.0, 1.0]).is_err());
+        // Fifteen refusals: twelve from the loop, the NaN match and the two
+        // boundary ones.
+        assert_eq!(
+            limit_hits(ferroan_diag::MAPTILE_TEXTURE_CHANNEL) - before,
+            15,
+            "a limit hit has to leave a readout"
+        );
     }
 
     #[test]
-    fn an_edge_bound_past_the_pins_int_cast_fails_the_tile() {
+    fn an_edge_bound_past_the_cast_range_fails_the_tile() {
         // The pin casts the four mapdraw bounds, pos.X/Y ± scale.X/Y
         // (406–409) — its `scale` there is the rotated half-extent this port
-        // calls `extent` — and C#'s (int) throws on a NaN bound or one outside
-        // int32, which CreateMapTile's catch turns into a null tile. Rust's
-        // saturating cast would answer 0 for a NaN bound and keep a prim the
-        // pin fails, so the port refuses at the cast's own site. The gate
-        // draws on any side over the metre (310–312), which is how a NaN scale
-        // reaches the extent at all: one side over it passes the gate, as it
-        // passes the pin's.
+        // calls `extent` — and C#'s (int) throws nothing: .NET 9 on x64
+        // saturates a NaN bound to 0, which passes the pin's edge check and
+        // draws the prim with a NaN extent, and an infinite or huge bound to
+        // an `int32` end, where the edge check skips the prim. This port
+        // refuses the tile at the cast's own site instead — Ferroan's own
+        // bound — and each refusal leaves a readout, which the delta at the
+        // end pins. The gate draws on any side over the metre (310–312),
+        // which is how a NaN scale reaches the extent at all: one side over
+        // it passes the gate, as it passes the pin's.
+        let before = limit_hits(ferroan_diag::MAPTILE_EDGE_BOUND);
         let cells = vec![20.0f32; 256];
         let land = terrain(&cells, 16, 16);
         let map = Bitmap::new(16, 16).unwrap();
@@ -806,6 +868,13 @@ mod tests {
         }
         // The ordinary cube is under every bound and draws.
         assert!(draw_object_volume(&land, &map, &[prim(5, [8.0, 8.0, 25.0])], [16, 16]).is_ok());
+        // Four refusals: the NaN scale, the infinite scale, the NaN rotation
+        // and the huge finite scale.
+        assert_eq!(
+            limit_hits(ferroan_diag::MAPTILE_EDGE_BOUND) - before,
+            4,
+            "a limit hit has to leave a readout"
+        );
     }
 
     #[test]

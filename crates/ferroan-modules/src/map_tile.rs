@@ -221,22 +221,28 @@ pub enum TileFailure {
     /// (137–141) turns it into a null tile. A real scene's parts have unique
     /// ids, so this is the caller's data, not the scene's.
     DuplicatePrim { local_id: u32 },
-    /// A texture channel the pin's `(int)` cast refuses: `MapImageModule.cs`
-    /// 335–354 casts `channel * 255`, and C#'s cast throws
-    /// `OverflowException` on a NaN channel or one outside `int32`, which
-    /// `CreateMapTile`'s catch (137–141) turns into a null tile. A texture
-    /// the pin's own byte round trip produced cannot reach it; this is the
-    /// throw's structured shape, as `DuplicatePrim` is for the other.
+    /// A texture channel this port refuses: `MapImageModule.cs` 335–354 casts
+    /// `channel * 255`, and C#'s cast throws nothing — the file carries no
+    /// checked context, and .NET 9 on x64 saturates the cast in both
+    /// directions, which is Rust's own cast: a NaN channel's product
+    /// saturates to 0 and inverts to 255, and the pin draws the tile with the
+    /// wrapped dot. This port refuses a NaN channel or one whose product
+    /// leaves `int32` before its cast instead, reported through
+    /// `maptile.texture-channel`: Ferroan's own guard on caller-supplied
+    /// texture data, in the style of `PrimCount`, and a texture the pin's own
+    /// byte round trip produced cannot reach it.
     TextureChannel { value: f32 },
-    /// An edge bound the pin's `(int)` cast refuses: `MapImageModule.cs`
-    /// 406–409 casts the four `mapdraw` bounds, `pos.X/Y ± scale.X/Y`, where
-    /// the pin's `scale` is `lscale * rot` made absolute at 398–403 — this
-    /// port's `extent` — and C#'s cast throws `OverflowException` on a NaN
-    /// bound or one outside `int32`, which the same catch turns into a null
-    /// tile. A NaN or infinite scale, a NaN rotation, or a scale huge enough
-    /// to push a bound past `int32` reaches it — Rust's saturating cast would
-    /// answer 0 for a NaN bound and keep a prim the pin fails, so the refusal
-    /// is the throw's structured shape.
+    /// An edge bound this port refuses: `MapImageModule.cs` 406–409 casts the
+    /// four `mapdraw` bounds, `pos.X/Y ± scale.X/Y`, where the pin's `scale`
+    /// is `lscale * rot` made absolute at 398–403 — this port's `extent`.
+    /// C#'s cast throws nothing: .NET 9 on x64 saturates a NaN bound to 0,
+    /// which passes the pin's edge check at 411–424 and draws the prim with a
+    /// NaN extent, and an infinite or huge bound to an `int32` end, where the
+    /// edge check skips the prim and the tile still draws. This port refuses
+    /// the tile on a bound outside `int32` instead, before the cast, reported
+    /// through `maptile.edge-bound`: Ferroan's own guard, in the style of
+    /// `PrimCount`. A NaN or infinite scale, a NaN rotation, or a scale huge
+    /// enough to push a bound past `int32` reaches it.
     EdgeBound { value: f32 },
 }
 
@@ -276,13 +282,13 @@ impl fmt::Display for TileFailure {
             TileFailure::TextureChannel { value } => {
                 write!(
                     formatter,
-                    "the texture channel {value} is past what the pin's int cast accepts"
+                    "the texture channel {value} is past what Ferroan casts to int"
                 )
             }
             TileFailure::EdgeBound { value } => {
                 write!(
                     formatter,
-                    "the map edge bound {value} is past what the pin's int cast accepts"
+                    "the map edge bound {value} is past what Ferroan casts to int"
                 )
             }
         }
