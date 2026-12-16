@@ -360,6 +360,10 @@ struct ServiceUris<'a> {
     auth: Option<&'a str>,
     /// `URI=file:` connection for Robust's groups service. Absent leaves groups off.
     groups: Option<&'a str>,
+    /// Remote grid service. Absent keeps the in-process module and the
+    /// `GridServiceConnector` handler; set, both give way to
+    /// `GridServicesConnector` reading `GridServerURI` (Q29f).
+    grid: Option<&'a str>,
     /// Remote grid-user service. Absent keeps the in-process connector.
     griduser: Option<&'a str>,
     /// Remote agent-preferences service. Absent keeps the in-process connector.
@@ -377,6 +381,7 @@ impl<'a> ServiceUris<'a> {
             account: None,
             auth: None,
             groups: None,
+            grid: None,
             griduser: None,
             agentprefs: None,
             presence: None,
@@ -384,6 +389,18 @@ impl<'a> ServiceUris<'a> {
         }
     }
 }
+
+/// The `[GridService]` region-flag line that gives the home region its
+/// `DefaultRegion` bit at registration: `GridService.cs` 368–377 reads
+/// `Region_<trimmed name with spaces replaced>` and ORs the parsed flags in.
+/// `robust_ini` writes it under the local `[GridService]` section and
+/// `start_grid_services` writes the same line under the Rust process's
+/// `[GridService]` section, so whichever grid service the regions register
+/// with flags the home region the same way. A change here must land in both.
+/// The constant carries no indent: each emitter's format string supplies the
+/// section's four spaces, so the emitted line stays the four-space ini line
+/// the C# Robust section has always carried.
+pub(crate) const GRID_HOME_FLAG_LINE: &str = "Region_Ferroan_Test = \"DefaultRegion\"";
 
 fn robust_ini(
     bind: Ipv4Addr,
@@ -492,6 +509,39 @@ fn robust_ini(
             local_avatar,
         )
     };
+    // The grid service (Q29f). `GridServicesConnector.Initialise`
+    // (GridServicesConnector.cs 62–83) reads `GridServerURI` from the
+    // `[GridService]` section and posts to `{uri}/grid`, so a URI replaces
+    // the local module, the ServiceList handler and the in-process class
+    // references at once. Login (LLLoginService.cs 114 and 248) and the
+    // in-process account service (UserAccountService.cs 64–66) both load the
+    // key as a plugin class with the one config, so both name the connector
+    // when the service is Rust. A remote account section stays without the
+    // key: ferroan-robust's account service refuses a set `GridService`
+    // (account/open.rs 35–68), and the C# service that would read it does not
+    // run when accounts are remote.
+    let grid_module = "OpenSim.Services.GridService.dll:GridService";
+    let (grid_connector, grid_section, login_grid) = if let Some(uri) = services.grid {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[GridService]\n    GridServerURI = \"{uri}\"\n\n"),
+            "OpenSim.Services.Connectors.dll:GridServicesConnector",
+        )
+    } else {
+        (
+            format!(
+                "    GridServiceConnector = \"{private_port}/OpenSim.Server.Handlers.dll:GridServiceConnector\"\n"
+            ),
+            format!(
+                "[GridService]\n    LocalServiceModule = \"{grid_module}\"\n    \
+                 ;; SQLite has no IRegionData. Null keeps the region table in this process.\n    \
+                 StorageProvider = \"OpenSim.Data.Null.dll\"\n    \
+                 {GRID_HOME_FLAG_LINE}\n\n"
+            ),
+            grid_module,
+        )
+    };
     // LoginService.UserAccountService and the ServiceList connector are the
     // harness Robust loads of UserAccountService. The connector reads
     // UserAccountServerURI from [UserAccountService]. The account service's
@@ -527,7 +577,7 @@ fn robust_ini(
                  LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:UserAccountService\"\n    \
                  AuthenticationService = \"{account_auth}\"\n    \
                  PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
-                 GridService = \"OpenSim.Services.GridService.dll:GridService\"\n    \
+                 GridService = \"{login_grid}\"\n    \
                  InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
                  AvatarService = \"{avatar_module}\"\n    \
                  GridUserService = \"OpenSim.Services.UserAccountService.dll:GridUserService\"\n    \
@@ -653,8 +703,7 @@ fn robust_ini(
 
 [ServiceList]
 {asset_connector}    InventoryInConnector = "{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector"
-    GridServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:GridServiceConnector"
-    GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
+{grid_connector}    GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
 {auth_connector}{avatar_connector}    LLLoginServiceInConnector = "{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector"
 {presence_connector}{account_connector}{griduser_connector}{prefs_connector}    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
     MapAddServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:MapAddServiceConnector"
@@ -669,13 +718,7 @@ fn robust_ini(
     LocalServiceModule = "OpenSim.Services.InventoryService.dll:XInventoryService"
     AllowDelete = true
 
-[GridService]
-    LocalServiceModule = "OpenSim.Services.GridService.dll:GridService"
-    ;; SQLite has no IRegionData. Null keeps the region table in this process.
-    StorageProvider = "OpenSim.Data.Null.dll"
-    Region_Ferroan_Test = "DefaultRegion"
-
-{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
+{grid_section}{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
     LocalServiceModule = "OpenSim.Services.FriendsService.dll:FriendsService"
 
 [MuteListService]
@@ -693,7 +736,7 @@ fn robust_ini(
     InventoryService = "OpenSim.Services.InventoryService.dll:XInventoryService"
     AvatarService = "{avatar_module}"
     PresenceService = "{login_presence}"
-    GridService = "OpenSim.Services.GridService.dll:GridService"
+    GridService = "{login_grid}"
     SimulationService = "OpenSim.Services.Connectors.dll:SimulationServiceConnector"
     LibraryService = "OpenSim.Services.InventoryService.dll:LibraryService"
     FriendsService = "OpenSim.Services.FriendsService.dll:FriendsService"
@@ -943,6 +986,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_griduser = spec.rust_griduser();
     let rust_agentprefs = spec.rust_agentprefs();
     let rust_presence = spec.rust_presence();
+    let rust_grid = spec.rust_grid();
     if rust_presence && spec.db != crate::live_args::Database::Sqlite {
         return Err(
             "the grid harness starts on sqlite; live compare presence --db mysql or pgsql shares the table"
@@ -986,7 +1030,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         || rust_auth
         || rust_griduser
         || rust_agentprefs
-        || rust_avatar;
+        || rust_avatar
+        || rust_grid;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -1064,7 +1109,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else {
         None
     };
-    let (asset_uri, account_uri, auth_uri, griduser_uri, agentprefs_uri, avatar_uri) =
+    let (asset_uri, account_uri, auth_uri, grid_uri, griduser_uri, agentprefs_uri, avatar_uri) =
         if let Some(port) = rust_port {
             let uri = format!("http://127.0.0.1:{port}");
             let asset_database = if rust_assets {
@@ -1121,17 +1166,27 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             } else {
                 None
             };
-            let (log_name, ini_name) =
-                if rust_accounts || rust_auth || rust_griduser || rust_agentprefs || rust_avatar {
-                    ("rust-services.log", "rust-services.ini")
-                } else {
-                    ("assets-ferroan.log", "assets-ferroan.ini")
-                };
+            let (log_name, ini_name) = if rust_accounts
+                || rust_auth
+                || rust_griduser
+                || rust_agentprefs
+                || rust_avatar
+                || rust_grid
+            {
+                ("rust-services.log", "rust-services.ini")
+            } else {
+                ("assets-ferroan.log", "assets-ferroan.ini")
+            };
             grid.rust_assets = Some(crate::assets::start_grid_services(
                 crate::assets::GridServiceDatabases {
                     asset: asset_database.as_deref(),
                     account: account_database.as_deref(),
                     auth: auth_database.as_deref(),
+                    // The grid service runs the Null region store: the SQLite
+                    // harness has no region store to share, and the regions'
+                    // registrations live in the Rust process either way
+                    // (Q29f). No database, so no copy.
+                    grid: rust_grid,
                     griduser: griduser_database.as_deref(),
                     agentprefs: agentprefs_database.as_deref(),
                     avatar: avatar_database.as_deref(),
@@ -1154,6 +1209,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             if rust_griduser {
                 println!("live: rust griduser on {uri}");
             }
+            if rust_grid {
+                println!("live: rust grid on {uri}");
+            }
             if rust_agentprefs {
                 println!("live: rust agentprefs on {uri}");
             }
@@ -1164,12 +1222,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 rust_assets.then(|| uri.clone()),
                 rust_accounts.then(|| uri.clone()),
                 rust_auth.then(|| uri.clone()),
+                rust_grid.then(|| uri.clone()),
                 rust_griduser.then(|| uri.clone()),
                 rust_agentprefs.then(|| uri.clone()),
                 rust_avatar.then_some(uri),
             )
         } else {
-            (None, None, None, None, None, None)
+            (None, None, None, None, None, None, None)
         };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
@@ -1198,6 +1257,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             account: account_uri.as_deref(),
             auth: auth_uri.as_deref(),
             groups: groups_connection.as_deref(),
+            grid: grid_uri.as_deref(),
             griduser: griduser_uri.as_deref(),
             agentprefs: agentprefs_uri.as_deref(),
             presence: None,
@@ -1205,10 +1265,16 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         },
         docker,
     )?);
-    if rust_accounts || rust_griduser || rust_agentprefs || rust_avatar {
+    if rust_accounts || rust_griduser || rust_agentprefs || rust_avatar || rust_grid {
         let log = require_started(&grid.robust, "Robust")?.log.clone();
         let text = fs::read_to_string(&log)
             .map_err(|error| format!("could not read {}: {error}", log.display()))?;
+        if rust_grid && in_process_connector(&text, "GridServiceConnector") {
+            return Err(
+                "C# Robust loaded GridServiceConnector in process; --rust grid requires the remote connector"
+                    .to_string(),
+            );
+        }
         if rust_accounts && in_process_user_account(&text) {
             return Err(
                 "C# Robust loaded UserAccountService in process; --rust accounts requires the remote connector"
@@ -1295,6 +1361,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         asset_uri: asset_uri.clone(),
         account_uri: account_uri.clone(),
         auth_uri: auth_uri.clone(),
+        grid_uri: grid_uri.clone(),
         griduser_uri: griduser_uri.clone(),
         agentprefs_uri: agentprefs_uri.clone(),
         presence_uri: None,
@@ -1367,6 +1434,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             asset_uri: asset_uri.clone(),
             account_uri: account_uri.clone(),
             auth_uri: auth_uri.clone(),
+            grid_uri: grid_uri.clone(),
             griduser_uri: griduser_uri.clone(),
             agentprefs_uri: agentprefs_uri.clone(),
             presence_uri: None,
@@ -1616,6 +1684,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             })
     };
     let griduser_note = griduser_snapshot(scenario, rust_griduser, &root);
+    // The grid probe reads the registrations both region kinds left with the
+    // Rust service, so it runs before the regions are stopped.
+    let grid_note = grid_service_note(grid_uri.as_deref());
     let cleanup = grid.stop();
     let report = match (
         report,
@@ -1626,6 +1697,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         redaction,
         memory,
         griduser_note,
+        grid_note,
     ) {
         (
             Ok(mut report),
@@ -1636,6 +1708,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             Ok(()),
             Ok(memory),
             Ok(griduser_note),
+            Ok(grid_note),
         ) => {
             for line in memory {
                 report.lines.push('\n');
@@ -1653,9 +1726,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 report.lines.push('\n');
                 report.lines.push_str(&line);
             }
+            if let Some(line) = grid_note {
+                report.lines.push('\n');
+                report.lines.push_str(&line);
+            }
             report
         }
-        (report, relay, cleanup, scrape, smoke, redaction, memory, griduser_note) => {
+        (report, relay, cleanup, scrape, smoke, redaction, memory, griduser_note, grid_note) => {
             let mut parts = [
                 report.err(),
                 relay.err(),
@@ -1665,6 +1742,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 redaction.err(),
                 memory.err(),
                 griduser_note.err(),
+                grid_note.err(),
             ]
             .into_iter()
             .flatten()
@@ -1877,7 +1955,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 .to_string(),
         )
     } else if ferroan {
-        let comparison = login_capture::compare(&root)?;
+        // A `--rust grid` run's regions post their register and deregister
+        // forms to the Rust service, so the private capture holds neither
+        // and the fixture comparison drops those two names (Q29f). The
+        // `grid service:` line above witnesses the registrations, and
+        // `live compare grid` witnesses that surface against C#.
+        let comparison = login_capture::compare(&root, !rust_grid)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
             login_capture::compare_root_arrival(&root)?
         } else {
@@ -2793,6 +2876,229 @@ fn copy_sqlite_fixture(name: &str, dest: &Path) -> Result<(), String> {
     })
 }
 
+/// The grid-service probe of a `--rust grid` run (Q29f), taken while both
+/// regions are still up.
+///
+/// The regions registered with the Rust service — `Grid.ini`'s
+/// `NetworkConnector` posts the C# regions' registrations to
+/// `{GridServerURI}/grid`, and the Ferroan region reads the same key — so the
+/// probe reads the topology back through `/grid` and holds the three answers
+/// the row names to the pin's own algorithms: `GetNeighbours`
+/// (`GridService.cs` 446–480) queries the box `posX-1 .. posX+sizeX+1` over
+/// the store and drops the queried region and every `Hyperlink` row;
+/// `GetRegionByName` (527–533) hands the name to `GetRegionByURI`
+/// (535–586), whose local branch takes it through `GetSpecific` (553). The
+/// run this probe serves starts `ferroan-robust` on the Null region store —
+/// no database, the registrations living in the Rust process — so the case
+/// the name lookup must fold is the pin's Null provider's:
+/// `NullRegionData.cs` 67–82, whose line 76 compares with
+/// `StringComparison.InvariantCultureIgnoreCase`. The compare's MySQL store
+/// folds case through the column's collation rather than through C#
+/// (`MySQLRegionData.cs` 84–103, its `where` clause at 86). `GetRegionRange`
+/// (726–740) snaps both corners down to multiples of `Constants.RegionSize`
+/// and lets the store widen its start by `Constants.MaximumRegionSize`. The
+/// wide box must hold both regions and the box that snaps between them must
+/// hold the home alone, so an implementation that ignores a corner, forgets
+/// the widening or keeps the queried region answers a different list.
+///
+/// The byte-for-byte equality with the pinned connector over copies of one
+/// store is `cargo xtask live compare grid --db mysql`'s job
+/// (`grid_compare.rs`); this probe is the wiring evidence in a real run, with
+/// the real registrations both region kinds wrote.
+#[cfg(target_os = "linux")]
+fn grid_service_note(grid_uri: Option<&str>) -> Result<Option<String>, String> {
+    let Some(uri) = grid_uri else {
+        return Ok(None);
+    };
+    let port = uri
+        .rsplit_once(':')
+        .map(|(_, port)| port)
+        .unwrap_or(uri)
+        .parse::<u16>()
+        .map_err(|_| format!("the rust grid URI has no port: {uri}"))?;
+    let post = |body: &str| -> Result<String, String> {
+        let reply = crate::form_compare::post_form(port, "/grid", body)?;
+        if reply.status != 200 || reply.content_type != "application/xml" {
+            return Err(format!(
+                "grid probe {body}: status {}, content type {}",
+                reply.status, reply.content_type
+            ));
+        }
+        Ok(reply.body)
+    };
+    let check = |body: &str, want: &str, forbid: Option<&str>, what: &str| -> Result<(), String> {
+        if !body.contains(want) {
+            return Err(format!(
+                "grid probe {what}: the answer lacks {want}: {}",
+                crate::form_compare::clip(body)
+            ));
+        }
+        if let Some(forbid) = forbid
+            && body.contains(forbid)
+        {
+            return Err(format!(
+                "grid probe {what}: the answer carries {forbid}: {}",
+                crate::form_compare::clip(body)
+            ));
+        }
+        Ok(())
+    };
+    let null_document = "<result>null</result>";
+    // The two registrations, read back by id.
+    let home = post(&format!(
+        "METHOD=get_region_by_uuid&REGIONID={}",
+        live::REGION_UUID
+    ))?;
+    check(
+        &home,
+        &format!("<uuid>{}</uuid>", live::REGION_UUID),
+        None,
+        "the home region read back by id",
+    )?;
+    check(
+        &home,
+        &format!("<regionName>{HOME_NAME}</regionName>"),
+        None,
+        "the home region name",
+    )?;
+    let neighbour = post(&format!(
+        "METHOD=get_region_by_uuid&REGIONID={NEIGHBOUR_UUID}"
+    ))?;
+    check(
+        &neighbour,
+        &format!("<uuid>{NEIGHBOUR_UUID}</uuid>"),
+        None,
+        "the neighbour region read back by id",
+    )?;
+    check(
+        &neighbour,
+        &format!("<regionName>{NEIGHBOUR_NAME}</regionName>"),
+        None,
+        "the neighbour region name",
+    )?;
+    // The map-block range boxes come from the stored coordinates, so the
+    // probe holds to the pin's metres whatever the run's location is.
+    let home_x = xml_int(&home, "locX").ok_or("the home row has no locX")?;
+    let home_y = xml_int(&home, "locY").ok_or("the home row has no locY")?;
+    let neighbour_x = xml_int(&neighbour, "locX").ok_or("the neighbour row has no locX")?;
+    let neighbour_y = xml_int(&neighbour, "locY").ok_or("the neighbour row has no locY")?;
+    let east = shifted(home_x, 256, "one region east")?;
+    if neighbour_x != east || neighbour_y != home_y {
+        return Err(format!(
+            "grid probe: the regions are not one region east of each other: home {home_x},{home_y} neighbour {neighbour_x},{neighbour_y}"
+        ));
+    }
+    // The neighbours: the queried region is inside its own box, and the only
+    // other row is its sibling.
+    let neighbours_home = post(&format!(
+        "METHOD=get_neighbours&REGIONID={}",
+        live::REGION_UUID
+    ))?;
+    check(
+        &neighbours_home,
+        NEIGHBOUR_UUID,
+        Some(live::REGION_UUID),
+        "the home neighbours",
+    )?;
+    let neighbours_other = post(&format!("METHOD=get_neighbours&REGIONID={NEIGHBOUR_UUID}"))?;
+    check(
+        &neighbours_other,
+        live::REGION_UUID,
+        Some(NEIGHBOUR_UUID),
+        "the neighbour's neighbours",
+    )?;
+    // The name lookups: the exact name, another case, the sibling and a miss.
+    let by_name = post("METHOD=get_region_by_name&NAME=Ferroan%20Test")?;
+    check(&by_name, live::REGION_UUID, None, "the home region by name")?;
+    let by_lower_name = post("METHOD=get_region_by_name&NAME=ferroan%20test")?;
+    check(
+        &by_lower_name,
+        live::REGION_UUID,
+        None,
+        "the home region by name in another case",
+    )?;
+    let by_sibling_name = post("METHOD=get_region_by_name&NAME=Ferroan%20Neighbour")?;
+    check(
+        &by_sibling_name,
+        NEIGHBOUR_UUID,
+        None,
+        "the neighbour region by name",
+    )?;
+    let by_miss_name = post("METHOD=get_region_by_name&NAME=No%20Such%20Region")?;
+    if !by_miss_name.contains(null_document) {
+        return Err(format!(
+            "grid probe: a name that matches nothing did not answer the null document: {}",
+            crate::form_compare::clip(&by_miss_name)
+        ));
+    }
+    // The map-block range: a box around both regions and one that snaps
+    // between them.
+    let wide = post(&format!(
+        "METHOD=get_region_range&XMIN={}&XMAX={}&YMIN={}&YMAX={}",
+        shifted(home_x, -512, "the wide box's west corner")?,
+        shifted(neighbour_x, 512, "the wide box's east corner")?,
+        shifted(home_y, -512, "the wide box's south corner")?,
+        shifted(home_y, 512, "the wide box's north corner")?
+    ))?;
+    check(&wide, NEIGHBOUR_UUID, None, "the wide range box")?;
+    check(
+        &wide,
+        live::REGION_UUID,
+        None,
+        "the wide range box holds the home",
+    )?;
+    let narrow = post(&format!(
+        "METHOD=get_region_range&XMIN={}&XMAX={}&YMIN={}&YMAX={}",
+        shifted(home_x, -128, "the narrow box's west corner")?,
+        shifted(home_x, 128, "the narrow box's east corner")?,
+        shifted(home_y, -128, "the narrow box's south corner")?,
+        shifted(home_y, 512, "the narrow box's north corner")?
+    ))?;
+    check(
+        &narrow,
+        live::REGION_UUID,
+        Some(NEIGHBOUR_UUID),
+        "the narrow range box",
+    )?;
+    // The flags: `Region_Ferroan_Test` gives the home its `DefaultRegion`
+    // bit and every registration adds `RegionOnline` (1 | 4).
+    let flags = post(&format!(
+        "METHOD=get_region_flags&REGIONID={}",
+        live::REGION_UUID
+    ))?;
+    if !flags.contains("<result>5</result>") {
+        return Err(format!(
+            "grid probe: the home flags are not DefaultRegion | RegionOnline: {}",
+            crate::form_compare::clip(&flags)
+        ));
+    }
+    let line = "grid service: both regions registered with ferroan-robust; neighbours, name lookups, the map-block range and the flags hold the run's topology".to_string();
+    println!("{line}");
+    Ok(Some(line))
+}
+
+/// One box corner from a stored coordinate: the reply's cells are external
+/// input, so the offset goes through checked arithmetic and a coordinate the
+/// service never stored fails the probe with a message instead of panicking.
+#[cfg(target_os = "linux")]
+fn shifted(value: i32, offset: i32, what: &str) -> Result<i32, String> {
+    value.checked_add(offset).ok_or_else(|| {
+        format!(
+            "grid probe: the stored coordinate {value} leaves no room for {what} (offset {offset})"
+        )
+    })
+}
+
+/// One integer cell of a region document.
+#[cfg(target_os = "linux")]
+fn xml_int(body: &str, tag: &str) -> Option<i32> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = body.find(&open)? + open.len();
+    let end = body[start..].find(&close)? + start;
+    body[start..end].parse().ok()
+}
+
 #[cfg(target_os = "linux")]
 fn griduser_snapshot(
     scenario: &str,
@@ -3150,6 +3456,9 @@ struct RegionStart {
     asset_uri: Option<String>,
     account_uri: Option<String>,
     auth_uri: Option<String>,
+    /// Remote grid service target for this region's `GridCommon.ini`
+    /// `GridServerURI` rewrite (Q29f). Absent keeps the Robust private port.
+    grid_uri: Option<String>,
     griduser_uri: Option<String>,
     agentprefs_uri: Option<String>,
     presence_uri: Option<String>,
@@ -3340,30 +3649,13 @@ fn start_region_with(
             material_override::install_store(&cwd.join("OpenSim.db"))?;
         }
     }
-    let mut rewrites = Vec::new();
-    if let Some(uri) = &spec.asset_uri {
-        rewrites.push(("AssetServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.account_uri {
-        rewrites.push(("UserAccountServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.auth_uri {
-        rewrites.push(("AuthenticationServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.griduser_uri {
-        rewrites.push(("GridUserServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.agentprefs_uri {
-        rewrites.push(("AgentPreferencesServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.presence_uri {
-        rewrites.push(("PresenceServerURI", uri.as_str()));
-    }
-    if let Some(uri) = &spec.avatar_uri {
-        rewrites.push(("AvatarServerURI", uri.as_str()));
-    }
+    let rewrites = region_service_rewrites(spec);
     if !rewrites.is_empty() {
-        install_grid_common(cwd, &rewrites)?;
+        let refs: Vec<(&str, &str)> = rewrites
+            .iter()
+            .map(|(key, uri)| (*key, uri.as_str()))
+            .collect();
+        install_grid_common(cwd, &refs)?;
     }
     let config = cwd.join("config");
     let regions = cwd.join("Regions");
@@ -3807,6 +4099,45 @@ fn first_file(paths: &[PathBuf]) -> Result<PathBuf, String> {
                     .join(" or ")
             )
         })
+}
+
+/// The `GridCommon.ini` rewrites one region's service URIs need, in the
+/// order `install_grid_common` walks them. An absent URI leaves its key at
+/// the published example's value, which names Robust's private port.
+///
+/// The grid entry (Q29f): `Grid.ini`'s `[GridService] NetworkConnector`
+/// loads `GridServicesConnector`, which posts to `{GridServerURI}/grid`, and
+/// the Ferroan region reads the same key
+/// (`crates/ferroan-region/src/config.rs` 607), so both region kinds
+/// register with and read from the one service the rewrite names.
+#[cfg(target_os = "linux")]
+fn region_service_rewrites(spec: &RegionStart) -> Vec<(&'static str, String)> {
+    let mut rewrites = Vec::new();
+    if let Some(uri) = &spec.asset_uri {
+        rewrites.push(("AssetServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.account_uri {
+        rewrites.push(("UserAccountServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.auth_uri {
+        rewrites.push(("AuthenticationServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.grid_uri {
+        rewrites.push(("GridServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.griduser_uri {
+        rewrites.push(("GridUserServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.agentprefs_uri {
+        rewrites.push(("AgentPreferencesServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.presence_uri {
+        rewrites.push(("PresenceServerURI", uri.clone()));
+    }
+    if let Some(uri) = &spec.avatar_uri {
+        rewrites.push(("AvatarServerURI", uri.clone()));
+    }
+    rewrites
 }
 
 /// Replace the published `config-include` link with a region-local copy so
@@ -4453,7 +4784,9 @@ mod tests {
         assert!(ini.contains("bind_ip_address = \"127.0.0.4\""));
         assert!(ini.contains("LLLoginServiceInConnector = \"8002/"));
         assert!(ini.contains("GridServiceConnector = \"8003/"));
-        assert!(ini.contains("Region_Ferroan_Test = \"DefaultRegion\""));
+        // The full emitted line, indent included: the constant carries none,
+        // so a stray space in either emitter reddens here.
+        assert!(ini.contains("\n    Region_Ferroan_Test = \"DefaultRegion\"\n"));
         assert!(ini.contains(
             "Data Source=ferroan-robust.db;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
         ));
@@ -4810,6 +5143,291 @@ mod tests {
         assert!(!both.contains("AvatarServiceConnector"));
         assert!(!both.contains("CreateDefaultAvatarEntries"));
         assert!(!both.contains("avatar.db"));
+    }
+
+    #[test]
+    fn a_rust_grid_uri_points_login_and_accounts_at_the_connector() {
+        // Q29f: the remote section carries `GridServerURI` alone, the
+        // ServiceList handler is gone, and both in-process class references
+        // name the connector. `GridServicesConnector.Initialise`
+        // (GridServicesConnector.cs 62–83) reads the key and posts to
+        // `{uri}/grid`.
+        let ini = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                grid: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(ini.contains("GridServerURI = \"http://127.0.0.1:9\""));
+        assert_eq!(
+            ini.matches("OpenSim.Services.Connectors.dll:GridServicesConnector")
+                .count(),
+            2,
+            "login and the in-process account service"
+        );
+        assert!(!ini.contains("GridServiceConnector ="));
+        assert!(
+            !ini.contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
+        );
+        assert!(!ini.contains("Region_Ferroan_Test"));
+        // The local ini keeps the handler, the module, the Null store and the
+        // home region's flag line, and names no remote URI.
+        let local = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris::local(),
+        )
+        .unwrap();
+        assert!(local.contains(
+            "GridServiceConnector = \"8003/OpenSim.Server.Handlers.dll:GridServiceConnector\""
+        ));
+        assert!(
+            local.contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
+        );
+        assert!(local.contains("\n    Region_Ferroan_Test = \"DefaultRegion\"\n"));
+        assert_eq!(
+            local
+                .matches("OpenSim.Services.GridService.dll:GridService")
+                .count(),
+            3,
+            "the ServiceList section module, the [GridService] module and login"
+        );
+        assert!(!local.contains("GridServerURI"));
+        // A remote account section stays without the key: ferroan-robust's
+        // account service refuses a set `GridService` (account/open.rs
+        // 35–68), and the C# service that reads it does not run then.
+        let both = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "ferroan-robust.db",
+            "Libraries.xml",
+            "AssetSets.xml",
+            ServiceUris {
+                account: Some("http://127.0.0.1:9"),
+                grid: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(both.contains("UserAccountServerURI = \"http://127.0.0.1:9\""));
+        assert_eq!(
+            both.matches("OpenSim.Services.Connectors.dll:GridServicesConnector")
+                .count(),
+            1,
+            "login only"
+        );
+        // The URI itself is checked the way every other service URI is.
+        assert!(
+            robust_ini(
+                ROBUST_BIND,
+                8002,
+                8003,
+                "ferroan-robust.db",
+                "Libraries.xml",
+                "AssetSets.xml",
+                ServiceUris {
+                    grid: Some("http://127.0.0.1:9 x"),
+                    ..ServiceUris::local()
+                },
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_grid_rewrite_list_carries_every_service_uri() {
+        // The list `install_grid_common` walks, with Q29f's grid entry in
+        // its place after the auth one, and the one rewrite refusal this
+        // half owns. It reads no reference checkout: every byte it asserts
+        // on is text this test writes, so it runs on any host and witnesses
+        // the list and that refusal alone. The published example is the
+        // other test's witness, and that one names its skip when there is
+        // no checkout to read rather than standing in a typed literal.
+        let bare = RegionStart {
+            ferroan: false,
+            login_only: false,
+            name: HOME_NAME,
+            uuid: live::REGION_UUID,
+            x: HOME_X,
+            y: HOME_Y,
+            http_bind: HOME_BIND,
+            udp_bind: HOME_BIND,
+            advertised: ADVERTISED,
+            http_port: 9000,
+            public_proxy: 9001,
+            private_proxy: 9002,
+            capture: None,
+            asset_uri: None,
+            account_uri: None,
+            auth_uri: None,
+            grid_uri: None,
+            griduser_uri: None,
+            agentprefs_uri: None,
+            presence_uri: None,
+            avatar_uri: None,
+            metrics_port: None,
+            basic_physics: false,
+            store: RegionStore::Standard,
+            parcel_seed: None,
+            groups_uri: None,
+            patch_materials: false,
+            viewer_cache: false,
+            objects_culling: false,
+            probe_parts: false,
+            sit_store: false,
+        };
+        assert!(region_service_rewrites(&bare).is_empty());
+        let wired = RegionStart {
+            asset_uri: Some("http://127.0.0.1:1".into()),
+            account_uri: Some("http://127.0.0.1:2".into()),
+            auth_uri: Some("http://127.0.0.1:3".into()),
+            grid_uri: Some("http://127.0.0.1:9".into()),
+            griduser_uri: Some("http://127.0.0.1:4".into()),
+            agentprefs_uri: Some("http://127.0.0.1:5".into()),
+            presence_uri: Some("http://127.0.0.1:6".into()),
+            avatar_uri: Some("http://127.0.0.1:7".into()),
+            ..bare
+        };
+        let rewrites = region_service_rewrites(&wired);
+        let keys: Vec<&str> = rewrites.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            keys,
+            [
+                "AssetServerURI",
+                "UserAccountServerURI",
+                "AuthenticationServerURI",
+                "GridServerURI",
+                "GridUserServerURI",
+                "AgentPreferencesServerURI",
+                "PresenceServerURI",
+                "AvatarServerURI",
+            ]
+        );
+        // A commented line is not an assignment, so this text carries no
+        // `GridServerURI` at all and the rewrite refuses it for want of the
+        // key. The doubled key's refusal is asserted beside the asset and
+        // avatar rewrites, which drive the same function.
+        assert!(
+            rewrite_named_server_uri(
+                "; GridServerURI = \"a\"\n",
+                "GridServerURI",
+                "http://127.0.0.1:9"
+            )
+            .is_err()
+        );
+    }
+
+    /// The published example's witness (Q29f): with a reference checkout the
+    /// real `GridCommon.ini.example` is read and every assertion runs against
+    /// that text — exactly one `GridServerURI` assignment, under
+    /// `[GridService]`, and the rewrite landing on that line alone, the
+    /// example's other keys carrying the same placeholders and staying
+    /// byte-identical.
+    ///
+    /// With no checkout the test names the skip and runs nothing. A literal
+    /// typed here would witness this test's own input rather than the pin's
+    /// file, and the run would stay green with the pin never read; the
+    /// rewrite list and the commented-line refusal are the other test's, and
+    /// they need no checkout, so nothing is lost on a host without one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_published_example_carries_one_grid_server_uri_under_the_grid_service_section() {
+        let reference = match std::env::var_os("FERROAN_REF").filter(|value| !value.is_empty()) {
+            Some(reference) => PathBuf::from(reference),
+            None => {
+                eprintln!(
+                    "skipped the published GridCommon.ini.example witness (no reference checkout; FERROAN_REF unset): the one-assignment and section claims are unwitnessed on this host"
+                );
+                return;
+            }
+        };
+        let path = reference.join("OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/GridCommon.ini.example");
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+        let (count, section) = grid_server_uri_place(&text);
+        assert_eq!(
+            count, 1,
+            "the published example carries one GridServerURI assignment"
+        );
+        assert_eq!(section, "GridService");
+        let pointed = rewrite_named_server_uri(&text, "GridServerURI", "http://127.0.0.1:9")
+            .expect("the example's one GridServerURI");
+        assert!(pointed.contains("GridServerURI = \"http://127.0.0.1:9\""));
+        assert!(!pointed.contains("GridServerURI = \"${Const|PrivURL}"));
+        // The rewrite lands on that line alone: the example's other keys
+        // carry the same `${Const|...}` placeholders, so a rewrite that
+        // touched more than the grid key changes more than one line.
+        let before: Vec<&str> = text.lines().collect();
+        let after: Vec<&str> = pointed.lines().collect();
+        assert_eq!(before.len(), after.len(), "the rewrite keeps every line");
+        let changed: Vec<(&str, &str)> = before
+            .iter()
+            .zip(after.iter())
+            .filter(|(old, new)| *old != *new)
+            .map(|(old, new)| (*old, *new))
+            .collect();
+        assert_eq!(changed.len(), 1, "the rewrite changes one line only");
+        let (old, new) = changed[0];
+        assert!(old.contains("GridServerURI"), "{old}");
+        assert!(
+            new.contains("GridServerURI = \"http://127.0.0.1:9\""),
+            "{new}"
+        );
+    }
+
+    /// The number of `GridServerURI` assignments in an ini text and the
+    /// section the first sits under; a comment line is not an assignment.
+    #[cfg(target_os = "linux")]
+    fn grid_server_uri_place(text: &str) -> (usize, String) {
+        let mut section = String::new();
+        let mut count = 0;
+        let mut first = String::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() > 1 {
+                section = trimmed[1..trimmed.len() - 1].to_string();
+            } else if let Some(rest) = trimmed.strip_prefix("GridServerURI")
+                && rest.trim_start().starts_with('=')
+            {
+                count += 1;
+                if count == 1 {
+                    first = section.clone();
+                }
+            }
+        }
+        (count, first)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_probe_boxes_refuse_a_coordinate_that_leaves_no_room() {
+        // Q29f's probe fix: the box corners take their offsets through
+        // checked arithmetic, so an extreme cell of a reply fails the probe
+        // with its message instead of panicking the harness.
+        assert_eq!(shifted(1000, 256, "one region east").unwrap(), 1256);
+        assert_eq!(
+            shifted(1000, -512, "the wide box's west corner").unwrap(),
+            488
+        );
+        let over = shifted(i32::MAX, 256, "one region east");
+        assert!(over.is_err());
+        let message = over.err().unwrap();
+        assert!(message.contains("grid probe:"), "{message}");
+        assert!(message.contains("2147483647"), "{message}");
+        assert!(shifted(i32::MIN, -512, "the wide box's west corner").is_err());
     }
 
     #[test]

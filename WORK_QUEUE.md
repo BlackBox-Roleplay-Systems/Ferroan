@@ -536,6 +536,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q271 | P4.19o: Oracle: function sleeps | READY after Q256 |
 | Q272 | P4.20: Touch and collision posts | READY after Q239, Q269 and Q119 |
 | Q273 | P4.21: Service-call lane | READY after Q237 and Q270 |
+| Q273a | P4.21a: Service wiring for the service-call lane | IN PROGRESS (`refactor/q273a-service-wiring`) |
 | Q274 | P4.22: Between-events store, and object XML | READY after Q248, Q249 and Q250 |
 | Q275 | P4.23: Function sleep numbers | READY after Q237 and Q271 |
 | Q276 | P4.24: YEngine token stream, source hash and global declarations |  DONE (#382) |
@@ -632,7 +633,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q367 | P4.F3.4: dialog, text box, load URL, and map | READY after Q232, Q256 and Q273 |
 | Q368 | P4.F3.4a: viewer dialog, load URL, and map beacon | READY after Q233, Q241 and Q367 |
 | Q369 | P4.F3.5: instant message | READY after Q232, Q256, Q270, Q273 and Q331 |
-| Q370 | P4.F3.6: email | READY after Q232, Q256, Q270, Q273 and Q332 |
+| Q370 | P4.F3.6: email | READY after Q232, Q256, Q270, Q273, Q273a and Q332 |
 | Q371 | P4.F3.7: link message and object message | READY after Q232, Q234, Q239, Q243, Q253, Q256 and Q261 |
 | Q372 | P4.F3.8: `llHTTPRequest` | READY after Q232, Q234, Q256, Q271 and Q333 |
 | Q373 | P4.F3.9: URL request and release | READY after Q232, Q253, Q256 and Q334 |
@@ -648,7 +649,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q445 | P4.G5.3: Key-value create, read and update | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273 and Q270 |
 | Q446 | P4.G5.4: Key-value delete, count, keys, size and clear | BLOCKED (waits on P5.51a (Q641) and P5.53 (Q642)); then READY after Q232, Q256, Q432, Q273, Q270 and Q445 |
 | Q447 | P4.G6.1: Inventory getters | READY after Q232, Q256, Q432 and Q54 |
-| Q448 | P4.G6.2: Inventory edits and the inventory data request | READY after Q232, Q256, Q432, Q54 and Q74 |
+| Q448 | P4.G6.2: Inventory edits and the inventory data request | READY after Q232, Q256, Q432, Q273a, Q54 and Q74 |
 | Q449 | P4.G6.3: Give inventory | BLOCKED (waits on P5.32 (Q625), P5.33 (Q626) and P5.35 (Q666)); then READY after Q232, Q256, Q432, Q273, Q270 and Q331 |
 | Q450 | P4.G6.4: Rez | READY after Q232, Q256, Q432, Q273, Q270, Q73 and Q235 |
 | Q451 | P4.G6.5: Derez and transfer ownership | BLOCKED (waits on P5.32 (Q625)); then READY after Q232, Q256, Q432, Q213, Q273 and Q270 |
@@ -973,6 +974,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q591b | live scenarios limit 60 -> 90; splitting the `scenarios` job is the lasting fix | DONE (this PR) |
 | Q791 | run CI on GitHub merge-queue batches: `merge_group` in ci.yml and live.yml, batch diff base, macOS check reported | IN PROGRESS (`ci/q791-merge-group`) |
 | Q792 | repository metadata names the new home `BlackBox-Roleplay-Systems/Ferroan` after the 15 Dec 2026 transfer; old URLs still redirect | DONE (this PR) |
+| Q793 | cut CI load so the merge queue gets runners: every job skips a draft pull request, the full live harness runs only on merge-queue batches, pushes to `main`, the nightly schedule and manual runs, and the live gate takes a pull-request quick path; the push trigger also leaves a live run behind every landing that bypassed the queue | IN PROGRESS (`ci/q793-ci-load`) |
 
 Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
 
