@@ -792,6 +792,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetTerrainTextures(_)
             | SceneCall::SetTerrainHeights(_)
             | SceneCall::RefreshMapVisibility
+            | SceneCall::RequestRegionInfo
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -5255,6 +5256,90 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
+}
+
+/// `RequestRegionInfo` (141, Q714) posts the call and carries nothing else.
+///
+/// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts the packet
+/// to reach `AgentData` and then invokes `OnRegionInfoRequest` with the client
+/// alone, so no field of the packet reaches the region and the post is empty.
+/// The template gives this message an `AgentData` block holding both ids, so
+/// `NeedValidateIDs` is true and `LLUDPServer.cs` 1327-1331 drops a packet
+/// whose ids are not this circuit's before the handler runs; the two rows below
+/// are those two halves, agent alone and session alone, and a handler that
+/// read the packet's own ids instead of the circuit's would post on the first
+/// of them.
+#[tokio::test]
+async fn request_region_info_posts_the_call_and_drops_a_mismatch() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::RequestRegionInfo::default();
+
+    // Neither id matches: dropped before the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 1, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The agent matches and the session does not: still dropped.
+    message.agent_data.agent_id = expect.agent_id;
+    let bytes = wire(&message, 2, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a packet whose ids are not this circuit's never reaches the handler"
+    );
+
+    // Both match: the call posts, and it carries no field of the packet.
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 3, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1, "one post for one request");
+    // The post names the circuit's agent, which is also what the reply is
+    // addressed to: `post_scene` carries `expect.agent_id`, never an id read
+    // from the packet.
+    assert_eq!(seen[0].0, expect.agent_id, "the requesting circuit's agent");
+    assert!(matches!(seen[0].1, SceneCall::RequestRegionInfo));
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
