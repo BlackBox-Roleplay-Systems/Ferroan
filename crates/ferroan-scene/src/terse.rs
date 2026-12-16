@@ -72,15 +72,17 @@
 //! The block is built then, from the live values on the [`AvatarBoard`], as
 //! C# reads the presence when it writes the packet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 
+use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
 use crate::avatars::{AvatarPacket, AvatarPackets};
+use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
     ANIMATIONS, CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket,
@@ -556,7 +558,23 @@ pub struct ViewerFeed {
     /// minimap update is replaced (`AvatarPackets::push`). The circuit takes
     /// the newest onto its wind slot.
     wind: Mutex<Option<WindPacket>>,
+    /// The terrain patch `LayerData` packets this viewer's terrain checks
+    /// produced (Q624). Unlike wind, every patch rides: the pin writes each
+    /// tainted patch out the moment the check finds it, and dropping one here
+    /// would leave the viewer without that patch until it taints again. Past
+    /// [`MAX_TERRAIN_PATCHES`] the newest is refused and reported
+    /// (`region.terrain-patches`), as `AvatarPackets::push` does.
+    terrain_patches: Mutex<VecDeque<TerrainLayer>>,
 }
+
+/// The bound on one viewer's waiting terrain patches: a 256 m region holds
+/// 256 16 m patches, so sixteen whole-map repaints' worth of taints wait
+/// before a viewer that stops acknowledging costs a refused push and a
+/// readout — the count [docs/limits/region.terrain-patches.md](../../../docs/limits/region.terrain-patches.md) states for
+/// `region.terrain-patches`, this same constant. The circuit moves them onto
+/// its land bucket every drain pass, so a live viewer never comes near the
+/// bound.
+pub const MAX_TERRAIN_PATCHES: usize = 4096;
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
 /// so the first cache-on pass still sends full updates and then clears it.
@@ -663,6 +681,7 @@ impl ViewerFeed {
             needs_full: Mutex::new(NeedsFull::default()),
             time_dilation,
             wind: Mutex::new(None),
+            terrain_patches: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -978,6 +997,51 @@ impl ViewerFeed {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
+    }
+
+    /// One terrain patch `LayerData` for this viewer, queued by the frame's
+    /// terrain check (Q624): the pin's `SendToClients` legacy branch writes
+    /// `SendLayerData([px, py])` to every client the moment it finds the
+    /// patch tainted (`TerrainModule.cs` 1153-1161), and the circuit carries
+    /// each one out on its land bucket. Past [`MAX_TERRAIN_PATCHES`] waiting,
+    /// the newest patch is refused and reported (`region.terrain-patches`),
+    /// the bound [`AvatarPackets::push`] takes for the avatar queue.
+    pub fn push_terrain_patch(&self, layer: TerrainLayer) {
+        let mut patches = self
+            .terrain_patches
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if patches.len() >= MAX_TERRAIN_PATCHES {
+            refuse(
+                REGION_TERRAIN_PATCHES,
+                Kind::Hard,
+                MAX_TERRAIN_PATCHES as u64,
+                (MAX_TERRAIN_PATCHES + 1) as u64,
+                "terrain-patches",
+            );
+            return;
+        }
+        patches.push_back(layer);
+        drop(patches);
+        self.wake.notify_one();
+    }
+
+    /// At most `max` waiting terrain patches, oldest first. A later call is
+    /// empty until the frame's next check produces more. The circuit asks for
+    /// a bounded number per pass — the room the land bucket's reliable window
+    /// leaves — and what it does not take stays here, where
+    /// [`MAX_TERRAIN_PATCHES`] bounds the queue and `region.terrain-patches`
+    /// reports the refusal, the shape [`Self::take_avatar_packets`] gives the
+    /// avatar queue.
+    pub fn take_terrain_patches(&self, max: usize) -> Vec<TerrainLayer> {
+        let mut patches = self
+            .terrain_patches
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // The oldest `max`, the clamp `AvatarPackets::take` makes: a `drain`
+        // past the queue's own length is a panic, not an empty answer.
+        let count = max.min(patches.len());
+        patches.drain(..count).collect()
     }
 
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
@@ -2364,6 +2428,38 @@ mod tests {
         let taken = feed.take_avatar_packets(usize::MAX);
         assert_eq!(taken.len(), crate::avatars::MAX_AVATAR_PACKETS);
         assert_eq!(taken.last(), Some(&AvatarPacket::Kill(vec![4195])));
+    }
+
+    /// A feed the circuit does not drain refuses the newest terrain patch
+    /// past its bound and reports `region.terrain-patches`, the bound the
+    /// `docs/limits/region.terrain-patches.md` row documents. The literals again, as the avatar
+    /// queue's test uses them: the fill and the readout must carry the
+    /// documented bound, not whatever `MAX_TERRAIN_PATCHES` has drifted to.
+    /// The waiting patches stay, oldest first.
+    #[test]
+    fn an_undrained_feed_refuses_terrain_patches_past_its_bound_and_reports_it() {
+        let feed = ViewerFeed::new(AvatarBoard::default());
+        let layer = TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        };
+        for _ in 0..4096 {
+            feed.push_terrain_patch(layer.clone());
+        }
+        feed.push_terrain_patch(layer);
+        assert!(ferroan_diag::metrics().contains("region.terrain-patches"));
+        let taken = feed.take_terrain_patches(usize::MAX);
+        assert_eq!(taken.len(), 4096, "the waiting patches stay");
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "the queue drains"
+        );
+        let readout = ferroan_diag::render();
+        assert!(
+            readout
+                .contains("limit region.terrain-patches hard refuse configured=4096 observed=4097"),
+            "the readout carries the documented limit\n{readout}"
+        );
     }
 
     #[test]

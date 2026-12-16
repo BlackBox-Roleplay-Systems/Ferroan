@@ -139,6 +139,7 @@ jobs:
           cargo xtask iar-save verify
           cargo xtask iar-save crosscheck
           cargo xtask terrain-member verify
+          cargo xtask terrain-brush verify
           cargo xtask maptile verify
           cargo xtask object-media verify
           cargo xtask friends service-verify
