@@ -8522,16 +8522,15 @@ impl RegionScene {
         // Bounds: one entry, found by the attachment id the attach returned.
         unsafe {
             let hub = &mut *p.as_ptr();
-            if let Some(entry) = hub
+            // The walk's attachment is always the Opaque kind; a vehicle's
+            // slot is armed by its own host (Q161), never from here.
+            if let Some(ProviderSlot::Opaque(provider)) = hub
                 .providers
                 .iter_mut()
                 .find(|e| e.attachment == attachment)
+                .map(|entry| &mut entry.provider)
             {
-                // The walk's attachment is always the Opaque kind; a
-                // vehicle's slot is armed by its own host (Q161), never from here.
-                if let ProviderSlot::Opaque(provider) = &mut entry.provider {
-                    provider.arm(terms);
-                }
+                provider.arm(terms);
             }
         }
     }
@@ -8547,14 +8546,13 @@ impl RegionScene {
         // and the physics thread is between updates.
         unsafe {
             let hub = &mut *p.as_ptr();
-            if let Some(entry) = hub
+            if let Some(ProviderSlot::Opaque(provider)) = hub
                 .providers
                 .iter_mut()
                 .find(|e| e.attachment == attachment)
+                .map(|entry| &mut entry.provider)
             {
-                if let ProviderSlot::Opaque(provider) = &mut entry.provider {
-                    provider.disarm();
-                }
+                provider.disarm();
             }
         }
     }
