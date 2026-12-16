@@ -362,6 +362,13 @@ mod tests {
         assert_eq!(ids.len(), distinct, "every packet carries its own id");
         for id in &ids {
             assert_ne!(*id, invoice, "the invoice is not the transaction");
+            // The fixture masks every drawn id, so this one fact is cited
+            // and measured rather than read off a row: the pin's
+            // `UUID.Random()` is `Guid.NewGuid()` reinterpreted
+            // (`OpenMetaverse.Types/UUID.cs` 1080-1084 at the libopenmetaverse
+            // pin REFERENCES.md names, which sets no nibble of its own), and
+            // `Guid.NewGuid` is .NET's version 4 generator, measured on the
+            // pin's runtime; the Q715 record carries both steps.
             assert_eq!(id.get_version_num(), 4, "UUID.Random is a version 4");
         }
     }
