@@ -407,6 +407,16 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Terrain patch `LayerData` packets a viewer's terrain check has produced
+/// and the viewer's circuit has not taken yet (`region.terrain-patches`,
+/// Q624). The pin writes each tainted patch straight out
+/// (`SendToClients`' legacy branch, `TerrainModule.cs` 1152-1161); Ferroan
+/// queues them per viewer and the circuit moves them onto its land bucket
+/// only while that bucket's ACK gate has room, so a viewer that stops
+/// acknowledging leaves them here. A push past the
+/// bound refuses the newest patch and reports this limit, as
+/// `region.avatar-packets` does for the avatar queue.
+pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
 /// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
 /// and a value past the bound would space the tick past reason; Ferroan
@@ -901,6 +911,25 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
+
+/// Bytes one `[LoginService] MessageUrl` welcome download keeps
+/// (`LLLoginService.cs` 174–193 at Pin10). A body past it is refused and the
+/// configured `WelcomeMessage` answers in its place, the same way a failed
+/// download does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_WELCOME_BYTES: &str = "login.welcome-bytes";
+
+/// Bytes one of the four access-control texts may hold — `AllowedClients`,
+/// `DeniedClients`, `DeniedMacs` and `DeniedID0s` (`LLLoginService.cs`
+/// 142–172). Each key is bounded on its own and the four are not summed; a
+/// longer value is refused at startup with a warning and this report.
+/// [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
+
+/// Bytes one region's `grid_instant_message` god-kill reply may hold
+/// (`InstantMessageServiceConnector.cs` 48–77 at Pin10). The reply decides
+/// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
+/// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";

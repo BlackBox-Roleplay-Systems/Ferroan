@@ -66,6 +66,13 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
     </ProjectReference>
+    <!-- The scene commands module the estate debug request reaches through
+         ISceneCommandsModule (EstateManagementModule.cs 1646-1656), so the
+         recording registers the pin's own SceneCommandsModule with its
+         AddRegion and not a stand-in. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/OpenSim.Region.OptionalModules.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
+    </ProjectReference>
     <!-- Q622: the water write's gate reads Scene.PhysicsScene (747), so the
          oracle installs a recording subclass of the pin's abstract PhysicsScene
          and this is the assembly that carries it. SharedBase references only
