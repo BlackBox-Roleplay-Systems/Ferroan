@@ -323,6 +323,10 @@ static partial class RecordOracle
         // Q109b (P3.13a2): the marker after the bind — the open table's query
         // marker and the full table's refusal, the backend driven directly.
         manifest.Append("avatar-marker").Append('\n');
+        // Q151 (P3.14e): the avatar size — the pin's own Size setter against a
+        // live backend, the new descriptor, the new mass and the query at the
+        // new radius with the old shape gone.
+        manifest.Append("avatar-size").Append('\n');
         manifest.Append("boat").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -560,6 +564,9 @@ static partial class RecordOracle
         string avatarMarker = AvatarMarkerText();
         RejectMachinePaths(avatarMarker, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);
+        string avatarSize = AvatarSizeText();
+        RejectMachinePaths(avatarSize, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-size.txt"), avatarSize);
         // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
         string boat = BoatText();
         RejectMachinePaths(boat, reference);

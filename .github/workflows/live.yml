@@ -1,8 +1,21 @@
 name: Live harness
 
 on:
-  # Every pull request: main requires this check before a merge.
+  # Every landing on main produces a push event, so the full harness runs
+  # after the merge too: a landing that bypassed the merge queue (an admin
+  # merge, a direct push, or the queue switched off) cannot reach main with
+  # no live run at all. A queued batch produces this run next to the batch
+  # run that gated it; ci.yml's ordinary checks already run this way, once
+  # on the batch and once on the push after it.
+  push:
+    branches: [main]
+  # Every pull request: main requires this check before a merge. A pull
+  # request runs only the scope job and the gate's quick path; the full
+  # harness runs on merge-queue batches, on every push to main, on the
+  # nightly schedule and on manual runs. A draft starts no job; marking it
+  # ready re-runs the workflow.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # A queued batch runs the same required check on its merge commit; the
   # trigger carries no branch filter, so it fires for a batch on whichever
   # branch the merge queue is enabled on (today, main only). Without this
@@ -19,7 +32,9 @@ permissions:
 concurrency:
   # The batch's head sha makes its group unique to it, so no push and no
   # later batch can cancel a running batch before its required check reports,
-  # which would stall the queue. The sha is empty on every other event.
+  # which would stall the queue. The sha is empty on every other event, so a
+  # push to main, the nightly schedule and a manual run share one group and
+  # cancel each other as in ci.yml.
   group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
@@ -27,6 +42,7 @@ jobs:
   scope:
     name: live scope
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # A cache miss compiles xtask before the work jobs start.
     timeout-minutes: 15
     outputs:
@@ -60,7 +76,7 @@ jobs:
   scenarios:
     name: live scenarios
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -110,6 +126,7 @@ jobs:
           cargo xtask parcel-props verify
           cargo xtask return verify
           cargo xtask parcel-info verify
+          cargo xtask parcel-select verify
           cargo xtask land-buy verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
@@ -160,7 +177,7 @@ jobs:
   ferrobot:
     name: live ferrobot
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -197,7 +214,7 @@ jobs:
   memory:
     name: live memory
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -231,7 +248,7 @@ jobs:
   services_region:
     name: live services (region)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -295,7 +312,7 @@ jobs:
   services_grid:
     name: live services (grid)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -402,7 +419,7 @@ jobs:
   services_assets:
     name: live services (assets)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -525,7 +542,7 @@ jobs:
   images:
     name: live images
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ${{ vars.FERROAN_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","ferroan"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
@@ -568,10 +585,17 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
+  # The required live check. On a merge-queue batch, a push to main, a
+  # schedule or a manual run it fails unless every live job succeeded. On a
+  # pull request the seven work jobs are skipped by design and the gate takes
+  # a quick path: it succeeds when the scope job succeeded and every work job
+  # was skipped, and its summary says the full live harness runs in the merge
+  # queue, on pushes to main, nightly and by hand. A draft starts nothing
+  # here; marking it ready re-runs the workflow.
   live:
     name: live (ubuntu-latest)
     needs: [scope, scenarios, ferrobot, memory, services_region, services_grid, services_assets, images]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -593,8 +617,9 @@ jobs:
           key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           restore-keys: |
             rust-live-${{ runner.os }}-
-      - name: Fail unless every live job succeeded
+      - name: Check the live job results
         env:
+          EVENT_NAME: ${{ github.event_name }}
           SCOPE: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           SCENARIOS: ${{ needs.scenarios.result }}

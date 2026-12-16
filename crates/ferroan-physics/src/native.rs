@@ -31524,6 +31524,767 @@ mod tests {
         );
     }
 
+    /// One case of the size probe (`avatar-size.txt`): the name its `case`
+    /// line gave it, its own lines, the rays it casts and the one hit each
+    /// phase recorded for each ray.
+    struct SizeProbeCase {
+        name: String,
+        fields: std::collections::BTreeMap<String, String>,
+        rays: Vec<([f32; 3], [f32; 3])>,
+        hits: std::collections::BTreeMap<String, (u32, u64, u32, u32, u32)>,
+    }
+
+    /// One recorded hit: the body the Avatar filter returned, its user data,
+    /// and the distance, point Z and normal Z bits.
+    type SizeProbeHit = (u32, u64, u32, u32, u32);
+
+    /// The size probe's shape read-out, in the order
+    /// `Physics::scene_character_shape` destructures the native module's
+    /// struct: capsule half-height, capsule radius, supporting radius, the
+    /// record's mass, the controller's mass, the stand half, the marker's
+    /// body, the marker's handle, the user data, the controller's id and the
+    /// supporting plane's distance.
+    type SizeProbeRead = (f32, f32, f32, f32, f32, f32, u32, u32, u32, u32, f32);
+
+    /// One recorded float, read as bits.
+    fn size_hex(word: &str) -> f32 {
+        f32::from_bits(u32::from_str_radix(word, 16).expect("float bits"))
+    }
+
+    /// The most ray lines one case of the size probe may name. The recorder
+    /// casts one axial ray and one per offset the case lists, and no case
+    /// lists more than two; the bound is the pin's own cast window, the eight
+    /// hits `RayCastAll`'s `RayHit[8]` answers, so a recording that grew a
+    /// case past what the probe casts is refused rather than sized for.
+    const SIZE_PROBE_MAX_RAYS: usize = 8;
+
+    /// The size probe recording: its unique-keyed header lines and its cases.
+    /// The case keys repeat, so this needs the state machine `parse_marker`
+    /// is, plus the `ray` lines each case casts and the two hit families a
+    /// phase's rays return (`before_hit_<i>`, `after_hit_<i>`).
+    fn parse_size_probe(
+        text: &str,
+    ) -> (
+        std::collections::BTreeMap<String, String>,
+        Vec<SizeProbeCase>,
+    ) {
+        let mut fields = std::collections::BTreeMap::new();
+        let mut cases: Vec<SizeProbeCase> = Vec::new();
+        let mut current: Option<SizeProbeCase> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            match key {
+                "case" => {
+                    if let Some(done) = current.take() {
+                        cases.push(done);
+                    }
+                    current = Some(SizeProbeCase {
+                        name: rest
+                            .first()
+                            .copied()
+                            .expect("a case line carries a name")
+                            .to_string(),
+                        fields: std::collections::BTreeMap::new(),
+                        rays: Vec::new(),
+                        hits: std::collections::BTreeMap::new(),
+                    });
+                }
+                "ray" => {
+                    let case = current.as_mut().expect("a ray line outside a case");
+                    let index: usize = rest
+                        .first()
+                        .copied()
+                        .and_then(|word| word.parse().ok())
+                        .expect("a ray carries an index");
+                    let words: Vec<f32> = rest[1..].iter().map(|word| size_hex(word)).collect();
+                    assert_eq!(words.len(), 6, "a ray carries an origin and a direction");
+                    assert!(
+                        index < SIZE_PROBE_MAX_RAYS,
+                        "ray {index} is past the probe's window of {SIZE_PROBE_MAX_RAYS}"
+                    );
+                    if case.rays.len() <= index {
+                        case.rays.resize(index + 1, ([0.0; 3], [0.0; 3]));
+                    }
+                    case.rays[index] = (
+                        [words[0], words[1], words[2]],
+                        [words[3], words[4], words[5]],
+                    );
+                }
+                _ => {
+                    if key.starts_with("before_hit_") || key.starts_with("after_hit_") {
+                        let case = current.as_mut().expect("a hit line outside a case");
+                        let mut words = rest.into_iter();
+                        let mut value = |what: &str| {
+                            words
+                                .next()
+                                .unwrap_or_else(|| panic!("the hit's {what} is missing"))
+                        };
+                        let hit: SizeProbeHit = (
+                            value("body").parse().expect("the hit's body"),
+                            value("user data").parse().expect("the hit's user data"),
+                            u32::from_str_radix(value("distance"), 16).expect("distance bits"),
+                            u32::from_str_radix(value("point z"), 16).expect("point bits"),
+                            u32::from_str_radix(value("normal z"), 16).expect("normal bits"),
+                        );
+                        case.hits.insert(key.to_string(), hit);
+                    } else if let Some(case) = current.as_mut() {
+                        case.fields.insert(key.to_string(), rest.join(" "));
+                    } else {
+                        fields.insert(key.to_string(), rest.join(" "));
+                    }
+                }
+            }
+        }
+        if let Some(done) = current.take() {
+            cases.push(done);
+        }
+        (fields, cases)
+    }
+
+    /// Compare one phase of the port's shape read-out against the pin's
+    /// recorded lines for that phase: the record's two capsule fields, its
+    /// supporting radius and the plane built from it, both masses, the stand
+    /// half, the marker's body and handle, and the record's user data against
+    /// the header's word. The read-out's eleventh field, the controller's own
+    /// id, has no recorded line and is not compared here; the case body reads
+    /// it to decide the rebuild.
+    fn compare_size_read(case: &SizeProbeCase, prefix: &str, read: &SizeProbeRead, user_data: u32) {
+        let line = |key: &str| {
+            case.fields
+                .get(&format!("{prefix}_{key}"))
+                .unwrap_or_else(|| panic!("the {} case has no {prefix}_{key}", case.name))
+                .clone()
+        };
+        let float = |key: &str| {
+            let text = line(key);
+            let mut words = text.split_whitespace();
+            let word = words.next().expect("one float");
+            assert!(words.next().is_none(), "{prefix}_{key} carries one float");
+            size_hex(word)
+        };
+        let count = |key: &str| -> u32 {
+            let text = line(key);
+            let mut words = text.split_whitespace();
+            let word = words.next().expect("one count");
+            assert!(words.next().is_none(), "{prefix}_{key} carries one count");
+            word.parse()
+                .unwrap_or_else(|_| panic!("{prefix}_{key} is a count"))
+        };
+        let where_ = format!("{} case {prefix}", case.name);
+        assert_eq!(
+            read.0.to_bits(),
+            float("half_height").to_bits(),
+            "{where_}: the record's half-height"
+        );
+        assert_eq!(
+            read.1.to_bits(),
+            float("radius").to_bits(),
+            "{where_}: the record's radius"
+        );
+        assert_eq!(
+            read.2.to_bits(),
+            float("support_radius").to_bits(),
+            "{where_}: the supporting radius"
+        );
+        assert_eq!(
+            read.10.to_bits(),
+            float("plane_distance").to_bits(),
+            "{where_}: the supporting plane"
+        );
+        assert_eq!(
+            read.3.to_bits(),
+            float("rec_mass").to_bits(),
+            "{where_}: the record's mass"
+        );
+        assert_eq!(
+            read.4.to_bits(),
+            float("ctrl_mass").to_bits(),
+            "{where_}: the controller's mass"
+        );
+        assert_eq!(
+            read.5.to_bits(),
+            float("stand_half").to_bits(),
+            "{where_}: the stand half"
+        );
+        // The marker's body id is recorded as the backend writes it, in hex.
+        assert_eq!(
+            format!("{:08X}", read.6),
+            line("marker_body"),
+            "{where_}: the marker body"
+        );
+        assert_eq!(
+            read.7,
+            count("marker_handle"),
+            "{where_}: the marker handle"
+        );
+        // The record's own user data, which `add_character` stores from the
+        // descriptor (5536) and the create's `SetUserData` does not touch: the
+        // header's word is what the descriptor was built with, so a setter that
+        // wrote a refused or a different value into the record moves this.
+        assert_eq!(read.8, user_data, "{where_}: the record's user data");
+    }
+
+    /// Q151 (P3.14e): the avatar size.
+    /// `fixtures/jolt-record/avatar-size.txt` is the pinned actor's own record
+    /// of what `JoltCharacter.Size` (`JoltCharacter.cs` 391-407) does to a
+    /// live character: the new descriptor and the new mass, exact, and then
+    /// the query at the new radius with the old marker and the old shape gone
+    /// (`JoltPhysicsBackend.cs` 3867-3902). The sender is the pin — a real
+    /// `JoltCharacter` built by reflection against a real `JoltPhysicsBackend`,
+    /// its `Size` set through the property, which is what
+    /// `ScenePresence.cs` 2227's `setAvatarSize` reaches — and the replay runs
+    /// the same change through the port's own seam: `ShapeState::set_size`
+    /// (`character.rs`, P3.13a1's law) and the two backend calls it says to
+    /// forward, `SetCharacterMass` then `SetCharacterShape` (403-404).
+    ///
+    /// Five cases, each on its own native scene: `shrink` and `grow` move the
+    /// radius the other way and each carries an off-axis ray that only one of
+    /// the two radii covers, so the old shape is shown gone and the new one
+    /// shown present; `radius-kept` moves only the height, which leaves the
+    /// supporting radius alone and so leaves the controller unrebuilt — the
+    /// record carries the new mass and the controller keeps the old one until
+    /// its next step (3910, read at 4260-4262); `floor` puts a 0.1 m footprint
+    /// against a 0.45 m one and so shows `CapsuleFromSize`'s 0.2 m floor;
+    /// `same` sets the size the actor already holds and forwards nothing (397).
+    #[test]
+    fn the_avatar_size_moves_the_descriptor_the_mass_and_the_query() {
+        let _hold = hold_jolt();
+        const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-size.txt");
+        let (header, cases) = parse_size_probe(TEXT);
+        let head = |key: &str| {
+            header
+                .get(key)
+                .unwrap_or_else(|| panic!("the size probe has no {key}"))
+                .as_str()
+        };
+        // The header: the pinned actor's own record on the anchor native, the
+        // way the sibling backend probes' is.
+        assert_eq!(head("format"), "1");
+        assert_eq!(head("channel"), "backend");
+        assert_eq!(head("scenario"), "avatar-size");
+        assert_eq!(head("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(
+            head("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the probe ran on the anchor native"
+        );
+        assert_eq!(head("native_origin"), "Rebuilt", "the anchor's origin");
+        assert_eq!(head("native_rid"), "linux-x64", "the anchor's rid");
+        let names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["shrink", "grow", "radius-kept", "floor", "same"],
+            "the probe's cases, in the pin's order"
+        );
+        let ray_max = size_hex(head("ray_max"));
+        let user_data: u32 = head("user_data").parse().expect("the probe's user data");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        for case in &cases {
+            let field = |key: &str| -> String {
+                case.fields
+                    .get(key)
+                    .unwrap_or_else(|| panic!("the {} case has no {key}", case.name))
+                    .clone()
+            };
+            let from = field("size_from");
+            let to = field("size_to");
+            let words3 = |text: &str| -> [f32; 3] {
+                text.split(' ')
+                    .map(size_hex)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("three words")
+            };
+            let from_size = words3(&from);
+            let to_size = words3(&to);
+            // The descriptor the port's own law builds from the size the pin
+            // created the actor with, and the tuning the pin's default carries.
+            let desc = crate::marker_descriptor(crate::MarkerRequest {
+                position: words3(&field("desc_position")),
+                orientation: field("desc_orientation")
+                    .split(' ')
+                    .map(size_hex)
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("four orientation words"),
+                size: from_size,
+                jump_speed: size_hex(&field("jump_speed")),
+                subscribed_ms: 0,
+                user_data,
+            });
+            assert_eq!(
+                desc.friction.to_bits(),
+                size_hex(&field("friction")).to_bits(),
+                "{}: the port's default friction",
+                case.name
+            );
+            assert_eq!(
+                desc.max_slope_angle.to_bits(),
+                size_hex(&field("slope")).to_bits(),
+                "{}: the port's default slope",
+                case.name
+            );
+            assert_eq!(
+                desc.step_height.to_bits(),
+                size_hex(&field("step_height")).to_bits(),
+                "{}: the port's default step height",
+                case.name
+            );
+            assert_eq!(
+                desc.push_strength.to_bits(),
+                size_hex(&field("push_strength")).to_bits(),
+                "{}: the port's default push strength",
+                case.name
+            );
+            assert_eq!(
+                desc.wants_contact_events,
+                field("wants_contact_events") == "1",
+                "{}: the contact gate at create",
+                case.name
+            );
+            // The created descriptor is the pin's, exact: the capsule
+            // `CapsuleFromSize` gives (115-121) and the mass `MassFor` gives
+            // (134-145), which is what the record carries after the create.
+            assert_eq!(
+                desc.half_height.to_bits(),
+                size_hex(&field("before_half_height")).to_bits(),
+                "{}: the created descriptor's half-height",
+                case.name
+            );
+            assert_eq!(
+                desc.radius.to_bits(),
+                size_hex(&field("before_radius")).to_bits(),
+                "{}: the created descriptor's radius",
+                case.name
+            );
+            assert_eq!(
+                desc.mass.to_bits(),
+                size_hex(&field("before_rec_mass")).to_bits(),
+                "{}: the created mass",
+                case.name
+            );
+            assert!(
+                desc.radius >= 0.2,
+                "{}: the created radius is under the 0.2 m floor",
+                case.name
+            );
+
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            let handle = physics.add_scene_character(desc).expect("character");
+            let before: SizeProbeRead = physics
+                .scene_character_shape(handle)
+                .expect("read")
+                .expect("the case's character");
+            compare_size_read(case, "before", &before, user_data);
+            let before_rays = cast_size_phase(case, "before", &physics, ray_max);
+
+            // The change itself, through the port's actor law and the two
+            // backend calls it forwards, in the pin's order (403-404).
+            let mut shape = crate::ShapeState::new(from_size);
+            let forwarded = shape.set_size(to_size);
+            assert_eq!(
+                forwarded,
+                field("after_shapes_replaced") == "1",
+                "{}: the port forwarded what the pin forwarded",
+                case.name
+            );
+            if forwarded {
+                physics
+                    .set_scene_character_mass(handle, shape.mass)
+                    .expect("mass");
+                physics
+                    .set_scene_character_shape(handle, shape.half_height, shape.radius)
+                    .expect("shape");
+            }
+            // The pin's actor state beside the record — the size it stored
+            // (398), its capsule (399) and its mass (400) — against the
+            // port's own `ShapeState`, P3.13a1's law.
+            assert_eq!(
+                shape.size,
+                words3(&field("after_actor_size")),
+                "{}: the actor stored the size it was given",
+                case.name
+            );
+            assert_eq!(
+                shape.half_height.to_bits(),
+                size_hex(&field("after_actor_half_height")).to_bits(),
+                "{}: the actor's capsule half-height",
+                case.name
+            );
+            assert_eq!(
+                shape.radius.to_bits(),
+                size_hex(&field("after_actor_radius")).to_bits(),
+                "{}: the actor's capsule radius",
+                case.name
+            );
+            assert_eq!(
+                shape.mass.to_bits(),
+                size_hex(&field("after_actor_mass")).to_bits(),
+                "{}: the actor's mass",
+                case.name
+            );
+            assert_eq!(
+                (shape.half_height + shape.radius).to_bits(),
+                size_hex(&field("after_stand_half")).to_bits(),
+                "{}: the stand half",
+                case.name
+            );
+            let after: SizeProbeRead = physics
+                .scene_character_shape(handle)
+                .expect("read")
+                .expect("the case's character");
+            compare_size_read(case, "after", &after, user_data);
+            // The controller's own id: a rebuild takes a new one from Jolt's
+            // counter (CharacterID.h 74-92), and 3893-3894 decides on the
+            // supporting radius alone.
+            assert_eq!(
+                after.9 != before.9,
+                field("after_controller_replaced") == "1",
+                "{}: the controller rebuild",
+                case.name
+            );
+            let after_rays = cast_size_phase(case, "after", &physics, ray_max);
+            // What the recording has to show, so a regenerated fixture that
+            // lost the distinction cannot pass: the axial ray's own hit bits
+            // move with the capsule's apex, and each off-axis ray flips
+            // exactly where the old and the new radius sit.
+            match case.name.as_str() {
+                "shrink" => {
+                    assert!(
+                        before_rays[1].is_some(),
+                        "the 0.35 m ray missed the old 0.45 m radius"
+                    );
+                    assert!(
+                        after_rays[1].is_none(),
+                        "the old shape is still on the marker"
+                    );
+                    assert_ne!(
+                        before_rays[0], after_rays[0],
+                        "the axial ray did not move with the apex"
+                    );
+                }
+                "grow" => {
+                    assert!(
+                        before_rays[1].is_none(),
+                        "the 0.4 m ray hit the old 0.225 m radius"
+                    );
+                    assert!(after_rays[1].is_some(), "the query missed the new radius");
+                    assert_ne!(
+                        before_rays[0], after_rays[0],
+                        "the axial ray did not move with the apex"
+                    );
+                }
+                "radius-kept" => {
+                    // The radius holds and everything else moves: the recorded
+                    // radius and supporting radius are the same word before and
+                    // after, the record's mass is not, and the off-axis ray
+                    // still finds the marker — its hit bits move only because
+                    // the cap it lands on moved down with the shorter cylinder.
+                    assert_eq!(
+                        field("before_radius"),
+                        field("after_radius"),
+                        "the radius moved, so this is not the case that keeps it"
+                    );
+                    assert_eq!(
+                        field("before_support_radius"),
+                        field("after_support_radius"),
+                        "the supporting radius moved"
+                    );
+                    assert!(
+                        after_rays[1].is_some(),
+                        "the off-axis ray lost the marker, so the radius moved"
+                    );
+                    assert_ne!(
+                        before_rays[0], after_rays[0],
+                        "the axial ray did not move with the apex"
+                    );
+                    assert_ne!(
+                        field("before_rec_mass"),
+                        field("after_rec_mass"),
+                        "the record's mass did not move"
+                    );
+                    assert_eq!(
+                        field("before_ctrl_mass"),
+                        field("after_ctrl_mass"),
+                        "the controller took the mass without a step and without a rebuild"
+                    );
+                    assert_eq!(
+                        field("after_controller_replaced"),
+                        "0",
+                        "the controller was rebuilt without the radius moving"
+                    );
+                }
+                "floor" => {
+                    assert_eq!(
+                        size_hex(&field("after_radius")).to_bits(),
+                        0.2f32.to_bits(),
+                        "the radius is not the 0.2 m floor"
+                    );
+                    assert!(
+                        before_rays[1].is_some(),
+                        "the 0.3 m ray missed the old 0.45 m radius"
+                    );
+                    assert!(
+                        after_rays[1].is_none(),
+                        "the old shape is still on the marker"
+                    );
+                    assert!(
+                        after_rays[2].is_some(),
+                        "the 0.15 m ray missed the 0.2 m floor"
+                    );
+                }
+                "same" => {
+                    assert_eq!(
+                        before_rays, after_rays,
+                        "a no-op size change moved the query"
+                    );
+                    assert_eq!(
+                        field("after_controller_replaced"),
+                        "0",
+                        "a no-op size change rebuilt the controller"
+                    );
+                    assert_eq!(
+                        field("before_rec_mass"),
+                        field("after_rec_mass"),
+                        "a no-op size change moved the record's mass"
+                    );
+                    assert_eq!(
+                        field("before_ctrl_mass"),
+                        field("after_ctrl_mass"),
+                        "a no-op size change moved the controller's mass"
+                    );
+                }
+                other => panic!("an unhandled size-probe case {other}"),
+            }
+        }
+    }
+
+    /// The two size setters' refusals, through the thread API: a non-finite
+    /// capsule field (`SetCharacterShape`, 3869) or a non-finite, zero or
+    /// negative mass (`SetCharacterMass`, 3906, whose guard is
+    /// `!float.IsFinite(mass) || !(mass > 0f)`: a NaN or an infinity by the
+    /// first arm, a zero or a negative by the second) leaves the character
+    /// as it was, and a handle the scene does not hold answers
+    /// `Body` as the pin's `TryGet` miss does. The pin counts each refusal
+    /// (`CountRejectedNonFinite`); this port does not move that counter, as
+    /// the character setters' refusals do not either
+    /// (docs/found/Q145.md).
+    #[test]
+    fn a_refused_size_change_leaves_the_character_alone() {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let desc = crate::marker_descriptor(crate::MarkerRequest {
+            position: [128.0, 128.0, 30.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            size: crate::DEFAULT_AVATAR_SIZE,
+            jump_speed: 4.0,
+            subscribed_ms: 0,
+            user_data: 4245,
+        });
+        let handle = physics.add_scene_character(desc).expect("character");
+        let before = physics
+            .scene_character_shape(handle)
+            .expect("read")
+            .expect("the character");
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(
+                physics
+                    .set_scene_character_shape(handle, bad, desc.radius)
+                    .is_err(),
+                "a non-finite half-height was accepted"
+            );
+            assert!(
+                physics
+                    .set_scene_character_shape(handle, desc.half_height, bad)
+                    .is_err(),
+                "a non-finite radius was accepted"
+            );
+            assert!(
+                physics.set_scene_character_mass(handle, bad).is_err(),
+                "a non-finite mass was accepted"
+            );
+        }
+        assert!(
+            physics.set_scene_character_mass(handle, 0.0).is_err(),
+            "a zero mass was accepted"
+        );
+        assert!(
+            physics.set_scene_character_mass(handle, -1.0).is_err(),
+            "a negative mass was accepted"
+        );
+        assert!(
+            physics
+                .set_scene_character_shape(handle + 1, 0.5, 0.3)
+                .is_err(),
+            "an absent handle was accepted"
+        );
+        assert!(
+            physics.set_scene_character_mass(handle + 1, 2.0).is_err(),
+            "an absent handle was accepted"
+        );
+        let after = physics
+            .scene_character_shape(handle)
+            .expect("read")
+            .expect("the character");
+        assert_eq!(before, after, "a refused size change moved the character");
+    }
+
+    /// The rebuild carries the entry's own slope and push strength to the
+    /// replacement controller. `ReplaceCharacterForSupportRadius`
+    /// (3917-3932) re-derives the settings from the record's copies (3920)
+    /// and re-writes the slope on the replacement (3923), but the recording's
+    /// five cases read no slope or strength line and the shape compare covers
+    /// only the capsule fields, the masses, the stand half, the marker and
+    /// the plane distance — so both `CharacterEntry` fields could be dropped,
+    /// zeroed or swapped with no test going red. This drives one create and
+    /// one rebuild in a single scene and reads both controllers back through
+    /// the getters: the replacement's cosine equals the created controller's
+    /// and the descriptor's own 0.9 rad, and its strength is the pin's
+    /// `MathF.Max(0f, pushStrength) * PushStrengthBaseNewtons` (3180 over
+    /// 714) — 200.0 N over the descriptor's 2.0, exact. Two mutations turn
+    /// it red: the stored slope zeroed, and the two stored fields swapped.
+    #[test]
+    fn the_rebuild_carries_the_entry_s_slope_and_push_strength() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 2.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4246,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            let before = scene.read_character_tuning(handle).expect("the character");
+            let shape_before = scene.read_character_shape(handle).expect("the character");
+            // A radius the supporting plane did not have rebuilds the
+            // controller (3893-3894); the entry stored the floor of the
+            // descriptor's own radius.
+            scene
+                .set_character_shape(handle, desc.half_height, 0.34)
+                .expect("shape");
+            let after = scene.read_character_tuning(handle).expect("the character");
+            let shape_after = scene.read_character_shape(handle).expect("the character");
+            assert_ne!(
+                shape_before.controller_id, shape_after.controller_id,
+                "the radius change did not rebuild the controller"
+            );
+            assert_eq!(
+                after.0, before.0,
+                "the rebuild dropped the entry's slope angle"
+            );
+            assert_eq!(
+                after.1, before.1,
+                "the rebuild dropped the entry's push strength"
+            );
+            // The pin's own arithmetic over the descriptor's values, not a
+            // second derivation through the port's settings builder: the
+            // cosine of 0.9 rad within 1e-5 of Jolt's, and 2.0 * 100 N exact.
+            assert!(
+                (before.0 - 0.9_f32.cos()).abs() < 1e-5 && (after.0 - 0.9_f32.cos()).abs() < 1e-5,
+                "the controllers do not carry the descriptor's 0.9 rad slope: {:?} {:?}",
+                before,
+                after
+            );
+            assert_eq!(
+                before.1, 200.0,
+                "the created controller's strength is not 2.0 * 100"
+            );
+            assert_eq!(
+                after.1, 200.0,
+                "the replacement's strength is not 2.0 * 100"
+            );
+            Ok(())
+        });
+    }
+
+    /// One phase of the probe's rays through the port's own Avatar-filter
+    /// cast, compared against the recording, and returned as signatures the
+    /// case's own assertions can tell apart.
+    fn cast_size_phase(
+        case: &SizeProbeCase,
+        prefix: &str,
+        physics: &crate::Physics,
+        ray_max: f32,
+    ) -> Vec<Option<SizeProbeHit>> {
+        let mut out = Vec::with_capacity(case.rays.len());
+        for (index, (origin, direction)) in case.rays.iter().enumerate() {
+            let key = format!("{prefix}_rays_{index}");
+            let want: u32 = case
+                .fields
+                .get(&key)
+                .unwrap_or_else(|| panic!("the {} case has no {key}", case.name))
+                .parse()
+                .unwrap_or_else(|_| panic!("{key} is a count"));
+            let hit = physics
+                .scene_ray(*origin, *direction, ray_max, QUERY_AVATAR)
+                .expect("ray");
+            assert_eq!(
+                u32::from(hit.is_some()),
+                want,
+                "{} case: ray {index} of {prefix}",
+                case.name
+            );
+            let Some(hit) = hit else {
+                assert_eq!(want, 0, "{} case: ray {index} of {prefix}", case.name);
+                out.push(None);
+                continue;
+            };
+            let recorded = case
+                .hits
+                .get(&format!("{prefix}_hit_{index}"))
+                .unwrap_or_else(|| panic!("the {} case has no {prefix}_hit_{index}", case.name));
+            assert_eq!(
+                hit.body, recorded.0,
+                "{} case ray {index} {prefix}: the body",
+                case.name
+            );
+            assert_eq!(
+                hit.user_data, recorded.1,
+                "{} case ray {index} {prefix}: the user data",
+                case.name
+            );
+            assert_eq!(
+                hit.distance.to_bits(),
+                recorded.2,
+                "{} case ray {index} {prefix}: the distance",
+                case.name
+            );
+            assert_eq!(
+                hit.point[2].to_bits(),
+                recorded.3,
+                "{} case ray {index} {prefix}: the point",
+                case.name
+            );
+            assert_eq!(
+                hit.normal[2].to_bits(),
+                recorded.4,
+                "{} case ray {index} {prefix}: the normal",
+                case.name
+            );
+            out.push(Some(*recorded));
+        }
+        out
+    }
+
     /// One case of the loose-gate probe (`avatar-loose-gate.txt`): the box the
     /// case placed, the velocity and dt the pin's `LooseObjectInStep` was
     /// asked at, the verdict, and the controller state the gate read.
