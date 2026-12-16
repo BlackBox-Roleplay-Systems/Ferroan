@@ -289,6 +289,14 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
+/// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
+/// item has landed; the pin rez's on the calling run itself
+/// (`Scene.Inventory.cs` 2753–2856), and the frame does no I/O (D39), so the
+/// asset fetch rides the region's remote-load worker and this bounds the
+/// starts it holds. A full queue refuses the post: the copy stays and the
+/// script hears the refusal the way the pin's `catch` hears an exception.
+pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
