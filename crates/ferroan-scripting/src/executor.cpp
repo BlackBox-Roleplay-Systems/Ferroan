@@ -2219,6 +2219,77 @@ void render_uuid_text(const char *uuid, char *out) {
         static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
 }
 
+// Q452's canonicalisation mirror, for the one text the trampoline has to
+// spell from the frame's answer: `llRemoteLoadScriptPin`'s not-found shout
+// carries the pin's `destId.ToString()` — the dashed lowercase form — of
+// the target the pin parsed, and a target the script wrote in the compact
+// 32-hex spelling parses there too (UUID.TryParse accepts it, as
+// docs/found/Q33c.md and Q33e.md measured). The acceptance is the one
+// `omv_uuid` (crates/ferroan-scene/src/objects.rs) models: ASCII spaces
+// trimmed from both ends, then a 32-digit hex simple form or the 8-4-4-4-12
+// dashed form, hex digits either case — and the rendering is
+// `render_uuid_text`'s, byte for byte. The frame answers the not-found code
+// only after its own parse of the same text succeeded, so this mirror and
+// the frame agree on every input that reaches it; a disagreement is a bug
+// in the mirror, and the trampoline answers the raw text rather than kill
+// the script over one. The caller's buffer is 37 bytes; the rendering
+// always writes 36 characters plus the NUL, so it always fits.
+bool canonical_uuid_text(const char *text, size_t len, char *out) {
+    while (len > 0 && text[0] == ' ') {
+        text += 1;
+        len -= 1;
+    }
+    while (len > 0 && text[len - 1] == ' ') {
+        len -= 1;
+    }
+    // The 32 hex digits' positions in the trimmed text: the simple form's
+    // own indices, or the dashed form's with the four hyphens skipped.
+    size_t positions[32];
+    if (len == 32) {
+        for (size_t i = 0; i < 32; i++) {
+            positions[i] = i;
+        }
+    } else if (len == 36) {
+        static const int kDashAt[4] = {8, 13, 18, 23};
+        for (int d = 0; d < 4; d++) {
+            if (text[kDashAt[d]] != '-') {
+                return false;
+            }
+        }
+        size_t hex = 0;
+        for (size_t i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                continue;
+            }
+            positions[hex] = i;
+            hex += 1;
+        }
+    } else {
+        return false;
+    }
+    uint8_t nibbles[32];
+    for (size_t i = 0; i < 32; i++) {
+        const unsigned char c = static_cast<unsigned char>(text[positions[i]]);
+        int digit;
+        if (c >= '0' && c <= '9') {
+            digit = c - '0';
+        } else if (c >= 'a' && c <= 'f') {
+            digit = c - 'a' + 10;
+        } else if (c >= 'A' && c <= 'F') {
+            digit = c - 'A' + 10;
+        } else {
+            return false;
+        }
+        nibbles[i] = static_cast<uint8_t>(digit);
+    }
+    char bytes[16];
+    for (size_t i = 0; i < 16; i++) {
+        bytes[i] = static_cast<char>((nibbles[2 * i] << 4) | nibbles[2 * i + 1]);
+    }
+    render_uuid_text(bytes, out);
+    return true;
+}
+
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
 // reader answers the key argument's text, in the form the pin's boundary
@@ -10272,6 +10343,24 @@ struct RegionSession {
     // of reading a state that is still changing. The script thread only
     // calls save between drives, so this is the second line, not the first.
     bool executing = false;
+    // The document's globals, waiting to be placed once more after the
+    // staged main (Q247). The document entry places them at load, as the
+    // pin's LoadInitialState does whatever `m_Running` is — that write
+    // stands for a start nothing drives and for a stopped session's save
+    // payload. The staged main's initializers reset every declared global
+    // to its typed default when the drive resumes it (the compiled code
+    // names each `_g<name>`; LSLCompiler.cpp visit(LSLGlobalVariable)
+    // 509-535), so the drive places them again the moment main finishes,
+    // before any handler reads — the arm in drive_region_start. One-shot:
+    // the flag clears at the placement. The session owns the copy: a held
+    // session outlives the open call that parsed the blob, and every later
+    // drive takes the same arm — `region_continue` shares
+    // `drive_region_start` — where it is a no-op once the flag has
+    // cleared. A stopped session is never driven at all (the parcel-paused
+    // session stays paused for its lifetime), so its load-time placement
+    // is never clobbered.
+    std::vector<ParsedGlobal> document_globals;
+    bool document_globals_pending = false;
 };
 
 // Holds the session's executing flag for one execute call. The drive is the
@@ -10820,6 +10909,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.state_changed = 1;
         }
         if (result.status == HandlerRunStatus::Ok || result.status == HandlerRunStatus::StateChange) {
+            // The document's globals are placed here, after the staged
+            // main's initializers have run and before the next handler
+            // reads: main resets every declared global to its typed
+            // default when the drive resumes it, exactly as the snapshot
+            // path's loop knows — run_asset writes the globals after main
+            // for the same reason. A resumed event handler keeps its
+            // event, so only main's completion — a resume with no event
+            // — takes this arm, and the placement is one-shot. The write
+            // runs between handlers: main has finished and the next event
+            // has not started, so no coroutine is mid-instruction.
+            if (session.document_globals_pending && result.status == HandlerRunStatus::Ok &&
+                session.last_event == Luau::LSLEvent::None) {
+                if (write_globals(*script, session.document_globals, err, err_cap) != 0) {
+                    return 1;
+                }
+                session.document_globals_pending = false;
+                session.document_globals = std::vector<ParsedGlobal>();
+            }
             if (session.last_event == Luau::LSLEvent::StateEntry) {
                 session.ran_state_entry = true;
             } else if (session.last_event == Luau::LSLEvent::Changed) {
@@ -11764,6 +11871,83 @@ void host_shout(lua_State *L, const std::string &detail) {
         record, cap_chat_bytes("Script error: " + strict_utf8_text(detail.data(), detail.size())));
 }
 
+// The pin's llSay (LSLSystemAPI.cs 1539-1545) through this environment's
+// chat path, for the trampoline-spoken say a frame answer decides: the text
+// is capped as CapChatBytes caps it (1024 UTF-8 bytes, a split multibyte
+// character dropped whole — the same cut `host_shout` runs), converted the
+// way the say and print records convert it (Q590), and spoken on the channel
+// the caller names. The sinks take it exactly as `speak_debug_channel` takes
+// a shout: a default-script run captures it as its one say, a region session
+// appends it to the drive's outbox in order under llSay's own guards and
+// caps, a context-less run drops it. The script keeps running either way, as
+// the pin's does — the pin's ChatSleep after the say is the trampoline's
+// sleep write, not this helper's.
+void host_say(lua_State *L, int32_t channel, const std::string &text) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<HostRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    std::string capped = cap_chat_bytes(strict_utf8_text(text.data(), text.size()));
+    switch (record->chat_sink) {
+    case ChatSink::FirstSay: {
+        auto *say = static_cast<SayRecord *>(record);
+        // The guards ll_say runs: one say per run, none after a bad one,
+        // none off the owning thread.
+        if (say->have || say->bad) {
+            return;
+        }
+        if (std::this_thread::get_id() != say->owner) {
+            say->off_thread = true;
+            say->bad = true;
+            return;
+        }
+        say->channel = channel;
+        say->message = capped;
+        say->have = true;
+        return;
+    }
+    case ChatSink::Outbox: {
+        auto *start = static_cast<StartRecord *>(record);
+        // The guards and caps ll_start_say runs, the say counting as the
+        // one say it is.
+        if (start->bad || start->truncated) {
+            return;
+        }
+        if (std::this_thread::get_id() != start->owner) {
+            start->off_thread = true;
+            start->bad = true;
+            return;
+        }
+        if (start->count >= FERROAN_EXECUTOR_START_SAYS) {
+            start->truncated = true;
+            start->trunc_says = true;
+            start->trunc_observed = static_cast<size_t>(start->count) + 1;
+            return;
+        }
+        if (start->bytes + capped.size() > FERROAN_EXECUTOR_START_SAY_BYTES) {
+            start->truncated = true;
+            start->trunc_bytes = true;
+            start->trunc_observed = start->bytes + capped.size();
+            return;
+        }
+        size_t at = start->packed.size();
+        start->packed.resize(at + 8 + capped.size());
+        put_i32(start->packed.data() + at, channel);
+        put_u32(start->packed.data() + at + 4, static_cast<uint32_t>(capped.size()));
+        memcpy(start->packed.data() + at + 8, capped.data(), capped.size());
+        start->count += 1;
+        start->bytes += capped.size();
+        return;
+    }
+    case ChatSink::None:
+        break;
+    }
+}
+
 // The pin's YEngineError (LSLSystemAPI.cs 15212-15219) through the same
 // path: "command: message" with no "Script error: " prefix, cut to 1023
 // UTF-16 code units (`cap_yengine_error`), spoken on DEBUG_CHANNEL. The one
@@ -12392,6 +12576,323 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         return nullptr;
     } catch (...) {
         write_cstr(err, err_cap, "region start failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+// P4.13a (Q247): one fresh region start of an LSL script that carries an
+// imported state. The document was read on the Rust side (src/xstate.rs);
+// the globals it places arrive as the same snapshot blob
+// ferroan_executor_run_snapshot_script parses, with the state index the
+// name table resolved and the document's Running flag beside it. The entry
+// compiles, builds and instantiates as ferroan_executor_region_open does,
+// then between loadDefaultState and the drive: parses the blob, places its
+// globals with write_globals, and moves the script into the imported state
+// with importState (slua-patch/state-import.patch). The import posts no
+// state_entry — importState clears the event register — and changed posts
+// only when the Running flag is set and the imported state handles it.
+// *current_state is the engine's state register after the drive, *imported
+// is 0 when the engine refused the import (the host-bug net: the index
+// comes from the same name table the plan resolved it against), and
+// *parse_fault reports how the blob parse failed — 1 malformed, 2 the
+// element budget crossed with *parse_observed the charge it would have
+// taken, 3 the depth bound crossed with *parse_observed the depth — which
+// the Rust side maps to its own readouts and to the fresh default start
+// every document failure takes. run == 0 or running == 0 leaves the script
+// unrun, as region_open's run == 0 does for a parcel-paused start: the
+// stopped document holds its session with nothing driven.
+extern "C" FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size_t len,
+                                                                const uint8_t *blob,
+                                                                size_t blob_len, int state,
+                                                                int running, int32_t change,
+                                                                int run, float sim_fps,
+                                                                float time_dilation,
+                                                                uint8_t *says, size_t says_cap,
+                                                                size_t *says_len,
+                                                                int *truncated, int *trunc_says,
+                                                                int *trunc_bytes,
+                                                                size_t *trunc_observed,
+                                                                int *queued_state_entry,
+                                                                int *queued_changed,
+                                                                int *ran_state_entry,
+                                                                int *ran_changed, float *sleep,
+                                                                int *finished, int *killed,
+                                                                int *min_delay_ms,
+                                                                int *start_count,
+                                                                int *start_events,
+                                                                int *start_floors,
+                                                                int *state_changed,
+                                                                int *timer_requested,
+                                                                double *timer_seconds,
+                                                                int *ran_count, int *ran_kinds,
+                                                                int *compile_refused,
+                                                                int *lane_parked,
+                                                                int *current_state, int *imported,
+                                                                int *parse_fault,
+                                                                size_t *parse_observed, char *err,
+                                                                size_t err_cap,
+                                                                const FerroanUrlBridge *bridge,
+                                                                uint64_t *url_dropped) {
+    if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
+        trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
+        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
+        killed == nullptr || min_delay_ms == nullptr || start_count == nullptr ||
+        start_events == nullptr || start_floors == nullptr || state_changed == nullptr ||
+        timer_requested == nullptr || timer_seconds == nullptr ||
+        ran_count == nullptr || ran_kinds == nullptr || compile_refused == nullptr ||
+        lane_parked == nullptr || current_state == nullptr || imported == nullptr ||
+        parse_fault == nullptr || parse_observed == nullptr || url_dropped == nullptr) {
+        write_cstr(err, err_cap, "missing start record");
+        return nullptr;
+    }
+    *compile_refused = 0;
+    *says_len = 0;
+    *truncated = 0;
+    *trunc_says = 0;
+    *trunc_bytes = 0;
+    *trunc_observed = 0;
+    *queued_state_entry = 0;
+    *queued_changed = 0;
+    *ran_state_entry = 0;
+    *ran_changed = 0;
+    *sleep = 0.0f;
+    *finished = 0;
+    *killed = 0;
+    *min_delay_ms = 0;
+    *state_changed = 0;
+    *timer_requested = 0;
+    *timer_seconds = 0.0;
+    *url_dropped = 0;
+    *current_state = 0;
+    *imported = 0;
+    *parse_fault = 0;
+    *parse_observed = 0;
+    // *ran_count is not zeroed here: it arrives as the caller's array
+    // capacity, as it does in ferroan_executor_region_open. *start_count
+    // arrives the same way, as the two event arrays' capacity.
+    *lane_parked = 0;
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (blob == nullptr && blob_len != 0) {
+        write_cstr(err, err_cap, "missing globals blob");
+        return nullptr;
+    }
+    if (blob_len > FERROAN_EXECUTOR_SNAPSHOT_BYTES) {
+        write_cstr(err, err_cap, "snapshot globals exceed the byte cap");
+        return nullptr;
+    }
+    if (run != 0 && run != 1) {
+        write_cstr(err, err_cap, "unknown run flag");
+        return nullptr;
+    }
+    if (running != 0 && running != 1) {
+        write_cstr(err, err_cap, "unknown running flag");
+        return nullptr;
+    }
+    if (bridge != nullptr &&
+        (bridge->user == nullptr || bridge->request == nullptr || bridge->free_urls == nullptr ||
+         bridge->release == nullptr)) {
+        // A bridge answers all four calls or it is the missing module.
+        write_cstr(err, err_cap, "url bridge is incomplete");
+        return nullptr;
+    }
+    auto *session = new RegionSession();
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            // The compiler refused the source, as it does in
+            // ferroan_executor_region_open: the compile phase, flagged so
+            // the host tells it from a fault in the image build or the
+            // first drive, which leave the flag 0.
+            write_err(err, err_cap, asset.bytes, out_len);
+            *compile_refused = 1;
+            delete session;
+            return nullptr;
+        }
+        session->record.owner = std::this_thread::get_id();
+        session->record.sim_fps = sim_fps;
+        session->record.time_dilation = time_dilation;
+        // A region session routes every say, shouts included, into the
+        // drive's outbox in order, as ferroan_executor_region_open does.
+        session->record.chat_sink = ChatSink::Outbox;
+        session->change = change;
+        if (bridge != nullptr) {
+            // The struct is copied; `user` and the entries belong to the
+            // bridge's owner, which keeps them alive for the session and
+            // frees them after this handle closes (executor.rs).
+            session->record.bridge = *bridge;
+        }
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_start;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(true, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.bytes;
+        image_config.assetSize = out_len;
+        image_config.name = "state-import";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script || !session->script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            delete session;
+            return nullptr;
+        }
+        // The document's globals, parsed and placed at load, as the pin's
+        // reader places them before the run loop starts (XMRInstCtor.cs
+        // LoadInitialState). This write stands for a start nothing drives —
+        // a stopped document holds its session unrun — and for a stopped
+        // session's save payload, which carries the placed values as the
+        // pin's arrays do. The staged main's initializers reset every
+        // declared global when the first drive resumes it, so the copy
+        // rides on to the drive, which places them once more the moment
+        // main finishes, before any handler reads (the session's
+        // document_globals arm in drive_region_start). An unplaced slot
+        // keeps the staged main's typed default, as the null kind does in
+        // the snapshot path.
+        std::vector<ParsedGlobal> globals;
+        if (blob_len != 0) {
+            SnapshotParse parse;
+            if (!parse_globals(blob, blob_len, globals, parse)) {
+                if (parse.crossed) {
+                    *parse_fault = 2;
+                    *parse_observed = parse.crossed_charge;
+                    write_cstr(err, err_cap, "document globals exceed the element budget");
+                } else if (parse.depth_crossed) {
+                    *parse_fault = 3;
+                    *parse_observed = parse.crossed_depth;
+                    write_cstr(err, err_cap, "document globals nest deeper than 64 list levels");
+                } else {
+                    *parse_fault = 1;
+                    write_cstr(err, err_cap, "document globals blob is malformed");
+                }
+                delete session;
+                return nullptr;
+            }
+        }
+        if (write_globals(*session->script, globals, err, err_cap) != 0) {
+            delete session;
+            return nullptr;
+        }
+        // The copy the drive re-places after the staged main's initializers
+        // have reset them. The session owns it: a held session outlives
+        // this call, and a later drive — a stopped script unpaused — takes
+        // the same one-shot arm.
+        session->document_globals = std::move(globals);
+        session->document_globals_pending = true;
+        // The import: both state registers move together, the handler set
+        // follows the state, and the event register is cleared, so the
+        // imported script gets no state_entry. The refusal is the
+        // host-bug net — the index comes from the name table the plan
+        // resolved — and faults the script, which nothing after this point
+        // may run.
+        *imported = session->script->importState(state) ? 1 : 0;
+        if (*imported == 0) {
+            write_cstr(err, err_cap, "the engine refused the state import");
+            delete session;
+            return nullptr;
+        }
+        // The imported state's handler set is known here, off the asset as
+        // nextState() would set it. The import posts no state_entry — the
+        // document moved the script, it did not start it (XMRInstCtor.cs
+        // 1093-1105 posts no StateEntry) — and the region-start changed
+        // posts only when the document's Running flag is set, as the pin's
+        // `if(m_Running)` at 394-421 gates the post.
+        session->has_changed =
+            (session->script->getEventHandlers() & Luau::LSLEventBit::Changed) != 0;
+        session->changed_owed = session->has_changed && running != 0;
+        *queued_changed = session->changed_owed ? 1 : 0;
+        if (run != 0 && running != 0) {
+            DriveOutcome out;
+            session->record.begin_drive();
+            // The open drive is handed no posted head, as region_open's is:
+            // the import's queue is the engine's own pending bits, which
+            // importState cleared.
+            HeadEvent head;
+            int code = drive_region_start(*session, head, out, err, err_cap);
+            // The dropped posts leave with the drive, as the say truncation
+            // flags do.
+            *url_dropped = session->record.url_dropped;
+            session->record.url_dropped = 0;
+            if (code != 0) {
+                // The says the drive made before the fault leave the shim
+                // with it, as the pin's llSay has already published them,
+                // and the fault text stays in err, as it does in
+                // ferroan_executor_region_open.
+                copy_faulted_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                                    trunc_bytes, trunc_observed);
+                if (code == 3) {
+                    *killed = 1;
+                }
+                delete session;
+                return nullptr;
+            }
+            session->finished = out.finished;
+            session->more = out.more;
+            if (session->record.off_thread) {
+                write_cstr(err, err_cap, "say ran off the calling thread");
+                delete session;
+                return nullptr;
+            }
+            if (session->record.bad) {
+                write_cstr(err, err_cap, "say record is not valid");
+                delete session;
+                return nullptr;
+            }
+            *sleep = out.sleep;
+            *finished = out.finished ? 1 : 0;
+            *lane_parked = out.lane_parked ? 1 : 0;
+        }
+        // The engine's state register after the import and the drive: the
+        // readout the recording's `state` line compares against.
+        *current_state = session->script->getCurrentState();
+        *ran_state_entry = session->ran_state_entry ? 1 : 0;
+        *ran_changed = session->ran_changed ? 1 : 0;
+        *timer_requested = session->record.timer_requested ? 1 : 0;
+        *timer_seconds = session->record.timer_seconds;
+        copy_ran(session->record.ran, ran_count, ran_kinds);
+        fill_region_delay_outs(*session, min_delay_ms, start_count, start_events, start_floors,
+                               state_changed);
+        if (copy_region_record(*session, says, says_cap, says_len, truncated, trunc_says,
+                               trunc_bytes, trunc_observed, err, err_cap) != 0) {
+            delete session;
+            return nullptr;
+        }
+        return reinterpret_cast<FerroanRegion *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "state import failed");
         delete session;
         return nullptr;
     }
