@@ -1354,10 +1354,12 @@ public static class Program
             }
         }
 
-        // 11106-11114: the nine arguments the (260) case converts. The four
-        // sun ones are values a wrong implementation would store, and 743-745
-        // leave their assignments commented out, so the snapshot's
-        // `use_estate_sun` is the proof they were dropped.
+        // 11106-11114: the nine arguments the (260) case converts. 743-745
+        // leave the sun assignments commented out; the snapshot's
+        // `use_estate_sun` records the seed's own default surviving, and
+        // that is the whole of what a row can show: the oracle's
+        // UseEstateSun argument is that same `true`, and FixedSun and
+        // SunPosition are inert setters.
         void Viewer(string name, float water, float raise, float lower) => Row(
             "set", name, (21.5, 111.5, -111.5),
             settings => world.Estate.SetRegionTerrainSettings(
@@ -1435,7 +1437,8 @@ public static class Program
         // the region's two stored limits, so a stored limit outside the
         // method's range is clamped by a call that meant to move only the
         // water. The sun arguments it reads are the settings' own and the
-        // estate's, and 743-745 drop them.
+        // estate's; 743-745 leave the settings' three commented out, and
+        // the method never assigns the estate's.
         void Change(string name, float height, (double Water, double Raise, double Lower) seed) =>
             Row("change", name, seed, settings => world.Estate.ChangeWaterHeight(height), true, true);
 
