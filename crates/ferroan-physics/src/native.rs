@@ -31338,8 +31338,9 @@ mod tests {
     /// The two size setters' refusals, through the thread API: a non-finite
     /// capsule field (`SetCharacterShape`, 3869) or a non-finite, zero or
     /// negative mass (`SetCharacterMass`, 3906, whose guard is
-    /// `!(mass > 0f)` and so refuses a zero as it refuses a NaN) leaves the
-    /// character as it was, and a handle the scene does not hold answers
+    /// `!float.IsFinite(mass) || !(mass > 0f)`: a NaN or an infinity by the
+    /// first arm, a zero or a negative by the second) leaves the character
+    /// as it was, and a handle the scene does not hold answers
     /// `Body` as the pin's `TryGet` miss does. The pin counts each refusal
     /// (`CountRejectedNonFinite`); this port does not move that counter, as
     /// the character setters' refusals do not either

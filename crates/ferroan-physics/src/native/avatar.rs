@@ -694,9 +694,11 @@ impl RegionScene {
     /// not either (docs/found/Q145.md). A handle the scene does not hold
     /// answers `Body`, as the pin's `TryGet` miss does.
     pub(crate) fn set_character_mass(&mut self, handle: u32, mass: f32) -> Result<(), NativeError> {
-        // `!(float.IsFinite(mass) || !(mass > 0f))`, 3906. The finite test
-        // comes first, so `mass <= 0.0` refuses a zero and a negative exactly
-        // as `!(mass > 0f)` does and a NaN cannot reach it.
+        // The pin's guard, verbatim at 3906: `!float.IsFinite(mass) ||
+        // !(mass > 0f)`. The first arm refuses a NaN and both infinities;
+        // the second refuses a zero and every negative — `!(mass > 0f)` is
+        // true for all of them, and for a NaN too, which the first arm has
+        // already caught. The port's two arms refuse exactly that set.
         if !mass.is_finite() || mass <= 0.0 {
             return Err(NativeError::Bounds);
         }
