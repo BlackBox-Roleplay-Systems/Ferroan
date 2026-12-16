@@ -265,6 +265,7 @@ mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
+mod grid_compare;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
