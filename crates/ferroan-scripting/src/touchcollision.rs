@@ -826,6 +826,10 @@ mod tests {
             touch_st: TOUCH_INVALID_TEXCOORD,
             touch_uv: TOUCH_INVALID_TEXCOORD,
             touch_pos: [0.0; 3],
+            // Q494's four fields: this recording's lines name none of them,
+            // so they keep the record's defaults here and the row's own
+            // recording is what measures them.
+            ..DetectRecord::default()
         }
     }
 

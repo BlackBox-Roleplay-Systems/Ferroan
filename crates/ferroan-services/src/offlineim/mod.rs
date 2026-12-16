@@ -56,4 +56,5 @@ mod uuid_text;
 mod tests;
 
 pub use http::OfflineImHttp;
+pub use message::{ParseFailure, StoredMessage};
 pub use open::OfflineImError;

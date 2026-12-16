@@ -598,6 +598,18 @@ void ferroan_executor_region_close(FerroanRegion *region);
  */
 uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *region);
 
+/*
+ * Whether a kept region start has a handler in flight (Q494): 1 when the
+ * engine holds a handler active — a sleep's park, a slice's preemption, a
+ * lane call — and 0 when the next drive reaches its delivery point. The
+ * scheduler reads it between drives so the detect-array publication keys
+ * off the drive it is about to run: a resume drive delivers no head, and
+ * the pin's `RunningEvent` (`RuntimeState.cs` 468) still carries the parked
+ * event's records across the park. The script thread is the caller, as it
+ * is of every region entry; a null pointer answers 0.
+ */
+int ferroan_executor_region_handler_active(const FerroanRegion *region);
+
 /* Longest OSSL gate denial text, in bytes. Keep this equal to
  * OSSL_DENIAL_BYTES in src/executor.rs. */
 #define FERROAN_EXECUTOR_OSSL_DENIAL_BYTES 1024
