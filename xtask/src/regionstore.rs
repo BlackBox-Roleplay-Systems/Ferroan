@@ -20,6 +20,11 @@ use crate::oracle_reference::prepare;
 use sha2::{Digest, Sha256};
 
 const LABEL: &str = "regionstore";
+/// The one region-write fixture group the Q717 reopen proofs read at runtime:
+/// the `flags` lines of `fixtures/region-write/cases/flags.txt`. The gate
+/// names it because the pairing check cannot see a group whose file and digest
+/// were removed together.
+const PROOF_GROUP: &str = "flags";
 const ARTIFACTS: &str = ".scratch/regionstore-oracle/artifacts";
 const PROJECT: &str = "tools/regionstore-oracle/RegionStoreOracle.csproj";
 const DLL: &str = "bin/RegionStoreOracle/release/RegionStoreOracle.dll";
@@ -1140,9 +1145,10 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The `.txt` names `fixtures/region-write/cases/` holds, sorted. Q796 split
-/// the one `cases.txt` into one file per group, so the gate reads the folder
-/// rather than a name it would have to keep in step with the oracle's groups.
+/// The `.txt` names `directory` holds, sorted, `folder` naming it in a
+/// refusal. Q796 split the one `cases.txt` into one file per group, so the
+/// gate reads the folder rather than a name it would have to keep in step
+/// with the oracle's groups.
 fn group_file_names(directory: &Path, folder: &str) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let entries =
@@ -1170,10 +1176,12 @@ fn group_file_names(directory: &Path, folder: &str) -> Result<Vec<String>, Strin
 /// `digest.txt` this used to read with one file and one digest per group, so
 /// the pairing is checked across both folders: a group file with no digest, a
 /// digest with no group file and the pre-Q796 single-file recording sitting
-/// beside them are all refused. A mismatch means a stale, hand-edited or
-/// another pin's fixture, and the proofs' viewer-side expected values stop
-/// being the pin's recorded answer; the gate refuses it with a printed reason
-/// instead of consuming it quietly.
+/// beside them are all refused, and the `flags` group the proofs read must be
+/// present in both folders — a pair removed together would otherwise pair
+/// cleanly with nothing to compare against. A mismatch means a stale,
+/// hand-edited or another pin's fixture, and the proofs' viewer-side expected
+/// values stop being the pin's recorded answer; the gate refuses it with a
+/// printed reason instead of consuming it quietly.
 fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
     let fail = |reason: String| -> ExitCode {
         eprintln!("{LABEL}: {reason}");
@@ -1197,6 +1205,22 @@ fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
         Ok(digest_names) => digest_names,
         Err(error) => return Err(fail(error)),
     };
+    // The group these proofs read. The pairing below cannot catch it missing:
+    // a group file and its digest removed *together* pair cleanly with
+    // nothing left to compare them against, and the proofs would then die on
+    // `flags_row`'s file-read panic after an oracle build instead of here,
+    // with a printed reason. The gate therefore names the group it needs
+    // rather than learning the whole set from the folders, which it cannot do
+    // without committing the list of group names — the shared list Q796
+    // removed. `cargo xtask region-write verify` is what catches a group
+    // missing from both folders in general: it iterates the groups it
+    // recomputed from the pin, so no committed list has to keep step.
+    let proof = format!("{PROOF_GROUP}.txt");
+    if !names.contains(&proof) || !digest_names.contains(&proof) {
+        return Err(fail(format!(
+            "fixtures/region-write does not carry the {PROOF_GROUP} group the reopen proofs read at runtime: cases/{proof} and digests/{proof} must both be there — regenerate with `cargo xtask region-write generate` at the pin"
+        )));
+    }
     if digest_names != names {
         return Err(fail(format!(
             "fixtures/region-write/cases and fixtures/region-write/digests do not pair one for one (cases: {}; digests: {})",
