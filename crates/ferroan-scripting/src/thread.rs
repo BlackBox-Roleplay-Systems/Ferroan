@@ -6395,38 +6395,97 @@ fn script_main(
                                             false,
                                             now,
                                         );
-                                        schedule_held(
-                                            &mut region_host,
+                                        let mut held = RegionHeld {
+                                            session,
                                             held_id,
                                             paused,
-                                            &state.start,
-                                            now,
-                                            false,
-                                        );
-                                        started.insert(
-                                            item,
-                                            RegionHeld {
-                                                session,
+                                            asset,
+                                            owner: Some(owner),
+                                            sink,
+                                            state: state.start.clone(),
+                                            facts,
+                                            posted,
+                                            timer,
+                                            delay,
+                                            // A document start is a fresh
+                                            // session, so its reset
+                                            // throttle starts empty (Q245),
+                                            // as the region start's does.
+                                            throttle: ResetThrottle::default(),
+                                            touch: TouchState::default(),
+                                            posted_log: PostedLog::default(),
+                                            pending_post: None,
+                                        };
+                                        if state.start.reset {
+                                            // A reset in the document start's
+                                            // own first drive (Q245): the
+                                            // document arm is the start path
+                                            // Q247's imported-state open
+                                            // landed on, and it takes the
+                                            // same branch the ordinary start
+                                            // has. The shim ran the engine
+                                            // half inside the drive, but the
+                                            // scheduler half — `ResetNow`'s
+                                            // (`PhloxExecutionScheduler.cs`
+                                            // 841-902) throttle count, the
+                                            // run queue or the throttle's
+                                            // sleep for the fresh
+                                            // `state_entry` — runs here from
+                                            // the report or not at all: a
+                                            // session left to `schedule_held`
+                                            // keeps the drive's `finished`
+                                            // false with no sleep, which
+                                            // reads as a slice cap
+                                            // (`script.region-start-slices`)
+                                            // although a reset is not one,
+                                            // and the throttle never counts
+                                            // the reset the pin counted in
+                                            // `OnScriptReset`'s
+                                            // `ThrottleScriptResets`
+                                            // (`LSLSystemAPI.cs` 691-697,
+                                            // 867-890). The reset stop leaves
+                                            // the drive's `timer_requested`
+                                            // recorded (`executor.cpp`'s
+                                            // reset stop clears neither it
+                                            // nor the arm), so the request
+                                            // applied above is cleared here
+                                            // with it: `apply_reset`'s
+                                            // `host.forget` takes any armed
+                                            // timer wake off the heap and
+                                            // `TimerState::default()` takes
+                                            // the interval, the handle and
+                                            // the arm's reading, as the pin's
+                                            // `Reset` zeroes `NextWakeup`,
+                                            // `TimerLastScheduledOn` and
+                                            // `TimerInterval`
+                                            // (`RuntimeState.cs` 410-438).
+                                            // The first reset counts 1, never
+                                            // past the five, so the session
+                                            // goes to the run queue here. A
+                                            // paused start ran nothing and
+                                            // never resets. The mark the
+                                            // start published above restarts
+                                            // here as anywhere else, which at
+                                            // this reading is the same
+                                            // reading and so moves nothing.
+                                            apply_reset(
+                                                &mut held,
+                                                &mut region_host,
+                                                &runtime,
+                                                item,
+                                                now,
+                                            );
+                                        } else {
+                                            schedule_held(
+                                                &mut region_host,
                                                 held_id,
                                                 paused,
-                                                asset,
-                                                owner: Some(owner),
-                                                sink,
-                                                state: state.start.clone(),
-                                                facts,
-                                                posted,
-                                                timer,
-                                                delay,
-                                                // A document start is a fresh
-                                                // session, so its reset
-                                                // throttle starts empty (Q245),
-                                                // as the region start's does.
-                                                throttle: ResetThrottle::default(),
-                                                touch: TouchState::default(),
-                                                posted_log: PostedLog::default(),
-                                                pending_post: None,
-                                            },
-                                        );
+                                                &held.state,
+                                                now,
+                                                false,
+                                            );
+                                        }
+                                        started.insert(item, held);
                                         Ok(state)
                                     }
                                 }

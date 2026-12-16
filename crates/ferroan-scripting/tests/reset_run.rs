@@ -31,8 +31,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
-    RunState, ScriptThread, SessionId, SessionState, StartRouting,
+    CHANGED_REGION_START, DEBUG_CHANNEL, DocumentStart, EngineLayout, RegionEvent, RegionNote,
+    RegionSink, RunState, ScriptThread, SessionId, SessionState, StartRouting,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -240,6 +240,48 @@ impl Run {
         };
         run.settle();
         run
+    }
+
+    /// The document-start variant: the same frozen clock, notes and pump,
+    /// started through [`ScriptThread::region_start_document`] with
+    /// `document` (the review's document arm, Q245). The first drive runs
+    /// inside the call, so the returned record is that drive's report: the
+    /// plan the read made, the refusal when there was one, and the shim's
+    /// reset and timer observations for the drive.
+    fn start_document(source: &str, document: &[u8], tag: u128) -> (Run, DocumentStart) {
+        let thread = ScriptThread::start().unwrap();
+        let (tx, rx) = mpsc::channel::<RegionNote>();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let item = Uuid::from_u128(tag);
+        let asset = Uuid::from_u128(tag.wrapping_add(0x0090_0000));
+        thread.set_region_clock(Some(T0)).unwrap();
+        let start = thread
+            .region_start_document(
+                item,
+                asset,
+                source.as_bytes(),
+                document,
+                CHANGED_REGION_START,
+                true,
+                sink,
+                routing(),
+                None,
+                None,
+            )
+            .unwrap();
+        let mut run = Run {
+            thread,
+            notes: rx,
+            item,
+            now: T0,
+            said: Vec::new(),
+            events: Vec::new(),
+            warned: 0,
+        };
+        run.settle();
+        (run, start)
     }
 
     /// One chat line on the driving channel, as the harness's `Drive` says it.
@@ -1465,5 +1507,193 @@ fn a_reset_clears_an_armed_timer() {
         after.wake.is_none(),
         "the reset left a wake on the sleep heap at {:?}",
         after.wake
+    );
+}
+
+/// The document start's storm script: the imported state's `changed`
+/// resets, and the fresh default state's `state_entry` says and resets. The
+/// document start's first drive runs `changed(CHANGED_REGION_START)` and
+/// nothing else — the pin's reader posts the start event only when
+/// `m_Running` (`XMRInstCtor.cs` 393-422) and the import posts no
+/// `state_entry` — so the `changed` handler is the one the first drive's
+/// reset rides, and the `state_entry` keeps the loop the throttle counts
+/// running past the first drive, as the recording's storm script does on
+/// the ordinary start.
+const DOCUMENT_STORM_SCRIPT: &str = r#"
+default {
+    state_entry() {
+        llSay(0, "entry");
+        llResetScript();
+    }
+    changed(integer n) {
+        llResetScript();
+    }
+}
+"#;
+
+/// The document start's timer script: the imported state's `changed` arms a
+/// timer and resets in the same handler, so the first drive reports the
+/// reset and the timer request together — the pair the review's FIX names,
+/// the reset stop leaving `timer_requested` recorded.
+const DOCUMENT_TIMER_SCRIPT: &str = r#"
+default {
+    state_entry() {
+        llSay(0, "entry");
+    }
+    changed(integer n) {
+        llSetTimerEvent(0.25);
+        llResetScript();
+    }
+    timer() {
+        llSay(0, "tick");
+    }
+}
+"#;
+
+/// The minimal document the pin's reader would accept and place: the
+/// default state, running, no variables. The gates `plan_document` reads
+/// are the root, the `Engine` attribute, the single `<ScriptState>` and
+/// its `<Variables>` child (`XMRInstCtor.cs` 617-626, 802-808); the UUID
+/// and Asset attributes ride as the pin's writer puts them and gate
+/// nothing.
+const DOCUMENT: &[u8] = b"<State Engine=\"XEngine\" UUID=\"00000000-0000-0000-0000-000000000245\" Asset=\"00000000-0000-0000-0000-000000000246\">\n\
+<ScriptState>\n\
+<State>default</State>\n\
+<Running>true</Running>\n\
+<Variables>\n\
+</Variables>\n\
+</ScriptState>\n\
+</State>\n";
+
+/// FIX (the 2026-12-16 review) — a reset inside the document start's own
+/// first drive runs `ResetNow`'s scheduler half. The document arm is the
+/// start path Q247's imported-state open landed on, and before the fix it
+/// was the one start with no `state.reset` branch: the shim ran the
+/// engine half inside the drive and reported it, but `apply_reset` — the
+/// throttle count, the run queue or the throttle's sleep for the fresh
+/// `state_entry` — never ran for that drive, and `schedule_held` took the
+/// session instead. The pin's `ResetNow`
+/// (`PhloxExecutionScheduler.cs` 841-902) counts the reset in
+/// `OnScriptReset`'s `ThrottleScriptResets` (`LSLSystemAPI.cs` 691-697,
+/// 867-890) wherever the reset ran and re-queues the script for its fresh
+/// `state_entry`; skipping the count here leaves the document start's
+/// first reset uncounted, so the throttle sleeps one reset later than the
+/// pin: this script's storm says five entries and trips the throttle on
+/// the sixth reset, and the uncounted-first-reset shape says six. The
+/// drain converges either way — the observable is the count.
+#[test]
+fn a_reset_in_the_document_start_first_drive_counts_and_requeues_like_resetnow() {
+    let (mut run, start) = Run::start_document(DOCUMENT_STORM_SCRIPT, DOCUMENT, 0x0245_000c);
+    // The document read to a plan and the first drive ran the imported
+    // state's changed(), which reset: the report carries the shim's reset
+    // flag, so what follows is the document arm's own branch and not the
+    // fresh-start fallback.
+    assert!(
+        start.plan.is_some(),
+        "the document was refused, so the fresh start ran and this proves nothing"
+    );
+    assert!(
+        start.failure.is_none(),
+        "the document's refusal is not none: {:?}",
+        start.failure
+    );
+    assert!(
+        start.start.reset,
+        "the document start's first drive did not report a reset"
+    );
+
+    let state = run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        5,
+        "the first drive's reset was not counted, so the throttle slept one reset late"
+    );
+    assert_eq!(
+        state.reset_sleeps, 1,
+        "the sixth reset in the frozen second did not sleep"
+    );
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the throttled script is awake"
+    );
+    assert_eq!(
+        state.wake.expect("the throttled script has no wake") - state.now,
+        5000,
+        "the throttle's sleep is not the pin's 5 s"
+    );
+    assert_eq!(run.warned, 1, "the throttled reset did not warn once");
+}
+
+/// FIX (the 2026-12-16 review) — a reset drive does not keep the timer
+/// request the reset clears. The document start's first drive arms a timer
+/// and resets in the same handler; the reset stop reports the reset but
+/// leaves `timer_requested` recorded (`executor.cpp`), so the request is
+/// applied above the branch and must not survive it. The pin's `Reset`
+/// (`RuntimeState.cs` 410-438) zeroes `NextWakeup` (425),
+/// `TimerLastScheduledOn` (427) and `TimerInterval` (428), and
+/// `UnregisterFromNotifications` (`PhloxExecutionScheduler.cs`
+/// 3247-3271) takes the timer handle and its sleep-heap entry with it;
+/// `apply_reset` does the two halves the same way — `host.forget` off the
+/// heap, `TimerState::default()` over the state — and all four readings
+/// come back empty. The un-fixed shape arms the timer in
+/// `apply_timer_request` and leaves it: `schedule_held` neither clears it
+/// nor reports a sleep for it, and a settled session keeps its armed wake,
+/// so the interval, the handle, the arm's reading and the heap entry all
+/// survive the reset. The fresh `state_entry` running proves the session
+/// went to the run queue, the scheduler half's re-queue, and not to a
+/// slice-cap delay.
+#[test]
+fn the_document_start_reset_clears_the_timer_the_same_drive_armed() {
+    let (mut run, start) = Run::start_document(DOCUMENT_TIMER_SCRIPT, DOCUMENT, 0x0245_000d);
+    assert!(
+        start.plan.is_some(),
+        "the document was refused, so the fresh start ran and this proves nothing"
+    );
+    assert!(
+        start.failure.is_none(),
+        "the document's refusal is not none: {:?}",
+        start.failure
+    );
+    assert!(
+        start.start.reset,
+        "the document start's first drive did not report a reset"
+    );
+    assert_eq!(
+        start.start.timer_request,
+        Some(0.25),
+        "the first drive did not report the timer request the reset stop leaves recorded"
+    );
+
+    let state = run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        1,
+        "the fresh state_entry did not run after the reset re-queued the session: {:?}",
+        run.said
+    );
+    assert_eq!(
+        state.interval_ms, 0,
+        "the reset left the timer interval at {} ms",
+        state.interval_ms
+    );
+    assert_eq!(
+        state.handles, 0,
+        "the reset left the timer handle registered"
+    );
+    assert!(
+        state.armed_at.is_none(),
+        "the reset left the arm's clock reading at {:?}",
+        state.armed_at
+    );
+    assert!(
+        state.wake.is_none(),
+        "the reset left a wake on the sleep heap at {:?}",
+        state.wake
+    );
+    assert!(
+        !run.said.iter().any(|said| said == "tick"),
+        "the cleared timer fired: {:?}",
+        run.said
     );
 }
