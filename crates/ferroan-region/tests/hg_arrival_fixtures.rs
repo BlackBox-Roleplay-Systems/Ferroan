@@ -134,8 +134,22 @@ fn line_of(case: &Case) -> String {
     let arrival = case.arrival();
     let report = on_complete_movement(&arrival, &mut transfer());
 
-    // The handler's own gates, read back so the line carries the same verdict
-    // the report does: a wrong gate shows here and in `fetched` at once.
+    // The report's flag against the gate it is set from, which is a coupling
+    // check and not a verdict check: `on_complete_movement` sets `fetched`
+    // from this same call, so no input makes the two disagree and a mutated
+    // gate moves both sides together. What a mutated gate breaks is the
+    // recording the digest test below compares against, and the oracle writes
+    // that recording, not this file: `literals.json` quotes eight of the
+    // seventeen cases' whole canonical line, its `fetched=` word included,
+    // matched by case id, and `digest.json` holds a SHA-256 over all
+    // seventeen.
+    // Measured on 16 December 2026 by inverting the NPC gate in
+    // `reaches_fetch`: 2 of the target's three tests went red, the first at
+    // `:225` with the case id in its message (`open-two`). The file was
+    // reverted to its committed blob and touched, so the green after it is
+    // not the mutated object reused.
+    // What the assertion does catch is a report whose `fetched` stops coming
+    // from the gate at all.
     assert_eq!(report.fetched, reaches_fetch(&arrival), "{}", case.id);
 
     // The fetch's contract (OfflineIMService.cs 99–117): the pin's service
