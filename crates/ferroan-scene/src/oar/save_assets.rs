@@ -1294,22 +1294,26 @@ impl<'a> NodeCursor<'a> {
     }
 
     /// `TryGetxmlUUIDValue` (956–991): the UUID inside the element the cursor
-    /// is at. A header that opens with `UUID` or `uuid` and does not end with
-    /// `/` has its text read up to the next `<` and parsed; the pin returns
-    /// `true` with a zero id for a self-closing header (964–965, 978–979),
-    /// which every caller here tests with `IsNotZero` and so reads as nothing.
+    /// is at. The pin's own `getxmlNode` (958–959) consumes the next node and
+    /// answers its trimmed tag name as `h`, and the serializer writes that
+    /// name as the element the id sits under: `WriteUUID`
+    /// (`SceneObjectSerializer.cs` 1843–1851) nests `<UUID>` inside
+    /// `CollisionSound`, `SoundID`, `SculptTexture` and `AssetID`, so `h`
+    /// opens with `UUID` or `uuid` and the element's text up to the next `<`
+    /// is the id. The `old-guids` option's `<Guid>` (1845–1846) opens with
+    /// neither and is refused here as there. A self-closing header answers
+    /// `true` with a zero id (964–965, 978–979), which every caller here
+    /// tests with `IsNotZero` and so reads as nothing.
     fn xml_uuid_value(&mut self) -> Option<Uuid> {
-        let header = self.peek_header()?;
+        let header = self.next_node()?;
         if !header.starts_with("UUID") && !header.starts_with("uuid") {
             return None;
         }
         if header.ends_with('/') {
             return Some(Uuid::nil());
         }
-        let at = self.index_of(b'<', self.at)?;
-        let text = std::str::from_utf8(&self.data[self.at..at]).ok()?;
-        self.at = at;
-        ferroan_llsd::parse_uuid_str(text)
+        let text = self.take_until(b'<')?;
+        ferroan_llsd::parse_uuid_str(&text)
     }
 
     /// `TryGetXMLBinary` (993–1014): the base64 body of the element the cursor
@@ -1327,16 +1331,6 @@ impl<'a> NodeCursor<'a> {
         }
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         STANDARD.decode(text).ok()
-    }
-
-    /// The header of the element the cursor is at, without consuming it. The
-    /// pin's callers read `nodeName` after `getxmlNode` returned it, and both
-    /// readers below re-derive it from the text before the next `<`.
-    fn peek_header(&self) -> Option<&str> {
-        let at = self.index_of(b'<', self.at)?;
-        std::str::from_utf8(&self.data[self.at..at])
-            .ok()
-            .map(str::trim)
     }
 }
 
@@ -1819,5 +1813,144 @@ mod tests {
         assert_eq!(write.not_found, vec![first]);
         assert_eq!(write.assets_written, 2);
         assert_eq!(write.unrecognized, vec![third]);
+    }
+
+    /// `GetAssetUuids` (538–642) over a stored object asset, and the four
+    /// nested-`UUID` paths of `RecordSceneObjectAssetUuids` (1039–1224): the
+    /// collision sound (1081–1086), the sound (1088–1093), the sculpt texture
+    /// (1095–1101) and the task inventory's item assets (1198–1212), which the
+    /// untyped `AddForInspection` (1207) queues for the fetch to answer the
+    /// type.
+    ///
+    /// The element shape is the pin's writer's and the captured one's:
+    /// `WriteUUID` (`SceneObjectSerializer.cs` 1843–1851) nests the id under
+    /// `UUID`, `WriteTaskInventory` (1891–1901) wraps the item's `AssetID`,
+    /// and the serialise cases `fixtures/oar-save/save.json` records from
+    /// Pin10's `SOPToXml2` carry the same nesting (there with a zero id,
+    /// which the gatherer refuses). The ids are this test's literals; the
+    /// gathered type of each is the pin branch's assignment
+    /// (`GatheredUuids[id] = (sbyte)AssetType.Sound` 1085 and 1092,
+    /// `.Texture` 1099). The `TextureEntry` body is a `TextureEntry`'s own
+    /// bytes and the `SOPAnims` body the layout the pin's reader walks
+    /// (1054–1077): a two-byte little-endian count, then per entry a 16-byte
+    /// id, a one-byte name length and the name, both base64ed as
+    /// `WriteBytes` (1872–1881) writes them.
+    #[test]
+    fn the_stored_object_scan_gathers_the_four_nested_uuid_ids() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let object_id = id(0xc1);
+        let collision = id(0xc2);
+        let sound = id(0xc3);
+        let sculpt = id(0xc4);
+        let default_texture = id(0xc5);
+        let animation = id(0xc6);
+        let task_asset = id(0xc7);
+
+        let entry = TextureEntry::new(default_texture);
+        let texture_body = STANDARD.encode(entry.to_bytes());
+        let mut anim_body = 1u16.to_le_bytes().to_vec();
+        anim_body.extend_from_slice(animation.as_bytes());
+        anim_body.push(u8::try_from(b"anim".len()).unwrap());
+        anim_body.extend_from_slice(b"anim");
+        let anim_body = STANDARD.encode(anim_body);
+
+        let xml = format!(
+            "<SceneObjectGroup><SceneObjectPart Name=\"t\">\
+             <CollisionSound><UUID>{collision}</UUID></CollisionSound>\
+             <CollisionSoundVolume>0</CollisionSoundVolume>\
+             <SoundID><UUID>{sound}</UUID></SoundID>\
+             <SoundGain>0</SoundGain>\
+             <Shape><SculptTexture><UUID>{sculpt}</UUID></SculptTexture></Shape>\
+             <TextureEntry>{texture_body}</TextureEntry>\
+             <SOPAnims>{anim_body}</SOPAnims>\
+             </SceneObjectPart>\
+             <TaskInventory><TaskInventoryItem>\
+             <AssetID><UUID>{task_asset}</UUID></AssetID>\
+             </TaskInventoryItem></TaskInventory>\
+             </SceneObjectGroup>"
+        );
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_inspection(object_id);
+        let mut source = |asked: Uuid| match asked {
+            x if x == object_id => Some(AssetData {
+                type_code: OBJECT,
+                data: xml.as_bytes().to_vec(),
+            }),
+            x if x == task_asset => Some(AssetData {
+                type_code: NOTECARD,
+                data: vec![b'n'; 40],
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        // The object first, recorded with the type the fetch answered, then
+        // the scan's finds in document order, then the task inventory's item
+        // id, which the drain fetches last and records with its own type.
+        assert_eq!(
+            gatherer.gathered(),
+            &[
+                (object_id, OBJECT),
+                (collision, SOUND),
+                (sound, SOUND),
+                (sculpt, TEXTURE),
+                (default_texture, TEXTURE),
+                (animation, ANIMATION),
+                (task_asset, NOTECARD),
+            ][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.asset_get_count(), 2);
+        assert_eq!(gatherer.error_count(), 0);
+    }
+
+    /// `TryGetxmlUUIDValue`'s three refusals (956–991), read off the pin: a
+    /// self-closing `<UUID/>` answers `true` with a zero id (964–965,
+    /// 978–979), which every caller's `IsNotZero` reads as nothing while the
+    /// walk carries on to the next element; an element whose text is flat
+    /// leaves the next header at the closing tag, which opens with neither
+    /// `UUID` nor `uuid`; and the `old-guids` option's `<Guid>` element
+    /// (`WriteUUID` 1845–1846) is not a header the pin accepts either. The
+    /// fourth element here, a nested `UUID`, gathers, so the refusals are the
+    /// element's own and not a walk that stopped.
+    #[test]
+    fn the_nested_uuid_readers_refuse_what_the_pin_refuses() {
+        let object_id = id(0xc8);
+        let gathered_id = id(0xc9);
+        let flat_id = id(0xca);
+        let guid_id = id(0xcb);
+
+        let xml = format!(
+            "<SceneObjectGroup>\
+             <CollisionSound><UUID/></CollisionSound>\
+             <CollisionSound><UUID>{gathered_id}</UUID></CollisionSound>\
+             <SoundID>{flat_id}</SoundID>\
+             <SculptTexture><Guid>{guid_id}</Guid></SculptTexture>\
+             </SceneObjectGroup>"
+        );
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_inspection(object_id);
+        let mut source = |asked: Uuid| match asked {
+            x if x == object_id => Some(AssetData {
+                type_code: OBJECT,
+                data: xml.as_bytes().to_vec(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        assert_eq!(
+            gatherer.gathered(),
+            &[(object_id, OBJECT), (gathered_id, SOUND)][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.error_count(), 0);
     }
 }
