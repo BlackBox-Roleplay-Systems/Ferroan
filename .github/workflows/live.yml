@@ -91,7 +91,7 @@ jobs:
     # step ran 33.8-61.4 min across the 23 green runs of 14-15 December
     # 2026, and five runs on 15 December took 65.5-71.8 min for the whole
     # old job, passing only under Q591b's 90-minute ceiling; this job
-    # carries the region share (0.861) of that step, by the local
+    # carries the region share (0.867) of that step, by the local
     # per-command weights, plus setup, with headroom for growth. The
     # table and the arithmetic are in docs/found/Q591c.md.
     timeout-minutes: 85
@@ -170,7 +170,7 @@ jobs:
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # Sized from the same measurement: this job carries the services
-    # share (0.139) of the old oracle step plus setup, with headroom;
+    # share (0.133) of the old oracle step plus setup, with headroom;
     # the scaled estimate lands under the 30-minute floor. The table and
     # the arithmetic are in docs/found/Q591c.md.
     timeout-minutes: 30
