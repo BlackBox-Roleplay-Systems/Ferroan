@@ -3329,6 +3329,7 @@ impl StoredScene {
         runtime.text.remove(&id);
         runtime.sale.remove(&id);
         runtime.keyframe.remove(&id);
+        runtime.vehicle.remove(&id);
         runtime.sound_radius.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
