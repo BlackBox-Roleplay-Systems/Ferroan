@@ -1265,7 +1265,7 @@ pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
 /// .NET's `Encoding.UTF8.GetString` makes. The engine compiles that text,
 /// not the raw asset bytes, so a quoted message carrying byte `FF` reaches
 /// the script as U+FFFD.
-fn asset_text(source: &[u8]) -> Vec<u8> {
+pub(crate) fn asset_text(source: &[u8]) -> Vec<u8> {
     let stripped = match source.last() {
         Some(0) => &source[..source.len() - 1],
         _ => source,
@@ -1874,6 +1874,328 @@ fn region_open_inner(
             },
             start,
             drive,
+        )),
+        Err(error) => {
+            // The session owns both frees now: closing the handle ends the
+            // engine's calls through the bridge, and the box goes with it.
+            drop(RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            });
+            Err(error.into())
+        }
+    }
+}
+
+/// One region start that carries an imported state (Q247): the record the
+/// drive produced, the drive's minimum event delay observations, the engine's
+/// state register after the import and the drive, and whether the engine
+/// took the import.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocumentRestore {
+    /// The record [`region_open`] would have produced for the same source:
+    /// says, ran events, sleep and finished readouts. `queued_state_entry`
+    /// is always false — the import posts none — and `queued_changed` is
+    /// the document's Running flag conjoined with the imported state
+    /// handling `changed()`.
+    pub start: RegionStart,
+    /// The drive's minimum event delay observations (P4.10), as
+    /// [`region_open`]'s third reply element is: the floor the imported
+    /// state's `llMinEventDelay` left, the deadline its handler starts
+    /// armed and the trace's lines.
+    pub drive: RegionDrive,
+    /// The engine's `mCurrentState` after the import and the drive: the
+    /// index the recording's `state` line resolves through the name table.
+    pub current_state: i32,
+    /// `importState` took the index. The refusal is the host-bug net — the
+    /// index comes from the same name table the plan resolved — and it
+    /// faults the script, so a false here never reaches a held session.
+    pub imported: bool,
+}
+
+/// One region start of an LSL script with its imported state document
+/// applied (P4.13a, Q247).
+///
+/// `blob` is the encoded globals [`crate::plan_document`] placed, `state`
+/// the index its plan resolved and `running` the document's flag; everything
+/// else is [`region_open`]'s. The blob parse's budget and depth crossings
+/// report through their snapshot limit ids, as the snapshot path's do, and
+/// the script thread answers them with the fresh default start the pin's
+/// reader answers a failed read with.
+///
+/// # Errors
+///
+/// Returns [`RegionFault`] for every way the open or the drive fails, with
+/// the says the drive made before the fault and the kill flag as
+/// [`region_open`] does; [`ExecError::SnapshotParse`] and
+/// [`ExecError::SnapshotDepth`] mark the blob's bound crossings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn region_open_document(
+    source: &[u8],
+    blob: &[u8],
+    state: i32,
+    running: bool,
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, DocumentRestore), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_open_document_inner(source, blob, state, running, change, run, clock, url);
+    set_drive_facts(None);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn region_open_document_inner(
+    source: &[u8],
+    blob: &[u8],
+    state: i32,
+    running: bool,
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, DocumentRestore), RegionFault> {
+    install_limit_report();
+    admit_source_len(source.len())?;
+    let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+    if blob_len > crate::snapshot::SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            crate::snapshot::SNAPSHOT_BYTES,
+            blob_len,
+            "script.snapshot",
+        );
+        return Err(ExecError::Snapshot.into());
+    }
+    let text = asset_text(source);
+    let mut says = says_buffer();
+    let mut says_len = 0usize;
+    let mut truncated = 0i32;
+    let mut trunc_says = 0i32;
+    let mut trunc_bytes = 0i32;
+    let mut trunc_observed = 0usize;
+    let mut queued_state_entry = 0i32;
+    let mut queued_changed = 0i32;
+    let mut ran_state_entry = 0i32;
+    let mut ran_changed = 0i32;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut killed = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
+    let mut compile_refused = 0i32;
+    let mut lane_parked = 0i32;
+    // The reset and state-change observations (Q245).
+    let mut reset = 0i32;
+    let mut timer_carried = 0i32;
+    let mut listens = 0i32;
+    let mut current_state = 0i32;
+    let mut imported = 0i32;
+    let mut parse_fault = 0i32;
+    let mut parse_observed = 0usize;
+    let mut url_dropped = 0u64;
+    let mut err = [0u8; ERR_BYTES];
+    // The bridge's box: the engine's record copies the struct, and the box
+    // rides the session until its handle closes, as in region_open.
+    let box_ptr = url.map(|host| Box::into_raw(Box::new(UrlBridgeBox { host })));
+    let mut bridge = FerroanUrlBridge {
+        user: ptr::null_mut(),
+        request: Some(url_request_tramp),
+        free_urls: Some(url_free_tramp),
+        release: Some(url_release_tramp),
+    };
+    if let Some(boxed) = box_ptr {
+        bridge.user = boxed.cast();
+    }
+    let bridge_arg = if box_ptr.is_some() {
+        &bridge as *const FerroanUrlBridge
+    } else {
+        ptr::null()
+    };
+    // SAFETY:
+    // Ownership: the call returns the one handle of this session. This
+    // value frees it through `ferroan_executor_region_close` in `Drop`, and
+    // nothing else frees it. The bridge box belongs to the returned
+    // `RegionSession`, which frees it after the handle closes; a refused
+    // open frees it here. `source`, `blob`, `says` and `err` are borrowed
+    // for the call: the shim compiles and copies what it reads.
+    // Lifetime: the shim keeps `says`, `err`, `current_state`, `imported`,
+    // `parse_fault`, `parse_observed` and the integer outs for the call
+    // only, and the record keeps a copy of the bridge struct; the struct's
+    // `user` points at the box, which outlives the handle. The record's
+    // host context points into the session itself, never into anything the
+    // caller owns.
+    // Threading: the script thread is the caller; the handle is opened,
+    // driven and closed on this thread, and `RegionSession` is not `Send`.
+    // A say callback and the bridge entries run on this same thread, and
+    // the shim flags a say from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
+    // `text` is no longer than `source`. `blob.len()` is at most
+    // `SNAPSHOT_BYTES`, checked above. `says.len()` is `SAYS_BUFFER`, the
+    // outbox cap the shim packs into. `err.len()` is the capacity the shim
+    // writes. `ran_codes` is the ran-event array, and its length crosses
+    // the boundary as the fill capacity (`ran_count`), the way `says_cap`
+    // and `err_cap` do. The two event arrays are `REGION_START_SLICES`
+    // entries each, and their lengths cross the boundary as the fill
+    // capacity (`start_count`), the way `ran_count`'s does; the shim bounds
+    // its list to that and to the constant (one handler start per slice);
+    // `read_drive` clamps the copied count again.
+    let raw = unsafe {
+        ferroan_executor_region_open_document(
+            text.as_ptr(),
+            text.len(),
+            blob.as_ptr(),
+            blob.len(),
+            c_int::from(state),
+            c_int::from(running),
+            change,
+            c_int::from(run),
+            clock.sim_fps,
+            clock.time_dilation,
+            says.as_mut_ptr(),
+            says.len(),
+            &mut says_len,
+            &mut truncated,
+            &mut trunc_says,
+            &mut trunc_bytes,
+            &mut trunc_observed,
+            &mut queued_state_entry,
+            &mut queued_changed,
+            &mut ran_state_entry,
+            &mut ran_changed,
+            &mut sleep,
+            &mut finished,
+            &mut killed,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
+            &mut compile_refused,
+            &mut lane_parked,
+            &mut reset,
+            &mut timer_carried,
+            &mut listens,
+            &mut current_state,
+            &mut imported,
+            &mut parse_fault,
+            &mut parse_observed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            bridge_arg,
+            &mut url_dropped,
+        )
+    };
+    report_url_dropped(url_dropped);
+    if raw.is_null() {
+        if let Some(boxed) = box_ptr {
+            // SAFETY: the box this call allocated and nothing else holds;
+            // the open was refused, so no session owns it.
+            unsafe { drop(Box::from_raw(boxed)) };
+        }
+        // The blob parse's crossings report through their snapshot limit
+        // ids, as the snapshot path's do, and the script thread answers
+        // them with the fresh default start. The compile refusal is the
+        // compile phase, flagged so the thread turns a YEngine-routed one
+        // into the refusal; anything else is ordinary.
+        if parse_fault == 2 {
+            let budget = u64::try_from(SNAPSHOT_PARSE_BUDGET).unwrap_or(u64::MAX);
+            let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_SNAPSHOT_PARSE_BYTES,
+                Kind::Hard,
+                budget,
+                observed,
+                "script.snapshot",
+            );
+            return Err(ExecError::SnapshotParse.into());
+        }
+        if parse_fault == 3 {
+            let bound = u64::try_from(SNAPSHOT_DEPTH).unwrap_or(u64::MAX);
+            let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_SNAPSHOT_DEPTH,
+                Kind::Hard,
+                bound,
+                observed,
+                "script.snapshot",
+            );
+            return Err(ExecError::SnapshotDepth.into());
+        }
+        let error = if compile_refused != 0 {
+            ExecError::Compile(message_from(&err))
+        } else {
+            ExecError::Engine(message_from(&err))
+        };
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error,
+            killed: killed != 0,
+        });
+    }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
+    let start = read_start(
+        &says,
+        says_len,
+        truncated,
+        trunc_says,
+        trunc_bytes,
+        trunc_observed,
+        queued_state_entry,
+        queued_changed,
+        ran_state_entry,
+        ran_changed,
+        sleep,
+        finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        0,
+        lane_parked,
+        reset,
+        timer_carried,
+        listens,
+    );
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    match start {
+        Ok(start) => Ok((
+            RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            },
+            DocumentRestore {
+                start,
+                drive,
+                current_state,
+                imported: imported != 0,
+            },
         )),
         Err(error) => {
             // The session owns both frees now: closing the handle ends the
@@ -4601,6 +4923,54 @@ unsafe extern "C" {
         reset: *mut i32,
         timer_carried: *mut i32,
         listens: *mut i32,
+        err: *mut c_char,
+        err_cap: usize,
+        bridge: *const FerroanUrlBridge,
+        url_dropped: *mut u64,
+    ) -> *mut FerroanRegion;
+    fn ferroan_executor_region_open_document(
+        source: *const u8,
+        len: usize,
+        blob: *const u8,
+        blob_len: usize,
+        state: c_int,
+        running: c_int,
+        change: i32,
+        run: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
+        says: *mut u8,
+        says_cap: usize,
+        says_len: *mut usize,
+        truncated: *mut i32,
+        trunc_says: *mut i32,
+        trunc_bytes: *mut i32,
+        trunc_observed: *mut usize,
+        queued_state_entry: *mut i32,
+        queued_changed: *mut i32,
+        ran_state_entry: *mut i32,
+        ran_changed: *mut i32,
+        sleep: *mut f32,
+        finished: *mut i32,
+        killed: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
+        compile_refused: *mut i32,
+        lane_parked: *mut i32,
+        reset: *mut i32,
+        timer_carried: *mut i32,
+        listens: *mut i32,
+        current_state: *mut i32,
+        imported: *mut i32,
+        parse_fault: *mut i32,
+        parse_observed: *mut usize,
         err: *mut c_char,
         err_cap: usize,
         bridge: *const FerroanUrlBridge,
