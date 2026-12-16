@@ -13,6 +13,15 @@
 // (LLClientView.cs 11056-11091): string.Split(' '), Convert.ToInt16,
 // Convert.ToSingle under the en-US NumberFormatInfo and new UUID(string).
 //
+// Q622 (P5.18b) adds the `water260` group: the pinned
+// EstateManagementModule.SetRegionTerrainSettings (720-755) and
+// ChangeWaterHeight (2313-2325) on a fresh RegionSettings per case, with a
+// recording PhysicsScene subclass so the SetWaterLevel gate at 747 is
+// observable, and the two tail events subscribed so the order 753-755 leaves
+// is recorded. The conversions its nine parameters run are the `terrain260
+// single` and `param260` rows: the same Convert.ToSingle under the same
+// Culture.NumberFormatInfo and the same private convertParamStringToBool.
+//
 // The observations run the pin's own code: EstateManagementModule's
 // SetRegionInfobyCap (571-631) and its private EstateSetRegionInfoHandler
 // (540-568) through reflection, DefaultPermissionsModule's
@@ -45,6 +54,7 @@ using OpenSim.Region.CoreModules.World.Estate;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.PhysicsModules.SharedBase;
 using OpenSim.Tests.Common;
 using RegionInfo = OpenSim.Framework.RegionInfo;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
@@ -168,9 +178,14 @@ public static class Program
         TerrainConvertCases(cases);
         SniffCases(cases);
         RequestCases(cases, world);
-        // Q715 (P5.13c) appends its own group last, so Q616's rows keep the
-        // positions and the line numbers this fixture's comments cite.
+        // Q715 (P5.13c) appends its own group after the rows above it, so
+        // Q616's rows keep the positions and the line numbers this fixture's
+        // comments cite.
         FloaterCases(cases, world);
+
+        // Last, so the group is a pure addition to the fixture: every line the
+        // groups above it write keeps its offset and its text.
+        WaterCases(cases, world);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -2514,6 +2529,249 @@ public static class Program
                 return field.GetValue(target);
         }
         throw new InvalidOperationException(name + " was not found");
+    }
+
+    /// Q622 (P5.18b): the viewer water write, the pin's own
+    /// `EstateManagementModule.SetRegionTerrainSettings` (720-755) and
+    /// `ChangeWaterHeight` (2313-2325), on a fresh seeded `RegionSettings` per
+    /// case.
+    ///
+    /// Three things make the gate at 747 observable rather than argued. The
+    /// scene is given a recording [`PhysicsScene`], so 747's
+    /// `Scene.PhysicsScene != null` half is the pin's and `SetWaterLevel` is
+    /// recorded with the value the pin passes; `PhysicsEnabled` is set per row,
+    /// its other half; and the seed's water height differs from the value
+    /// written, so `lastwaterlevel != WaterHeight` (734, 747) is the pin's own
+    /// comparison. The two tail events the method ends with are subscribed per
+    /// row, so the order 753-755 leaves is recorded and a refusal at 728-729
+    /// shows an empty tail beside an unchanged snapshot.
+    ///
+    /// The scene has no clients, so `SendRegionInfoPacketToAll` (753, which is
+    /// `Scene.ForEachClient(HandleRegionInfoRequest)`, 2202-2209) is the no-op
+    /// it is on a region no viewer has joined — the same limitation Q621's
+    /// handshake rows carry, and what Ferroan's two-viewer feed test pins
+    /// instead. `FixedSun` and `SunPosition` (397-407) are inert properties
+    /// whose setters discard the value, so 744-745 cannot move them whatever
+    /// the packet says; the snapshot carries `use_estate_sun`, the one sun
+    /// field 743 would have written.
+    static void WaterCases(List<string> cases, World world)
+    {
+        bool wasPhysics = world.Scene.PhysicsEnabled;
+        PhysicsScene wasScene = world.Scene.PhysicsScene;
+        RegionSettings wasSettings = world.Scene.RegionInfo.RegionSettings;
+
+        void Row(
+            string group,
+            string name,
+            (double Water, double Raise, double Lower) seed,
+            Action<RegionSettings> call,
+            bool physics,
+            bool recording)
+        {
+            var settings = WaterSeed(seed);
+            var recorder = new WaterRecorder();
+            var tail = new List<string>();
+            RegionSettings.SaveDelegate save = _ => tail.Add("save");
+            ChangeDelegate change = _ => tail.Add("trigger");
+            world.Scene.RegionInfo.RegionSettings = settings;
+            world.Scene.PhysicsEnabled = physics;
+            world.Scene.PhysicsScene = recording ? recorder : null;
+            settings.OnSave += save;
+            world.Estate.OnRegionInfoChange += change;
+            try
+            {
+                string observation = Safe(() =>
+                {
+                    call(settings);
+                    return Observation(settings, recorder, tail);
+                });
+                cases.Add(
+                    $"water260 {group} {name} physics={(physics ? "on" : "off")} "
+                    + $"scene={(recording ? "recording" : "null")} -> {observation}");
+            }
+            finally
+            {
+                settings.OnSave -= save;
+                world.Estate.OnRegionInfoChange -= change;
+                world.Scene.RegionInfo.RegionSettings = wasSettings;
+                world.Scene.PhysicsEnabled = wasPhysics;
+                world.Scene.PhysicsScene = wasScene;
+            }
+        }
+
+        // 11106-11114: the nine arguments the (260) case converts. 743-745
+        // leave the sun assignments commented out; the snapshot's
+        // `use_estate_sun` records the seed's own default surviving, and
+        // that is the whole of what a row can show: the oracle's
+        // UseEstateSun argument is that same `true`, and FixedSun and
+        // SunPosition are inert setters.
+        void Viewer(string name, float water, float raise, float lower) => Row(
+            "set", name, (21.5, 111.5, -111.5),
+            settings => world.Estate.SetRegionTerrainSettings(
+                water, raise, lower, true, false, 7.5f, false, true, 19.25f),
+            true, true);
+
+        // 730-732: the method's three clamps, inside the properties' own. The
+        // seed's raise and lower are outside the method's ranges, so a refused
+        // row shows them untouched and a written row shows the clamp.
+        Viewer("in_range", 20.0f, 50.0f, -50.0f);
+        Viewer("water_at_max", 100.0f, 50.0f, -50.0f);
+        Viewer("water_above_max", 250.0f, 50.0f, -50.0f);
+        Viewer("water_past_property_max", 9000.0f, 50.0f, -50.0f);
+        Viewer("water_below_zero", -50.0f, 50.0f, -50.0f);
+        Viewer("water_just_past_max", 100.00001f, 50.0f, -50.0f);
+        Viewer("raise_at_max", 20.0f, 100.0f, -50.0f);
+        Viewer("raise_above_max", 250.0f, 250.0f, -50.0f);
+        Viewer("raise_below_zero", 20.0f, -50.0f, -50.0f);
+        Viewer("raise_just_past_max", 20.0f, 100.00001f, -50.0f);
+        Viewer("lower_at_min", 20.0f, 50.0f, -100.0f);
+        Viewer("lower_below_min", 20.0f, 50.0f, -250.0f);
+        Viewer("lower_above_zero", 20.0f, 50.0f, 50.0f);
+        Viewer("lower_just_past_min", 20.0f, 50.0f, -100.00001f);
+        Viewer("bounds", 100.0f, 100.0f, -100.0f);
+        // 731-732 clamp each argument on its own; nothing compares the two, so
+        // a packet can ask for a raise below the lower limit. No row can show
+        // the pair crossing, because 731 holds the raise at 0 or above and 732
+        // holds the lower limit at 0 or below: the 5 below arrives clamped to
+        // 0 by 732 and not compared with the 10.
+        Viewer("raise_below_lower", 20.0f, 10.0f, 5.0f);
+        // 728-729: a value that is not a number returns before the first
+        // assignment, so the whole snapshot and the tail stay as they are.
+        Viewer("nan_water", float.NaN, 50.0f, -50.0f);
+        Viewer("nan_raise", 20.0f, float.NaN, -50.0f);
+        Viewer("nan_lower", 20.0f, 50.0f, float.NaN);
+        Viewer("infinite_water", float.PositiveInfinity, 50.0f, -50.0f);
+        Viewer("negative_infinite_lower", 20.0f, 50.0f, float.NegativeInfinity);
+        // A signed zero is finite, so 728 admits it and the two clamps rank
+        // it differently. Math.Clamp (730-732) compares with the operators,
+        // which call -0.0 equal to 0.0, so the sign survives into SetWaterLevel
+        // — `setwater=[-0]` below is that. The property's clamp is
+        // `Utils.Clamp` (`OpenMetaverse.Types/Utils.cs` 100-103 at
+        // libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b), whose
+        // body is `(value < max) ? (value > min ? value : min) : max`, so
+        // -0.0 is strictly inside neither bound when one of them is +0.0 and
+        // falls out on it: the minimum for the water and raise limits, the
+        // maximum for the lower one. All three store +0.0.
+        Viewer("negative_zero_water", -0.0f, 50.0f, -50.0f);
+        Viewer("negative_zero_raise", 20.0f, -0.0f, -50.0f);
+        Viewer("negative_zero_lower", 20.0f, 50.0f, -0.0f);
+
+        // 747-748: the gate, one row per half of it. The seed's water is 21.5
+        // so every written value here changes it.
+        void Gate(string name, float water, bool physics, bool recording) => Row(
+            "physics", name, (21.5, 111.5, -111.5),
+            settings => world.Estate.SetRegionTerrainSettings(
+                water, 50.0f, -50.0f, true, false, 7.5f, false, true, 19.25f),
+            physics, recording);
+
+        Gate("on_changed", 30.0f, true, true);
+        Gate("on_unchanged", 21.5f, true, true);
+        Gate("on_changed_to_zero", 0.0f, true, true);
+        Gate("on_to_negative_zero", -0.0f, true, true);
+        Gate("off_changed", 30.0f, false, true);
+        Gate("null_scene_changed", 30.0f, true, false);
+        // 734 reads the stored property and 747 compares the method's own
+        // float, so a seed of +0.0 and a written -0.0 are equal and the call
+        // is not made; the property still stores +0.0.
+        Row("physics", "on_zero_to_negative_zero", (0.0, 111.5, -111.5),
+            settings => world.Estate.SetRegionTerrainSettings(
+                -0.0f, 50.0f, -50.0f, true, false, 7.5f, false, true, 19.25f),
+            true, true);
+
+        // 2313-2325: `ChangeWaterHeight` forwards the height it was given and
+        // the region's two stored limits, so a stored limit outside the
+        // method's range is clamped by a call that meant to move only the
+        // water. The sun arguments it reads are the settings' own and the
+        // estate's; 743-745 leave the settings' three commented out, and
+        // the method never assigns the estate's.
+        void Change(string name, float height, (double Water, double Raise, double Lower) seed) =>
+            Row("change", name, seed, settings => world.Estate.ChangeWaterHeight(height), true, true);
+
+        Change("stored_limits_out_of_range", 30.0f, (21.5, 111.5, -111.5));
+        Change("stored_limits_in_range", 30.0f, (21.5, 50.0, -50.0));
+        Change("stored_water_unchanged", 21.5f, (21.5, 50.0, -50.0));
+        Change("negative_height", -30.0f, (21.5, 50.0, -50.0));
+        Change("huge_height", 9000.0f, (21.5, 50.0, -50.0));
+        Change("nan_height", float.NaN, (21.5, 50.0, -50.0));
+        // The same call with 747's first half off: the settings still move and
+        // the tail still runs, and no SetWaterLevel is recorded.
+        Row("change", "physics_off", (21.5, 50.0, -50.0),
+            settings => world.Estate.ChangeWaterHeight(30.0f), false, true);
+    }
+
+    /// A seeded `RegionSettings` for the water write: the three fields the
+    /// method moves each carry a value distinct from the one the rows write,
+    /// so a snapshot names the field a write moved and a refusal shows all
+    /// three as they were. The raise and lower defaults sit outside the
+    /// method's 0-to-100 and -100-to-0 ranges and inside the properties', so
+    /// the two clamps are told apart.
+    static RegionSettings WaterSeed((double Water, double Raise, double Lower) seed)
+    {
+        var settings = new RegionSettings();
+        settings.WaterHeight = seed.Water;
+        settings.TerrainRaiseLimit = seed.Raise;
+        settings.TerrainLowerLimit = seed.Lower;
+        return settings;
+    }
+
+    /// The three fields the water write moves plus the one sun field 743 would
+    /// have written, each double with its bits so a signed zero shows, then
+    /// the `SetWaterLevel` values the recorder holds and the tail events in
+    /// the order they ran.
+    static string Observation(RegionSettings settings, WaterRecorder recorder, List<string> tail)
+    {
+        string Field(double value) =>
+            $"{value.ToString("R", CultureInfo.InvariantCulture)}/"
+            + $"{BitConverter.DoubleToInt64Bits(value):x16}";
+        return $"water={Field(settings.WaterHeight)} raise={Field(settings.TerrainRaiseLimit)} "
+            + $"lower={Field(settings.TerrainLowerLimit)} use_estate_sun={settings.UseEstateSun} "
+            + $"setwater=[{string.Join(" ", recorder.Levels.Select(level => level.ToString("R", CultureInfo.InvariantCulture)))}] "
+            + $"tail={string.Join(",", tail)}";
+    }
+
+    /// A `PhysicsScene` that records `SetWaterLevel` (269), so the estate
+    /// module's `Scene.PhysicsScene != null` test (747) reads a real scene and
+    /// the call itself is observable. Every other member is the null body
+    /// `NullPhysicsScene` gives; of the ten abstract members the estate module
+    /// reaches only this one on the water path.
+    sealed class WaterRecorder : PhysicsScene
+    {
+        public List<float> Levels { get; } = new();
+
+        public override void SetWaterLevel(float baseheight) => Levels.Add(baseheight);
+
+        public override PhysicsActor AddAvatar(
+            string avName, Vector3 position, Vector3 velocity, Vector3 size, bool isFlying)
+            => PhysicsActor.Null;
+
+        public override void RemoveAvatar(PhysicsActor actor)
+        {
+        }
+
+        public override void RemovePrim(PhysicsActor prim)
+        {
+        }
+
+        public override PhysicsActor AddPrimShape(
+            string primName, PrimitiveBaseShape pbs, Vector3 position, Vector3 size,
+            Quaternion rotation, bool isPhysical, uint localid)
+            => PhysicsActor.Null;
+
+        public override float Simulate(float timeStep) => 0f;
+
+        public override void SetTerrain(float[] heightMap)
+        {
+        }
+
+        public override void DeleteTerrain()
+        {
+        }
+
+        public override void Dispose()
+        {
+        }
+
+        public override Dictionary<uint, float> GetTopColliders() => new();
     }
 }
 

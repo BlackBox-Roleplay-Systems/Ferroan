@@ -99,7 +99,10 @@ use ferroan_protocol::msgs::{self, region_info};
 use uuid::Uuid;
 
 use crate::estate_store::{EstateBan, StoredEstate};
-use crate::settings::RegionSettings;
+use crate::settings::{
+    MAX_TERRAIN_RAISE, MAX_WATER, MIN_TERRAIN_LOWER, MIN_TERRAIN_RAISE, MIN_WATER, RegionSettings,
+    clamp_utils,
+};
 
 /// `OpenMetaverse.RegionFlags` (`OpenMetaverse/Simulator.cs` 41-111), the bits
 /// [`region_flags`] sets. Bits 10 and 11 are the enum's `SkipAgentAction` and
@@ -906,6 +909,136 @@ impl RegionInfoWrite {
         if let Some(value) = self.maturity {
             settings.maturity = value;
         }
+    }
+}
+
+/// The three arguments `EstateManagementModule.SetRegionTerrainSettings`
+/// (720-723) writes, as the caller has them and before the method's own
+/// clamps (Q622).
+///
+/// The method's other six arguments are the sun settings, and 743-745 leave
+/// their assignments commented out, so [`WaterWrite`] does not carry them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterWrite {
+    /// The `WaterHeight` argument (721): the (260) `setregionterrain` packet's
+    /// parameter 0 (`LLClientView.cs` 11106), or `ChangeWaterHeight`'s `height`
+    /// (2313-2314).
+    pub water_height: f32,
+    /// The `TerrainRaiseLimit` argument (721): parameter 1 (11107), or the
+    /// stored property cast `(float)` at 2316.
+    pub terrain_raise_limit: f32,
+    /// The `TerrainLowerLimit` argument (722): parameter 2 (11108), or the
+    /// stored property cast `(float)` at 2317.
+    pub terrain_lower_limit: f32,
+}
+
+/// What `SetRegionTerrainSettings` (720-756) left behind (Q622).
+#[derive(Clone, Debug, PartialEq)]
+pub enum WaterApplied {
+    /// 728-729: a value was not finite, so the method returned before the
+    /// first assignment. Nothing was stored, `SetWaterLevel` did not run and
+    /// no packet went out, so the region's worker runs none of the three tail
+    /// steps (753-755).
+    Refused,
+    /// The write ran. The frame has already applied it to the model and, when
+    /// [`WaterDone::water_level`] is set, stored the level for the physics
+    /// hand-off; the worker persists the model and fans the packet out.
+    Done(WaterDone),
+}
+
+/// One water write that ran (Q622).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterDone {
+    /// The post-write model, which the region's worker persists. The pin's
+    /// `Save()` (754) writes the whole in-memory object, so this is the model's
+    /// three fields and not the job's own.
+    pub settings: RegionInfoSettings,
+    /// The method-clamped `WaterHeight` (730): the value 736 assigned and 748
+    /// passes to `SetWaterLevel`.
+    pub water_height: f32,
+    /// `Scene.PhysicsScene.SetWaterLevel(WaterHeight)` ran (747-748): physics
+    /// is on and the stored height changed.
+    pub water_level: bool,
+    /// The stored height before the write — `lastwaterlevel` (734), the value
+    /// 747 compared.
+    pub last_water_height: f64,
+}
+
+/// `EstateManagementModule.MaxWaterHeight` (`EstateManagementModule.cs` 67),
+/// the viewer's region-terrain panel maximum in metres. It is **not**
+/// `Constants.MaxWaterHeight` (`Constants.cs` 63), the 8000 m the
+/// `WaterHeight` property clamps to; 730 applies this one before the property
+/// ever sees the value.
+const ESTATE_MAX_WATER_HEIGHT: f32 = 100.0;
+/// `EstateManagementModule.MaxTerrainLimit` (68), the same panel's limit on
+/// how far the ground may be raised or lowered from its baked height.
+const ESTATE_MAX_TERRAIN_LIMIT: f32 = 100.0;
+
+impl WaterWrite {
+    /// 728-748, in the pin's order: the finite test, the three `Math.Clamp`s,
+    /// the three assignments through the properties' own setter clamps, and
+    /// the `SetWaterLevel` decision.
+    ///
+    /// `physics_enabled` is `Scene.PhysicsEnabled` (747), which the frame
+    /// holds. The condition's other half, `Scene.PhysicsScene != null`, is
+    /// always true here: the frame owns one physics worker for the life of the
+    /// region and never nulls it, so a region that reached this line has a
+    /// scene to push to.
+    ///
+    /// The method's clamps run in the argument's own `float` and the
+    /// properties' in `double`, as the pin does: 730-732 are `Math.Clamp` on
+    /// `float`s and 736, 739 and 740 assign through `Utils.Clamp<double>`
+    /// (`RegionSettings.cs` 346, 353, 360).
+    pub fn apply(self, settings: &mut RegionInfoSettings, physics_enabled: bool) -> WaterApplied {
+        // 728-729: `!float.IsFinite(WaterHeight) || !float.IsFinite(...) || …`
+        if !self.water_height.is_finite()
+            || !self.terrain_raise_limit.is_finite()
+            || !self.terrain_lower_limit.is_finite()
+        {
+            return WaterApplied::Refused;
+        }
+        // 730-732. `Math.Clamp` compares with the operators, so a −0.0 stays
+        // −0.0 and a NaN would come back unchanged; 728 has refused the second.
+        let water = math_clamp(self.water_height, 0.0, ESTATE_MAX_WATER_HEIGHT);
+        let raise = math_clamp(self.terrain_raise_limit, 0.0, ESTATE_MAX_TERRAIN_LIMIT);
+        let lower = math_clamp(self.terrain_lower_limit, -ESTATE_MAX_TERRAIN_LIMIT, 0.0);
+        // 734: `lastwaterlevel`, the stored property read before the write.
+        let last = settings.water_height;
+        // 736, 739, 740: the assignments, each through its setter's clamp. The
+        // lower limit's maximum is the literal `0` of `RegionSettings.cs` 360,
+        // not a constant. `clamp_utils` is the `Utils.Clamp` those setters
+        // call, so a −0.0 that survived 730-732 lands on the bound the
+        // comparison rejects — the minimum for the water and raise limits, the
+        // maximum for the lower one — and never on itself.
+        settings.water_height = clamp_utils(f64::from(water), MIN_WATER, MAX_WATER);
+        settings.terrain_raise_limit =
+            clamp_utils(f64::from(raise), MIN_TERRAIN_RAISE, MAX_TERRAIN_RAISE);
+        settings.terrain_lower_limit = clamp_utils(f64::from(lower), MIN_TERRAIN_LOWER, 0.0);
+        WaterApplied::Done(WaterDone {
+            settings: settings.clone(),
+            water_height: water,
+            // 747-748. The comparison is the pin's: a stored `double` against
+            // the method's `float` widened, and `!=` on doubles calls −0.0 and
+            // +0.0 equal, so a seed of +0.0 written as −0.0 changes nothing.
+            water_level: physics_enabled && last != f64::from(water),
+            last_water_height: last,
+        })
+    }
+}
+
+/// `Math.Clamp` at 730-732: below the minimum the minimum, above the maximum
+/// the maximum, otherwise the value. Written with the operators, which is what
+/// the measurement asks for — the fixture's `negative_zero_water` row records
+/// `setwater=[-0]`, so the sign survives 730 and only [`clamp_utils`] at 736,
+/// 739 and 740 removes it. A NaN would come back unchanged; 728 has refused
+/// every NaN before this line runs.
+fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
     }
 }
 
@@ -2717,5 +2850,258 @@ mod tests {
         let before = settings.clone();
         none.apply(&mut settings);
         assert_eq!(settings, before);
+    }
+
+    /// The oracle's water seed: `WaterSeed` in `tools/region-write-oracle`.
+    /// Water 21.5, raise 111.5 and lower −111.5 — the two limits outside the
+    /// method's 0-to-100 and −100-to-0 ranges (`EstateManagementModule.cs`
+    /// 730–732) and inside the properties' own (`RegionSettings.cs` 346, 353,
+    /// 360), so a refusal shows all three untouched and a write shows the
+    /// method's clamp rather than the property's.
+    fn water_seed() -> RegionInfoSettings {
+        RegionInfoSettings {
+            water_height: 21.5,
+            terrain_raise_limit: 111.5,
+            terrain_lower_limit: -111.5,
+            ..Default::default()
+        }
+    }
+
+    /// One `water260 set` row: the three arguments, the seed, and the three
+    /// fields the write leaves. `physics` is 747's first half and every row
+    /// here changes the water, so the second half is true and `SetWaterLevel`
+    /// runs whenever physics is on.
+    fn water_row(
+        water: f32,
+        raise: f32,
+        lower: f32,
+        physics: bool,
+    ) -> (WaterApplied, RegionInfoSettings) {
+        let mut settings = water_seed();
+        let applied = WaterWrite {
+            water_height: water,
+            terrain_raise_limit: raise,
+            terrain_lower_limit: lower,
+        }
+        .apply(&mut settings, physics);
+        (applied, settings)
+    }
+
+    /// `SetRegionTerrainSettings`'s clamps and assignments (Q622,
+    /// `EstateManagementModule.cs` 730–732, 736, 739, 740), against the
+    /// fixture's `water260 set` rows. Every row starts from [`water_seed`], so
+    /// a field the write did not move still shows the seed.
+    #[test]
+    fn the_water_write_clamps_and_moves_the_model() {
+        let done = |applied: WaterApplied| match applied {
+            WaterApplied::Done(done) => done,
+            WaterApplied::Refused => panic!("the row's arguments are finite"),
+        };
+
+        // 730–732: inside every range, so all three land as given.
+        let (applied, settings) = water_row(20.0, 50.0, -50.0, true);
+        let done = done(applied);
+        assert_eq!(settings.water_height, 20.0);
+        assert_eq!(settings.terrain_raise_limit, 50.0);
+        assert_eq!(settings.terrain_lower_limit, -50.0);
+        assert_eq!(done.last_water_height, 21.5, "734 reads the stored height");
+        assert!(done.water_level, "physics is on and the height changed");
+
+        // The method's 100 m, not the property's 8000 m: a write past the
+        // panel's maximum is clamped by 730 before the setter ever sees it, so
+        // `water260 set water_past_property_max` lands on 100 and not 8000.
+        for water in [100.00001f32, 250.0, 9000.0, f32::MAX] {
+            let (_, settings) = water_row(water, 50.0, -50.0, true);
+            assert_eq!(
+                settings.water_height, 100.0,
+                "{water} clamps to the panel maximum"
+            );
+        }
+        let (_, settings) = water_row(-50.0, 50.0, -50.0, true);
+        assert_eq!(settings.water_height, 0.0, "below the panel minimum");
+
+        // 731: raise 0 to 100. 732: lower −100 to 0.
+        for raise in [100.00001f32, 250.0, f32::MAX] {
+            let (_, settings) = water_row(20.0, raise, -50.0, true);
+            assert_eq!(settings.terrain_raise_limit, 100.0, "{raise} clamps to 100");
+        }
+        for raise in [-0.5f32, -50.0] {
+            let (_, settings) = water_row(20.0, raise, -50.0, true);
+            assert_eq!(settings.terrain_raise_limit, 0.0, "{raise} clamps to 0");
+        }
+        for lower in [-100.00001f32, -250.0, f32::MIN] {
+            let (_, settings) = water_row(20.0, 50.0, lower, true);
+            assert_eq!(
+                settings.terrain_lower_limit, -100.0,
+                "{lower} clamps to -100"
+            );
+        }
+        for lower in [0.5f32, 50.0] {
+            let (_, settings) = water_row(20.0, 50.0, lower, true);
+            assert_eq!(settings.terrain_lower_limit, 0.0, "{lower} clamps to 0");
+        }
+
+        // The bounds themselves, and the bounds of the *properties*, which are
+        // wider: 200 and −200 are reachable from a stored row but never from
+        // this method, so no row here can show them.
+        let (_, settings) = water_row(100.0, 100.0, -100.0, true);
+        assert_eq!(settings.water_height, 100.0);
+        assert_eq!(settings.terrain_raise_limit, 100.0);
+        assert_eq!(settings.terrain_lower_limit, -100.0);
+
+        // 731–732 clamp each argument on its own and nothing compares the two,
+        // so a packet can ask for a raise below the lower limit. The pin has no
+        // answer to it that a row can show: 731 forces the raise to 0 or above
+        // and 732 forces the lower limit to 0 or below, so the two can never
+        // cross on the way in. `water260 set raise_below_lower` asks for
+        // (20, 10, 5) and the pin stores a raise of 10 and a lower limit of 0 —
+        // 732's clamp of the 5, not a comparison with the raise.
+        let (_, settings) = water_row(20.0, 10.0, 5.0, true);
+        assert_eq!(settings.terrain_raise_limit, 10.0);
+        assert_eq!(settings.terrain_lower_limit, 0.0, "732 clamps 5 to 0");
+
+        // A field the write does not name keeps the seed's value: the three it
+        // moves are the whole of 736, 739 and 740.
+        let mut settings = water_seed();
+        settings.maturity = 2;
+        settings.agent_limit = 12;
+        WaterWrite {
+            water_height: 20.0,
+            terrain_raise_limit: 50.0,
+            terrain_lower_limit: -50.0,
+        }
+        .apply(&mut settings, true);
+        assert_eq!(settings.maturity, 2);
+        assert_eq!(settings.agent_limit, 12);
+        assert!(!settings.allow_damage);
+    }
+
+    /// 728–729: a value that is not a number returns before the first
+    /// assignment, so the model, the level and the whole tail stay as they
+    /// are. The fixture's `water260 set nan_water`, `nan_raise`, `nan_lower`,
+    /// `infinite_water` and `negative_infinite_lower` rows are the pin's own
+    /// answers, each showing the seed's three fields and an empty tail.
+    ///
+    /// A packet can produce all five: `Convert.ToSingle` takes the culture's
+    /// `nan` symbol word and saturates past the `float` range, which the
+    /// fixture's `terrain260 single` rows measure.
+    #[test]
+    fn a_water_value_that_is_not_a_number_returns_before_the_assignment() {
+        for (water, raise, lower) in [
+            (f32::NAN, 50.0, -50.0),
+            (20.0, f32::NAN, -50.0),
+            (20.0, 50.0, f32::NAN),
+            (f32::INFINITY, 50.0, -50.0),
+            (f32::NEG_INFINITY, 50.0, -50.0),
+            (20.0, f32::INFINITY, -50.0),
+            (20.0, 50.0, f32::NEG_INFINITY),
+        ] {
+            let mut settings = water_seed();
+            let applied = WaterWrite {
+                water_height: water,
+                terrain_raise_limit: raise,
+                terrain_lower_limit: lower,
+            }
+            .apply(&mut settings, true);
+            assert!(
+                matches!(applied, WaterApplied::Refused),
+                "({water}, {raise}, {lower}) is not finite"
+            );
+            assert_eq!(settings, water_seed(), "and nothing was assigned");
+        }
+    }
+
+    /// The two clamps rank a signed zero differently, and the fixture's three
+    /// `negative_zero_*` rows measure both. `Math.Clamp` (730–732) compares
+    /// with the operators, which call −0.0 equal to 0.0, so the method's own
+    /// value keeps the sign — `negative_zero_water` records `setwater=[-0]`.
+    /// The property's `Utils.Clamp` is `(value < max) ? (value > min ? value :
+    /// min) : max`, and −0.0 is strictly inside neither bound when one of them
+    /// is +0.0, so it falls out on that bound: the minimum for the water and
+    /// raise limits and the maximum for the lower one. All three store +0.0.
+    #[test]
+    fn a_signed_zero_keeps_its_sign_through_the_method_and_loses_it_at_the_property() {
+        let (applied, settings) = water_row(-0.0, -0.0, -0.0, true);
+        let WaterApplied::Done(done) = applied else {
+            panic!("−0.0 is finite");
+        };
+        assert_eq!(done.water_height, 0.0, "730 keeps the value at zero");
+        assert!(done.water_height.is_sign_negative(), "and keeps its sign");
+        assert!(
+            settings.water_height.is_sign_positive(),
+            "the WaterHeight setter's minimum is +0.0 (RegionSettings.cs 346)"
+        );
+        assert!(
+            settings.terrain_raise_limit.is_sign_positive(),
+            "the TerrainRaiseLimit setter's minimum is +0.0 (353)"
+        );
+        assert!(
+            settings.terrain_lower_limit.is_sign_positive(),
+            "the TerrainLowerLimit setter's maximum is +0.0 (360), so −0.0 \
+             falls out on it and not on its own sign"
+        );
+    }
+
+    /// 747–748: the gate, one row per half of it, against the fixture's
+    /// `water260 physics` rows. `Scene.PhysicsScene != null` is always true
+    /// here — the frame owns one physics worker for the life of the region —
+    /// so the rows that can differ are physics on or off, and the height
+    /// changed or not.
+    #[test]
+    fn the_water_level_moves_only_when_physics_is_on_and_the_height_changed() {
+        // Physics on and the height changed: the level is pushed.
+        let (_, settings) = water_row(30.0, 50.0, -50.0, true);
+        assert_eq!(settings.water_height, 30.0);
+
+        // Physics on and the height unchanged: 747's comparison is false, so
+        // no `SetWaterLevel`, and the stored height is what it was.
+        let (applied, settings) = water_row(21.5, 50.0, -50.0, true);
+        let WaterApplied::Done(done) = applied else {
+            panic!("the arguments are finite");
+        };
+        assert!(!done.water_level, "21.5 is the seed's own height");
+        assert_eq!(settings.water_height, 21.5);
+
+        // Physics off and the height changed: the model and the packet still
+        // move — 736 assigns whatever the gate says — but the level does not
+        // reach the physics scene.
+        let (applied, settings) = water_row(30.0, 50.0, -50.0, false);
+        let WaterApplied::Done(done) = applied else {
+            panic!("the arguments are finite");
+        };
+        assert!(!done.water_level);
+        assert_eq!(settings.water_height, 30.0);
+
+        // The comparison is the pin's: a stored `double` against the method's
+        // `float` widened, and `!=` on doubles calls −0.0 and +0.0 equal. A
+        // seed of +0.0 written as −0.0 therefore changes nothing, which is the
+        // fixture's `water260 physics on_zero_to_negative_zero` row.
+        let mut settings = RegionInfoSettings {
+            water_height: 0.0,
+            ..Default::default()
+        };
+        let applied = WaterWrite {
+            water_height: -0.0,
+            terrain_raise_limit: 50.0,
+            terrain_lower_limit: -50.0,
+        }
+        .apply(&mut settings, true);
+        let WaterApplied::Done(done) = applied else {
+            panic!("−0.0 is finite");
+        };
+        assert!(
+            !done.water_level,
+            "+0.0 and −0.0 are equal to the `!=` at 747"
+        );
+        assert_eq!(done.last_water_height, 0.0);
+
+        // A zero height is a change like any other: the fixture's
+        // `on_changed_to_zero` row pushes it.
+        let (applied, _) = water_row(0.0, 50.0, -50.0, true);
+        let WaterApplied::Done(done) = applied else {
+            panic!("the arguments are finite");
+        };
+        assert!(done.water_level);
+        assert_eq!(done.water_height, 0.0);
     }
 }
