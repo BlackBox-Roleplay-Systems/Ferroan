@@ -537,7 +537,7 @@ pub struct ViewerFeed {
 /// The bound on one viewer's waiting terrain patches: a 256 m region holds
 /// 256 16 m patches, so sixteen whole-map repaints' worth of taints wait
 /// before a viewer that stops acknowledging costs a refused push and a
-/// readout — the count [docs/LIMITS.md](../../../docs/LIMITS.md) states for
+/// readout — the count [docs/limits/region.terrain-patches.md](../../../docs/limits/region.terrain-patches.md) states for
 /// `region.terrain-patches`, this same constant. The circuit moves them onto
 /// its land bucket every drain pass, so a live viewer never comes near the
 /// bound.
@@ -2280,7 +2280,7 @@ mod tests {
 
     /// A feed the circuit does not drain refuses the newest terrain patch
     /// past its bound and reports `region.terrain-patches`, the bound the
-    /// `docs/LIMITS.md` row documents. The literals again, as the avatar
+    /// `docs/limits/region.terrain-patches.md` row documents. The literals again, as the avatar
     /// queue's test uses them: the fill and the readout must carry the
     /// documented bound, not whatever `MAX_TERRAIN_PATCHES` has drifted to.
     /// The waiting patches stay, oldest first.
