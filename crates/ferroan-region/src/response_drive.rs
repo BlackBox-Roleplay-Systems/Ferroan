@@ -572,8 +572,9 @@ mod tests {
     use uuid::Uuid;
 
     use super::{
-        InventoryClient, REGION_RESPONSE_WALK_FOLDERS, REGION_RESPONSE_WALK_ITEMS, TerrainFrame,
-        decline, folder_branch, response_job, task_accept,
+        InventoryClient, MAX_WALK_FOLDERS, MAX_WALK_ITEMS, REGION_RESPONSE_WALK_FOLDERS,
+        REGION_RESPONSE_WALK_ITEMS, TerrainFrame, decline, folder_branch, response_job,
+        task_accept,
     };
 
     /// The acceptor — the offer's recipient, whose inventory holds the copy.
@@ -2286,6 +2287,31 @@ mod tests {
             "and the description's"
         );
         assert_eq!(rich.creation_date, RICH_CREATION, "the creation date");
+    }
+
+    /// Q665's self-review, check 4, the half the injected ceilings cannot reach.
+    /// `move_copy` passes these two constants at 262-263 and nothing else reads
+    /// them, so the ceiling test below pins the refusal road and not the number
+    /// the production path carries: loosening either constant to an absurd value
+    /// would leave every suite green while
+    /// `docs/limits/region.response-walk-folders.md` and
+    /// `region.response-walk-items.md` went on documenting sixty-five thousand
+    /// six hundred and thirty-six. That is the drift the frame's own bound is
+    /// pinned against at `the_response_queue_binds_at_sixteen_and_reports_the_bound`.
+    /// The call site is exercised under the real constants by every folder case
+    /// that reaches `move_copy` through `decline` or `task_accept`; serving a tree
+    /// past sixty-five thousand folders is what taking the ceilings as parameters
+    /// exists to avoid, so this test pins the value and not a walk of it.
+    #[test]
+    fn the_walk_ceilings_are_the_numbers_the_limits_document() {
+        assert_eq!(
+            MAX_WALK_FOLDERS, 65_536,
+            "region.response-walk-folders documents it"
+        );
+        assert_eq!(
+            MAX_WALK_ITEMS, 65_536,
+            "region.response-walk-items documents it"
+        );
     }
 
     /// Q665 check 4: the walk's two ceilings and its pending bound, injected the
