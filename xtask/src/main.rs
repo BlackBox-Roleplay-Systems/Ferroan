@@ -181,6 +181,18 @@
 //! observed. The scene is in-process; the command does not start the live
 //! harness.
 //!
+//! `iar-save generate` and `verify` rebuild the IAR save oracle and diff
+//! `fixtures/iar-save`: the same module's `save iar` over a seeded inventory
+//! tree, recording the archive it wrote member by member, the log lines, the
+//! saved event, and the tree the pin places when it loads that archive back.
+//! The scene is in-process; the command does not start the live harness.
+//!
+//! `iar-save crosscheck` is the other direction of the same row's clause: the
+//! port saves every case of `fixtures/iar-save` that saved an archive, the
+//! pinned `load iar` loads each of those files, and the tree the pin places is
+//! compared with the round trip the fixture recorded. It needs a .NET SDK and a
+//! task-owned clone of the pin, and is not part of `cargo xtask check`.
+//!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
@@ -279,6 +291,7 @@ mod group_memberships;
 mod groups_mysql;
 mod host_names;
 mod http_oracle;
+mod iar_save_crosscheck;
 mod inventory_pg;
 mod inventory_probe;
 mod inventory_service;
@@ -444,6 +457,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
+       cargo xtask iar-save generate|verify|crosscheck   (the IAR save oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
@@ -679,6 +693,9 @@ fn main() -> ExitCode {
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
+        ["iar-save", "generate"] => access_oracle::run("iar-save", "IarSaveOracle", true),
+        ["iar-save", "verify"] => access_oracle::run("iar-save", "IarSaveOracle", false),
+        ["iar-save", "crosscheck"] => iar_save_crosscheck::crosscheck(),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
