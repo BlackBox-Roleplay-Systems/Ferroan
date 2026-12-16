@@ -1,0 +1,1 @@
+Q214's OAR size parse in `crates/ferroan-scene/src/oar/control.rs` follows `OpenMetaverse.Types/Vector3.cs` `TryParse` at that same libopenmetaverse revision. The components go through `vector_text.rs`. `control.rs` retains the openmetaverse.co BSD notice.

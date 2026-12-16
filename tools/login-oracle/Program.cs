@@ -52,6 +52,13 @@ static class Program
 
     static int Main(string[] args)
     {
+        // Q36b's flow mode records what LLLoginService itself decides — its
+        // constructor's reads, its admission's reply and call order and its
+        // exception path — and writes to fixtures/login/flow instead of to the
+        // wire layer's fixtures beside it.
+        if (args.Length > 0 && (args[0] == "flow-generate" || args[0] == "flow-verify"))
+            return FlowOracle.Run(args);
+
         var writing = false;
         var revision = "";
         var fixtures = "";
@@ -1081,7 +1088,7 @@ static class Program
     /// identifier and the same flags are both kept, because
     /// <c>AddNewBuddy</c>'s <c>Contains</c> test (1168) compares references on
     /// a class that overrides neither <c>Equals</c> nor <c>GetHashCode</c>
-    /// (TB349).
+    /// (TB384).
     /// </summary>
     static OpenSim.Services.Interfaces.FriendInfo[] BuddyFriends() =>
     [
@@ -1100,7 +1107,7 @@ static class Program
         Friend("zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz", myFlags: 1, theirFlags: 1),
         // The duplicate: the same identifier and the same two flags again. The
         // Contains test at 1168 compares references on a class that overrides
-        // neither Equals nor GetHashCode, so both reach the reply (TB349).
+        // neither Equals nor GetHashCode, so both reach the reply (TB384).
         Friend("00000000-0000-4000-8000-000000000032", myFlags: 4, theirFlags: 2),
         Friend("00000000-0000-4000-8000-000000000032", myFlags: 4, theirFlags: 2),
         // Thirty-two characters, so the length test at 4335-4338 refuses it

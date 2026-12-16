@@ -8,7 +8,8 @@
 //! set and the manager's #513 decision behind it: "record and verify the C# side
 //! here; the full Rust match against the file belongs to" the row that implements
 //! the behavior. Here that row is P4.13d (Q250), whose pass rule the plan makes
-//! this file: Ferroan's engine does not read `<Variables>` at all yet, and the
+//! this file: Ferroan reads the `<Variables>` document's globals, state and
+//! running as of P4.13a/Q247 but not its `<Permissions>` element, and the
 //! coverage check at the end classifies every recorded line by its key and its
 //! count, so a line of a new kind cannot arrive unclaimed while P4.13d/Q250 owns
 //! the whole of it.
@@ -476,9 +477,10 @@ fn the_permrestore_recording_is_what_the_row_names() {
 
     // Coverage. Every line the recording carries is one of the keys checked above,
     // in the count checked, so a line of a new kind cannot arrive unclassified.
-    // None of them is matched by a Rust path: Ferroan's engine does not read
-    // <Variables> yet, and P4.13d/Q250 takes this file as its pass rule, so the
-    // whole of it is that row's.
+    // None of them is matched by a Rust path: Ferroan reads the <Variables>
+    // document's globals, state and running as of P4.13a/Q247 but not its
+    // <Permissions> element, and P4.13d/Q250 takes this file as its pass rule,
+    // so the whole of it is that row's.
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for section in &sections {
         for line in &section.lines {

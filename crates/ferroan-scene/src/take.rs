@@ -637,6 +637,7 @@ mod tests {
             sound_gain: 0.0,
             sound_radius: 0.0,
             sound_flags: 0,
+            sound_queueing: false,
             texture_animation: Vec::new(),
             particles: Vec::new(),
             camera_eye: [0.0; 3],
