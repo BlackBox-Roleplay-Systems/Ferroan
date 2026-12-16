@@ -130,6 +130,10 @@ use ferroan_diag::{
 use uuid::Uuid;
 
 use crate::detect::DetectVars;
+// The record the tests below build to post and to publish; the production
+// side of this module moves the array and never names one of its records.
+#[cfg(test)]
+use crate::detect::DetectRecord;
 use crate::events::{
     DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent, ObjectPost,
     POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
@@ -141,7 +145,8 @@ use crate::executor::{
     MemoryGrow, MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, RAN_CHANGED,
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script, run_script_says, run_snapshot_script, session_handles_touch,
+    memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
+    session_handles_touch,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -2206,6 +2211,74 @@ fn drive_held(
         Some(PostRef::Object(object)) => Some(object.clone()),
         _ => None,
     };
+    // The running event's detect array, published for the frame to answer
+    // the ten `llDetected*` pose and touch-surface reads from (Q494). The
+    // pin reads it off the running event (`LSLSystemAPI.cs` 5198) and sets
+    // that event when a handler starts (`RuntimeState.DoEvent` 468),
+    // clearing it only when the script goes idle to wait for its next event
+    // (`TransitionToWait`, 1518-1519) and at a reset and a restore — so
+    // across a park and a resume the array a read answers belongs to the
+    // event whose handler is in flight. The publication is therefore made
+    // here — before the drive, where the head is still the queue's front and
+    // the handler has not run — only for a drive that delivers a head:
+    //
+    //   * a drive with a handler in flight resumes it instead of reaching
+    //     its delivery point (`drive_region_start` tests `isHandlerActive`
+    //     at the top of every slice), so it publishes nothing and the array
+    //     the parked event published stands across the park and the resume:
+    //     a touch posted while a `touch_start` handler sleeps becomes this
+    //     drive's head, but the resumed handler still reads the parked
+    //     event's records, as the pin's `RunningEvent` does — the sleep's
+    //     park goes through `TrackSleep` and the resume through
+    //     `AddToRunQueue`, neither touching `RunningEvent`
+    //     (`PhloxExecutionScheduler.cs` 1492-1496, 1588-1589);
+    //   * an object head publishes the records the post carried, the array
+    //     the pin's `ConvertDetectParams` stored on the posted event;
+    //   * a timer, remote-data and dataserver head publishes the empty
+    //     array, and there the pin agrees: those three posts carry an empty
+    //     detect array — `new DetectParams[0]` (`ScriptTimer.cs` 139-141,
+    //     `Dataserver.cs` 238 and 256), `Array.Empty<DetectParams>()`
+    //     (`XmlRequest.cs` 126 and 143) — so the pin's `GetDetect` answers
+    //     `InvalidDetect()` on the out-of-range read (`LSLSystemAPI.cs`
+    //     5196-5199), the record this arm publishes;
+    //   * a **listen** head publishes the empty array too, and for a listen
+    //     that is a divergence and not a match. The pin attaches
+    //     `BotListenDetect(entry.HostID)` to a listen post
+    //     (`PhloxListenManager.cs` 761): `null` while the host is not a
+    //     presence and a one-record array carrying only `BotID` when it is
+    //     (745-749), and a listen's host is its prim or, for `botListen`,
+    //     the bot's avatar (542). `GetDetect` answers `InvalidDetect()` on
+    //     a null array as well, so an ordinary prim listen agrees with this
+    //     arm record for record; a `botListen` whose host is present does
+    //     not — the pin answers `default(int)` 0 for `llDetectedTouchFace(0)`
+    //     and `(0,0,0)` for `llDetectedTouchST(0)` and
+    //     `llDetectedTouchUV(0)`, where this arm answers the invalid record's
+    //     −1 and (−1,−1,0), and the other seven getters answer the same
+    //     zeroes either way. It is recorded rather than carried because this
+    //     seam takes no host id and the scripting crate holds no presence, so
+    //     it cannot tell the two listen kinds apart, and the record's one set
+    //     field has no reader here: `DetectRecord` carries sixteen fields and
+    //     no bot id, and `iwDetectedBot` is a declaration at
+    //     `slua-patch/ossl-builtins.txt` 49 with no binding behind it;
+    //     closing it needs the production chat delivery, which is residual
+    //     gap (5) in `docs/found/Q494.md`;
+    //   * no head publishes nothing.
+    //
+    // The clone is bounded by the cap `post_object` checked before it
+    // admitted the post (`POST_DETECT_RECORDS`), and the entry retires with
+    // the session where `runtime.forget` runs.
+    if let Some(head) = held.posted.front()
+        // The engine's own flag the drive's delivery point tests: a handler
+        // in flight means this drive resumes it and delivers no head.
+        && !session_handler_active(&held.session)
+    {
+        match head {
+            PostRef::Object(object) => {
+                runtime.publish_detect(SessionId::Item(item), object.detect.clone());
+            }
+            _ => runtime.publish_detect(SessionId::Item(item), DetectVars::empty()),
+        }
+    }
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
     // region frame installed, for the part the session belongs to and the
@@ -11263,6 +11336,349 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_eq!(after.running, 0, "the faulted session's mark is retired");
         assert_eq!(after.time_s, 0.0, "and the elapsed it folded goes with it");
         assert!(thread.region_state(item_id).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A head that is not the object post clears the published array (Q494).
+    /// The pin's timer, listen, remote-data and dataserver posts carry no
+    /// detect data, so the running event such a drive delivers holds a posted
+    /// event with an empty `DetectVars` and every `llDetected*` read answers
+    /// the invalid record (`GetDetect`, `LSLSystemAPI.cs` 5196-5199). The
+    /// touch's array stands from its own drive until the next head replaces
+    /// it, so the pair of readings below is the whole claim: the record before
+    /// the tick and nothing after it. Every other test this row adds posts
+    /// object heads only, so an arm that left the last touch's records readable
+    /// from `timer` would keep all of them green.
+    #[test]
+    fn a_non_object_head_clears_the_published_detect_array() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(777);
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); }\
+            touch_start(integer count) { llSay(0, \"touched\"); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(777),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The start's drive runs through `region_open` and not `drive_held`,
+        // so nothing is published yet: a session that has delivered no event
+        // answers the invalid record, which is the pin's `RunningEvent` before
+        // its first delivery.
+        assert_eq!(
+            runtime.detect(SessionId::Item(item_id)),
+            None,
+            "the start published an array before any post"
+        );
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        let report = thread.set_region_clock(Some(t0)).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let touched = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(touched.len(), 1, "the touch's record is not published");
+        assert_eq!(
+            touched.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the published array is not the post's own"
+        );
+        // The tick: the timer's own drive, whose head carries no detect data,
+        // so the array the touch published is replaced by the empty one.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"tick")]);
+        let ticked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the timer's drive published one");
+        assert!(
+            ticked.is_empty(),
+            "the timer head left the touch's {} record(s) standing",
+            ticked.len()
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The thread's own teardown retires the published array (Q494):
+    /// `Command::Stop` runs `SharedRuntime::clear` before the loop breaks and
+    /// before `stop` joins the thread, and the frame holds an `Arc` of this
+    /// runtime after the thread is gone — so a clear that left the arrays
+    /// standing would answer a touch from a session no thread drives any more.
+    /// The publication before the stop is what makes the reading mean
+    /// something: without it the answer would be `None` whether or not `clear`
+    /// removed anything. The `forget` half of the pair, the one a faulted or
+    /// derezzed session takes, is driven through its own route by
+    /// [`a_faulted_drive_retires_the_item_s_run_time_mark`], which calls the
+    /// same `forget` body that retires both maps.
+    #[test]
+    fn a_stopped_thread_retires_the_published_detect_array() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(778);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) { llSay(0, \"touched\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(778),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let runtime = thread.shared_runtime();
+        assert_eq!(
+            runtime
+                .detect(SessionId::Item(item_id))
+                .expect("the touch's drive published one")
+                .len(),
+            1,
+            "the touch's record is published before the stop"
+        );
+        thread.stop().unwrap();
+        assert_eq!(
+            runtime.detect(SessionId::Item(item_id)),
+            None,
+            "the stopped thread left the session's records standing"
+        );
+        assert_quiet(&notes);
+    }
+
+    /// A drive with no head in hand leaves the previous array standing
+    /// (Q494). The pin sets `RunningEvent` when a handler starts and clears
+    /// it nowhere but a reset and a restore, so a script that parks inside a
+    /// touch handler and is resumed off the sleep heap still reads the event
+    /// it parked on — `GetDetect` reads `RunningEvent?.DetectVars`
+    /// (`LSLSystemAPI.cs` 5196-5199) and nothing between the park and the
+    /// resume replaces the event. The touch's record is therefore still what
+    /// the session answers after the resume drive runs, and an arm that
+    /// published the empty array on a headless drive would lose it. Every
+    /// other test this row adds reads during an object head's drive, after a
+    /// non-object head, or before any publication at all, so all of them
+    /// would stay green.
+    #[test]
+    fn a_parked_handler_keeps_the_array_its_event_published() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(779);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSay(0, \"touched\");\
+                llSleep(0.2);\
+                llSay(0, \"woke\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(779),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The touch's own drive: it publishes the post's record, says, and
+        // parks on the sleep with the posted queue empty behind it.
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let parked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(parked.len(), 1, "the touch's record is not published");
+        // The resume drive, which has no head: the queue is empty behind the
+        // parked handler, so the arm publishes nothing and the record above
+        // is still what the session answers.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"woke")]);
+        let resumed = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the resume drive published nothing and the touch's array stands");
+        assert_eq!(resumed.len(), 1, "the park lost the touch's record");
+        assert_eq!(
+            resumed.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the resume drive answered a different record"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A touch posted while a handler is parked does not replace the array
+    /// the parked event published (Q494, the first-pass review's check 4).
+    /// The pin's `RunningEvent` is still the parked event's when the sleep
+    /// serves: `CheckSleepingScripts` puts the script back on the run queue
+    /// with `RunningEvent` untouched (`PhloxExecutionScheduler.cs`
+    /// 1588-1589), and `DoEvent` sets it only at the next handler's start
+    /// (`RuntimeState.cs` 468) — so the resumed handler's `llDetected*`
+    /// reads answer the parked event's records and not the queued event's.
+    /// The publication keys off the engine's own handler-in-flight flag, the
+    /// same flag the drive's delivery point tests: a drive that resumes a
+    /// parked handler delivers no head, so it publishes nothing and the
+    /// parked event's array stands. The handler sleeps a second time so the
+    /// resume drive does not reach its delivery point and the queued touch
+    /// is not delivered in it — the claim is about the resumed handler's
+    /// array, and the queued touch's own delivery reading the parked array
+    /// is residual gap (3) in `docs/found/Q494.md`, which this row records
+    /// and does not close. Read by key, as the tests above do, so a different
+    /// record cannot pass.
+    #[test]
+    fn a_parked_handler_keeps_the_array_its_event_published_with_a_post_behind_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(780);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSay(0, \"touched\");\
+                llSleep(0.2);\
+                llSay(0, \"resumed\");\
+                llSleep(0.2);\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(780),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The first touch, and the drive that publishes its record and parks
+        // on the sleep with the posted queue empty behind it.
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let parked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(parked.key(0), "00000000-0000-0000-0000-000000000494");
+        // The second touch, posted while the first handler is parked: it
+        // becomes the resume drive's head.
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [31.25, 62.5, 45.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000495".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        // The resume drive: the parked handler resumes and says, then sleeps
+        // again, so the drive parks before its delivery point and the queued
+        // touch waits. The publication is suppressed — a handler is in
+        // flight — so the parked event's array is still what the session
+        // answers, and the resumed handler's reads answer it.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"resumed")]);
+        let resumed = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the parked event's array stands");
+        assert_eq!(
+            resumed.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the resume drive answered the queued event's record"
+        );
         assert_quiet(&notes);
         thread.stop().unwrap();
     }

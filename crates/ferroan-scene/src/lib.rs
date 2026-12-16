@@ -212,7 +212,10 @@ pub use estate::{
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
-pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
+pub use region_info::{
+    EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite, WaterApplied, WaterDone,
+    WaterWrite,
+};
 pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
