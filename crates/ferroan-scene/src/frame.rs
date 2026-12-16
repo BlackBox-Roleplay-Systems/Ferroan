@@ -90,23 +90,25 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
-    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE,
-    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
-    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
-    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
-    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB,
+    SCENE_DETECTED_POS, SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL,
+    SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS,
+    SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER,
+    SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI,
+    SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK,
+    SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE,
+    SCENE_GET_LINK_NOTECARD_SEGMENT, SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
+    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
+    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE,
+    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
+    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
@@ -123,11 +125,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
-    ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink,
-    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
-    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
-    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
+    ItemFacts, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock,
+    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
+    SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone,
+    ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -15589,6 +15592,20 @@ impl Scene {
                 })
             }
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
+            // Q494's ten detected pose and touch-surface reads: the answers
+            // are the running event's detect array, published by the script
+            // thread, and not the scene's — the group's own note below says
+            // why they are here and not on a part.
+            SCENE_DETECTED_POS => self.scene_detected_pos(call),
+            SCENE_DETECTED_VEL => self.scene_detected_vel(call),
+            SCENE_DETECTED_GRAB => self.scene_detected_grab(call),
+            SCENE_DETECTED_ROT => self.scene_detected_rot(call),
+            SCENE_DETECTED_TOUCH_UV => self.scene_detected_touch_uv(call),
+            SCENE_DETECTED_TOUCH_FACE => self.scene_detected_touch_face(call),
+            SCENE_DETECTED_TOUCH_POS => self.scene_detected_touch_pos(call),
+            SCENE_DETECTED_TOUCH_NORMAL => self.scene_detected_touch_normal(call),
+            SCENE_DETECTED_TOUCH_BINORMAL => self.scene_detected_touch_binormal(call),
+            SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -18554,6 +18571,135 @@ impl Scene {
     /// way Ferroan's `as i32` does.
     fn scene_get_unix_time(&self, _call: &SceneCall) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Int(unix_seconds(self.wall_now())))
+    }
+
+    // ── The Q494 detected pose and touch-geometry bindings ────────────────
+    //
+    // The pin's ten bodies are `LSLSystemAPI.cs` 5218-5221 and 5248-5253 at
+    // Pin10 7dbaf74dd6, every one of them `GetDetect(n).<field>`, where
+    // `GetDetect` (5196-5199) reads the running event's detect array —
+    // `m_thisScript?.ScriptState?.RunningEvent?.DetectVars` — and answers
+    // `InvalidDetect()` (5207-5214) for an index outside `0 <= n < len`.
+    //
+    // This is the tree's second scene row whose answers are not the scene's,
+    // after Q510's Time row: the array belongs to the script's own running
+    // event and lives on the script thread with the posted queue, so the
+    // thread publishes it through `SharedRuntime` where a drive hands an
+    // object event's head to its handler and the frame answers from it here,
+    // while that thread is blocked inside the call (D181). Nothing here reads
+    // a part, a group or the stored scene.
+    //
+    // One rule differs from Q510's and it is the pin's: a session that has
+    // published no array answers the **invalid record**, not
+    // `NO_RUNTIME_MARK`. The pin's `RunningEvent == null` makes
+    // `GetDetect` answer `InvalidDetect()`, which is a value the script
+    // reads and not an error, so a refusal here would kill a script the pin
+    // lets run. `DetectVars`' out-of-range defaults are that record, so the
+    // empty array answers exactly what an index past a published one does.
+    //
+    // The read rule itself — which field, which out-of-range answer, and the
+    // rotation's zero-versus-identity asymmetry — is `DetectVars`' in
+    // `crates/ferroan-scripting/src/detect.rs`, which cites the getters and
+    // the record's fields. These handlers only take the array and the index
+    // and answer the kind each binding's marker names.
+
+    /// The calling session's running detect array, or the empty one, and the
+    /// index the script asked for (Q494).
+    ///
+    /// The empty array is the pin's `InvalidDetect()` read through
+    /// [`DetectVars`]' out-of-range defaults. The index is the marker's one
+    /// integer argument, which the generated arm's count check already
+    /// bounded to exactly one before the call reached here; `first` keeps a
+    /// call that arrived without it answering the invalid record rather than
+    /// panicking, and `DetectVars::get` bounds it against the array's own
+    /// length, so no read of a script-supplied index can run off the end.
+    fn running_detect(&self, call: &SceneCall) -> (Arc<DetectVars>, i32) {
+        let detect = self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.detect(call.session))
+            .unwrap_or_default();
+        let index = call.args.ints.first().copied().unwrap_or(0);
+        (detect, index)
+    }
+
+    /// `llDetectedPos` (Q494): `GetDetect(n).Pos` (`LSLSystemAPI.cs` 5218),
+    /// the detected agent's or object's world position.
+    fn scene_detected_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.pos(n)))
+    }
+
+    /// `llDetectedVel` (Q494): `GetDetect(n).Vel` (5219), the detected
+    /// agent's or object's world velocity.
+    fn scene_detected_vel(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.vel(n)))
+    }
+
+    /// `llDetectedGrab` (Q494): `GetDetect(n).Grab` (5220), the offset the
+    /// region's grab path named — zero for `touch_start` and `touch_end`, the
+    /// moved offset for a grab update.
+    fn scene_detected_grab(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.grab(n)))
+    }
+
+    /// `llDetectedRot` (Q494): `GetDetect(n).Rot` (5221), the detected
+    /// agent's or object's world rotation. An out-of-range read answers the
+    /// all-zero quaternion and not identity, which is the pin's own
+    /// asymmetry; see `DETECT_ZERO_ROTATION` in the scripting crate's
+    /// `src/detect.rs`. (Plain text, not an intra-doc link: the frame crate
+    /// imports `DetectVars` and not that constant, so the link could not
+    /// resolve.)
+    fn scene_detected_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Rotation(detect.rot(n)))
+    }
+
+    /// `llDetectedTouchUV` (Q494): `GetDetect(n).TouchUV` (5253), the touch's
+    /// UV coordinates, `TOUCH_INVALID_TEXCOORD` with no surface data.
+    fn scene_detected_touch_uv(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_uv(n)))
+    }
+
+    /// `llDetectedTouchFace` (Q494): `GetDetect(n).TouchFace` (5249), the
+    /// touched face, `TOUCH_INVALID_FACE` with no surface data. The row's one
+    /// integer answer.
+    fn scene_detected_touch_face(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.touch_face(n)))
+    }
+
+    /// `llDetectedTouchPos` (Q494): `GetDetect(n).TouchPos` (5251), the
+    /// position on the surface the touch landed, zero with no surface data —
+    /// and never the detected agent's own position, which is `llDetectedPos`.
+    fn scene_detected_touch_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_pos(n)))
+    }
+
+    /// `llDetectedTouchNormal` (Q494): `GetDetect(n).TouchNormal` (5250), the
+    /// surface normal, zero with no surface data — not an invalid texcoord,
+    /// which only the ST and UV take.
+    fn scene_detected_touch_normal(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_normal(n)))
+    }
+
+    /// `llDetectedTouchBinormal` (Q494): `GetDetect(n).TouchBinormal` (5248),
+    /// the surface binormal, zero with no surface data.
+    fn scene_detected_touch_binormal(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_binormal(n)))
+    }
+
+    /// `llDetectedTouchST` (Q494): `GetDetect(n).TouchST` (5252), the touch's
+    /// ST coordinates, `TOUCH_INVALID_TEXCOORD` with no surface data.
+    fn scene_detected_touch_st(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_st(n)))
     }
 
     // ── The Q505 render-material and GLTF-override bindings ───────────────
@@ -22439,6 +22585,7 @@ mod tests {
     mod animation_replay;
     mod cache_states;
     mod creation_replay;
+    mod detected_pose_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;

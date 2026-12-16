@@ -18,14 +18,15 @@
 //!
 //! Ferroan patches that pinned tree (D167, Q418; Q481 added the two `ll*`
 //! files; Q476 added the list-entry type sniff and the strict UUID parse's
-//! dash check, Q548 the `bot*` declarations). The engine is built from a
-//! copy, `slua-patched`, never from the pristine `slua-src` the sources
-//! fingerprint checks. The copy takes the four unified diffs
+//! dash check, Q548 the `bot*` declarations; Q247 added the state import
+//! setter). The engine is built from a copy, `slua-patched`, never from the
+//! pristine `slua-src` the sources fingerprint checks. The copy takes the
+//! five unified diffs
 //! [`PATCH_DIFFS`] lists, each applied strictly (every context and removed
 //! line must match at the hunk's own line, with no fuzz), and the declaration
 //! files among [`PATCH_FILES`], `ossl-builtins.txt` holding the generated
 //! `os*`, `iw*` and `bot*` names, appended to `builtins.txt`.
-//! The patch fingerprint is SHA-256 over all six in the same
+//! The patch fingerprint is SHA-256 over all seven in the same
 //! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
 //! fingerprint not matching stops the build. The build also writes
 //! `ferroan_ossl_forms.inc` from the declarations for the shim.
@@ -61,6 +62,7 @@ const PATCH_FILES: &[&str] = &[
     "ll-declarations.patch",
     "ll-entry-type-sniff.patch",
     "ll-uuid-dash-check.patch",
+    "state-import.patch",
 ];
 
 /// The diffs of [`PATCH_FILES`], applied to the copy in this order, before the
@@ -71,10 +73,11 @@ const PATCH_DIFFS: &[&str] = &[
     "ll-declarations.patch",
     "ll-entry-type-sniff.patch",
     "ll-uuid-dash-check.patch",
+    "state-import.patch",
 ];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "11cf39d820fbf2cd794a6c1d54a69657da9dc0c701b3004c8eea2959dff7d606";
+const PATCH_FINGERPRINT: &str = "3f96e453192b93249dc8dc5840cf8e78e1c21878c27e58fedaa3129f28812dd0";
 
 /// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
 /// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
