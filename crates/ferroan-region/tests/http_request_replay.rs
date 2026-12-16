@@ -872,11 +872,51 @@ const SIMULATOR_HEADERS: [&str; 9] = [
     "X-SecondLife-Owner-Key",
 ];
 
+/// What one section's dump carries, mirroring `tools/script-oracle/Sets/HttpRequests.cs`
+/// 979-988's `DumpMode`: the whole allow list, the custom headers only, or the
+/// content type. The mode matters to the negative half of [`assert_dump_matches`]
+/// alone — an allow-listed name the mode does not record says nothing about the
+/// wire, so checking it there would refuse a request the pin made.
+#[derive(Clone, Copy, Debug)]
+enum DumpMode {
+    /// The nine simulator headers, `Content-Type`, `Pragma`, the `X-*` customs
+    /// and the sent body.
+    Full,
+    /// The `X-*` customs only, sorted.
+    Custom,
+    /// `Content-Type` and the sent body.
+    ContentType,
+}
+
+impl DumpMode {
+    /// The allow-listed names this mode records beyond the `X-*` customs, which
+    /// the loop below already checks. `WriteHeaderLine` writes an allow-listed
+    /// name only when the request carries it (`HttpRequests.cs` 1038-1047), so
+    /// a name in this set that the dump omits was not on the wire.
+    fn allow_listed(self) -> &'static [&'static str] {
+        match self {
+            Self::Full => &["Content-Type", "Pragma"],
+            Self::Custom => &[],
+            Self::ContentType => &["Content-Type"],
+        }
+    }
+}
+
 /// One recorded dump against one send the transport saw: the request line,
-/// every header the dump lists, the body where the mode dumps one, and no
-/// custom header the dump does not carry — a ninth `X-` name the rule let
-/// through would otherwise pass on the recorded names alone.
-fn assert_dump_matches(dump: &RecordedRequest, wire: &Seen, index: usize, name: &str) {
+/// every header the dump lists, the body where the mode dumps one, no custom
+/// header the dump does not carry — a ninth `X-` name the rule let through
+/// would otherwise pass on the recorded names alone — and no allow-listed header
+/// the mode records and the dump omits, which is the same rule read the other
+/// way: the recording's no-body request in the `mimetype` section carries no
+/// `Content-Type` line at all, and nothing but this checks that Ferroan sends
+/// none either.
+fn assert_dump_matches(
+    dump: &RecordedRequest,
+    wire: &Seen,
+    index: usize,
+    name: &str,
+    mode: DumpMode,
+) {
     assert_eq!(
         dump.index, index,
         "the {name} section's dump #{index} is request #{} of the recording",
@@ -920,6 +960,24 @@ fn assert_dump_matches(dump: &RecordedRequest, wire: &Seen, index: usize, name: 
                 .any(|(listed, _)| listed.eq_ignore_ascii_case(sent)),
             "the {name} section sent a custom header {sent}={} the recording does not carry",
             String::from_utf8_lossy(value.as_bytes())
+        );
+    }
+    for header in mode.allow_listed() {
+        if dump
+            .headers
+            .iter()
+            .any(|(listed, _)| listed.eq_ignore_ascii_case(header))
+        {
+            continue;
+        }
+        assert!(
+            !wire
+                .headers
+                .iter()
+                .any(|(sent, _)| sent.eq_ignore_ascii_case(header)),
+            "the {name} section's request {} carried {header} the recording's {mode:?} dump does \
+             not list, so the pin's server never saw it",
+            dump.path
         );
     }
     if let Some((len, bytes)) = &dump.sent_body {
@@ -969,7 +1027,7 @@ fn the_normal_section_matches_the_pin_recording() {
     assert_lines(&run, &section, "normal");
     assert_quiet(&run.rx);
     assert_eq!(section.dumps.len(), 1, "the normal section carries no dump");
-    assert_dump_matches(&section.dumps[0], &wires[0], 0, "normal");
+    assert_dump_matches(&section.dumps[0], &wires[0], 0, "normal", DumpMode::Full);
 }
 
 /// `refusals`: the five refusals that never reach the wire — the odd options
@@ -1041,7 +1099,7 @@ fn the_headers_section_matches_the_pin_recording() {
         "the headers section's dumps"
     );
     for (index, (dump, wire)) in section.dumps.iter().zip(wires.iter()).enumerate() {
-        assert_dump_matches(dump, wire, index, "headers");
+        assert_dump_matches(dump, wire, index, "headers", DumpMode::Custom);
     }
 }
 
@@ -1085,7 +1143,7 @@ fn the_mimetype_section_matches_the_pin_recording() {
         "the mimetype section's dumps"
     );
     for (index, (dump, wire)) in section.dumps.iter().zip(wires.iter()).enumerate() {
-        assert_dump_matches(dump, wire, index, "mimetype");
+        assert_dump_matches(dump, wire, index, "mimetype", DumpMode::ContentType);
     }
 }
 
