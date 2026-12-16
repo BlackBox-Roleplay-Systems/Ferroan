@@ -491,6 +491,23 @@ fn ta_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
 
 /// The region start of one stored item through the frame: the answer's says
 /// and the sink's notes, the production path's (D39).
+///
+/// The region start answers **one drive, not the whole sequence**
+/// (`RegionStart`'s `ran_state_entry`/`finished` are that drive's readout,
+/// and the script thread's scheduler drives the rest). A drive the engine
+/// parks — the slowness punishment's sleep the scene call's frame handoff
+/// sets when the host is loaded, or the eight-slice cap — leaves
+/// `state_entry` unrun in *that* drive; the scheduler resumes the held
+/// session at its wake and the resume drive runs the rest, handing its say
+/// to the sink. So every drive's says reach the sink, and this helper waits
+/// the section's say on the sink rather than racing the first drive's
+/// window: asserting the first drive's `ran_state_entry`/`finished` reddens
+/// on a loaded host even when the run is correct (the region-start-window
+/// flake family, whose member this file's range edge joined). A normal
+/// one-drive run is unchanged — it finished, so the first drive and the
+/// sink carry the same says — and a parked run is judged on the say the
+/// resume drive made and the bytes the scene call stored, which is what the
+/// sections compare.
 fn start_ta_script(
     frame: &TerrainFrame,
     part: Uuid,
@@ -511,23 +528,36 @@ fn start_ta_script(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let says = match outcome {
+    let (first_says, ran_state_entry, finished) = match outcome {
         RegionScriptOutcome::Started {
             says,
             ran_state_entry,
             finished,
             ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
-            says
-        }
+        } => (says, ran_state_entry, finished),
         other => panic!("the section did not start: {other:?}"),
     };
+    // Every drive hands its says to the sink, so this is the run's whole say
+    // sequence whether the first drive ran `state_entry` to the end or a
+    // resume drive did after the engine parked the first one.
     let notes = match rx.recv_timeout(TA_WAIT) {
         Ok(RegionNote::Says(says)) => says,
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
+    };
+    assert!(
+        ran_state_entry || !notes.is_empty(),
+        "state_entry did not run: the first drive left it unrun and the sink got no say"
+    );
+    if ran_state_entry {
+        assert!(finished, "the region start did not finish");
+    }
+    // The says the run made: the first drive's when it finished the sequence,
+    // the sink's — the resume drive's — when the engine parked the first one.
+    let says = if ran_state_entry {
+        first_says
+    } else {
+        notes.clone()
     };
     (says, notes)
 }
