@@ -1,0 +1,5 @@
+# `region.terrain-patches`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.terrain-patches` | 4,096 waiting patches per viewer | `crates/ferroan-scene/src/terse.rs` | hard | no | C# has no terrain patch send queue at the pin: the legacy `SendToClients` branch (`TerrainModule.cs` 1126–1165 at Pin10) calls `SendLayerData` on every client the moment the terrain check finds a patch tainted, and each client's own packet queue is unbounded. Ferroan queues one `LayerData` patch per tainted patch per open viewer and refuses the newest when 4,096 wait, the refusal the avatar queue takes for itself (`region.avatar-packets`). The circuit moves patches onto the land bucket only while that bucket's ACK gate has room (the same `unacked` at-or-below-`ACK_STALL` comparison `drain_land` sends on), so a viewer that stops acknowledging grows this queue rather than the wire. A region map is 256 patches, so a stalled viewer misses sixteen whole-map repaints before a patch refuses; a brush tainting a handful of patches never approaches the bound. |
