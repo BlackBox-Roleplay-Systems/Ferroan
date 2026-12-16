@@ -2587,8 +2587,8 @@ fn queue_terrain_writes(
 /// packet cannot put more than that many saves on this worker. A full queue
 /// drops the job as the pin's packet queue drops one when it is full
 /// (`JobEngine.cs` 206-214) and reports the bound under the id the region-info
-/// write already reports (`region.info-writes`, `docs/LIMITS.md`): the three
-/// paths share one queue and one worker, so one bound covers them.
+/// write already reports (`region.info-writes`, `docs/LIMITS.md`): the four
+/// jobs and the five paths share one queue and one worker, so one bound covers them.
 fn change_estate_covenant(
     jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     staff: StaffGate,
