@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // whisper-say-shout.txt: P4.F3.1's recording (Q364). One Phlox engine, one
-// scene, five sections, and every one of them reads the pin's own chat path
+// scene, six sections, and every one of them reads the pin's own chat path
 // rather than a stub: the script's llWhisper / llSay / llShout call
 // HostSimChat (LSLSystemAPI.cs 1539-1561 at Pin10), which calls
 // Scene.SimChat with the part's position, name and uuid and fromAgent false
@@ -69,7 +69,7 @@
 //                        with the input digest.
 //   queue <n>            the two listeners' pending-event counts at the end.
 //
-// The five sections and what each one tells apart:
+// The six sections and what each one tells apart:
 //
 //   whisper, say, shout  one type per section, each with its three boundary
 //                        seats nine, ten and eleven metres, nineteen, twenty
@@ -81,10 +81,10 @@
 //                        strict `<` in TrySendChatMessage (ChatModule.cs 449)
 //                        leaving it in, and the seat one metre past it is not.
 //   debug                all three types on DEBUG_CHANNEL, to the owner's seat
-//                        and to a bystander's, both 101 m out and so past even
-//                        the shout's cap. The type the viewer is told is 6 for
-//                        all three (the rewrite), the bystander is told
-//                        nothing, and no range applies.
+//                        and to a bystander's, both past a hundred metres out
+//                        and so past even the shout's cap. The type the viewer
+//                        is told is 6 for all three (the rewrite), the
+//                        bystander is told nothing, and no range applies.
 //   channel              all three types on channel 7, where no viewer packet
 //                        exists at all (ChatModule.cs 192 returns before the
 //                        delivery) and the two listener prims are the only
@@ -116,7 +116,7 @@ internal static partial class Program
 
     // ── The set's own ids, names and seats ───────────────────────────────────
 
-    // The speaking prims, one per section. Four of the five stand at the same
+    // The speaking prims, one per section. Five of the six stand at the same
     // point, so every section's distances are measured from one place.
     private static readonly UUID WssWhisperId = new("00000000-0000-0000-0000-00000000a101");
     private static readonly UUID WssSayId = new("00000000-0000-0000-0000-00000000a102");
