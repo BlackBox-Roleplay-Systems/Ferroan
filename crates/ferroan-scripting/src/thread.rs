@@ -146,13 +146,17 @@ use crate::executor::{
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
 use crate::lane::{
-    Lane, LaneClock, LaneCore, LaneFault, LaneMode, LanePark, LaneRegistration, LaneStats,
-    parse_request,
+    Lane, LaneAnswer, LaneClock, LaneCore, LaneFault, LaneKind, LaneMode, LanePark,
+    LaneRegistration, LaneStats, parse_request,
 };
 use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::runtime::SharedRuntime;
 use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
+use crate::service::{
+    ServiceDoorSource, ServiceHost, ServiceMail, admit_email_post, email_next_body,
+    no_services_door,
+};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
@@ -979,6 +983,15 @@ enum Command {
     /// the first script runs, and commands run in order.
     SceneBridge {
         bridge: Arc<dyn SceneBridge>,
+        reply: Sender<bool>,
+    },
+    /// The region's services behind one door per session (Q273a): every region
+    /// start after this one boxes its session's door from it and registers the
+    /// production lane bodies over it. The scene bridge's own shape, for the
+    /// same reason: it must be in place before the first script runs, and
+    /// commands run in order.
+    ServiceSource {
+        source: Arc<dyn ServiceDoorSource>,
         reply: Sender<bool>,
     },
     /// Register the body an LSL function's lane call runs (P4.21).
@@ -3001,6 +3014,16 @@ fn lane_step(
         }
         let item = ret.item;
         let mut fault = ret.fault.clone();
+        // The mail the body answered with (Q273a) goes out before the answer
+        // resumes the caller: the pin enqueues the `email` event inside the
+        // call, before its async return (`LSLSystemAPI.cs` 15461-15470, then
+        // `RunAsync`'s completion), so every script of the prim has the event
+        // queued by the time the caller runs again.
+        if fault.is_none()
+            && let Some(mail) = ret.email.as_ref()
+        {
+            post_prim_email(started, host, item, mail);
+        }
         if fault.is_none()
             && let Some(held) = started.get_mut(&item)
         {
@@ -3050,6 +3073,60 @@ fn lane_step(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Posts one mail to every script of the prim the calling script belongs to
+/// (Q273a).
+///
+/// The pin's `PostObjectEvent(m_host.LocalId, ...)` looks the part up, enqueues
+/// the event into a lane of its own per prim local id, and a thread-pool work
+/// item delivers it to every script of that prim's task inventory
+/// (`PhloxEngine.cs` 1968-2017 and `DrainPrimLane` 2022-2058 at Pin10
+/// `7dbaf74dd6`), so the queue belongs to the prim and is open to any script
+/// inside it (`LSLSystemAPI.cs` 15471-15473). Ferroan's driver is the script
+/// thread's own lane step, which is where this runs, and the caller's part is
+/// the one its session records as its owner (Q432c): the held sessions are the
+/// region's starts, so the prim is a part id and not the pin's local id, and a
+/// session the thread holds no owner for — a restored one, until P4.27c wires
+/// it — posts to nobody, as the pin's `GetSceneObjectPart` null returns.
+///
+/// A mail past [`EMAIL_POST_BYTES`] is dropped and reported on
+/// `script.email-post-bytes`, never cut: the pin cuts nothing on this path, and
+/// a cut mail would tell a script a sender or a subject the queue does not
+/// hold. A session the lane holds is not made runnable — its event waits in its
+/// posted queue until the answer resumes it, as the pin's parked script keeps
+/// its queued events (`region_work`'s timer post) — which is also what keeps
+/// the caller from being enqueued twice: the answer path enqueues it.
+fn post_prim_email(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    from: Uuid,
+    mail: &ServiceMail,
+) {
+    let Some(prim) = started.get(&from).and_then(|held| match held.owner {
+        Some(SceneOwner::Part(prim)) => Some(prim),
+        Some(SceneOwner::Local(_)) | None => None,
+    }) else {
+        return;
+    };
+    if !admit_email_post(mail) {
+        return;
+    }
+    for held in started.values_mut() {
+        let Some(SceneOwner::Part(part)) = held.owner else {
+            continue;
+        };
+        if part != prim {
+            continue;
+        }
+        // The admission rules are the posted queue's own, so an event past the
+        // depth is dropped and reported there as every other kind is
+        // (`script.event-queue`, `script.event-retain`).
+        let _ = held.posted.push(SessionPost::Email(mail.clone()));
+        if !held.state.lane_parked {
+            let _ = host.enqueue(held.held_id);
         }
     }
 }
@@ -4755,6 +4832,27 @@ impl ScriptThread {
         Ok(())
     }
 
+    /// Installs the region's services behind one door per session (Q273a), the
+    /// scene bridge's own shape: commands run in order, so every region start
+    /// after this returns boxes its session's door from it and registers the
+    /// production lane bodies over it. A thread that never gets one boxes the
+    /// no-services door for every session, whose answers are the pin's
+    /// missing-module returns — the call still parks and resumes as the pin's
+    /// `RunAsync` does, and posts no event.
+    pub fn set_service_source(
+        &self,
+        source: Arc<dyn ServiceDoorSource>,
+    ) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        match self.send_reserved(Command::ServiceSource { source, reply }, Slot::Command) {
+            Ok(()) => {}
+            Err(ExecError::Backlog) => return Err(ScheduleError::Backlog),
+            Err(_) => return Err(ScheduleError::Closed),
+        }
+        rx.recv().map_err(|_| ScheduleError::Closed)?;
+        Ok(())
+    }
+
     fn submit_stats(&self, command: Command) -> Result<(), StatsError> {
         match self.send_reserved(command, Slot::Command) {
             Ok(()) => Ok(()),
@@ -4965,6 +5063,10 @@ fn script_main(
     // the drives of a session with an owner run under it, and a thread
     // without one refuses every scene call with its own text.
     let mut scene_bridge: Option<Arc<dyn SceneBridge>> = None;
+    // The region's services behind one door per session (Q273a). `None` is a
+    // region with no service modules, and every start then boxes the
+    // no-services door, whose answers are the pin's missing-module returns.
+    let mut service_source: Option<Arc<dyn ServiceDoorSource>> = None;
     // The region sessions' own run queue and sleep heap, apart from the
     // injected-clock lists the schedule commands drive, on the thread's own
     // monotonic clock.
@@ -5135,6 +5237,39 @@ fn script_main(
                             // hang off, and the target the pin's remote-data
                             // bodies name for the event.
                             let owner = SceneOwner::Part(routing.object);
+                            // The service wiring's per-session body (Q273a),
+                            // registered before the first drive: a
+                            // `state_entry` that makes a yielding call parks in
+                            // it, and the park is handed to the lane below. The
+                            // body's own context is one per script — the pin's
+                            // `LSLSystemAPI` reads `m_host` and `m_itemID` off
+                            // itself (`LSLSystemAPI.cs` 15440, 15458) — so it
+                            // goes under this item and not in the thread-level
+                            // map. A thread the region handed no services boxes
+                            // the no-services door, which answers the pin's
+                            // missing-module returns.
+                            let host = ServiceHost {
+                                prim: routing.object,
+                                owner: facts.map_or(Uuid::nil(), |facts| facts.host_owner),
+                                item,
+                            };
+                            let door = service_source
+                                .as_ref()
+                                .map_or_else(|| no_services_door(host), |source| source.door(host));
+                            lane.register_for(
+                                item,
+                                "llGetNextEmail".to_owned(),
+                                LaneRegistration {
+                                    // The pin's shim routes `llGetNextEmail`
+                                    // through `RunAsync`
+                                    // (`SyscallShim.cs` 2345-2357), so the call
+                                    // runs on the async lane: no deadline, and
+                                    // the failure value is never used.
+                                    kind: LaneKind::Async,
+                                    failure: LaneAnswer::Void,
+                                    body: email_next_body(door),
+                                },
+                            );
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
                             // built with its start reading before
@@ -5869,6 +6004,11 @@ fn script_main(
             Command::SceneBridge { bridge, reply } => {
                 note(&ran);
                 scene_bridge = Some(bridge);
+                let _ = reply.send(true);
+            }
+            Command::ServiceSource { source, reply } => {
+                note(&ran);
+                service_source = Some(source);
                 let _ = reply.send(true);
             }
             Command::Clock { done } => {
@@ -6608,6 +6748,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -6701,6 +6842,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value: LaneAnswer::String(Vec::new()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -6878,6 +7020,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                                 key: key.clone(),
                                 data: data.clone(),
                             }),
+                            email: None,
                         })
                     }),
                 },
@@ -7047,6 +7190,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value: LaneAnswer::String(value.clone()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -7129,6 +7273,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -7210,6 +7355,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -7333,6 +7479,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value,
                             delay_ms: 0,
                             event: Some(event),
+                            email: None,
                         })
                     }),
                 },
@@ -7380,6 +7527,659 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    // ── The service door (Q273a) ──────────────────────────────────────────────
+
+    use crate::service::{
+        EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+    };
+
+    /// A test prim id, apart from every test item id.
+    fn prim(id: u128) -> Uuid {
+        Uuid::from_u128(0x273a_0000_0000_0000_0000_0000_0000_0000 + id)
+    }
+
+    /// The routing of a region start on one part: the session's owner is that
+    /// part, which is what the prim-wide post resolves.
+    fn routing_at(object: Uuid) -> StartRouting {
+        StartRouting {
+            object,
+            flags: 0,
+            layout: crate::routing::EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
+    }
+
+    /// What the three short texts of a [`FixedDoor`] mail carry together: the
+    /// time, the sender and the subject, which `EMAIL_POST_BYTES` counts in the
+    /// same total as the message. Derived from the literals the door answers
+    /// with rather than written as a number, so the two cannot drift apart the
+    /// way the cap test's own comment once did.
+    const FIXED_HEAD_BYTES: usize =
+        b"1700000000".len() + b"sender@example.com".len() + b"subj".len();
+
+    /// What a fixed door answers. The message is chosen by the host, so a test
+    /// tells one prim's post from another's and one item's door from another's
+    /// by the line that comes back.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FixedMail {
+        /// One message per prim.
+        ByPrim,
+        /// One message per item.
+        ByItem,
+        /// A mail whose four texts are one byte past `EMAIL_POST_BYTES`.
+        Oversize,
+        /// A mail whose four texts total exactly `EMAIL_POST_BYTES`: the bound's
+        /// own cap, which the post admits and the packed wire reaches without
+        /// crossing.
+        AtCap,
+    }
+
+    /// A door source over fixed mails, recording the host every door was boxed
+    /// for. The region's own source is `ferroan-region`'s; this one answers
+    /// without a module so the post is the only thing under test.
+    struct FixedSource {
+        asked: Arc<std::sync::Mutex<Vec<ServiceHost>>>,
+        mail: FixedMail,
+        /// Held by every door until the test opens it, so that no answer — and
+        /// therefore no prim-wide post — fires at a prim whose sessions are not
+        /// all held yet. `None` leaves the doors ungated, which is right for one
+        /// caller, or for callers on different prims that a test starts in two
+        /// phases.
+        gate: Option<Arc<Gate>>,
+    }
+
+    /// A gate a test opens once every session of a prim is registered.
+    ///
+    /// The post is prim-wide and fires on the lane's own threads, which under a
+    /// loaded host outrun the registrations on a test's thread: a caller answered
+    /// before the prim's other sessions are held posts at a prim that is not yet
+    /// whole, and the scripts registered after it never see the mail. Holding the
+    /// *answer* — not the script, and not the registration — until the test has
+    /// held every session closes that window without touching what is under test.
+    ///
+    /// The wait is bounded. A door that blocked forever would keep a lane worker
+    /// out of the pool for the rest of the test binary's run, contaminating every
+    /// later lane test; a test that fails its own counts on a timed-out gate is
+    /// the better signal.
+    struct Gate {
+        open: std::sync::Mutex<bool>,
+        released: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                open: std::sync::Mutex::new(false),
+                released: std::sync::Condvar::new(),
+            })
+        }
+
+        /// Holds one caller until the test opens the gate, or until the wait runs
+        /// out, whichever comes first.
+        fn hold(&self) {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let until = Instant::now() + Duration::from_secs(10);
+            while !*open {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let (next, _) = self
+                    .released
+                    .wait_timeout(open, left)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                open = next;
+            }
+        }
+
+        /// Opens the gate, releasing every caller waiting on it.
+        fn release(&self) {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *open = true;
+            self.released.notify_all();
+        }
+    }
+
+    impl FixedSource {
+        fn new(mail: FixedMail) -> (Arc<Self>, Arc<std::sync::Mutex<Vec<ServiceHost>>>) {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Arc::new(Self {
+                    asked: Arc::clone(&asked),
+                    mail,
+                    gate: None,
+                }),
+                asked,
+            )
+        }
+
+        /// A source whose doors hold on a gate, with the gate handed back so the
+        /// test can open it once every session of the prim is registered.
+        fn gated(
+            mail: FixedMail,
+        ) -> (
+            Arc<Self>,
+            Arc<std::sync::Mutex<Vec<ServiceHost>>>,
+            Arc<Gate>,
+        ) {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let gate = Gate::new();
+            (
+                Arc::new(Self {
+                    asked: Arc::clone(&asked),
+                    mail,
+                    gate: Some(Arc::clone(&gate)),
+                }),
+                asked,
+                gate,
+            )
+        }
+    }
+
+    impl ServiceDoorSource for FixedSource {
+        fn door(&self, host: ServiceHost) -> Arc<dyn ServiceDoor> {
+            Arc::new(FixedDoor {
+                host,
+                asked: Arc::clone(&self.asked),
+                mail: self.mail,
+                gate: self.gate.clone(),
+            })
+        }
+    }
+
+    struct FixedDoor {
+        host: ServiceHost,
+        asked: Arc<std::sync::Mutex<Vec<ServiceHost>>>,
+        mail: FixedMail,
+        gate: Option<Arc<Gate>>,
+    }
+
+    impl ServiceDoor for FixedDoor {
+        fn host(&self) -> ServiceHost {
+            self.host
+        }
+
+        fn email_next(&self, _sender: &[u8], _subject: &[u8]) -> Option<ServiceMail> {
+            // The gate, when there is one: a caller whose answer is held here
+            // has not posted yet, so the prim's other callers can still be
+            // registered before the post fires.
+            if let Some(gate) = &self.gate {
+                gate.hold();
+            }
+            self.asked
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(self.host);
+            let message: Vec<u8> = match self.mail {
+                FixedMail::ByPrim => {
+                    if self.host.prim == prim(1) {
+                        b"from a".to_vec()
+                    } else {
+                        b"from b".to_vec()
+                    }
+                }
+                FixedMail::ByItem => {
+                    if self.host.item == item(1) {
+                        b"first".to_vec()
+                    } else {
+                        b"second".to_vec()
+                    }
+                }
+                // The three short texts carry `FIXED_HEAD_BYTES` bytes, so this
+                // mail's four together are one byte past the bound
+                // (`service.rs`'s own unit test holds the cap and the byte
+                // below it).
+                FixedMail::Oversize => vec![b'x'; EMAIL_POST_BYTES - FIXED_HEAD_BYTES + 1],
+                // The bound's own cap: the four texts together are exactly
+                // `EMAIL_POST_BYTES`, so the packed wire is exactly
+                // `FERROAN_EXECUTOR_EMAIL_POST_BYTES + kEmailWireOverhead` and
+                // the boundary accepts it at its limit. The message's two ends
+                // carry different bytes, so a wire that reached the handler
+                // whole is told from one that was cut at either end.
+                FixedMail::AtCap => {
+                    let mut message = vec![b'x'; EMAIL_POST_BYTES - FIXED_HEAD_BYTES];
+                    let last = message.len() - 1;
+                    message[0] = b'a';
+                    message[last] = b'z';
+                    message
+                }
+            };
+            Some(ServiceMail {
+                time: b"1700000000".to_vec(),
+                sender: b"sender@example.com".to_vec(),
+                subject: b"subj".to_vec(),
+                message,
+                num_left: 2,
+            })
+        }
+
+        fn account_email(&self, _id: Uuid) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// A script that makes the yielding call and says its tag's two lines.
+    fn mail_source(tag: &str) -> Vec<u8> {
+        format!(
+            "default {{\n\
+             state_entry() {{ llGetNextEmail(\"\", \"\"); llSay(0, \"{tag} asked\"); }}\n\
+             email(string t, string a, string s, string m, integer n) {{\n\
+             llSay(0, \"{tag} mail \" + m);\n\
+             }}\n\
+             }}"
+        )
+        .into_bytes()
+    }
+
+    /// A script of the prim that takes the event and says its tag's two lines,
+    /// and makes no call of its own: the line it says can only come from the
+    /// prim-wide post.
+    fn hearer_source(tag: &str) -> Vec<u8> {
+        format!(
+            "default {{\n\
+             state_entry() {{ llSay(0, \"{tag} ready\"); }}\n\
+             email(string t, string a, string s, string m, integer n) {{\n\
+             llSay(0, \"{tag} mail \" + m);\n\
+             }}\n\
+             }}"
+        )
+        .into_bytes()
+    }
+
+    /// A script of the prim with no `email` handler: the post reaches it and the
+    /// engine drops the event, so it says its ready line and nothing more.
+    fn silent_source(tag: &str) -> Vec<u8> {
+        format!("default {{\nstate_entry() {{ llSay(0, \"{tag} quiet\"); }}\n}}").into_bytes()
+    }
+
+    /// A script that makes the call and says what the message itself was: its
+    /// length, its first byte, its middle byte and its last byte, and `numLeft`.
+    /// The message is ASCII, so each slice is one UTF-16 code unit and
+    /// `llGetSubString` — which slices over code units (15588-15601) — reads the
+    /// byte the wire carried at that index, and `llStringLength` (15568) counts
+    /// the same bytes.
+    fn cap_source() -> Vec<u8> {
+        let middle = (EMAIL_POST_BYTES - FIXED_HEAD_BYTES) / 2;
+        format!(
+            "default {{\n\
+             state_entry() {{ llGetNextEmail(\"\", \"\"); llSay(0, \"asked\"); }}\n\
+             email(string t, string a, string s, string m, integer n) {{\n\
+             llSay(0, \"cap \" + (string)llStringLength(m) + \" \" + \
+             llGetSubString(m, 0, 0) + \" \" + llGetSubString(m, {middle}, {middle}) + \" \" + \
+             llGetSubString(m, -1, -1) + \" \" + (string)n);\n\
+             }}\n\
+             }}"
+        )
+        .into_bytes()
+    }
+
+    /// A sink that records every say's text into one list shared by every
+    /// session of a test, so the says of several sessions land in one order.
+    fn recording_sink(notes: Arc<std::sync::Mutex<Vec<String>>>) -> RegionSink {
+        Box::new(move |note| {
+            let mut notes = notes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match note {
+                RegionNote::Says(says) => {
+                    for say in says {
+                        notes.push(String::from_utf8_lossy(&say.message).into_owned());
+                    }
+                }
+                RegionNote::Fault(message) => notes.push(format!("FAULT:{message}")),
+                // The ran trace is not this test's subject, as `events.rs`'s
+                // own sink drops it, and a kill closes the session so it reports
+                // as the fault it is.
+                RegionNote::Ran(_) => {}
+                RegionNote::Killed { message } => notes.push(format!("FAULT:{message}")),
+            }
+        })
+    }
+
+    /// Waits for one particular line to be recorded. A session's first frame
+    /// says something, and until it has the session is not held, so this is how
+    /// a test orders its own starts against the script thread.
+    fn said(notes: &Arc<std::sync::Mutex<Vec<String>>>, line: &str) {
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let seen = notes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|recorded| recorded == line);
+            if seen {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "{line:?} never arrived, so the session that says it never ran"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The recorded lines once `count` of them are there, and then the window
+    /// that proves nothing more arrives. The absence a dropped or a
+    /// cross-prim post leaves is only evidence after a wait, as every other
+    /// quiet assertion in this file makes.
+    fn settled(notes: &Arc<std::sync::Mutex<Vec<String>>>, count: usize) -> Vec<String> {
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let seen = notes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len();
+            if seen >= count {
+                break;
+            }
+            if Instant::now() >= until {
+                let arrived = notes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                panic!("only {seen} of {count} lines arrived: {arrived:?}");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let window = Instant::now() + Duration::from_millis(300);
+        loop {
+            let seen = notes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .len();
+            assert_eq!(
+                seen, count,
+                "a line arrived after the {count}: {seen} recorded, so a post reached a script it should not have"
+            );
+            if Instant::now() >= window {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        notes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The prim-wide post of Q273a, end to end through the real path: a region
+    /// start boxes the session's door, the script's yielding call parks in the
+    /// production body, the worker takes the mail, and the script thread posts
+    /// it to every held session of the caller's part. The pin does the same
+    /// (`LSLSystemAPI.cs` 15461-15470 and `PhloxEngine.DrainPrimLane`
+    /// 2022-2058, which post to every LSLText item of the part), and the third
+    /// script of the prim — no `email` handler — is posted and dropped
+    /// (`PhloxExecutionScheduler.cs` 1811).
+    #[test]
+    fn the_mail_reaches_every_script_of_the_prims_and_no_other() {
+        let (source, asked) = FixedSource::new(FixedMail::ByPrim);
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_service_source(source).unwrap();
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+        let a_driver = mail_source("a");
+        let a_hearer = hearer_source("a");
+        let a_silent = silent_source("a");
+        let b_driver = mail_source("b");
+        let b_hearer = hearer_source("b");
+
+        // Every session of a prim is held, and has run, before any script of
+        // that prim can make its call. The post is prim-wide and fires on the
+        // lane's own threads, which under a loaded host outrun the registrations
+        // on this one: a caller answered before the prim's other sessions are
+        // held posts at a prim that is not yet whole, and the scripts registered
+        // after it never see the mail. That is how this test first failed — one
+        // "a mail from a" instead of two, the hearer's — with eight of nine
+        // lines and no implementation wrong. The pin cannot hit this: it rezzes
+        // the prim's scripts and only then pumps (`PhloxEngine.DrainPrimLane`
+        // walks the whole task inventory of a prim that is already complete).
+        for (id, part, src, line) in [
+            (12u128, prim(1), &a_hearer, "a ready"),
+            (13, prim(1), &a_silent, "a quiet"),
+            (22, prim(2), &b_hearer, "b ready"),
+        ] {
+            thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    src,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    recording_sink(Arc::clone(&notes)),
+                    routing_at(part),
+                    None,
+                )
+                .unwrap();
+            said(&notes, line);
+        }
+
+        // The two callers, each on a prim that is already whole.
+        for (id, part, src) in [(11u128, prim(1), &a_driver), (21, prim(2), &b_driver)] {
+            thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    src,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    recording_sink(Arc::clone(&notes)),
+                    routing_at(part),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let says = settled(&notes, 9);
+        let mut sorted = says.clone();
+        sorted.sort();
+        // The caller is a script of the prim too, so each post reaches it as
+        // well as the hearer: the pin's `DrainPrimLane` walks the whole task
+        // inventory and skips nobody (`PhloxEngine.cs` 2035-2041).
+        let mut want: Vec<String> = [
+            "a asked",
+            "a mail from a",
+            "a mail from a",
+            "a quiet",
+            "a ready",
+            "b asked",
+            "b mail from b",
+            "b mail from b",
+            "b ready",
+        ]
+        .iter()
+        .map(|line| (*line).to_owned())
+        .collect();
+        want.sort();
+        assert_eq!(
+            sorted, want,
+            "the prim-wide post did not reach exactly the scripts the pin names: {says:?}"
+        );
+        // Each prim's post carries that prim's mail and not the other's, which
+        // the sorted list above already excludes; the doors were boxed once per
+        // caller, for that caller's own part and item.
+        let doors = asked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut items: Vec<(Uuid, Uuid)> =
+            doors.iter().map(|host| (host.prim, host.item)).collect();
+        items.sort();
+        assert_eq!(
+            items,
+            vec![(prim(1), item(11)), (prim(2), item(21))],
+            "the two callers' doors were not boxed for their own part and item"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// Every session of one prim gets its own door, so two scripts that make the
+    /// call are answered by two bodies over two host facts and not by one entry
+    /// the thread-level registration map would have had them fight over. Each
+    /// post is prim-wide, so each script says both mails.
+    ///
+    /// Both callers are on one prim, so the source's gate holds each answer
+    /// until the test has registered both: without it the first caller's post can
+    /// fire before the second session is held, and the four mail lines become
+    /// three. That is the same race the prim-wide test orders away by starting in
+    /// two phases, and here the two callers are the subject of the test, so they
+    /// cannot be split across phases.
+    #[test]
+    fn each_script_of_a_prim_is_boxed_its_own_door() {
+        let (source, asked, gate) = FixedSource::gated(FixedMail::ByItem);
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_service_source(source).unwrap();
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let first = mail_source("one");
+        let second = mail_source("two");
+        for (id, src) in [(1u128, &first), (2, &second)] {
+            thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    src,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    recording_sink(Arc::clone(&notes)),
+                    routing_at(prim(7)),
+                    None,
+                )
+                .unwrap();
+        }
+        // Both sessions are held, so the prim is whole and the two posts can
+        // fire at all of it.
+        gate.release();
+
+        // Two callers each say their own "asked", and each of the two posts
+        // reaches both scripts, so four mail lines: two of each.
+        let says = settled(&notes, 6);
+        let mut mails: Vec<String> = says
+            .iter()
+            .filter(|line| line.contains(" mail "))
+            .cloned()
+            .collect();
+        mails.sort();
+        assert_eq!(
+            mails,
+            vec![
+                "one mail first".to_owned(),
+                "one mail second".to_owned(),
+                "two mail first".to_owned(),
+                "two mail second".to_owned(),
+            ],
+            "the two scripts did not each get their own door's mail prim-wide: {says:?}"
+        );
+        let doors = asked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut items: Vec<Uuid> = doors.iter().map(|host| host.item).collect();
+        items.sort();
+        assert_eq!(
+            items,
+            vec![item(1), item(2)],
+            "the two calls were not answered by two doors over two items"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The bound on the post: a mail whose four texts are past
+    /// `EMAIL_POST_BYTES` is dropped and reported, never cut, and the caller is
+    /// still resumed — the drop is the event's, not the answer's. The pin cuts
+    /// nothing on this path, so the divergence is the drop itself and
+    /// `docs/found/Q273a.md` records it.
+    #[test]
+    fn a_mail_past_the_post_bound_is_dropped_and_reported() {
+        // The bound's counter is read by the no-source probe and moved by the
+        // bound's own count test in `service.rs`; the series guard keeps their
+        // windows apart from this one's drop (`service::bound_series`).
+        let _series = crate::service::bound_series::take();
+        let (source, _asked) = FixedSource::new(FixedMail::Oversize);
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_service_source(source).unwrap();
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let before = limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop");
+        let driver = mail_source("a");
+        let hearer = hearer_source("a");
+        for (id, src) in [(41u128, &driver), (42, &hearer)] {
+            thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    src,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    recording_sink(Arc::clone(&notes)),
+                    routing_at(prim(4)),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let mut says = settled(&notes, 2);
+        // The hearer's line and the caller's arrive in whichever order the two
+        // sessions are driven, and the caller's only after the lane answers, so
+        // the pair is compared as a set.
+        says.sort();
+        assert_eq!(
+            says,
+            vec!["a asked".to_owned(), "a ready".to_owned()],
+            "the dropped mail still left the two scripts where they were: {says:?}"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop"),
+            before + 1,
+            "the dropped mail did not report on script.email-post-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The bound's own cap, driven end to end through the real path. A mail
+    /// whose four texts total exactly `EMAIL_POST_BYTES` is admitted, packed
+    /// into a wire of exactly `FERROAN_EXECUTOR_EMAIL_POST_BYTES +
+    /// kEmailWireOverhead` bytes, and accepted by the boundary *at* its limit:
+    /// `email_wire_fits` refuses a buffer longer than that, so one byte either
+    /// side of the agreement between the two constants would lose this line.
+    /// Nothing else probes it — the drop test above never packs a wire, and
+    /// every replayed mail is tens of bytes. This is also the only reachable
+    /// probe of that agreement: a mail past the cap cannot reach the boundary
+    /// at all, because the post refuses it first, so the boundary's refusal
+    /// path is defence in depth rather than something a test can drive.
+    #[test]
+    fn a_mail_at_the_post_bound_reaches_its_handler_whole() {
+        let (source, _asked) = FixedSource::new(FixedMail::AtCap);
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_service_source(source).unwrap();
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        thread
+            .region_start(
+                item(51),
+                asset(51),
+                &cap_source(),
+                executor::CHANGED_REGION_START,
+                true,
+                recording_sink(Arc::clone(&notes)),
+                routing_at(prim(5)),
+                None,
+            )
+            .unwrap();
+
+        // The caller's own line and the mail's arrive in whichever order the
+        // two frames are driven, so the pair is compared as a set, as the drop
+        // test above does.
+        let mut says = settled(&notes, 2);
+        says.sort();
+        let length = EMAIL_POST_BYTES - FIXED_HEAD_BYTES;
+        assert_eq!(
+            says,
+            vec!["asked".to_owned(), format!("cap {length} a x z 2")],
+            "the mail at the bound did not reach its handler whole"
+        );
+        thread.stop().unwrap();
+    }
+
     /// The lane event cap at its boundary: a handler that makes
     /// [`executor::LANE_EVENTS`] + 1 lane calls, each answer carrying a
     /// dataserver event, keeps the first 64 events in answer order and
@@ -7414,6 +8214,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                                 ],
                                 data: index.to_string().into_bytes(),
                             }),
+                            email: None,
                         })
                     }),
                 },
@@ -7523,6 +8324,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                                 key: key.clone(),
                                 data: data.clone(),
                             }),
+                            email: None,
                         })
                     }),
                 },
@@ -7649,6 +8451,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                                 key: key.clone(),
                                 data,
                             }),
+                            email: None,
                         })
                     }),
                 },
@@ -7751,6 +8554,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                                 key,
                                 data: data.clone(),
                             }),
+                            email: None,
                         })
                     }),
                 },
@@ -7863,6 +8667,116 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
     }
 
+    /// The production path today (Q273a, first-pass check 4): no frame calls
+    /// `set_service_source` yet (`docs/found/Q273a.md`, bullet 1), so every
+    /// production region start boxes [`no_services_door`], and the pin's answer
+    /// with no `IEmailModule` on the scene is `llGetNextEmail` returning without
+    /// posting (`LSLSystemAPI.cs` 15456-15457 at Pin10 `7dbaf74dd6`). The test
+    /// above proves the opposite for a function nothing registered — that start
+    /// faults with the lane's own "no service body is registered" message — so
+    /// this one proves the door the no-source start boxes is what keeps
+    /// `llGetNextEmail` off that path. It drives the real region-start path on a
+    /// thread with no source and asserts the pin's facts: the caller parks in
+    /// the lane, the body answers the missing-module return, the session
+    /// resumes and says its line; no script of the prim is posted an `email`
+    /// event; and nothing reports on `script.email-post-bytes`. Removing the
+    /// `map_or_else(|| no_services_door(host), ...)` arm at the start leaves the
+    /// function unregistered, the first drive's park faults the session, and
+    /// this test reddens on the start's own error.
+    #[test]
+    fn a_no_source_start_resumes_without_posting_or_reporting() {
+        // The bound's counter is read here and moved by two other tests in this
+        // binary; the series guard keeps their windows apart from this one's
+        // absence check (`service::bound_series`).
+        let _series = crate::service::bound_series::take();
+        let mut thread = ScriptThread::start().unwrap();
+        // No `set_service_source`: this is the thread a production region start
+        // boxes today.
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let before = limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop");
+        let driver = mail_source("nod");
+        let hearer = hearer_source("nod");
+
+        // The hearer is held and run before the caller, the ordering the
+        // prim-wide post needs and `the_mail_reaches_every_script_of_the_prims_and_no_other`
+        // establishes: a mail that existed would reach both, and the hearer's
+        // line is the evidence none did.
+        thread
+            .region_start(
+                item(71),
+                asset(71),
+                &hearer,
+                executor::CHANGED_REGION_START,
+                true,
+                recording_sink(Arc::clone(&notes)),
+                routing_at(prim(8)),
+                None,
+            )
+            .unwrap();
+        said(&notes, "nod ready");
+        thread
+            .region_start(
+                item(72),
+                asset(72),
+                &driver,
+                executor::CHANGED_REGION_START,
+                true,
+                recording_sink(Arc::clone(&notes)),
+                routing_at(prim(8)),
+                None,
+            )
+            .expect("the no-source start must not fault the session");
+
+        // The two lines and nothing else: the caller resumed past the call and
+        // said its line, and neither script was posted an `email` event — the
+        // hearer's handler would have said "nod mail" and the caller's "nod
+        // mail" — and the settle window proves no third line arrives. The
+        // exact two-line match is what excludes a fault too: `recording_sink`
+        // records one as "FAULT:...", which is neither of these lines, and a
+        // faulted session is not held for the reads below.
+        let lines = settled(&notes, 2);
+        let mut sorted = lines.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            vec!["nod asked".to_owned(), "nod ready".to_owned()],
+            "the no-source prim said different lines than the pin's return without a post: {lines:?}"
+        );
+
+        // Both sessions are held, neither was handed a posted event, and
+        // neither queue holds one: the call answered the pin's missing-module
+        // return, which is `None` on `LaneOutcome::email` and no post, and not
+        // the lane's fault, which would have left nothing held.
+        for id in [71u128, 72] {
+            let held = thread
+                .region_state(item(id))
+                .expect("the held state reads")
+                .expect("the session is held");
+            assert_eq!(
+                held.head_outcome,
+                HeadOutcome::Stays,
+                "the session of item {id} was handed a posted event"
+            );
+            let read = thread
+                .session_state(item(id))
+                .expect("the session state reads")
+                .expect("the session is held");
+            assert!(
+                read.queue.is_empty(),
+                "the posted queue of item {id} holds an event"
+            );
+        }
+
+        // Nothing reported on the bound: no mail was admitted, so none was
+        // dropped past it.
+        assert_eq!(
+            limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop"),
+            before,
+            "the no-source path reported on script.email-post-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
     /// A deadline sweep must not crowd the command channel (P4.21). The lane's
     /// wake travels the channel the callers' reserved
     /// commands do and occupies no `script.command-queue` slot, so a sweep that
@@ -7939,6 +8853,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                             value: LaneAnswer::String(Vec::new()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },

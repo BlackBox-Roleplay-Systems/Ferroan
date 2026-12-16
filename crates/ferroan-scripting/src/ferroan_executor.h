@@ -114,6 +114,24 @@ extern "C" {
  * reports it under script.dataserver-post-bytes. */
 #define FERROAN_EXECUTOR_POST_DATASERVER_BYTES 1048576
 
+/* The bytes a posted email event's four texts may carry together (Q273a):
+ * the time, the sender, the subject and the message. Ferroan's own bound —
+ * the pin's llGetNextEmail passes all four uncapped (LSLSystemAPI.cs
+ * 15461-15470) and the queue it reads came from InsertEmail, which the pin
+ * bounds only by a count (EmailModule.cs 292-314). The number is the send
+ * path's own budget four times over: SendEmail refuses subject plus body past
+ * m_MaxEmailSize (EmailModule.cs 418-422), whose shipped default is 4,096, and
+ * this bound counts UTF-8 bytes where the module counts UTF-16 code units, so a
+ * mail at the default carries at most about 12,288 bytes of the two and the
+ * sender and the time fit the rest. The Rust side refuses a longer mail before
+ * the post and reports it under script.email-post-bytes, and a mail past it is
+ * dropped rather than cut. This count is the four texts alone: the packed
+ * head_email buffer carries twenty bytes more — four u32 lengths and one i32 —
+ * and region_continue allows exactly that many over the cap and refuses a
+ * buffer longer than that. Keep this equal to EMAIL_POST_BYTES in
+ * src/service.rs, and the twenty to kEmailWireOverhead in src/executor.cpp. */
+#define FERROAN_EXECUTOR_EMAIL_POST_BYTES 16384
+
 /* Cap on a posted link_message event's str bytes (Q243). Ferroan's own bound,
  * as the two above: the pin's llMessageLinked builds its EventParams from the
  * caller's string and bounds no text (LSLSystemAPI.cs 3076-3089 at Pin10),
@@ -125,10 +143,10 @@ extern "C" {
  * 16 bytes and the two integers are the caller's own, so none of the three
  * needs a cap here. Keep this equal to POST_LINK_TEXT_BYTES in src/events.rs. */
 #define FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES 1048576
-
 /* The posted event kinds a drive is handed (the head of the session's
  * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
- * Q375; the object-event kind, Q272; the link_message kind, Q243). */
+ * Q375; the object-event kind, Q272; the email kind, Q273a; the link_message
+ * kind, Q243). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
@@ -145,13 +163,18 @@ extern "C" {
  * query key in head_ds_key and the answer's text in head_ds_data. Code 5 —
  * Q272's object-event kind took 4 first, so this row's moved off it. */
 #define FERROAN_HEAD_DATASERVER 5
-/* The link message (Q243) takes the kind after the object events': the two
- * rows were cut apart and each claimed 4, and main's is the published one.
- * It moved again over 5, which origin/main's Q375 publishes for the
- * dataserver kind; main's is the published one there too, so this row takes
- * the next free kind, 6, and the merge that follows brings the dataserver
- * in beside it. */
-#define FERROAN_HEAD_LINK_MESSAGE 6
+/* The email event the service lane's first production body posts (Q273a):
+ * the mail one script took off the prim's queue, posted to every script of
+ * that prim. Its five arguments ride the packed head_email buffer below.
+ * Code 6 — Q375's dataserver kind took 5 by the time this merge landed. */
+#define FERROAN_HEAD_EMAIL 6
+/* The link message (Q243) takes the kind after the email event's: the rows
+ * were cut apart and each claimed 4, and main's is the published one. It
+ * moved again over 5, which origin/main's Q375 publishes for the dataserver
+ * kind, and over 6, which origin/main's Q273a publishes for the email kind;
+ * main's is the published one each time, so this row takes the next free
+ * kind, 7. */
+#define FERROAN_HEAD_LINK_MESSAGE 7
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -166,25 +189,25 @@ extern "C" {
  * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
  * and the nine object events Q272 delivers: 7 TOUCH_START, 8 TOUCH,
  * 9 TOUCH_END, 10 COLLISION_START, 11 COLLISION, 12 COLLISION_END,
- * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END,
- * 16 DATASERVER (Q375; the lane's own dataserver events report it too, the
+ * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END, 16
+ * DATASERVER (Q375; the lane's own dataserver events report it too, the
  * code having been 0 — unreported — until the row, and 8 having been Q272's
- * TOUCH by the time this merge landed), and the link message Q243 delivers:
- * 17 LINK_MESSAGE. The minimum event delay's post entry (P4.10) takes the
- * TOUCH_START and CHANGED codes as its two posted stimulus kinds, and the
- * drive report's handler starts name their events with the same codes, so
- * the Rust side never reads the engine's own event numbers. The pin posts a
- * touch with the detected count 1 (`PhloxEngine.cs` PostTouchEvent, `new
- * object[] { 1 }`, at Pin10 `7dbaf74dd6`); a changed event carries its mask.
- * Keep these equal to RAN_TOUCH_START / RAN_CHANGED and the ran codes in
- * src/executor.rs. The link message is Q243's and takes the code after the
- * touch family's: the rows were cut apart and each claimed the next free
- * code, thrice — over 7, which main's published TOUCH_START kept and moved
- * this row to 8, over 8, which main's published TOUCH and its eight siblings
- * took and moved this row to 16, and over 16, which origin/main's Q375
- * publishes for its dataserver event; main's is the published one each time,
- * so this row moves to 17 here and the merge that follows brings the
- * dataserver in beside it. */
+ * TOUCH by the time this merge landed), the email event Q273a delivers:
+ * 17 EMAIL, and the link message Q243 delivers: 18 LINK_MESSAGE. The minimum
+ * event delay's post entry (P4.10) takes the TOUCH_START and CHANGED codes as
+ * its two posted stimulus kinds, and the drive report's handler starts name
+ * their events with the same codes, so the Rust side never reads the engine's
+ * own event numbers. The pin posts a touch with the detected count 1
+ * (`PhloxEngine.cs` PostTouchEvent, `new object[] { 1 }`, at Pin10
+ * `7dbaf74dd6`); a changed event carries its mask. Keep these equal to
+ * RAN_TOUCH_START / RAN_CHANGED and the ran codes in src/executor.rs. The
+ * link message is Q243's and takes the code after the email event's: the rows
+ * were cut apart and each claimed the next free code, four times — over 7,
+ * which main's published TOUCH_START kept and moved this row to 8, over 8,
+ * which main's published TOUCH and its eight siblings took and moved this row
+ * to 16, over 16, which origin/main's Q375 publishes for its dataserver
+ * event, and over 17, which origin/main's Q273a publishes for its email
+ * event; main's is the published one each time, so this row moves to 18 here. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -201,11 +224,13 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION 14
 #define FERROAN_RAN_LAND_COLLISION_END 15
 #define FERROAN_RAN_DATASERVER 16
-/* The link message takes the code after the nine object events': the rows
+#define FERROAN_RAN_EMAIL 17
+/* The link message takes the code after the email event's: the rows
  * were cut apart and each claimed the next free code, and main's is the
  * published one each time — 8 by Q272's touch family, then 16 by origin/main's
- * Q375 dataserver — so this row holds 17. */
-#define FERROAN_RAN_LINK_MESSAGE 17
+ * Q375 dataserver, then 17 by origin/main's Q273a email — so this row holds
+ * 18. */
+#define FERROAN_RAN_LINK_MESSAGE 18
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -379,10 +404,10 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN, _REMOTE_DATA, _OBJECT_EVENT, _DATASERVER or _LINK_MESSAGE; a
- * listen head carries its four arguments (head_channel, the name bytes, the
- * 16-byte key, the message bytes), each pointer valid for the call and its
- * length at most
+ * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _EMAIL or
+ * _LINK_MESSAGE; a listen head carries its four arguments (head_channel, the
+ * name bytes, the 16-byte key, the message bytes), each pointer valid for the
+ * call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
@@ -395,10 +420,18 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * engine's event index in head_event (3 to 11), the integer argument the
  * handler reads in head_count and the vector argument in head_pos_x/y/z
  * (Q272); the detect records stay on the Rust side, where the session's
- * posted queue holds them. A link-message head carries the four the pin's
- * call builds (head_lm_sender, head_lm_num, the str bytes, the 16-byte key),
- * each pointer valid for the call and its text length at most
- * FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES (Q243). *head_outcome reports what the drive
+ * posted queue holds them. An email head (Q273a) carries the mail's
+ * four texts as one packed buffer, head_email of head_email_len bytes: four
+ * [u32 little-endian length][bytes] runs in the event's own order — time,
+ * sender, subject, message — the same shape the lane's request wire uses, so
+ * the pusher unpacks one buffer instead of taking four more pointers. The
+ * four texts together are at most FERROAN_EXECUTOR_EMAIL_POST_BYTES; the
+ * packed buffer is that plus twenty bytes for the four lengths and the
+ * trailing integer, and the call refuses a buffer longer than that. A
+ * link-message head carries the four the pin's call builds (head_lm_sender,
+ * head_lm_num, the str bytes, the 16-byte key), each pointer valid for the
+ * call and its text length at most FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES
+ * (Q243). *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
  * observations. Returns 0 when the drive ran,
@@ -425,6 +458,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_ds_key,
                                      const uint8_t *head_ds_data,
                                      size_t head_ds_data_len,
+                                     const uint8_t *head_email, size_t head_email_len,
                                      int32_t head_lm_sender, int32_t head_lm_num,
                                      const uint8_t *head_lm_text,
                                      size_t head_lm_text_len,

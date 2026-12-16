@@ -2269,6 +2269,16 @@ enum Inbound {
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
     },
+    /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
+    /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
+    /// matching prims onto the requester
+    /// (`LandObject.SendForceObjectSelect` 1743-1780). One post, no answer.
+    ParcelSelectObjects {
+        agent: Uuid,
+        local_id: i32,
+        request_type: u32,
+        return_ids: Vec<Uuid>,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -5235,6 +5245,28 @@ impl TerrainFrame {
         self.push(Inbound::ObjectDeselect { local_ids })
     }
 
+    /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
+    /// list is bounded twice before it is kept: the wire format counts the
+    /// `ReturnIDs` block in a u8 — at most 255 ids, the generated decoder's
+    /// own read — and the circuit refuses a datagram over `udp.datagram`
+    /// (4096 bytes, about 250 ids at 16 bytes each), so it needs no further
+    /// cap here. The LIST filter's linear membership test mirrors the pin's
+    /// `returnIDs.Contains` (`LandObject.cs` 1768) over the parcel's roots.
+    pub fn parcel_select_objects(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        request_type: u32,
+        return_ids: Vec<Uuid>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelSelectObjects {
+            agent,
+            local_id,
+            request_type,
+            return_ids,
+        })
+    }
+
     /// Keep the rez follow-up off the next frames until
     /// [`Self::schedule_rez_follow_ups`].
     #[cfg(test)]
@@ -6888,6 +6920,12 @@ fn apply(post: Inbound, scene: &mut Scene) {
             owner_ids,
             task_ids,
         } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
+        Inbound::ParcelSelectObjects {
+            agent,
+            local_id,
+            request_type,
+            return_ids,
+        } => scene.apply_parcel_select_objects(agent, local_id, request_type, &return_ids),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -13233,6 +13271,7 @@ impl Scene {
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
+                local_id: prim.local_id,
                 position: prim.position,
                 owner: prim.owner,
                 group: prim.group,
@@ -13608,6 +13647,114 @@ impl Scene {
         // 3868: `OutPacket(reply, ThrottleOutPacketType.Land)`. The reply
         // rides the avatar feed the way `AvatarPacket::ParcelOverlay` does.
         self.send(&agent, AvatarPacket::ParcelInfoReply(Box::new(reply)));
+    }
+
+    /// `ClientOnParcelSelectObjects` (`LandManagementModule.cs` 1705-1708) into
+    /// `LandObject.SendForceObjectSelect` (1743-1780) and
+    /// `LLClientView.SendForceClientSelectObjects` (6920-6962).
+    ///
+    /// The pin's dispatch indexes `m_landList[local_id]` with no lookup and no
+    /// lock, so an unknown local id throws before any selection is sent (TB234);
+    /// that throw is the observed outcome and Ferroan returns before any packet.
+    /// A caller the LandOptions gate refuses gets no packet (1745). An admitted
+    /// caller gets the parcel's prims the request type admits as
+    /// `ForceObjectSelect` packets of at most 251 local ids each, the first with
+    /// `ResetList` set (6922, 6934-6940); an empty selection sends nothing,
+    /// because the pin's `while (ObjectIDs.Count > 0)` never runs (6925).
+    fn apply_parcel_select_objects(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        request_type: u32,
+        return_ids: &[Uuid],
+    ) {
+        /// `SendForceClientSelectObjects`' `MAX_OBJECTS_PER_PACKET` (6922).
+        const MAX_OBJECTS_PER_PACKET: usize = 251;
+
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // TB234: the pin throws on an unknown local id at 1707, before any
+        // selection. Ferroan sends nothing.
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        // `SendForceObjectSelect` (1745) asks the LandOptions gate with
+        // `allowManager` true; `CanEditParcelProperties` (1410) drops it and
+        // passes false, so an estate manager who is not the owner or an
+        // administrator is refused (TB233).
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            parcel,
+            crate::parcels::edit::powers::LAND_OPTIONS,
+            true,
+        );
+        if !allowed {
+            return;
+        }
+        // The roots over the parcel, with the rebuild's membership filters —
+        // a temporary root stays, an attached root is out
+        // (`select_over`) — and sorted by local id so a replay is
+        // deterministic (the pin's `primsOverMe` is an insertion-ordered list
+        // a rebuild reshuffles).
+        let (_, live, shadowed) = self.objects.count_inputs();
+        let live: Vec<crate::parcels::LivePrim> = live
+            .into_iter()
+            .map(|prim| crate::parcels::LivePrim {
+                local_id: prim.local_id,
+                position: prim.position,
+                owner: prim.owner,
+                group: prim.group,
+                parts: prim.parts,
+                temporary: prim.temporary,
+                selected: prim.selected,
+            })
+            .collect();
+        let posed = self.objects.posed_root_positions();
+        let mut roots = crate::parcels::select_over(
+            &map,
+            &self.groups,
+            &live,
+            &posed,
+            &shadowed,
+            &|local_id| self.objects.is_attachment(local_id),
+            local_id,
+        );
+        roots.sort_by_key(|root| root.local_id);
+        // `SendForceObjectSelect` 1755-1772: the request type picks the filter
+        // and a root whose local id is 0 is never forced (`obj.LocalId > 0`).
+        let ids = crate::parcels::forced_select_ids(
+            &roots,
+            request_type,
+            parcel.owner,
+            parcel.group,
+            agent,
+            return_ids,
+        );
+        // `SendForceClientSelectObjects` (6920-6962): 251 local ids per packet,
+        // `ResetList` on the first, nothing at all when the selection is empty.
+        for (index, chunk) in ids.chunks(MAX_OBJECTS_PER_PACKET).enumerate() {
+            self.send(
+                &agent,
+                AvatarPacket::ForceObjectSelect {
+                    reset_list: index == 0,
+                    local_ids: chunk.to_vec(),
+                },
+            );
+        }
     }
 
     /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
@@ -39314,7 +39461,10 @@ mod tests {
                 | AvatarPacket::Descendents(_)
                 // The resent region handshake (Q621) falls on a viewer's own
                 // terrain write, and carries no agent id to report.
-                | AvatarPacket::RegionHandshake(_) => None,
+                | AvatarPacket::RegionHandshake(_)
+                // A parcel selection (Q705) forces ids on the viewer that
+                // asked for them, never on an arrival.
+                | AvatarPacket::ForceObjectSelect { .. } => None,
             })
             .collect()
     }
@@ -42188,6 +42338,562 @@ mod tests {
         );
         assert_eq!(clean_time(&scene), 60, "the administrator's field stores");
         assert!(sent.lock().unwrap().is_empty(), "the path sends nothing");
+    }
+
+    /// Prims over the region's parcels, admitted from storage: one root each at
+    /// the given position, owner and group. `StoredScene::admit` assigns the
+    /// local ids from the allocator in order, so a caller reads them back from
+    /// the scene's groups.
+    fn seed_objects(roots: &[([f32; 3], Uuid, Uuid)]) -> Arc<StoredScene> {
+        let mut next = 100u32;
+        Arc::new(StoredScene::admit(
+            Arc::new(
+                roots
+                    .iter()
+                    .map(|(position, owner, group)| {
+                        let mut part = crate::xml::blank_part();
+                        part.group_position = *position;
+                        part.owner_id = *owner;
+                        part.group_id = *group;
+                        ObjectGroup {
+                            from_item_id: Uuid::nil(),
+                            rez_parameter: None,
+                            parts: vec![part],
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        ))
+    }
+
+    /// The `ForceObjectSelect` packets a feed holds, in arrival order: each
+    /// packet's `ResetList` flag and its local ids.
+    fn force_select_packets(feed: &ViewerFeed) -> Vec<(bool, Vec<u32>)> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ForceObjectSelect {
+                    reset_list,
+                    local_ids,
+                } => Some((reset_list, local_ids)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `ForceObjectSelect` local ids a feed holds, in arrival order.
+    fn force_selects(feed: &ViewerFeed) -> Vec<u32> {
+        force_select_packets(feed)
+            .into_iter()
+            .flat_map(|(_, local_ids)| local_ids)
+            .collect()
+    }
+
+    /// `ClientOnParcelSelectObjects` (LandManagementModule.cs 1705-1708) into
+    /// `SendForceObjectSelect` (LandObject.cs 1743-1780) over real prims: the
+    /// LandOptions gate admits the parcel owner and an administrator, the
+    /// request type filters the prims over the parcel, and the ids are forced
+    /// onto the requester. A refused caller — a stranger or, on TB233, an estate
+    /// manager the gate refuses despite `allowManager` — an unknown local id
+    /// (TB234, the pin throws at 1707) and an admitted caller with no match all
+    /// send nothing. The gate's group-member power branch is covered at the
+    /// frame by `the_parcel_select_fixture_replays_at_the_frame`, which reads
+    /// the membership and the powers from the pin's fixture; this path calls
+    /// the same gate `parcels::edit::every_case_matches_the_pin` replays.
+    #[tokio::test]
+    async fn a_parcel_selection_forces_the_admitted_prims() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(71);
+        let manager = Uuid::from_u128(72);
+        let admin = Uuid::from_u128(73);
+        // `LandChannel.LAND_SELECT_OBJECTS_*` (LandChannel.cs 49-51) and
+        // `ObjectReturnType.List` (OpenMetaverse ParcelManager.cs 44-58), the
+        // same values `parcels::properties::SELECT_*` carries.
+        const OWNER: u32 = 2;
+        const OTHER: u32 = 8;
+        const LIST: u32 = 16;
+        // 100 and 101 are over the parcel (128, 128); 102 is over West (6, 2).
+        scene.objects = seed_objects(&[
+            ([128.0, 128.0, 25.0], owner, Uuid::nil()),
+            ([128.0, 128.0, 25.0], stranger, Uuid::nil()),
+            ([6.0, 2.0, 30.0], owner, Uuid::nil()),
+        ]);
+        scene.groups = Arc::clone(&scene.objects.groups);
+        let (feed, _open) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let select = |scene: &mut Scene, kind: u32, list: Vec<Uuid>| {
+            apply(
+                Inbound::ParcelSelectObjects {
+                    agent: owner,
+                    local_id,
+                    request_type: kind,
+                    return_ids: list,
+                },
+                scene,
+            );
+            force_selects(&feed)
+        };
+
+        // OWNER: the parcel owner's prim over the parcel (100). The stranger's
+        // prim (101) and the owner's prim over West (102) are not it.
+        assert_eq!(select(&mut scene, OWNER, vec![]), vec![100]);
+        // OTHER: every prim over the parcel the requester does not own (101).
+        assert_eq!(select(&mut scene, OTHER, vec![]), vec![101]);
+        // LIST: the prims whose owner is in the returned list (100).
+        assert_eq!(select(&mut scene, LIST, vec![owner]), vec![100]);
+        // LIST naming the stranger picks the stranger's prim (101).
+        assert_eq!(select(&mut scene, LIST, vec![stranger]), vec![101]);
+
+        // A refused caller (a stranger is not the owner, an administrator or a
+        // member) gets no packet.
+        let (sfeed, _open) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: stranger,
+                local_id,
+                request_type: OWNER,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert!(force_selects(&sfeed).is_empty(), "the stranger is refused");
+
+        // An unknown local id sends nothing: the pin throws at 1707 (TB234).
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id: 9999,
+                request_type: OWNER,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert!(
+            force_selects(&feed).is_empty(),
+            "the missing parcel sends nothing"
+        );
+
+        // An admitted caller with no match sends nothing: the pin's send loop
+        // (LLClientView.cs 6925) never runs on an empty list. A LIST naming an
+        // owner with no prim over the parcel matches nothing.
+        assert!(select(&mut scene, LIST, vec![Uuid::from_u128(88)]).is_empty());
+
+        // TB233: an estate manager is refused the LandOptions gate even though
+        // the call site passes `allowManager` true — `CanEditParcelProperties`
+        // (PermissionsModule.cs 1410) drops it — so the selection sends nothing.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(None, vec![manager], false);
+        let (mfeed, _mopen) = open_viewer_flags(&mut scene, manager, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: manager,
+                local_id,
+                request_type: OWNER,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert!(
+            force_selects(&mfeed).is_empty(),
+            "the estate manager is refused"
+        );
+
+        // An administrator is admitted by the gate's IsAdministrator term, and
+        // the OWNER selection then forces the parcel owner's prim over the parcel.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_administrator(Arc::new(move |agent| agent == admin));
+        let (afeed, _aopen) = open_viewer_flags(&mut scene, admin, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: admin,
+                local_id,
+                request_type: OWNER,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            force_selects(&afeed),
+            vec![100],
+            "the administrator is admitted"
+        );
+    }
+
+    /// One row of `fixtures/parcel-select/observations.json`: the input the
+    /// oracle fed the pin's `ClientOnParcelSelectObjects` and what it recorded.
+    /// The row's `parcelLocalId` is the harness's dictionary key and its
+    /// `called` axis is the oracle's land channel — neither is observable at
+    /// the frame — so the replay reads neither.
+    #[derive(serde::Deserialize)]
+    struct SelectRow {
+        input: SelectInput,
+        observed: SelectObserved,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectInput {
+        id: String,
+        actor: String,
+        #[serde(rename = "userLevel")]
+        user_level: i32,
+        member: bool,
+        powers: u64,
+        #[serde(rename = "estateManagers")]
+        estate_managers: bool,
+        #[serde(rename = "ownerId")]
+        owner_id: Option<String>,
+        #[serde(rename = "groupId")]
+        group_id: Option<String>,
+        #[serde(rename = "groupOwned")]
+        group_owned: bool,
+        prims: Option<Vec<SelectPrim>>,
+        #[serde(rename = "requestType")]
+        request_type: u32,
+        #[serde(rename = "returnIds")]
+        return_ids: Option<Vec<String>>,
+        #[serde(rename = "missingParcel")]
+        missing_parcel: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectPrim {
+        #[serde(rename = "localId")]
+        local_id: u32,
+        owner: String,
+        group: Option<String>,
+        /// The root's `PrimFlags.TemporaryOnRez` mark: the rebuild that
+        /// refills `primsOverMe` keeps a temporary prim
+        /// (LandManagementModule.cs 1205-1207), so the selection does.
+        #[serde(default)]
+        temporary: bool,
+        /// The group's `IsAttachment` fact: the rebuild drops an attached
+        /// root, so the selection never sees it.
+        #[serde(default)]
+        attachment: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectObserved {
+        id: String,
+        thrown: Option<String>,
+        ids: Vec<u32>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectFixture {
+        users: SelectUsers,
+        cases: Vec<SelectRow>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectUsers {
+        #[serde(rename = "estateOwner")]
+        estate_owner: String,
+        manager: String,
+        #[serde(rename = "parcelOwner")]
+        parcel_owner: String,
+        stranger: String,
+        #[serde(rename = "parcelGroup")]
+        parcel_group: String,
+        #[serde(rename = "otherGroup")]
+        other_group: String,
+    }
+
+    /// The fixture's user names to ids, the oracle's `ActorId` and `Ref`: the
+    /// actor and reference names both resolve through the fixture's `users`
+    /// block, and `member` and `admin` are the stranger, as the oracle maps
+    /// them.
+    fn select_ref(users: &SelectUsers, name: &str) -> Uuid {
+        let text = match name {
+            "owner" => &users.parcel_owner,
+            "estate-owner" => &users.estate_owner,
+            "manager" => &users.manager,
+            "stranger" | "admin" | "member" => &users.stranger,
+            "parcelGroup" => &users.parcel_group,
+            "otherGroup" => &users.other_group,
+            other => panic!("the fixture's unknown reference {other}"),
+        };
+        text.parse()
+            .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
+    }
+
+    fn select_fixture() -> SelectFixture {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-select/observations.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+        serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("the parcel-select fixture parses: {error}"))
+    }
+
+    /// Prims over the region's parcels at the caller's own local ids: one root
+    /// each at the given position, owner, group and temporary mark.
+    /// `StoredScene::admit` allocates from the caller's closure in storage
+    /// order, so the fixture's recorded local ids — 0 included — are the
+    /// roots' own.
+    fn seed_objects_at(roots: &[(u32, [f32; 3], Uuid, Uuid, bool)]) -> Arc<StoredScene> {
+        /// `PrimFlags.TemporaryOnRez`, the mark a script-rezzed temporary prim
+        /// carries and the rebuild that refills `primsOverMe` keeps
+        /// (LandManagementModule.cs 1205-1207).
+        const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+        let mut ids = roots.iter().map(|(local_id, ..)| *local_id);
+        Arc::new(StoredScene::admit(
+            Arc::new(
+                roots
+                    .iter()
+                    .map(|(_, position, owner, group, temporary)| {
+                        let mut part = crate::xml::blank_part();
+                        part.group_position = *position;
+                        part.owner_id = *owner;
+                        part.group_id = *group;
+                        if *temporary {
+                            part.flags |= TEMPORARY_ON_REZ;
+                        }
+                        ObjectGroup {
+                            from_item_id: Uuid::nil(),
+                            rez_parameter: None,
+                            parts: vec![part],
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                ids.next()
+                    .unwrap_or_else(|| panic!("the allocator ran past the fixture's prims"))
+            },
+        ))
+    }
+
+    /// The 15 recorded cases of `fixtures/parcel-select/observations.json`
+    /// replayed at the frame through the real inbound
+    /// (`Inbound::ParcelSelectObjects`), each on a fresh scene: the parcel
+    /// under test is rebuilt with the case's owner, group and group-owned flag
+    /// the way the harness built its `LandData`, the case's grid level folds
+    /// into the administrator rule, the case's estate staff into the estate
+    /// row, the case's membership and powers into the requester's viewer
+    /// rights, and the case's prims are seeded at the fixture's own local ids
+    /// over the parcel — a temporary prim with its `PrimFlags.TemporaryOnRez`
+    /// mark and an attached root through the group-side `m_isAttachment`
+    /// registry, the two facts the rebuild that refills the pin's
+    /// `primsOverMe` filters on. The forced ids are compared with what the pin
+    /// recorded.
+    ///
+    /// This is the gate axis read back from the fixture rather than mirrored:
+    /// the powers table (`LAND_OPTIONS`) and the membership the gate asks are
+    /// the case's, so swapping the power for another or answering no membership
+    /// turns `member-admits-owner-select`, `member-without-power-refused` and
+    /// `group-select` red. So is the membership axis the rebuild's filters read
+    /// back: a selection that dropped temporary prims turns `temporary-select`
+    /// red and one that kept attachments turns `attachment-excluded` red. The
+    /// frame cannot see the fixture's `called` axis — a refused caller and an
+    /// admitted caller with no match both leave no packets — so the comparison
+    /// is the forced ids, empty for both; the `called` distinction lives at the
+    /// oracle's land channel. The pin's `KeyNotFoundException` at the dispatch
+    /// (TB234) is Ferroan's documented "sends nothing", which the empty ids
+    /// carry.
+    #[tokio::test]
+    async fn the_parcel_select_fixture_replays_at_the_frame() {
+        let fixture = select_fixture();
+        assert_eq!(fixture.cases.len(), 15, "the fixture carries fifteen cases");
+        let parcels = loaded_region_parcels().await;
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        for row in &fixture.cases {
+            let input = &row.input;
+            let case = &input.id;
+            assert_eq!(case, &row.observed.id, "{case}: the row's two halves agree");
+            let actor = select_ref(&fixture.users, &input.actor);
+            // The parcel's owner, group and group-owned flag, as the harness
+            // built its LandData: a null owner is the fixture's parcel owner,
+            // a null group the zero vector.
+            let parcel_owner = input
+                .owner_id
+                .as_deref()
+                .map(|text| {
+                    text.parse()
+                        .unwrap_or_else(|error| panic!("{case}: the owner id parses: {error}"))
+                })
+                .unwrap_or_else(|| select_ref(&fixture.users, "owner"));
+            let parcel_group = input
+                .group_id
+                .as_deref()
+                .map(|text| {
+                    text.parse()
+                        .unwrap_or_else(|error| panic!("{case}: the group id parses: {error}"))
+                })
+                .unwrap_or_default();
+            // The parcel under test, rebuilt with the case's fields. The
+            // fixture's own local id is the harness's dictionary key; the
+            // frame's parcel under test is the one at (128, 128).
+            let mut parcel = parcels.by_local_id(local_id).cloned().unwrap();
+            parcel.owner = parcel_owner;
+            parcel.group = parcel_group;
+            parcel.group_owned = input.group_owned;
+            let map = Arc::new(
+                parcels
+                    .replaced(local_id, parcel)
+                    .expect("the parcel replaces"),
+            );
+            let mut scene = scene_with(&map);
+            // The case's grid level folds into the administrator rule the way
+            // the harness's `IsGridAdministrator` does: the account service
+            // answers the case's level and grid gods are allowed, so only a
+            // level of 200 or more is an administrator.
+            let level = input.user_level;
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .set_administrator(Arc::new(move |agent| agent == actor && level >= 200));
+            // The case's estate staff: the harness adds the manager when the
+            // case says so. The gate drops the estate-manager answer anyway
+            // (TB233), so this only decides who the estate staff is.
+            scene.parcels.as_ref().unwrap().set_estate(
+                None,
+                if input.estate_managers {
+                    vec![select_ref(&fixture.users, "manager")]
+                } else {
+                    Vec::new()
+                },
+                false,
+            );
+            // The case's prims at the fixture's own local ids, over the parcel
+            // under test.
+            let prims: Vec<(u32, [f32; 3], Uuid, Uuid, bool)> = input
+                .prims
+                .iter()
+                .flatten()
+                .map(|prim| {
+                    (
+                        prim.local_id,
+                        [128.0, 128.0, 25.0],
+                        select_ref(&fixture.users, &prim.owner),
+                        prim.group
+                            .as_deref()
+                            .map_or(Uuid::nil(), |group| select_ref(&fixture.users, group)),
+                        prim.temporary,
+                    )
+                })
+                .collect();
+            let seeded = seed_objects_at(&prims);
+            scene.objects = seeded;
+            scene.groups = Arc::clone(&scene.objects.groups);
+            // The attached roots, through the group-side `m_isAttachment`
+            // registry — `set_attachment` is its one writer, and the rebuild
+            // that refills the pin's `primsOverMe` drops what it marks
+            // (LandManagementModule.cs 1205-1207).
+            for prim in input.prims.iter().flatten().filter(|prim| prim.attachment) {
+                scene.objects.set_attachment(prim.local_id, 1);
+            }
+            // The requester's viewer, with the case's membership and powers.
+            let (feed, _open) = open_viewer_flags(&mut scene, actor, true, 1 << 7);
+            if input.member {
+                let mut rights = DeleteRights::default();
+                rights.groups.insert(parcel_group, input.powers);
+                apply(
+                    Inbound::DeleteRights {
+                        agent: actor,
+                        rights,
+                    },
+                    &mut scene,
+                );
+            }
+            // The request, at the parcel under test or at an id the map does
+            // not hold for the case the pin threw on.
+            let request_local_id = if input.missing_parcel { 9999 } else { local_id };
+            let return_ids: Vec<Uuid> = input
+                .return_ids
+                .iter()
+                .flatten()
+                .map(|name| select_ref(&fixture.users, name))
+                .collect();
+            apply(
+                Inbound::ParcelSelectObjects {
+                    agent: actor,
+                    local_id: request_local_id,
+                    request_type: input.request_type,
+                    return_ids,
+                },
+                &mut scene,
+            );
+            let forced = force_selects(&feed);
+            if let Some(thrown) = &row.observed.thrown {
+                // The pin threw at the dispatch (TB234); Ferroan's documented
+                // shape for a throw the pin produces is to send nothing.
+                assert!(
+                    forced.is_empty(),
+                    "{case}: the pin threw {thrown}, Ferroan sends nothing"
+                );
+            } else {
+                assert_eq!(forced, row.observed.ids, "{case}: the forced ids");
+            }
+        }
+    }
+
+    /// `SendForceClientSelectObjects` (LLClientView.cs 6920-6962) splits the
+    /// forced ids at `MAX_OBJECTS_PER_PACKET` (251) and sets `ResetList` on the
+    /// first packet only: a selection over 251 roots leaves two packets, the
+    /// first 251 ids with the flag and the second the remainder without it, the
+    /// local ids ascending across both.
+    #[tokio::test]
+    async fn a_selection_past_251_prims_splits_and_resets_once() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        // 260 roots over the parcel, all the requester's own, so an OWNER
+        // selection (LandChannel 2) forces all 260 and the send splits at 251.
+        let roots: Vec<([f32; 3], Uuid, Uuid)> = (0..260)
+            .map(|_| ([128.0, 128.0, 25.0], owner, Uuid::nil()))
+            .collect();
+        scene.objects = seed_objects(&roots);
+        scene.groups = Arc::clone(&scene.objects.groups);
+        let (feed, _open) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: owner,
+                local_id,
+                request_type: 2,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        let packets = force_select_packets(&feed);
+        assert_eq!(packets.len(), 2, "260 ids split at 251 per packet");
+        assert!(packets[0].0, "the first packet resets the viewer's list");
+        assert_eq!(packets[0].1.len(), 251);
+        assert!(!packets[1].0, "a later packet does not reset");
+        assert_eq!(packets[1].1.len(), 9);
+        let all: Vec<u32> = packets
+            .iter()
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .collect();
+        assert_eq!(all.len(), 260);
+        assert!(
+            all.windows(2).all(|pair| pair[0] < pair[1]),
+            "the local ids ascend across both packets"
+        );
+        assert_eq!((all.first(), all.last()), (Some(&100), Some(&359)));
     }
 
     /// An unknown local id stores and sends nothing, as

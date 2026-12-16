@@ -606,7 +606,8 @@ pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
-/// (Q375), or a `link_message` event with the pin's four (Q243).
+/// (Q375), a `link_message` event with the pin's four (Q243), or an `email`
+/// event with the mail's five (Q273a).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -634,21 +635,29 @@ pub enum SessionPost {
     /// `PostObjectEvent` posts one to the prim's lane and `DrainPrimLane` to
     /// every LSL item in it (`PhloxEngine.cs` 1968-2059).
     LinkMessage(LinkMessagePost),
+    /// An `email` event, with the five values its `email()` handler reads
+    /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
+    /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
+    /// detect array is the empty one the pin passes
+    /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
+    Email(crate::service::ServiceMail),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
-    /// the asker's own `dataserver` copy and a `link_message` ordinary ones,
-    /// and a `dataserver` copy marked as another script's answer the
-    /// other-answer kind the half-depth pre-check drops
+    /// the asker's own `dataserver` copy, a `link_message` and an `email`
+    /// event ordinary ones, and a `dataserver` copy marked as another
+    /// script's answer the other-answer kind the half-depth pre-check drops
     /// (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) | Self::Object(_) | Self::LinkMessage(_) => {
-                Posted::Ordinary
-            }
+            Self::Listen(_)
+            | Self::RemoteData(_)
+            | Self::Object(_)
+            | Self::LinkMessage(_)
+            | Self::Email(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -674,6 +683,8 @@ enum PostPayload {
     Dataserver(DataserverPost),
     /// A `link_message` event's four values (Q243).
     Link(LinkMessagePost),
+    /// An `email` event's five values (Q273a).
+    Email(crate::service::ServiceMail),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -692,6 +703,8 @@ pub enum PostRef<'a> {
     Dataserver(&'a DataserverPost),
     /// A `link_message` event, with its four values (Q243).
     LinkMessage(&'a LinkMessagePost),
+    /// An `email` event, with its five values (Q273a).
+    Email(&'a crate::service::ServiceMail),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -701,15 +714,17 @@ pub enum PostRef<'a> {
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
-/// `Object` kind's holds the event's detect records (Q272) and a
-/// `Dataserver` kind's holds the query key and the answer's text (Q375).
+/// `Object` kind's holds the event's detect records (Q272), a
+/// `Dataserver` kind's holds the query key and the answer's text (Q375) and
+/// an `Email` kind's holds the mail's five (Q273a).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
 /// `remote_data` event waits in the same way (Q443), the queue a touch or
-/// collision event waits in while its script sleeps or runs (Q272), and the
+/// collision event waits in while its script sleeps or runs (Q272), the
 /// queue a `dataserver` answer waits in while its script sleeps on the
-/// reader's own pause (Q375). Delivery takes the front, as that queue runs.
+/// reader's own pause (Q375), and the queue an `email` event waits in
+/// (Q273a). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -744,6 +759,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
             Some(Some(PostPayload::Link(link))) => Some(PostRef::LinkMessage(link)),
+            Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             None => None,
         }
     }
@@ -777,6 +793,7 @@ impl PostedQueue {
             SessionPost::Object(object) => Some(PostPayload::Object(object)),
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
             SessionPost::LinkMessage(link) => Some(PostPayload::Link(link)),
+            SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
         };
         self.payloads.push_back(payload);
         true
@@ -793,6 +810,7 @@ impl PostedQueue {
             Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
             Some(PostPayload::Link(link)) => Some(SessionPost::LinkMessage(link)),
+            Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
         }
     }
 
@@ -824,9 +842,10 @@ impl PostedQueue {
     /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
     /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
-    /// (Q375) and `LINK_MESSAGE` for a link message (Q243), as the harness's
-    /// `QueueText` spells the event types (`SupportedEventList.cs`'s
-    /// `DATASERVER`, the pin's enum member at 32).
+    /// (Q375), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for an
+    /// `email` event (Q273a), as the harness's `QueueText` spells the event
+    /// types (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member
+    /// at 32).
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -835,6 +854,7 @@ impl PostedQueue {
             Some(PostPayload::Object(object)) => object.event.name(),
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
             Some(PostPayload::Link(_)) => "LINK_MESSAGE",
+            Some(PostPayload::Email(_)) => "EMAIL",
         })
     }
 }
@@ -1759,6 +1779,7 @@ mod tests {
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -1930,6 +1951,7 @@ mod tests {
                                 value: LaneAnswer::String(b"First User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else if key.ends_with(b"b270") {
                             body_second.run();
@@ -1937,6 +1959,7 @@ mod tests {
                                 value: LaneAnswer::String(b"Second User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else {
                             Err(LaneFault {
@@ -2119,6 +2142,7 @@ mod tests {
                                 key,
                                 data: name.as_bytes().to_vec(),
                             }),
+                            email: None,
                         })
                     }),
                 },

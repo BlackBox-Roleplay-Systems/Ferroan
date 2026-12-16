@@ -192,6 +192,7 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
                 asset_uri: None,
                 account_uri: None,
                 auth_uri: None,
+                grid_uri: None,
                 griduser_uri: None,
                 agentprefs_uri: None,
                 presence_uri: None,
