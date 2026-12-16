@@ -2076,11 +2076,14 @@ mod tests {
             Some(Vec::new())
         );
         // Another method name converts nothing, and this method answers for no
-        // other name.
+        // other name. The third is the pin's own name in capitals, and it is the
+        // case witness: another name falls to the `switch`'s `default`
+        // (11329–11341), whose comparison is ordinal, so a matcher that folded
+        // case would answer `Some` here and this assertion would go red.
         assert!(estate_covenant_change(&message(b"setregioninfo", &[&hyphenated])).is_none());
         assert!(estate_covenant_change(&message(b"texturedetail", &[&hyphenated])).is_none());
         assert!(
-            estate_covenant_change(&message(b"ESTATECHANGECOVENTID", &[&hyphenated])).is_none()
+            estate_covenant_change(&message(b"ESTATECHANGECOVENANTID", &[&hyphenated])).is_none()
         );
     }
 
