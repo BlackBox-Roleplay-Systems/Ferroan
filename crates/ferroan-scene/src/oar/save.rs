@@ -2192,15 +2192,33 @@ mod tests {
             // among them: the gather named it, the body source answered no
             // bytes, and the writer skips it — `assets_missing` names it. The
             // archive holds what was written, and that is the recording's.
+            // The plan's `assets/` names are the recording's wherever it has
+            // one: a gathered id the pin wrote a member for must plan exactly
+            // that name, and the only gathered id without a recorded member is
+            // the null-answered one, whose name the pin never wrote and so the
+            // gatherer's rule supplies alone.
             let split = expected
                 .iter()
                 .position(|path| path.starts_with("assets/"))
                 .unwrap_or(expected.len());
             let mut plan_expected: Vec<String> = expected[..split].to_vec();
             if with_assets {
-                plan_expected.extend(gathered.iter().map(|(id, type_code)| {
-                    crate::oar::save_assets::asset_member_path(*id, *type_code).0
-                }));
+                for (id, type_code) in &gathered {
+                    let name = crate::oar::save_assets::asset_member_path(*id, *type_code).0;
+                    let recorded = expected[split..]
+                        .iter()
+                        .find(|path| crate::oar::save_assets::asset_member_id(path) == Some(*id));
+                    match recorded {
+                        Some(recorded) => {
+                            assert_eq!(&name, recorded, "the planned name for {id}");
+                        }
+                        None => assert_eq!(
+                            *id, missing,
+                            "a gathered id the recording never named: {id}"
+                        ),
+                    }
+                    plan_expected.push(name);
+                }
             }
             let plan_expected: Vec<&str> = plan_expected.iter().map(String::as_str).collect();
             assert_eq!(planned, plan_expected, "{}", at("member plan"));

@@ -1270,9 +1270,13 @@ impl UuidGatherer {
     }
 
     /// The `ExtraParams` branch (1101–1144): the projection texture and the
-    /// render-material entries a stored object's extra parameters name.
+    /// render-material entries a stored object's extra parameters name. The
+    /// pin's sculpt read in this branch is the commented-out
+    /// `/* multiple store ... */` block (1131–1139), so the blob's sculpt
+    /// texture — the first id [`xml::shape_texture_ids`] answers — is
+    /// gathered nowhere here.
     fn record_extra_params(&mut self, bytes: &[u8]) {
-        let (projection, _sculpt) = xml::shape_texture_ids(bytes);
+        let (_sculpt, projection) = xml::shape_texture_ids(bytes);
         if !projection.is_nil()
             && !self.skip.contains(&projection)
             && !self.failed.contains(&projection)
@@ -1809,6 +1813,133 @@ mod tests {
         assert!(!got.contains(&(face_material, TEXTURE)), "{got:?}");
     }
 
+    /// `AddForInspection(sceneObject)`'s extra-parameter reads (399–423) and
+    /// `RecordMaterialsUuids` (467) over a part that carries all of them: the
+    /// shape's sculpt and projection textures each gathered straight away as a
+    /// texture, its render-material entry queued through the pin's
+    /// `AddForInspection(id, Material)` (405–411), the material override's
+    /// embedded id queued through the string scan (414–421), and the
+    /// dyn-attribute `NormMap`/`SpecMap` pair gathered as textures (711–766).
+    /// The blank part's plywood default texture (captured at pin `1052cbae82`,
+    /// the pin's `PrimitiveBaseShape.DEFAULT_TEXTURE`) is gathered first, as
+    /// it is for every real part — the isolation the oracle records is the
+    /// deletion of the other groups, not a blank part's shape.
+    #[test]
+    fn the_object_pass_gathers_the_extra_params_and_dyn_attribute_ids() {
+        let plywood = Uuid::parse_str("89556747-24cb-43ed-920b-47caed15465f").unwrap();
+        let sculpt = id(0xe1);
+        let projection = id(0xe2);
+        let material = id(0xe3);
+        let embedded = id(0xe4);
+        let norm = id(0xe5);
+        let spec = id(0xe6);
+
+        // The blob is assembled through the same ported reader the viewer's
+        // update path runs (`apply_extra_param`: `ReadInUpdateExtraParam` then
+        // `ExtraParamsToBytes`), so the gather reads the encoding a stored part
+        // actually carries. The payloads are what the readers parse: the
+        // texture and the type byte `read_sculpt` (1519–1529) takes, the
+        // texture and three floats `read_projection` (1531–1542) takes, and
+        // the count, face and id `read_material_entries` (1555–1573) takes.
+        let mut sculpt_payload = [0u8; 17];
+        sculpt_payload[..16].copy_from_slice(sculpt.as_bytes());
+        sculpt_payload[16] = 1;
+        let mut projection_payload = [0u8; 28];
+        projection_payload[..16].copy_from_slice(projection.as_bytes());
+        let mut material_payload = vec![1u8, 0];
+        material_payload.extend_from_slice(material.as_bytes());
+
+        let mut part = crate::xml::blank_part();
+        let mut extra =
+            crate::xml::apply_extra_param(&part.shape.extra_params, 0x30, true, &sculpt_payload)
+                .expect("sculpt extras");
+        extra = crate::xml::apply_extra_param(&extra, 0x40, true, &projection_payload)
+            .expect("projection extras");
+        extra = crate::xml::apply_extra_param(&extra, 0x80, true, &material_payload)
+            .expect("material extras");
+        part.shape.extra_params = extra;
+
+        // The override's text (817–842): the scan finds the id's first `-` at
+        // unit 8 and reads the 36 units ending two before it, so the id sits
+        // at 0 and the four trailing units carry the loop bound past the id.
+        part.shape.materials = Some(crate::payloads::RenderMaterials {
+            overrides: Some(vec![crate::payloads::MaterialOverride {
+                te_index: 0,
+                data: format!("{}tail", embedded.hyphenated()),
+            }]),
+        });
+
+        // `RecordMaterialsUuids` (711–766): the OpenSim store's Materials
+        // array, one element's Material map and its two keys, one as a string
+        // and one as a UUID.
+        let mut material_map = ferroan_llsd::Map::new();
+        material_map.insert(
+            "NormMap".to_string(),
+            ferroan_llsd::Llsd::String(norm.hyphenated().to_string()),
+        );
+        material_map.insert("SpecMap".to_string(), ferroan_llsd::Llsd::Uuid(spec));
+        let mut element = ferroan_llsd::Map::new();
+        element.insert(
+            "Material".to_string(),
+            ferroan_llsd::Llsd::Map(material_map),
+        );
+        let mut store = ferroan_llsd::Map::new();
+        store.insert(
+            "Materials".to_string(),
+            ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Map(element)]),
+        );
+        let mut namespaces = ferroan_llsd::Map::new();
+        namespaces.insert("OpenSim".to_string(), ferroan_llsd::Llsd::Map(store));
+        part.dyn_attrs = Some(crate::payloads::DynAttrs { namespaces });
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_scene_object(&crate::objects::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        });
+
+        // The drain gathers each queued id with the type the source answers —
+        // the pin's `GetAssetUuids` records `asset.Type` (586–592), not the
+        // type the queue call passed — and short data names nothing further.
+        let mut source = |asked: Uuid| match asked {
+            x if x == material => Some(AssetData {
+                type_code: OS_MATERIAL,
+                data: b"<Material/>".to_vec(),
+            }),
+            x if x == embedded => Some(AssetData {
+                type_code: TEXTURE,
+                data: b"override-bytes".to_vec(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        // The order the pass reaches them in: the plywood default and the two
+        // shape textures and the dyn-attribute pair gathered straight away,
+        // then the render-material entry, then the override's embedded id,
+        // each with its fetched type.
+        assert_eq!(
+            gatherer.gathered(),
+            &[
+                (plywood, TEXTURE),
+                (sculpt, TEXTURE),
+                (projection, TEXTURE),
+                (norm, TEXTURE),
+                (spec, TEXTURE),
+                (material, OS_MATERIAL),
+                (embedded, TEXTURE),
+            ][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.asset_get_count(), 2);
+        assert_eq!(gatherer.error_count(), 0);
+        // The embedded id's uncertain mark (702–721) clears with its fetch.
+        assert!(!gatherer.uncertain.contains(&embedded));
+    }
+
     /// `GetAssetUuids` (538–642): a fetched asset is gathered with the type the
     /// service answers, a null one is failed and counted, and empty data is an
     /// error rather than a gather.
@@ -2060,6 +2191,80 @@ mod tests {
                 (default_texture, TEXTURE),
                 (animation, ANIMATION),
                 (task_asset, NOTECARD),
+            ][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.asset_get_count(), 2);
+        assert_eq!(gatherer.error_count(), 0);
+    }
+
+    /// The stored-object scan's `ExtraParams` branch (1101–1144): the blob's
+    /// projection texture gathered straight away and its render-material
+    /// entries queued through the pin's `AddForInspection(id, Material)`.
+    /// The pin's sculpt read in this branch is commented out — the
+    /// `/* multiple store ... */` block at 1131–1139 — so a sculpt texture
+    /// the blob carries is gathered nowhere here; a stored part's
+    /// `<SculptTexture>` element is the branch above it (1084–1091). The blob
+    /// is assembled through the same ported reader the live-path test uses.
+    #[test]
+    fn the_stored_object_scan_gathers_the_extra_params_projection_and_materials() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let object_id = id(0xf1);
+        let sculpt = id(0xf2);
+        let projection = id(0xf3);
+        let material = id(0xf4);
+
+        let mut sculpt_payload = [0u8; 17];
+        sculpt_payload[..16].copy_from_slice(sculpt.as_bytes());
+        sculpt_payload[16] = 1;
+        let mut projection_payload = [0u8; 28];
+        projection_payload[..16].copy_from_slice(projection.as_bytes());
+        let mut material_payload = vec![1u8, 0];
+        material_payload.extend_from_slice(material.as_bytes());
+
+        let mut extra = crate::xml::apply_extra_param(&[0], 0x30, true, &sculpt_payload)
+            .expect("sculpt extras");
+        extra = crate::xml::apply_extra_param(&extra, 0x40, true, &projection_payload)
+            .expect("projection extras");
+        extra = crate::xml::apply_extra_param(&extra, 0x80, true, &material_payload)
+            .expect("materials");
+        let extra_body = STANDARD.encode(&extra);
+
+        let xml = format!(
+            "<SceneObjectGroup><SceneObjectPart Name=\"t\">\
+             <ExtraParams>{extra_body}</ExtraParams>\
+             </SceneObjectPart></SceneObjectGroup>"
+        );
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_inspection(object_id);
+        let mut source = |asked: Uuid| match asked {
+            x if x == object_id => Some(AssetData {
+                type_code: OBJECT,
+                data: xml.as_bytes().to_vec(),
+            }),
+            x if x == material => Some(AssetData {
+                type_code: OS_MATERIAL,
+                data: b"<Material/>".to_vec(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        // The object first, recorded with the type the fetch answered, then
+        // the projection texture the blob's `0x40` block names, then the
+        // queued material entry with its fetched type. The blob's sculpt
+        // texture (`0x30` block) is in no list: the pin's read of it in this
+        // branch is the commented-out block above.
+        assert_eq!(
+            gatherer.gathered(),
+            &[
+                (object_id, OBJECT),
+                (projection, TEXTURE),
+                (material, OS_MATERIAL),
             ][..],
             "{:?}",
             gatherer.gathered()
