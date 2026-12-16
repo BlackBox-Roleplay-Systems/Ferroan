@@ -20,7 +20,8 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 use super::{
-    FOLDER_TYPE_NONE, IarAccounts, IarFolder, IarInventory, IarItem, IarUser, Notice, md5_hex,
+    FOLDER_TYPE_NONE, IarAccounts, IarContent, IarFolder, IarInventory, IarItem, IarSaveInventory,
+    IarUser, Notice, md5_hex,
 };
 
 /// The root folder name `GetRootFolder` looks for.
@@ -86,6 +87,18 @@ pub(super) enum DumpRow {
 pub(super) struct MemoryInventory {
     folders: Vec<IarFolder>,
     items: Vec<IarItem>,
+    accounts: Vec<IarUser>,
+    /// `parent` to the rows of `folders` naming it, in storage order.
+    ///
+    /// The production service answers `GetFolderContent` with a query on the
+    /// parent column and not by reading every folder the inventory holds, and
+    /// the scan this replaces was O(folders) per open: the save's walk opens
+    /// one folder per node, so a tree of 65,536 children of one root cost 4.3e9
+    /// comparisons and 46.64 seconds of one debug test, where the map answers
+    /// it in a second. The rows come back in the same storage order, which is
+    /// what the fixture's member order and the load's round trip both depend
+    /// on, and `docs/found/Q684.md` carries the measurement.
+    by_parent: HashMap<Uuid, Vec<usize>>,
 }
 
 impl MemoryInventory {
@@ -93,6 +106,8 @@ impl MemoryInventory {
         MemoryInventory {
             folders: Vec::new(),
             items: Vec::new(),
+            accounts: Vec::new(),
+            by_parent: HashMap::new(),
         }
     }
 
@@ -100,7 +115,22 @@ impl MemoryInventory {
     /// the column directly; the pin's oracle seeds through `AddFolder`, which
     /// accepts every fixed-id folder the fixture uses.
     pub fn seed_folder(&mut self, folder: IarFolder) {
+        self.by_parent
+            .entry(folder.parent)
+            .or_default()
+            .push(self.folders.len());
         self.folders.push(folder);
+    }
+
+    /// Seed an item as the fixture's seed section lists it, and an account as
+    /// the save's creator lookups resolve it. The pin's oracle seeds both
+    /// through the service, which accepts every fixed-id row the fixture uses.
+    pub fn seed_item(&mut self, item: IarItem) {
+        self.items.push(item);
+    }
+
+    pub fn seed_account(&mut self, user: IarUser) {
+        self.accounts.push(user);
     }
 
     /// The canonical dump from `root`: the folder row, its items in storage
@@ -172,14 +202,24 @@ impl IarInventory for MemoryInventory {
             .cloned()
     }
 
-    fn get_folder_content(&mut self, _owner: Uuid, folder: Uuid) -> Vec<IarFolder> {
+    fn get_folder_content(&mut self, _owner: Uuid, folder: Uuid) -> IarContent {
         // The pin's `GetFolderContent` "disregards the principal and looks by
-        // ID": the query names the parent folder only.
-        self.folders
-            .iter()
-            .filter(|child| child.parent == folder)
-            .cloned()
-            .collect()
+        // ID": the query names the parent folder only. The items are the ones
+        // whose `folder` column names it, in storage order, as `GetFolderItems`
+        // answers them too.
+        IarContent {
+            folders: self
+                .by_parent
+                .get(&folder)
+                .map(|rows| rows.iter().map(|row| self.folders[*row].clone()).collect())
+                .unwrap_or_default(),
+            items: self
+                .items
+                .iter()
+                .filter(|item| item.folder == folder)
+                .cloned()
+                .collect(),
+        }
     }
 
     fn add_folder(&mut self, folder: &IarFolder, notices: &mut Vec<Notice>) -> bool {
@@ -209,6 +249,10 @@ impl IarInventory for MemoryInventory {
                 }
             }
         }
+        self.by_parent
+            .entry(folder.parent)
+            .or_default()
+            .push(self.folders.len());
         self.folders.push(folder.clone());
         true
     }
@@ -290,7 +334,7 @@ impl IarInventory for RecordingInventory {
         self.inner.get_root_folder(user)
     }
 
-    fn get_folder_content(&mut self, owner: Uuid, folder: Uuid) -> Vec<IarFolder> {
+    fn get_folder_content(&mut self, owner: Uuid, folder: Uuid) -> IarContent {
         self.inner.get_folder_content(owner, folder)
     }
 
@@ -320,6 +364,30 @@ pub(super) struct TestAccounts {
 impl TestAccounts {
     pub fn new(users: Vec<IarUser>, passwords: Vec<(Uuid, String)>) -> TestAccounts {
         TestAccounts { users, passwords }
+    }
+}
+
+impl IarSaveInventory for MemoryInventory {
+    fn get_folder_items(&mut self, _owner: Uuid, folder: Uuid) -> Vec<IarItem> {
+        self.items
+            .iter()
+            .filter(|item| item.folder == folder)
+            .cloned()
+            .collect()
+    }
+
+    fn get_account(&mut self, id: Uuid) -> Option<IarUser> {
+        self.accounts.iter().find(|user| user.id == id).cloned()
+    }
+}
+
+impl IarSaveInventory for RecordingInventory {
+    fn get_folder_items(&mut self, owner: Uuid, folder: Uuid) -> Vec<IarItem> {
+        self.inner.get_folder_items(owner, folder)
+    }
+
+    fn get_account(&mut self, id: Uuid) -> Option<IarUser> {
+        self.inner.get_account(id)
     }
 }
 
