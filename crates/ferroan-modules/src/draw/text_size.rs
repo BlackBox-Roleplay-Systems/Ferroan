@@ -99,8 +99,27 @@ pub fn load_text_font(bytes: &[u8]) -> Result<TextFont, FontError> {
     // without an `hhea` errors here instead of at the field read below. The
     // borrowed `Face` owns nothing; `owned_ttf_parser`'s re-export of
     // `ttf_parser::*` is what makes it reachable without a new dependency.
+    //
+    // No input reaches the three refusals below, which is read off the parsers
+    // and not argued, so no test drives them; the reason therefore names the
+    // parse and carries the parser's own error, and not a table this code did
+    // not check:
+    //
+    // * `load_font` above has parsed these same bytes with the same crate:
+    //   ab_glyph 0.2.33's `FontVec::try_from_vec_and_index` calls
+    //   `owned_ttf_parser::OwnedFace::from_vec` (its ttfp.rs:140–143), so a
+    //   font that reaches this line parsed. Garbage and truncation fail at
+    //   `load_font`, which
+    //   `font::tests::bytes_that_are_not_a_font_are_refused` drives.
+    // * `Font::units_per_em` never answers `None`: ab_glyph answers
+    //   `Some(self.0.as_face_ref().units_per_em().into())` (ttfp.rs:186–188)
+    //   over the u16 the parser holds (ttf-parser 0.25.1 lib.rs:1680).
+    // * That u16 is validated into `16..=16384` while parsing (ttf-parser
+    //   0.25.1 tables/head.rs:45 and 57), so the `f32` is finite and at least
+    //   16, and a font naming zero units per em is refused at `load_font` and
+    //   not by the guard.
     let face = owned_ttf_parser::Face::parse(bytes, 0).map_err(|error| FontError::Invalid {
-        reason: format!("the font has no hhea table to measure with: {error}"),
+        reason: format!("the face does not parse, so its hhea metrics cannot be read: {error}"),
     })?;
     let units_per_em = font.units_per_em().ok_or_else(|| FontError::Invalid {
         reason: "the font names no units per em".to_string(),
@@ -297,20 +316,49 @@ mod tests {
     /// The committed font file the recording names, read the way
     /// `font::tests::committed_font` reads it, so this measures the one file
     /// both sides name rather than a copy.
-    fn committed_font() -> TextFont {
+    fn committed_font_bytes() -> Vec<u8> {
         let recording: serde_json::Value =
             serde_json::from_str(include_str!("../../../../fixtures/vector-render/draw.json"))
                 .expect("draw.json parses");
         let path = recording["font"]["path"]
             .as_str()
             .expect("the recording names a font file");
-        let bytes = std::fs::read(
+        std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/vector-render")
                 .join(path),
         )
-        .expect("the committed font file reads");
-        load_text_font(&bytes).expect("the committed font loads as a text font")
+        .expect("the committed font file reads")
+    }
+
+    fn committed_font() -> TextFont {
+        load_text_font(&committed_font_bytes()).expect("the committed font loads as a text font")
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_font_are_refused_at_this_boundary() {
+        // The refusal this drives is `load_font`'s, reached through this
+        // function. The parse arm and the two units-per-em arms cannot be
+        // driven: no input reaches them, which the comment on `load_text_font`
+        // reads off ab_glyph and ttf-parser. What the test holds is the
+        // contract this function's own `# Errors` section states - a body that
+        // is not a font is answered with `FontError::Invalid` and not unwrapped
+        // - which the font module's test cannot see, because it calls
+        // `load_font` directly and so is blind to a refusal turned into a
+        // panic here.
+        let whole = committed_font_bytes();
+        let cases: [(&str, Vec<u8>); 3] = [
+            ("not a font", b"not a font".to_vec()),
+            ("empty", Vec::new()),
+            ("truncated to half", whole[..whole.len() / 2].to_vec()),
+        ];
+        for (name, bytes) in cases {
+            let error = load_text_font(&bytes).expect_err(&format!("{name} is not a font"));
+            assert!(
+                matches!(error, FontError::Invalid { .. }),
+                "{name} was refused with {error:?}, not FontError::Invalid"
+            );
+        }
     }
 
     #[test]
