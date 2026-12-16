@@ -511,6 +511,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask environment-module generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
+       cargo xtask sit-pose generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -726,12 +727,16 @@ fn main() -> ExitCode {
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
-        // The Q198a sit oracles: the AvatarSitResponse wire layout (the
-        // package-version gate keeps it honest across a pin move) and the
-        // engine-seat height chain from the pin's own AvatarAppearance.
+        // The Q198 sit oracles: the AvatarSitResponse wire layout (the
+        // package-version gate keeps it honest across a pin move), the
+        // engine-seat height chain from the pin's own AvatarAppearance (Q198a)
+        // and the explicit-target seat pose from the pin's own
+        // ScenePresence.HandleAgentSit (Q198).
         ["sit-oracle", "verify"] => access_oracle::run_sit_oracle_verify(),
         ["sit-height", "generate"] => access_oracle::run("sit-height", "SitHeightOracle", true),
         ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
+        ["sit-pose", "generate"] => access_oracle::run("sit-pose", "SitPoseOracle", true),
+        ["sit-pose", "verify"] => access_oracle::run("sit-pose", "SitPoseOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
