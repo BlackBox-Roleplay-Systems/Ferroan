@@ -500,6 +500,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask parcel-info generate|verify
+       cargo xtask parcel-props-cap generate|verify
        cargo xtask return generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask land-buy generate|verify
@@ -645,6 +646,12 @@ fn main() -> ExitCode {
         }
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
+        ["parcel-props-cap", "generate"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", true)
+        }
+        ["parcel-props-cap", "verify"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
+        }
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["parcel-select", "generate"] => {

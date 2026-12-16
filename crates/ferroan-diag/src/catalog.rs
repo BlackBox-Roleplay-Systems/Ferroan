@@ -449,6 +449,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
+/// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
+/// before the update is refused (Q660).
+pub const PARCEL_CAP_TEXT: &str = "parcel.cap-text";
 pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
