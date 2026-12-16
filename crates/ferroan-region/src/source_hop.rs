@@ -1391,6 +1391,7 @@ mod tests {
             teleport: Some(region),
             source_hop: Some(hop),
             return_slot: None,
+            movement: None,
             updates: None,
             bake: None,
         };
