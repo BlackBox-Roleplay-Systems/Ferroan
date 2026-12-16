@@ -99,8 +99,11 @@ static class Program
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
 
+        // The empty directory is refused here and not left to the resolution
+        // below: `Path.GetFullPath` throws on an empty string, and that call is
+        // outside the `try` that answers a failure with a line of its own.
         if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
-            || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit))
+            || args[3].Length != 40 || !args[3].All(Uri.IsHexDigit) || args[1].Length == 0)
         {
             Console.Error.WriteLine("usage: DynamicTextureReuseOracle generate|verify <directory> --revision <40 hex>");
             return 2;
