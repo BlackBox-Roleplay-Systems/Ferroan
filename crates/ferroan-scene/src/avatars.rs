@@ -260,6 +260,20 @@ pub enum AvatarPacket {
     /// this rides the avatar feed the way `ParcelOverlay` does, reliable and
     /// zero-coded as the template marks packet 55.
     ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer
+    /// (`LLClientView.cs` 6920-6962). `reset_list` is the packet's
+    /// `Header.ResetList`, set on the first chunk of a selection and clear on
+    /// the rest. The frame chunks at `MAX_OBJECTS_PER_PACKET` (251) and sends
+    /// nothing for an empty selection, as the pin's loop does. C# writes it on
+    /// the task category with `Header.Zerocoded` set (6959) and never clears
+    /// the reliable bit the constructed header carries, so it leaves reliable;
+    /// the circuit zero codes it the way the terse update does and `build_raw`
+    /// clears the flag when coding does not help, as `SendPacketData` does.
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
     /// `LLClientView.SendTriggeredSound` (3327–3339): one viewer's
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.

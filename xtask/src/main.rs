@@ -265,6 +265,7 @@ mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
+mod grid_compare;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
@@ -472,6 +473,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask return generate|verify
+       cargo xtask parcel-select generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -619,6 +621,12 @@ fn main() -> ExitCode {
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["parcel-select", "generate"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", true)
+        }
+        ["parcel-select", "verify"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", false)
+        }
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
