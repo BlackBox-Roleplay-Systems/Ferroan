@@ -649,6 +649,11 @@ pub const SCRIPT_FORMAT_BYTES: &str = "script.format-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+/// The bytes one `<Variables>` state document may carry (Q247).
+pub const SCRIPT_DOCUMENT_BYTES: &str = "script.document-bytes";
+/// The element nesting depth one `<Variables>` state document may carry
+/// (Q247).
+pub const SCRIPT_DOCUMENT_DEPTH: &str = "script.document-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
 /// The bytes one scene-call list argument carries (Q432c): sixty-four per
