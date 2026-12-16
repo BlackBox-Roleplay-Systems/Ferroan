@@ -751,14 +751,25 @@ fn uncaptured_text(text: &str) -> bool {
 
 /// The pin's request line (2286-2289) rendered as the pin renders it: the
 /// parsed group in `UUID.ToString()`'s canonical spelling, the music text as
-/// the member carried it, the flags in decimal, and `unchanged` for each field
-/// the request did not set. Ferroan's remote-admin lines carry the pin's text
-/// without the `[RADMIN]: ` prefix, as Q688's already do; `fixtures/remote-admin/reset-land.json`
-/// records the pin's rendered lines and the unit test requires this function
-/// against them, prefix stripped.
+/// the member carried it — cut through the `sample` prefix when it passes the
+/// helper's bound, since the text is caller-controlled and this record is a
+/// second materialisation of it (see the inline note) — the flags in decimal,
+/// and `unchanged` for each field the request did not set. Ferroan's
+/// remote-admin lines carry the pin's text without the `[RADMIN]: ` prefix, as
+/// Q688's already do; `fixtures/remote-admin/reset-land.json` records the pin's
+/// rendered lines and the unit test requires this function against them, prefix
+/// stripped. The pin logs the music member whole; every recorded case carries
+/// text far under the cut, so the recorded lines stay byte-identical.
 fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Option<u32>) -> String {
     let group = group.map_or_else(|| "unchanged".to_owned(), |id| id.to_string());
-    let music = music.unwrap_or("unchanged").to_owned();
+    // The music text is caller-controlled and bounded only by the request-body
+    // cap (`remote-admin.request-body`, 250 MiB), and this log record is a
+    // second materialisation of it: cut it through the same `sample` prefix the
+    // parse errors already use, so one authenticated reset cannot put a 250 MiB
+    // or multi-line record into the log. The cut is a formatting cap, not a
+    // bound that refuses or charges anything; the readout is the appended
+    // length, and the recorded cases are far under it (docs/found/Q696.md).
+    let music = music.map(sample).unwrap_or_else(|| "unchanged".to_owned());
     let flags = flags.map_or_else(|| "unchanged".to_owned(), |value| value.to_string());
     format!("Received Reset Land Request group={group} musicURL={music} flags={flags}")
 }
@@ -1518,7 +1529,7 @@ fn write_value(out: &mut String, value: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MethodCall, Value, double_number, sample};
+    use super::{MethodCall, Value, double_number, reset_land_request_log, sample};
 
     /// Every `<double>` text the oracle probes, compared against the value the
     /// pinned deserializer boxes for it: `ini.json`'s `double_probes` carry
@@ -1645,6 +1656,40 @@ mod tests {
 
         assert_eq!(sample(&"a".repeat(160)).len(), 160);
         assert_eq!(sample("password"), "password");
+    }
+
+    /// The reset-land request line is the third record carrying the caller's own
+    /// text: a recorded-case-short music URL passes through whole, so
+    /// `reset-land.json`'s recorded log comparison holds, and a long one is cut
+    /// on a character boundary with its full length appended, so one
+    /// authenticated reset cannot put a request-body-cap-sized or multi-line
+    /// record into the log.
+    #[test]
+    fn the_reset_land_request_line_cuts_a_long_music_text() {
+        // The fixture's longest recorded musicURL is 28 bytes, far under the cut,
+        // so a recorded-case text passes through whole and the log comparison
+        // against `reset-land.json` is unaffected.
+        let short = "http://example.test/song.mp3";
+        let line = reset_land_request_log(None, Some(short), None);
+        assert!(line.contains(&format!("musicURL={short}")), "{line}");
+        assert!(line.starts_with("Received Reset Land Request group=unchanged "));
+        assert!(line.ends_with(" flags=unchanged"));
+        // A caller-controlled long text is cut and bounded: the record carries a
+        // 160-byte prefix and the full length, never the caller's whole text.
+        let long = "a".repeat(4000);
+        let line = reset_land_request_log(None, Some(&long), None);
+        assert!(
+            line.contains("… (4000 bytes)"),
+            "the cut appends the full length"
+        );
+        assert!(
+            line.contains(&long[..160]),
+            "the cut keeps the 160-byte prefix"
+        );
+        assert!(
+            line.len() < long.len(),
+            "the record is cut, not the caller's whole text"
+        );
     }
 
     /// Every `UUID.TryParse` spelling the oracle probes, against the port the
