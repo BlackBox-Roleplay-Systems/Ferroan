@@ -182,7 +182,15 @@ mod tests {
     use super::*;
 
     /// The colour-name form carries the colour as itself and the draw list
-    /// through (13918).
+    /// through (13918). What this test holds is the body's own shape and not
+    /// the engine's: the pin's body is the one expression
+    /// `drawList + "PenColor " + color + "; "`, with no arm that reads the
+    /// colour, so a name and a hex string answer alike there and here, and the
+    /// engine's own witness for the form is the recording's `name` case, whose
+    /// colour is a name — no recorded case carries a hex or an unknown colour.
+    /// The second case below is what a body that validated or translated the
+    /// string fails; neither holds a colour the pin refuses, because the pin
+    /// refuses none.
     #[test]
     fn the_name_form_carries_the_colour_as_itself() {
         match os_set_pen_color_name(b"base ", b"Red") {

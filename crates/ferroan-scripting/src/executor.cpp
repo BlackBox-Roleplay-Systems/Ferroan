@@ -2408,7 +2408,7 @@ const uint8_t *scene_key(lua_State *L, int idx, size_t *len, char *buf, size_t c
 
 // The engine's double narrowed to the float the argument block holds. The
 // pin narrows the same value through `Convert.ToSingle`, the fall-through arm
-// of both of its `ConvToFloat`s — `InWorldz.Phlox/Glue/SyscallShim.cs` 65-72
+// of both of its `ConvToFloat`s — `InWorldz.Phlox/Glue/SyscallShim.cs` 66-73
 // and `InWorldz.Phlox/VM/Interpreter.Actions.cs` 51-58, the two a builtin's
 // declared `float` parameter reaches — and that conversion answers an
 // infinity for a value outside the float range instead of refusing it:
