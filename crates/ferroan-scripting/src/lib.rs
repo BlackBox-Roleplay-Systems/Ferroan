@@ -141,6 +141,7 @@ mod routing;
 mod runtime;
 mod scene;
 mod sensors;
+mod service;
 mod sleeps;
 mod slots;
 mod snapshot;
@@ -251,6 +252,9 @@ pub use scene::{
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
+/// The service door (Q273a): the region's services a lane body reaches, and the
+/// per-session box the thread makes one of at a region start.
+pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
