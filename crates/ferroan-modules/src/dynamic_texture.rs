@@ -360,9 +360,10 @@ impl ReuseCache {
     /// `Expire` before its contains test (449, 451), but `Expire` sweeps only
     /// when `m_nextExpire` is due (493–496, the 30-second gap at 215), so
     /// inside the window between sweeps an expired entry still blocks a
-    /// re-store there, and the clean rule [`ReuseCache::get`] applies at the
-    /// get applies here too: an entry at or past its expiry is replaced rather
-    /// than answered `AlreadyPresent` for an id the cache will never answer —
+    /// re-store there, and the clean rule that [`ReuseCache::get`] applies at
+    /// the get holds here too: an entry at or past its expiry is replaced
+    /// rather than answered `AlreadyPresent` for an id the cache will never
+    /// answer —
     /// the row's sentence, on a clock this module does not carry.
     /// Past the cap the expired entries are evicted and, when they free
     /// nothing, the store is refused and the refusal reported. The entry
