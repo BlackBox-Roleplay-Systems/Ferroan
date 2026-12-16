@@ -57,7 +57,7 @@ pub use entity_feed::{
     kill_packets, triggered_sound,
 };
 pub use estate_owner_message::{
-    SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
+    RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};

@@ -56,8 +56,8 @@ use std::time::Duration;
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
     FlagUpdate, HandshakeConfig, LandLayer, NameSource, ObjectEdit, PermissionUpdate,
-    SceneAgentData, SceneAnswer, SceneCall, SceneRefused, SceneReply, ShapeUpdate,
-    TerrainHeightsMessage, TerrainTextureMessage, UserName,
+    RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneCall, SceneRefused, SceneReply,
+    ShapeUpdate, TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -2465,6 +2465,53 @@ fn set_terrain_heights(
     )
 }
 
+/// The (260) `setregionterrain` write: the gate and the queue
+/// (`LLClientView.cs` 11095-11125, `EstateManagementModule.cs` 720-756). A
+/// gate failure is the pin's silent return at 11096, which runs before the
+/// length check and the conversions: no alert, no write and no packet, and
+/// the connection lives.
+///
+/// One packet is one write here, unlike Q621's two terrain methods, so there
+/// is no block to cut and [`queue_terrain_writes`]'s bound does not reach it:
+/// the pin fires one event with the nine converted arguments (11116) and the
+/// method runs one assignment set, one `SetWaterLevel` and one fan-out. The
+/// queue bound still covers it — `region.info-writes`, whose route label is
+/// `water` so a tripped queue does not read as a terrain or a region-info
+/// refusal.
+fn set_region_terrain_write(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    agent: Uuid,
+    terrain: RegionTerrainMessage,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let job = ferroan_region::region_info_write::RegionWriteJob::Water(ferroan_scene::WaterWrite {
+        water_height: terrain.water_height,
+        terrain_raise_limit: terrain.terrain_raise_limit,
+        terrain_lower_limit: terrain.terrain_lower_limit,
+    });
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "water",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region write worker is gone; a water write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
 /// One converted packet onto the region's write queue. The circuit posts only
 /// a packet that converted at least one block, so `writes` is never empty
 /// here, and the pin's `foreach` over an empty `ParamList` fires no event and
@@ -2870,6 +2917,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // installed, and there is no write to answer.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::SetRegionTerrain(_) => {
+            // The same routing again for Q622's `setregionterrain`: the water
+            // write mutates the one `RegionSettings` object the other three
+            // paths carry, so it queues onto the same worker.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::RefreshMapVisibility => {
             // The login-scene closure routes this call behind the estate gate
             // before it reaches the frame; the arm keeps the match exhaustive
@@ -3088,6 +3141,17 @@ async fn dispatch_circuits(
                     estate_gate.clone(),
                     agent,
                     heights,
+                );
+            }
+            // Q622: `setregionterrain` joins the same queue and worker. The
+            // gate is the pin's `CanIssueEstateCommand` at 11096, before the
+            // length check and the conversions.
+            if let SceneCall::SetRegionTerrain(terrain) = call {
+                return set_region_terrain_write(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    terrain,
                 );
             }
             if let SceneCall::RefreshMapVisibility = call {
@@ -5141,6 +5205,105 @@ mod tests {
         movement(&other, stranger, 2).await;
         wait_arrival(&other).await;
         let mut refused = packet(b"texturedetail", &["0 b8d3965aad78bf43699bbff8eca6c975"]);
+        refused.agent_data.agent_id = stranger.agent_id;
+        refused.agent_data.session_id = stranger.session_id;
+        send(&other, &refused, 3).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "a refused agent queues nothing"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q622's production routing: a `setregionterrain` packet on an admitted
+    /// circuit reaches the write queue through the login-scene closure
+    /// `dispatch_circuits` installs, and neither a packet whose length is not
+    /// nine nor a stranger's reaches it. The client's own test posts the
+    /// converted call into a recording scene and the region's worker test
+    /// queues a job directly, so neither covers the arms that join them:
+    /// deleting the circuit's arm, the closure's arm or the gate would leave
+    /// both green while production fell through to `scene_call`'s refusal,
+    /// which stores nothing and fans out to nobody.
+    ///
+    /// The parameters are the shapes the pin's own conversions leave behind:
+    /// a water height past the panel's 100 m, which 730 clamps, and two stored
+    /// limits outside the method's ranges, which only the worker can clamp.
+    #[tokio::test]
+    async fn a_260_water_packet_queues_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+        use ferroan_region::region_info_write::RegionWriteJob;
+        use ferroan_scene::WaterWrite;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregionterrain".to_vec();
+        for parameter in [
+            "250", "111.5", "-111.5", "true", "t", "7.5", "1", "yes", "19.25",
+        ] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let RegionWriteJob::Water(write) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("a water packet queued a water job");
+        };
+        assert_eq!(
+            write,
+            WaterWrite {
+                water_height: 250.0,
+                terrain_raise_limit: 111.5,
+                terrain_lower_limit: -111.5,
+            },
+            "the circuit converts and leaves the clamps to the method (730-732)"
+        );
+
+        // 11098-11101: a `ParamList` whose length is not nine logs and writes
+        // nothing, and the same silence is a post that never happens. Eight is
+        // the case that tells this method's exact nine apart from the
+        // region-info path's "at least nine".
+        let mut short = message.clone();
+        short.param_list.pop();
+        send(&socket, &short, 4).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "eight parameter blocks queue nothing"
+        );
+
+        // The same closure for an agent the gate refuses: 11096 runs before
+        // the length check and the conversions, so the packet posts, the
+        // helper returns its silent Applied and nothing reaches the queue.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        let mut refused = message.clone();
         refused.agent_data.agent_id = stranger.agent_id;
         refused.agent_data.session_id = stranger.session_id;
         send(&other, &refused, 3).await;
