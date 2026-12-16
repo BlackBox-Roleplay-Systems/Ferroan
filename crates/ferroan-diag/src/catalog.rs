@@ -874,6 +874,9 @@ pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
 /// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
 pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
 
+/// Entries the dynamic-texture reuse cache holds.
+pub const DYNAMIC_TEXTURE_CACHE_ENTRIES: &str = "modules.dynamic-texture-cache-entries";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
