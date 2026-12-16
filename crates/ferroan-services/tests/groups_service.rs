@@ -2611,8 +2611,71 @@ fn compare_reply(recorded: &str, actual: &str) -> Option<bool> {
 /// engines keep `""` — the MySQL replay compared byte for byte without a
 /// shift — and only the PostgreSQL replay shifts, and only from the empty
 /// spelling, so a recording that already carries a token compares as itself.
+///
+/// The shift is keyed on the dispatch case, not on the recording alone: it
+/// answers only the replies that echo the membership row's own token
+/// ([`MEMBER_TOKEN_METHODS`]), because `GETGROUPMEMBERS` answers the empty
+/// element on every engine — the pin's `GetGroupMembers` never assigns
+/// `m.AccessToken`, so its `Sanitize(null)` is the same spelling PostgreSQL
+/// holds for the row — and shifting those recordings would corrupt bytes the
+/// pin itself answers. That is the CI failure of 16 December 2026 on PR #777:
+/// the blanket shift moved the first `GETGROUPMEMBERS` step's five empty
+/// elements to the zero GUID, the engine answered the empty spelling the pin
+/// answers, and the comparison refused the reply that matched the recording
+/// byte for byte.
 const EMPTY_TOKEN_ELEMENT: &str = "<AccessToken></AccessToken>";
 const ZERO_TOKEN_ELEMENT: &str = "<AccessToken>00000000-0000-0000-0000-000000000000</AccessToken>";
+
+/// The dispatch cases whose reply echoes the membership row's own access
+/// token, and only those: `HandleGetMembership` (389), `HandleAddAgentToGroup`
+/// (330, reading the row back at 353) and `HandleSetActive` (710, whose GROUP
+/// op goes through `SetAgentActiveGroup`, `GroupsService.cs` 726-746) all
+/// answer through `MembershipOf` (`GroupsService.cs` 783-815), which copies
+/// `membership.Data["AccessToken"]` (794) — the stored column, the zero GUID
+/// on PostgreSQL wherever the seed or a join wrote the empty spelling.
+/// `GetGroupMembers` (`GroupsService.cs` 302-380) never assigns
+/// `m.AccessToken`, so `GroupMembersData`'s `Sanitize(member.AccessToken)`
+/// (`GroupsExtendedData.cs` 300, over 103-106) answers the empty element on
+/// every engine, PostgreSQL included; `UPDATEMEMBERSHIP` answers `"true"`
+/// (connector 753, 766) and `INVITE` (773) the invite's own fields, and
+/// neither carries a token. The set is the connector's dispatch
+/// (`GroupsServiceRobustConnector.cs` 200-241) read for the cases that
+/// serialize `GroupMembershipData` and no case that serializes
+/// `GroupMembersData` (468) or anything else.
+const MEMBER_TOKEN_METHODS: [&str; 3] = ["GETMEMBERSHIP", "ADDAGENTTOGROUP", "SETACTIVE"];
+
+/// The request body's `METHOD` value — the dispatch key the pin's handler
+/// reads (`GroupsServiceRobustConnector.cs` 165-168) — and nothing else: a
+/// body whose key is the list spelling `METHOD[]` (the fixture's "method a
+/// list" step, which the pin answers a failure document to) or that carries
+/// no method at all answers `None`. The fixture's methods are plain
+/// upper-case ASCII and never percent-encoded, so the value is compared as
+/// written.
+fn form_method(body: &str) -> Option<&str> {
+    body.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == "METHOD").then_some(value)
+    })
+}
+
+/// The PostgreSQL recording shift as its own decision, so the test pins it:
+/// the empty `<AccessToken>` element becomes the zero GUID the engine stores
+/// — counted, for the replay's report — and only for the dispatch cases whose
+/// reply echoes the membership row's token. Everywhere else the recorded text
+/// is the recording unchanged.
+fn shift_member_tokens(recorded: &str, method: Option<&str>) -> (String, usize) {
+    if !method.is_some_and(|method| MEMBER_TOKEN_METHODS.contains(&method)) {
+        return (recorded.to_string(), 0);
+    }
+    let empties = recorded.matches(EMPTY_TOKEN_ELEMENT).count();
+    if empties == 0 {
+        return (recorded.to_string(), 0);
+    }
+    (
+        recorded.replace(EMPTY_TOKEN_ELEMENT, ZERO_TOKEN_ELEMENT),
+        empties,
+    )
+}
 
 /// Send every recorded exchange to the connector the engine's stores built and
 /// compare the status, the content type and the reply bytes — with the SQLite
@@ -2645,6 +2708,10 @@ async fn replay_backend(
     for step in fixture["steps"].as_array().expect("steps") {
         let label = step["label"].as_str().expect("a label");
         let recorded = step["body"].as_str().unwrap_or("");
+        // The dispatch key the PostgreSQL token shift is keyed on, read while
+        // the body is still in scope; `recorded` below shadows it with the
+        // reply text.
+        let method = form_method(recorded);
         let request = Request::builder()
             .method(step["method"].as_str().expect("a method"))
             .uri(step["target"].as_str().expect("a target"));
@@ -2684,11 +2751,9 @@ async fn replay_backend(
         let reply_hex = step["reply"].as_str().expect("a reply");
         let mut recorded = recorded_text(reply_hex);
         if postgres {
-            let empties = recorded.matches(EMPTY_TOKEN_ELEMENT).count();
-            if empties > 0 {
-                recorded = recorded.replace(EMPTY_TOKEN_ELEMENT, ZERO_TOKEN_ELEMENT);
-                token_shifted += empties;
-            }
+            let (shifted, empties) = shift_member_tokens(&recorded, method);
+            recorded = shifted;
+            token_shifted += empties;
         }
         match compare_reply(&recorded, &text) {
             Some(true) => {}
@@ -2760,6 +2825,104 @@ fn the_reply_comparison_allows_only_the_rows_order_to_differ() {
         "<RESULT type=\"List\" extra=\"1\">",
     );
     assert_eq!(compare_reply(recorded, &unnumbered), None);
+}
+
+/// The PostgreSQL shift's own decision, on the fixture's real steps: the
+/// three membership dispatch cases shift the recording's empty token to the
+/// zero GUID the engine stores, and `GETGROUPMEMBERS` — the step the CI of
+/// 16 December 2026 (PR #777) failed on — does not, because its reply's empty
+/// elements are the pin's `Sanitize(null)`, the same spelling on every
+/// engine. A wrong implementation in either direction goes red here: shifting
+/// the member replies would corrupt the recording the pin itself answers, and
+/// not shifting the membership replies would hide the engine's zero-GUID
+/// storage from the comparison.
+#[test]
+fn the_postgres_token_shift_answers_only_the_membership_replies() {
+    let fixture: Value = serde_json::from_str(FIXTURE).expect("fixture");
+    let step = |label: &str| {
+        fixture["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some(label))
+            .unwrap_or_else(|| panic!("the fixture holds a step {label}"))
+    };
+    // The CI failure's own step: the first `GETGROUPMEMBERS`. Its five empty
+    // elements are the recording as the pin answers it, on every engine.
+    let members = step("members zero requester");
+    let members_reply = recorded_text(members["reply"].as_str().expect("a reply"));
+    let members_method = form_method(members["body"].as_str().expect("a body"));
+    assert_eq!(members_method, Some("GETGROUPMEMBERS"));
+    let (kept, count) = shift_member_tokens(&members_reply, members_method);
+    assert_eq!(count, 0, "the member reply does not shift");
+    assert_eq!(kept, members_reply, "the member reply is the recording");
+
+    // The three membership dispatch cases shift, on their own real steps.
+    for label in [
+        "membership one",
+        "addagent self open",
+        "setactive group self",
+    ] {
+        let s = step(label);
+        let reply = recorded_text(s["reply"].as_str().expect("a reply"));
+        let method = form_method(s["body"].as_str().expect("a body"));
+        let (shifted, count) = shift_member_tokens(&reply, method);
+        assert!(count >= 1, "{label} shifts its empty token");
+        assert!(
+            !shifted.contains(EMPTY_TOKEN_ELEMENT),
+            "{label} leaves no empty element"
+        );
+        assert!(
+            shifted.contains(ZERO_TOKEN_ELEMENT),
+            "{label} holds the zero spelling"
+        );
+    }
+
+    // Methods whose reply carries no row token never shift, even given a
+    // membership-shaped recording: the shift is keyed on the dispatch case.
+    let membership_reply = concat!(
+        "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">",
+        "<AcceptNotices>True</AcceptNotices><AccessToken></AccessToken>",
+        "<Active>True</Active><ActiveRole>00000000-0000-0000-0000-000000000000</ActiveRole>",
+        "</RESULT></ServerResponse>"
+    );
+    for method in [
+        "UPDATEMEMBERSHIP",
+        "INVITE",
+        "GETGROUP",
+        "FINDGROUPS",
+        "NOSUCHMETHOD",
+        "",
+    ] {
+        let (kept, count) = shift_member_tokens(membership_reply, Some(method));
+        assert_eq!(count, 0, "{method} carries no row token");
+        assert_eq!(kept, membership_reply, "{method} keeps the recording");
+    }
+    // No method at all — the list spelling and the method-less bodies — never
+    // shifts either.
+    let (kept, count) = shift_member_tokens(membership_reply, None);
+    assert_eq!(count, 0);
+    assert_eq!(kept, membership_reply);
+
+    // A recording that already carries a token compares as itself.
+    let with_token = membership_reply.replace(
+        EMPTY_TOKEN_ELEMENT,
+        "<AccessToken>00000000-0000-4000-8000-0000000000aa</AccessToken>",
+    );
+    let (kept, count) = shift_member_tokens(&with_token, Some("GETMEMBERSHIP"));
+    assert_eq!(count, 0);
+    assert_eq!(kept, with_token);
+
+    // The dispatch key is read exactly: the method first or later in the
+    // body, the list spelling and the method-less body.
+    assert_eq!(form_method("METHOD=GETGROUP&GroupID=x"), Some("GETGROUP"));
+    assert_eq!(
+        form_method("RequestingAgentID=x&METHOD=GETMEMBERSHIP&GroupID=y"),
+        Some("GETMEMBERSHIP")
+    );
+    assert_eq!(form_method("METHOD[]=GETGROUP&RequestingAgentID=x"), None);
+    assert_eq!(form_method("RequestingAgentID=x"), None);
+    assert_eq!(form_method(""), None);
 }
 
 /// The ini the two gated replays open through: the engine's plugin names in
