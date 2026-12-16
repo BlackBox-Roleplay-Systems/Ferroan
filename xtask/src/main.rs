@@ -4,11 +4,16 @@
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
-//! every limit id is listed in `docs/LIMITS.md` and named from a call site,
-//! then runs formatting, clippy (warnings denied) and the workspace tests.
+//! every limit id is listed in `docs/limits/` (one file per id, D-Q790) and
+//! named from a call site, then runs formatting, clippy (warnings denied) and
+//! the workspace tests.
 //! It refuses a copyleft SPDX header and a copyleft-only locked dependency
 //! (D162). With `--docs-only` it stops after the Markdown, limit-id,
 //! login-gate, personal-path and licence-header checks.
+//!
+//! `docs <list>` prints the combined view of one of the one-file-per-entry
+//! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
+//! and `testing`. Nothing is written: no generated index is committed.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -108,6 +113,10 @@
 //! `crates/ferroan-scene/src/viewer_environment.rs` reads the same fixture,
 //! so `cargo xtask check` compares the port against it without the .NET SDK;
 //! the verify task is the one that re-runs the pin.
+//! `regionstore reopen` runs the Q717 region-settings reopen proofs: the
+//! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
+//! by the pin's own store reader and writer and the region-write fixture's
+//! `flags` lines.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -243,6 +252,7 @@ mod console_client;
 mod console_forms;
 mod diag_fetch;
 mod docker;
+mod docs;
 mod dotnet_ci;
 mod estate;
 mod experience_live;
@@ -309,6 +319,7 @@ const SKIP_DIRS: &[&str] = &[".git", "target", ".scratch"];
 fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
+       cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -414,6 +425,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
+       cargo xtask regionstore reopen   (the Q717 region-settings reopen proofs)
        cargo xtask regionstore unreadable-root
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
@@ -524,6 +536,8 @@ fn main() -> ExitCode {
     }
     match refs.as_slice() {
         ["check"] => check(false),
+        ["docs"] => docs::run(None),
+        ["docs", list] => docs::run(Some(list)),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -922,6 +936,7 @@ fn main() -> ExitCode {
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),
         ["regionstore", "verify"] => regionstore::verify(),
+        ["regionstore", "reopen"] => regionstore::reopen(),
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),

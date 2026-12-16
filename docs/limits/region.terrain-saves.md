@@ -1,0 +1,5 @@
+# `region.terrain-saves`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.terrain-saves` | 4 jobs | `crates/ferroan-scene/src/frame.rs` | hard | no | C# has no queue: `EventManager_OnTerrainTick` (`TerrainModule.cs` 949–971 at Pin10, the same at the Pin8 the Q382 row cites) stores synchronously on the frame thread under `_modifyLock`, and the save flag is cleared before the write, so a queued job cannot exist. Ferroan's frame thread does no I/O (D6), so the tick hands the tainted map to the region's store worker (`crates/ferroan-region/src/terrain_save.rs`) over a bounded channel of 4, one per due tick that found the flag set. A full queue refuses the hand-off and reports here while the map keeps its save flag, so the next due tick frame retries — the pin's skipped tick, which keeps `m_tainted` for the next due frame. A closed queue — no store worker, the region having no object store to write — is not this bound, and the write is abandoned with its own log line, as `region.take-jobs` does for the copy queue. |
