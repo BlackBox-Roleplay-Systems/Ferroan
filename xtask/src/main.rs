@@ -113,6 +113,10 @@
 //! `crates/ferroan-scene/src/viewer_environment.rs` reads the same fixture,
 //! so `cargo xtask check` compares the port against it without the .NET SDK;
 //! the verify task is the one that re-runs the pin.
+//! `regionstore reopen` runs the Q717 region-settings reopen proofs: the
+//! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
+//! by the pin's own store reader and writer and the region-write fixture's
+//! `flags` lines.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -170,6 +174,18 @@
 //! observed. The scene is in-process; the command does not start the live
 //! harness.
 //!
+//! `iar-save generate` and `verify` rebuild the IAR save oracle and diff
+//! `fixtures/iar-save`: the same module's `save iar` over a seeded inventory
+//! tree, recording the archive it wrote member by member, the log lines, the
+//! saved event, and the tree the pin places when it loads that archive back.
+//! The scene is in-process; the command does not start the live harness.
+//!
+//! `iar-save crosscheck` is the other direction of the same row's clause: the
+//! port saves every case of `fixtures/iar-save` that saved an archive, the
+//! pinned `load iar` loads each of those files, and the tree the pin places is
+//! compared with the round trip the fixture recorded. It needs a .NET SDK and a
+//! task-owned clone of the pin, and is not part of `cargo xtask check`.
+//!
 //! `terrain-member generate` and `verify` rebuild the terrain-member oracle
 //! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
 //! buffer and records the channel edge. It does not write that buffer and
@@ -199,9 +215,13 @@
 //! the pinned PGSQL plugin on the local schema-server container. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
-//! throwaway MySQL container of its own, and `groups cross postgres` over the
-//! version 6 schema on PostgreSQL. None of these starts a server or the live
-//! harness.
+//! throwaway MySQL container of its own — loaded from
+//! `fixtures/db/mysql/schema.sql` through the container's own client — and
+//! `groups cross postgres` over the version 6 schema on a database the
+//! operator loads from the same fixture. The MySQL and PostgreSQL entries run
+//! the Q33f replay of the 221 recorded exchanges through the connector their
+//! engine's stores build, after the cross-read has passed. None of these
+//! starts a server or the live harness.
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
@@ -261,12 +281,14 @@ mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
+mod grid_compare;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod groups_mysql;
 mod host_names;
 mod http_oracle;
+mod iar_save_crosscheck;
 mod inventory_pg;
 mod inventory_probe;
 mod inventory_service;
@@ -421,6 +443,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
+       cargo xtask regionstore reopen   (the Q717 region-settings reopen proofs)
        cargo xtask regionstore unreadable-root
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
@@ -429,6 +452,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask load-oar-options generate|verify
        cargo xtask oar-save generate|verify
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
+       cargo xtask iar-save generate|verify|crosscheck   (the IAR save oracle; scene in-process)
        cargo xtask terrain-member generate|verify
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
@@ -445,6 +469,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-oracle generate|verify
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
+       cargo xtask bot-persistence-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
@@ -465,8 +490,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
+       cargo xtask parcel-props-cap generate|verify
        cargo xtask return generate|verify
+       cargo xtask parcel-select generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -550,6 +578,18 @@ fn main() -> ExitCode {
         }
         ["npc-oracle", "generate"] => access_oracle::run_into("npc", "NpcOracle", "npc", true),
         ["npc-oracle", "verify"] => access_oracle::run_into("npc", "NpcOracle", "npc", false),
+        ["bot-persistence-oracle", "generate"] => access_oracle::run_into(
+            "bot-persistence",
+            "BotPersistenceOracle",
+            "bot-persistence",
+            true,
+        ),
+        ["bot-persistence-oracle", "verify"] => access_oracle::run_into(
+            "bot-persistence",
+            "BotPersistenceOracle",
+            "bot-persistence",
+            false,
+        ),
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
@@ -614,10 +654,24 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
+        ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
+        ["parcel-props-cap", "generate"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", true)
+        }
+        ["parcel-props-cap", "verify"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
+        }
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["parcel-select", "generate"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", true)
+        }
+        ["parcel-select", "verify"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", false)
+        }
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -664,6 +718,9 @@ fn main() -> ExitCode {
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
         ["iar", "verify"] => access_oracle::run("iar", "IarOracle", false),
+        ["iar-save", "generate"] => access_oracle::run("iar-save", "IarSaveOracle", true),
+        ["iar-save", "verify"] => access_oracle::run("iar-save", "IarSaveOracle", false),
+        ["iar-save", "crosscheck"] => iar_save_crosscheck::crosscheck(),
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
@@ -938,6 +995,7 @@ fn main() -> ExitCode {
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),
         ["regionstore", "verify"] => regionstore::verify(),
+        ["regionstore", "reopen"] => regionstore::reopen(),
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
@@ -1276,6 +1334,38 @@ mod tests {
             assert!(workflow.contains("merge_group:"));
             assert!(workflow.contains("types: [checks_requested]"));
         }
+        // Every landing on main produces a push event, so the full live
+        // harness also runs after the merge: a landing that bypassed the
+        // merge queue (an admin merge, a direct push, or the queue switched
+        // off) cannot reach main with no live run at all. ci.yml has carried
+        // this trigger all along; live.yml gains it in the second review
+        // round of Q793. Both workflows keep exactly one push trigger,
+        // filtered to main, and it adds no load to a pull request.
+        for workflow in [&live, &ci] {
+            assert_eq!(workflow.matches("push:\n    branches: [main]").count(), 1);
+        }
+        // Q793: a draft pull request starts no job, and marking it ready
+        // re-runs the workflow through ready_for_review, so the required
+        // names report for real before a merge. Both workflows list that
+        // type. The guard skips a job on a draft pull request and lets every
+        // other event run: in ci.yml it guards scope (the needs edge then
+        // skips the Windows and macOS jobs), the Windows job next to its
+        // docs-only condition, and the Linux job, which has no needs edge;
+        // macOS keeps its schedule- and manual-only condition, which already
+        // excludes drafts. In live.yml it guards scope and the gate; the
+        // seven work jobs instead carry `github.event_name != 'pull_request'
+        // &&`, so a pull request never starts them and the full harness runs
+        // only in the merge queue, on the push a landing produces, nightly or
+        // by hand.
+        let draft_guard = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+        for workflow in [&live, &ci] {
+            assert!(workflow.contains("types: [opened, synchronize, reopened, ready_for_review]"));
+        }
+        assert_eq!(ci.matches(draft_guard).count(), 3);
+        assert_eq!(live.matches(draft_guard).count(), 2);
+        let work_guard =
+            "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
+        assert_eq!(live.matches(work_guard).count(), 7);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -1346,6 +1436,12 @@ mod tests {
         assert!(gate.contains("runs-on: ubuntu-latest"));
         assert!(!gate.contains("self-hosted"));
         assert!(!gate.contains("FERROAN_SELF_HOSTED"));
+        // Q793: the gate skips a draft, takes the quick path on a pull
+        // request and reads the event name to tell the two paths apart.
+        assert!(gate.contains(
+            "if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)"
+        ));
+        assert!(gate.contains("EVENT_NAME: ${{ github.event_name }}"));
         let setup = fs::read_to_string(root.join(".github/actions/live-setup/action.yml")).unwrap();
         assert!(setup.contains("cargo xtask ci ensure-sqlite"));
         assert!(!setup.contains("apt-get"));

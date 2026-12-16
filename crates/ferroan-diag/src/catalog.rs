@@ -37,6 +37,11 @@ pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
+/// One circuit's queued movement-complete events for the region's Hypergrid
+/// arrival listener, past whose depth a fired event drops with this readout
+/// (`crates/ferroan-client/src/circuit.rs` fires, `crates/ferroan-region`
+/// arms and drains).
+pub const REGION_MOVEMENT_LISTENER: &str = "region.movement-listener";
 pub const UDP_CIRCUIT_INBOX: &str = "udp.circuit-inbox";
 pub const UDP_PENDING_LOGINS: &str = "udp.pending-logins";
 pub const UDP_PENDING_LOGIN_BURST: &str = "udp.pending-login-burst";
@@ -107,6 +112,20 @@ pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
 pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
 /// The items one client-update walk collects from the inventory service.
 pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
+/// The members one IAR save writes.
+pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
+/// One IAR save member path.
+pub const IAR_SAVE_PATH_BYTES: &str = "iar.save-path-bytes";
+/// One IAR save member body.
+pub const IAR_SAVE_MEMBER_BYTES: &str = "iar.save-member-bytes";
+/// The `archive.xml` control file one IAR save writes.
+pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
+/// The folder directory members one IAR save walk writes.
+pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
+/// The item members one IAR save walk writes.
+pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
+/// The member bodies and paths one IAR save's report retains.
+pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -134,6 +153,9 @@ pub const TEXTURE_BYTES: &str = "texture.bytes";
 pub const TEXTURE_FACES: &str = "texture.faces";
 pub const TEXTURE_BITFIELD: &str = "texture.bitfield";
 pub const MAPTILE_TEXTURE_SAMPLES: &str = "maptile.texture-samples";
+pub const MAPTILE_PRIM_COUNT: &str = "maptile.prim-count";
+pub const MAPTILE_TEXTURE_CHANNEL: &str = "maptile.texture-channel";
+pub const MAPTILE_EDGE_BOUND: &str = "maptile.edge-bound";
 pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
@@ -183,6 +205,40 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
+/// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
+/// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
+/// the parcel's active rows, so a configured 0 and a negative value both refuse
+/// every bot, unlike the NPC cap's `> 0` test. `region.bot-persistent-per-owner`
+/// and `region.bot-persistent-per-region` are the other two of the three; the
+/// capacity test reports whichever it reaches first, in the pin's order.
+pub const BOT_PERSISTENT_PER_PARCEL: &str = "region.bot-persistent-per-parcel";
+/// Active persistent bots one owner may hold in one region (Q632).
+/// `[BotPersistence] MaxPerOwner`, default 15 (`BotPersistenceManager.cs` 138),
+/// counted over the owner's active rows in this region (616-626). Same
+/// `>=` test and no unlimited gate as `region.bot-persistent-per-parcel`.
+pub const BOT_PERSISTENT_PER_OWNER: &str = "region.bot-persistent-per-owner";
+/// Active persistent bots one region may hold (Q632). `[BotPersistence]
+/// MaxPerRegion`, default 50 (`BotPersistenceManager.cs` 139), counted over the
+/// region's active rows (606-613). The pin tests it first, so a store at both
+/// this cap and the owner's answers `REGION_CAP`; the same `>=` test and no
+/// unlimited gate as the other two.
+pub const BOT_PERSISTENT_PER_REGION: &str = "region.bot-persistent-per-region";
+/// Bytes one stored bot appearance may carry (Q632). The pin reads no cap:
+/// `SetPersistent` packs the presence's appearance and writes the result
+/// (`BotPersistenceManager.cs` 294-310, 353-354) whatever its size. 1 MiB is
+/// the class `region.npc-appearance-bytes` puts on an NPC create, and the bound
+/// is charged before any byte is bound into the insert, under the route
+/// `bot.set-persistent`.
+pub const BOT_APPEARANCE_BYTES: &str = "region.bot-appearance-bytes";
+/// Bytes each of a stored bot's two names may carry (Q632). The pin reads no
+/// cap: `SetPersistent` writes `sp.Firstname ?? "Bot"` and
+/// `sp.Lastname ?? "Resident"` (`BotPersistenceManager.cs` 344-345) whatever
+/// their length. 255 is the class the pin writes these strings in, and the same
+/// number `region.npc-name-bytes` and `region.bot-outfit-name-bytes` use.
+/// Charged before either name is bound into the insert, under the route
+/// `bot.set-persistent`.
+pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at
@@ -221,6 +277,8 @@ pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
+pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
+pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
@@ -270,6 +328,14 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
+/// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
+/// item has landed; the pin rez's on the calling run itself
+/// (`Scene.Inventory.cs` 2753–2856), and the frame does no I/O (D39), so the
+/// asset fetch rides the region's remote-load worker and this bounds the
+/// starts it holds. A full queue refuses the post: the copy stays and the
+/// script hears the refusal the way the pin's `catch` hears an exception.
+pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -430,6 +496,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
+/// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
+/// before the update is refused (Q660).
+pub const PARCEL_CAP_TEXT: &str = "parcel.cap-text";
 pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
@@ -571,6 +640,18 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
+/// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
+/// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
+/// character whole. Ferroan reports the truncate; the pin cuts silently.
+pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
+/// The bytes `llInstantMessage`'s binary bucket may carry (Q369):
+/// `Util.StringToBytes256` of the body's `Region/x/y/z` text (`Util.cs`
+/// 2880-2883 at Pin10), which is `Utils.StringToBytes(str, 255)` in OpenMetaverse
+/// and so outside the pin; the crate's port of that conversion counts the
+/// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
+/// is silent.
+pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
@@ -592,6 +673,12 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The bytes a posted `email` event's four texts may carry together (Q273a):
+/// the time, the sender, the subject and the message. Ferroan's own bound — the
+/// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
+/// 15461-15470) — refused before any session's queue is touched, and the mail
+/// is dropped rather than cut.
+pub const SCRIPT_EMAIL_POST: &str = "script.email-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -601,6 +688,11 @@ pub const SCRIPT_FORMAT_BYTES: &str = "script.format-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+/// The bytes one `<Variables>` state document may carry (Q247).
+pub const SCRIPT_DOCUMENT_BYTES: &str = "script.document-bytes";
+/// The element nesting depth one `<Variables>` state document may carry
+/// (Q247).
+pub const SCRIPT_DOCUMENT_DEPTH: &str = "script.document-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
 /// The bytes one scene-call list argument carries (Q432c): sixty-four per

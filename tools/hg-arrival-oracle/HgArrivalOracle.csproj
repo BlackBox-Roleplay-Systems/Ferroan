@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.HgArrivalOracle</RootNamespace>
+    <AssemblyName>HgArrivalOracle</AssemblyName>
+    <Description>The Hypergrid groups arrival decision table from the pin's connector source.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <!-- The fixture lands beside the other oracle fixtures, under the
+         repository's .scratch build tree like every other oracle. -->
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../.scratch/hg-arrival-oracle/</BaseOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+</Project>

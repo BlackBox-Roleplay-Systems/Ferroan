@@ -24,6 +24,7 @@ ferroan-regex = { path = "../ferroan-regex" }
 ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-services = { path = "../ferroan-services" }
 ferroan-types = { path = "../ferroan-types" }
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 glam = "0.34.1"

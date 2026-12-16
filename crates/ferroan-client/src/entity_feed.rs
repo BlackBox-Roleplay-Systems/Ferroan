@@ -61,8 +61,8 @@ use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionDat
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
     CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
-    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
-    SoundTrigger, avatar_animation, kill_object,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, ParcelDwellReply,
+    PayPriceReply, SoundTrigger, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use glam::Vec3;
@@ -185,11 +185,28 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendParcelDwellReply` (Q654): the frame's dwell answer to this
+    /// viewer's `ParcelDwellRequest`, built with the recipient's own agent
+    /// id. C# writes it on the land category as a reliable, not zero-coded
+    /// `ParcelDwellReply` (`LLClientView.cs` 4437-4450, template 219
+    /// `Trusted Unencoded`); the circuit encodes it from the land bucket.
+    ParcelDwellReply(ParcelDwellReply),
     /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the frame's
     /// `ParcelInfoRequest` handler answers with, already built. C# writes it
     /// on the land category as a reliable, zero-coded packet; the circuit
     /// carries it on the task outbox the way `ParcelOverlay` does.
     ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer, `LLClientView.cs`
+    /// 6920-6962. C# writes it on the task category, reliable: the pin sets
+    /// only `ResetList`, `Data` and `Header.Zerocoded` (6959) and never clears
+    /// the reliable bit the constructed header carries. The circuit zero-codes
+    /// it and `build_raw` clears the flag when coding does not help, as
+    /// `SendPacketData` does (`LLUDPServer.cs` 774-783).
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
     /// `SendTriggeredSound` (`LLClientView.cs` 3327–3339): `OutPacket` on the
     /// task category. The generated `SoundTriggerPacket` sets
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
