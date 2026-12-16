@@ -181,7 +181,8 @@ pub fn crossing_failure(prim: EdgePrim) -> Result<(EdgePrim, Unpark), CrossingEr
 /// and zeroed velocity as [`crossing_failure`], then `_vehicle?.StopMotors()`
 /// (954) inside the away lock, before `Unpark` (955). The pin's own controller
 /// implements [`CrossingVehicle`]; `None` takes the same path as
-/// [`crossing_failure`], which is what the no-vehicle fixture cases pin.
+/// [`crossing_failure`], and a test pins that equivalence for every away value.
+/// The no-vehicle fixture cases pin [`crossing_failure`] itself.
 pub fn crossing_failure_vehicle<V: CrossingVehicle + ?Sized>(
     prim: EdgePrim,
     vehicle: Option<&mut V>,
@@ -216,7 +217,8 @@ pub fn leave_out_of_bounds(mut prim: BoundsPrim, orientation: [f32; 4]) -> Bound
 mod tests {
     use super::{
         BoundsPrim, CrossingError, EdgePrim, MAX_BODY_Z, MAX_SIMULATION_HEIGHT, MIN_BODY_Z,
-        MIN_SIMULATION_HEIGHT, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
+        MIN_SIMULATION_HEIGHT, RegionAway, Unpark, crossing_failure, crossing_failure_vehicle,
+        leave_out_of_bounds,
     };
     use sha2::{Digest, Sha256};
 
@@ -404,6 +406,55 @@ mod tests {
             .map(|byte| format!("{byte:02X}"))
             .collect::<String>();
         assert_eq!(got, field(header, "digest "));
+    }
+
+    /// The self-review finding on the `None` arm: nothing called the vehicle
+    /// variant without a vehicle until now. A `None` vehicle takes the same
+    /// guard, pose and unpark path as [`crossing_failure`], and the pin's own
+    /// controller is the type parameter so this matches the replay's wiring.
+    /// With `None` there is no controller to stop, so any implementation that
+    /// reached for the vehicle would have to unwrap and panic here.
+    #[test]
+    fn a_null_vehicle_matches_the_ordinary_crossing_failure() {
+        for away in [
+            RegionAway::None,
+            RegionAway::Crossing,
+            RegionAway::OutOfBounds,
+        ] {
+            for (body, parked) in [(1, 2), (0, 0)] {
+                for (region_x, region_y) in [(256, 256), (0, 0)] {
+                    let prim = EdgePrim {
+                        region_x,
+                        region_y,
+                        away,
+                        position: [-4.0, 300.0, 10.0],
+                        linear: [1.0, 2.0, 3.0],
+                        angular: [4.0, 5.0, 6.0],
+                        body,
+                        parked,
+                    };
+                    let ordinary = crossing_failure(prim);
+                    let vehicle = crossing_failure_vehicle::<crate::vehicle_step::VehicleController>(
+                        prim, None,
+                    );
+                    match (ordinary, vehicle) {
+                        (Err(one), Err(other)) => assert_eq!(one, other, "{away:?}"),
+                        (Ok((one, outcome)), Ok((two, vehicle_outcome))) => {
+                            assert_eq!(one.position, two.position, "{away:?}");
+                            assert_eq!(one.linear, two.linear, "{away:?}");
+                            assert_eq!(one.angular, two.angular, "{away:?}");
+                            assert_eq!(one.away, two.away, "{away:?}");
+                            assert_eq!(one.region_x, two.region_x, "{away:?}");
+                            assert_eq!(one.region_y, two.region_y, "{away:?}");
+                            assert_eq!(one.body, two.body, "{away:?}");
+                            assert_eq!(one.parked, two.parked, "{away:?}");
+                            assert_eq!(outcome, vehicle_outcome, "{away:?}");
+                        }
+                        _ => panic!("one threw and the other did not: {away:?}"),
+                    }
+                }
+            }
+        }
     }
 
     /// F112: the recorded input is 20 bytes
