@@ -1,0 +1,5 @@
+# D207
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D207 | llSetClickAction's PAY fallback is unconditional until a declared-event mask exists | Ferroan's `llSetClickAction` answers `CLICK_ACTION_PAY` as `CLICK_ACTION_NONE` always: the pin keeps PAY only when a script in the part or its root declares a money event (`PrimSetClickAction`, `LSLSystemAPI.cs` 4175–4182; `HasMoneyEvent` 4184–4186 over the aggregated `scriptEvents` mask, the money bit at `SceneObjectGroup.cs` 64), and Ferroan's scene carries no declared-event mask — money event delivery is a later row. The recording's PAY section is the no-money-event case, where both sides agree on NONE. | The next free number was counted over every ref and every worktree HEAD on the host at the row's writing: the held numbers run to D211 and D207 is free: this row is D207. Lines at Pin10 `7dbaf74dd6`. A script with a money handler keeps PAY at the pin and answers NONE here; the divergence and its reason are in [found/Q506.md](../found/Q506.md). Recorded by Q506 on 11 December 2026 |
