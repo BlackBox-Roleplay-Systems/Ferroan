@@ -22421,6 +22421,114 @@ mod tests {
         })
     }
 
+    /// The re-cook's place branch: a part the scene does not hold is placed
+    /// as a new one ("No body and no weld: `Rebuild` builds one"), and the
+    /// new body takes the descriptor's stored byte — the same create
+    /// re-apply (650–651) the sync's place runs, at the same reason: the
+    /// place holds the non-reentrant mutex to its end.
+    #[test]
+    fn a_recook_places_an_unheld_part_with_its_byte() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let mut placed = force_test_box(5611, 5611, [128.0, 128.0, 40.0], true);
+            placed.rotation_axis_locks = 0x02;
+            assert_eq!(
+                scene.recook_prims(&[placed]),
+                1,
+                "the re-cook's place was refused"
+            );
+            assert_eq!(
+                scene.prims[&5611].axis_locks, 0x02,
+                "the placed descriptor's byte did not reach the entry"
+            );
+            assert_eq!(
+                scene.prims[&5611].rotation_locks, 1,
+                "the placed body did not take the stored byte"
+            );
+            scene.add_angular_force(5611, [100.0, 0.0, 0.0], true)?;
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let state = scene.prim_state(5611).expect("state");
+            assert!(
+                crate::vehicle_math::len(state.angular) < 0.001,
+                "the re-cook-placed body turned about its locked axis: {:?}",
+                state.angular
+            );
+            Ok(())
+        })
+    }
+
+    /// The delink: a delinked child comes back without a stored byte and
+    /// without a record — the lock given while it was linked went to its
+    /// root (2152), the pin's children never hold one (core hands
+    /// `LockAngularMotion` to the root part only, `SceneObjectPart.cs`
+    /// 5078–5082), and the descriptor it is re-placed from carries the same
+    /// zero. The root keeps what it stored, and the delinked part is its own
+    /// root now: its next lock stores on itself.
+    #[test]
+    fn a_delinked_child_leaves_with_no_byte() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        force_test_box(5621, 5621, [128.0, 128.0, 40.0], true),
+                        force_test_box(5622, 5621, [132.0, 128.0, 40.0], true),
+                    ],
+                ),
+                2
+            );
+            assert!(scene.link_prim(5622, 5621), "the link was refused");
+            // The drain welds the child into the root's compound.
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            // The child's lock goes to the root (2152).
+            assert!(scene.lock_angular_motion(5622, 0x02).is_ok());
+            assert_eq!(scene.prims[&5621].axis_locks, 0x02, "the root's byte");
+            assert_eq!(scene.prims[&5621].rotation_locks, 1, "the root's record");
+            assert!(scene.delink_prim(5622), "the delink was refused");
+            assert_eq!(
+                scene.prims[&5622].axis_locks, 0,
+                "the delinked child carried a stored byte"
+            );
+            assert_eq!(
+                scene.prims[&5622].rotation_locks, 0,
+                "the delinked child carried a record"
+            );
+            assert_eq!(
+                scene.prims[&5621].axis_locks, 0x02,
+                "the root lost its byte at the delink"
+            );
+            assert_eq!(
+                scene.prims[&5621].rotation_locks, 1,
+                "the root lost its record at the delink"
+            );
+            // Its own root now, the child's lock stores on the child, and
+            // the locked axis holds on the body the delink made.
+            assert!(scene.lock_angular_motion(5622, 0x04).is_ok());
+            assert_eq!(
+                scene.prims[&5622].axis_locks, 0x04,
+                "the delinked child's lock did not store on the child"
+            );
+            assert_eq!(
+                scene.prims[&5622].rotation_locks, 2,
+                "the delinked child's record"
+            );
+            assert_eq!(
+                scene.prims[&5621].axis_locks, 0x02,
+                "the root's byte moved to the child"
+            );
+            scene.add_angular_force(5622, [0.0, 100.0, 0.0], true)?;
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let state = scene.prim_state(5622).expect("state");
+            assert!(
+                crate::vehicle_math::len(state.angular) < 0.001,
+                "the delinked child turned about its locked axis: {:?}",
+                state.angular
+            );
+            Ok(())
+        })
+    }
+
     /// One recorded beat of the `fast-body` fixture: the beat's motion quality
     /// `q` as Jolt holds it after the step and the flags byte, which every host
     /// compares, plus the bits D150 pins to linux-x64 — `a` the backend's
