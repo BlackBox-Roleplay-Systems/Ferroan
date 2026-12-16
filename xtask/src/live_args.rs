@@ -114,6 +114,18 @@ impl RunSpec {
     pub(crate) fn rust_avatar(&self) -> bool {
         self.rust_services.iter().any(|service| service == "avatar")
     }
+
+    /// True when this grid run serves the grid service from `ferroan-robust`.
+    ///
+    /// The C# services and regions that use the grid service then point at
+    /// the Rust process: Robust's `[GridService]` section carries
+    /// `GridServerURI` instead of the local module, and every region's
+    /// `GridCommon.ini` rewrite sends `GridServerURI` there too.
+    /// The caller lives in the Linux harness. Tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_grid(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "grid")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
@@ -125,9 +137,10 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "presence"
             && service != "agentprefs"
             && service != "avatar"
+            && service != "grid"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs and avatar"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar and grid"
             ));
         }
     }
@@ -352,6 +365,24 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         };
         return crate::form_compare::compare_presence(db);
     }
+    if service == "grid" {
+        // The pin ships Null, MySQL and PostgreSQL RegionData and no SQLite
+        // one, and the Rust grid opener serves the Null and MySQL stores only
+        // (the PostgreSQL store Q29b added is not wired into it, recorded in
+        // docs/found/Q29c.md). The compare therefore needs the MySQL store:
+        // one seeded store, copied to each side.
+        return match db {
+            Database::Sqlite => live::finish(Err(
+                "live compare grid needs --db mysql: the pin ships no SQLite RegionData"
+                    .to_string(),
+            )),
+            Database::Mysql => crate::grid_compare::compare_mysql(),
+            Database::Pgsql => live::finish(Err(
+                "the Rust grid opener serves the Null and MySQL stores; the PostgreSQL regions store is refused (docs/found/Q29c.md)"
+                    .to_string(),
+            )),
+        };
+    }
     if let Err(error) = db.require_ready() {
         return live::finish(Err(error));
     }
@@ -363,7 +394,7 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "agentprefs" => crate::form_compare::compare_agentprefs(),
         "avatar" => crate::avatar_live::compare(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, presence, agentprefs and avatar; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs and avatar; {service} is not wired yet"
         ))),
     }
 }
@@ -527,6 +558,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 backend: AssetBackend::Stock,
             })
         }
+        ["grid", rest @ ..] => compare_alias("grid", rest),
         ["griduser", rest @ ..] => compare_alias("griduser", rest),
         ["presence", rest @ ..] => compare_alias("presence", rest),
         ["agentprefs", rest @ ..] => compare_alias("agentprefs", rest),
@@ -864,6 +896,61 @@ mod tests {
         assert!(!avatar.rust_auth());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
+    }
+
+    #[test]
+    fn rust_grid_parses_alone_and_beside_the_other_services() {
+        let grid = run(&["run", "login", "grid", "--rust", "grid"]);
+        assert!(grid.rust_grid());
+        assert!(!grid.rust_accounts());
+        assert!(!grid.rust_griduser());
+        assert!(!grid.ferroan_region);
+        assert!(require_known_services(&grid.rust_services).is_ok());
+        let both = run(&[
+            "run",
+            "login",
+            "grid",
+            "--region",
+            "ferroan",
+            "--rust",
+            "accounts,grid",
+        ]);
+        assert!(both.rust_accounts());
+        assert!(both.rust_grid());
+        assert!(both.ferroan_region);
+        assert!(require_known_services(&both.rust_services).is_ok());
+        // The refusal message ends on the list's last entry, grid (Q29f).
+        let error = require_known_services(&["neighbour".into()]).expect_err("unknown service");
+        assert!(error.contains("avatar and grid"));
+        assert!(error.starts_with("neighbour is not served"));
+    }
+
+    #[test]
+    fn compare_grid_parses_in_both_spellings_on_any_database() {
+        // The dispatch refuses sqlite and pgsql; parsing accepts them so the
+        // refusal names the store rather than the syntax.
+        for args in [
+            vec!["compare", "grid", "--db", "mysql"],
+            vec!["grid", "--db", "mysql"],
+            vec!["compare", "grid"],
+            vec!["grid"],
+        ] {
+            match parse(&args).unwrap() {
+                Command::Compare { service, db, .. } => {
+                    assert_eq!(service, "grid");
+                    if args.contains(&"--db") {
+                        assert_eq!(db, Database::Mysql);
+                    } else {
+                        assert_eq!(db, Database::Sqlite);
+                    }
+                }
+                other => panic!("expected compare, got {other:?}"),
+            }
+        }
+        assert!(matches!(
+            parse(&["grid", "--region", "ferroan"]),
+            Err(ParseFail::Usage)
+        ));
     }
 
     #[test]
