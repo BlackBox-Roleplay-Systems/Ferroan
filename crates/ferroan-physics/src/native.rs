@@ -22379,6 +22379,48 @@ mod tests {
         })
     }
 
+    /// The place-time re-apply: a part placed with its stored byte — the
+    /// builder carries the stored `RotationAxisLocks` on the root, and the
+    /// pin's `AddToPhysics` hands that byte to the root actor's
+    /// `LockAngularMotion` — takes it on its new body, the create's 650–651
+    /// re-apply running at the sync's place because `place_prim` holds the
+    /// non-reentrant mutex to its end.
+    #[test]
+    fn a_placed_part_takes_its_stored_byte() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let mut placed = force_test_box(5601, 5601, [128.0, 128.0, 40.0], true);
+            placed.rotation_axis_locks = 0x02;
+            assert_eq!(scene.sync_prims(&[], &[placed]), 1, "the place was refused");
+            assert_eq!(
+                scene.prims[&5601].axis_locks, 0x02,
+                "the placed descriptor's byte did not reach the entry"
+            );
+            assert_eq!(
+                scene.prims[&5601].rotation_locks, 1,
+                "the placed body did not take the stored byte"
+            );
+            // The locked axis holds on the new body; the other two are free.
+            scene.add_angular_force(5601, [100.0, 0.0, 0.0], true)?;
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let state = scene.prim_state(5601).expect("state");
+            assert!(
+                crate::vehicle_math::len(state.angular) < 0.001,
+                "the placed body turned about its locked axis: {:?}",
+                state.angular
+            );
+            scene.add_angular_force(5601, [0.0, 100.0, 0.0], true)?;
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let state = scene.prim_state(5601).expect("state");
+            assert!(
+                state.angular[1].abs() > 0.5,
+                "the placed body did not turn about its free axis: {:?}",
+                state.angular
+            );
+            Ok(())
+        })
+    }
+
     /// One recorded beat of the `fast-body` fixture: the beat's motion quality
     /// `q` as Jolt holds it after the step and the flags byte, which every host
     /// compares, plus the bits D150 pins to linux-x64 — `a` the backend's
