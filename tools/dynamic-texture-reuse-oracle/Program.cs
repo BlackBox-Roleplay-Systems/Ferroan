@@ -113,11 +113,17 @@ static class Program
             return 2;
         }
 
-        string path = Path.GetFullPath(Path.Combine(args[1], Fixture));
+        // One resolution of the argument, here and not inside `Build`: the
+        // committed font is read against this path after `Build` has moved the
+        // working directory to the assembly's own folder (`FontRecord`,
+        // `StringSizes`), so a relative argument would name a file under the
+        // build output instead of the one the caller pointed at.
+        string directory = Path.GetFullPath(args[1]);
+        string path = Path.Combine(directory, Fixture);
         Dictionary<string, object> fixture;
         try
         {
-            fixture = Build(args[3], args[1]);
+            fixture = Build(args[3], directory);
         }
         catch (Exception error)
         {
@@ -243,7 +249,11 @@ static class Program
     static Dictionary<string, object> Build(string revision, string directory)
     {
         // SceneHelpers loads simulator service assemblies relative to the
-        // working directory, as tools/maptile-oracle does.
+        // working directory, as tools/maptile-oracle does. From this line on
+        // the working directory is the assembly's own folder, so everything
+        // read below it has to be absolute: `Main` resolves `directory` before
+        // the call, and the font file is read against it in `FontRecord` and
+        // `StringSizes`.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
         var cache = new TestsAssetCache();
