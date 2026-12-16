@@ -808,6 +808,16 @@ mod tests {
         let mut tight = TaskBatch::new(7, 128, 4, 1.0);
         tight.push_terse_with_texture(&[9; 44], &[5; 64]);
         assert!(!tight.has_room(), "the exact charge spent the budget");
+        // The other side of the same arithmetic (Q604): a word without the
+        // `Textures` bit drains no section, so the prim block is charged its
+        // flat 47 and nothing else. `push_terse` is that path, and no test
+        // above reaches it with a prim block - every one of them pushes an
+        // avatar block, which takes the 63 branch - so a charge that grew a
+        // per-block floor instead of the section would pass all of them.
+        let mut plain = TaskBatch::new(7, 1000, 4, 1.0);
+        plain.push_terse(&[9; 44]);
+        assert_eq!(plain.budget(), 1000 - 47 - 18);
+        assert_eq!(plain.terse, vec![(vec![9; 44], Vec::new())]);
     }
 
     #[test]

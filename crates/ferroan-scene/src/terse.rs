@@ -1740,6 +1740,70 @@ mod tests {
         );
     }
 
+    /// The empty arm of `texture_section` (Q604): a queued word without the
+    /// `Textures` bit drains no section, so the pair's texture half is empty
+    /// and the batch charges the prim block its flat 47
+    /// (`task_batch.rs`'s `a_textured_prim_block_is_charged_the_block_plus_its_section`
+    /// pins the other side of that arithmetic). Nothing else in the workspace
+    /// can see the arm: every `PrimTerse` match site binds `block` and drops
+    /// `texture_entry`, and the recorded case in `ferroan-client` proves only
+    /// the set bit, so deleting the guard would put a section - and its bytes
+    /// and its charge - on every prim terse block, movement updates included,
+    /// with the suite green. The part carries a stored entry that is not empty,
+    /// so the arm is not empty by accident, and the same part is then offered
+    /// with the bit set to show what the guard withholds.
+    #[test]
+    fn a_word_without_the_textures_bit_drains_no_section() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        let stored = vec![0x5au8; 24];
+        root.shape.texture = stored.clone();
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse { texture_entry, .. }) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert!(
+            texture_entry.is_empty(),
+            "a word without the Textures bit drained {} bytes of section",
+            texture_entry.len()
+        );
+
+        // The same part with the bit set carries the stored entry behind its
+        // `u32` length, masked to 15 bits as the pin's is (7262-7279).
+        feed.offer_textures(1, root_id);
+        let Some(ViewerUpdate::PrimTerse { texture_entry, .. }) = feed.take_update() else {
+            panic!("the textured word drained nothing");
+        };
+        assert_eq!(
+            u32::from_le_bytes(texture_entry[..4].try_into().unwrap()) as usize,
+            stored.len() & 0x7fff,
+            "the section's length is the stored entry's"
+        );
+        assert_eq!(texture_entry[4..].to_vec(), stored, "the stored entry");
+    }
+
     /// `CheckGroupsInView`'s skip, `LLClientView.cs` 5887
     /// (`grp.IsDeleted || grp.IsAttachment || grp.HiddenForCrossing`): a worn
     /// group is neither added to `GroupsInView` nor killed, whatever the range
