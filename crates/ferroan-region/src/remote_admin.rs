@@ -766,9 +766,14 @@ fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Optio
     // cap (`remote-admin.request-body`, 250 MiB), and this log record is a
     // second materialisation of it: cut it through the same `sample` prefix the
     // parse errors already use, so one authenticated reset cannot put a 250 MiB
-    // or multi-line record into the log. The cut is a formatting cap, not a
-    // bound that refuses or charges anything; the readout is the appended
-    // length, and the recorded cases are far under it (docs/found/Q696.md).
+    // record into the log. The cut bounds the length, not the content: `sample`
+    // keeps a 160-byte prefix on a character boundary and appends the full
+    // length, and leaves whatever control characters the text carries — a
+    // newline, say — for the line to render as the pin's does, since the pin
+    // logs the member whole and escapes nothing (2286-2289). The cut is a
+    // formatting cap, not a bound that refuses or charges anything; the readout
+    // is the appended length, and the recorded cases are far under it
+    // (docs/found/Q696.md).
     let music = music.map(sample).unwrap_or_else(|| "unchanged".to_owned());
     let flags = flags.map_or_else(|| "unchanged".to_owned(), |value| value.to_string());
     format!("Received Reset Land Request group={group} musicURL={music} flags={flags}")
@@ -1662,8 +1667,10 @@ mod tests {
     /// text: a recorded-case-short music URL passes through whole, so
     /// `reset-land.json`'s recorded log comparison holds, and a long one is cut
     /// on a character boundary with its full length appended, so one
-    /// authenticated reset cannot put a request-body-cap-sized or multi-line
-    /// record into the log.
+    /// authenticated reset cannot put a request-body-cap-sized record into the
+    /// log. The cut bounds the length, not the content: a text under the bound
+    /// that carries a newline reaches the line as the pin's does, the pin
+    /// logging the member whole and escaping nothing.
     #[test]
     fn the_reset_land_request_line_cuts_a_long_music_text() {
         // The fixture's longest recorded musicURL is 28 bytes, far under the cut,
@@ -1689,6 +1696,22 @@ mod tests {
         assert!(
             line.len() < long.len(),
             "the record is cut, not the caller's whole text"
+        );
+        // The cut bounds the length, not the content: a text under the bound
+        // that carries a newline is not made single-line by it. The pin logs the
+        // member whole and escapes nothing (2286-2289), so Ferroan's record
+        // carries the newline as it arrived; this pins that, against a later
+        // edit that would escape it and diverge from the pin.
+        let multiline = "http://example.test/a\nb";
+        let line = reset_land_request_log(None, Some(multiline), None);
+        assert!(
+            line.contains("musicURL=http://example.test/a\nb"),
+            "a newline under the bound passes through, not escaped: {line:?}"
+        );
+        assert_eq!(
+            line.matches('\n').count(),
+            1,
+            "the record carries the text's own newline and no other: {line:?}"
         );
     }
 
