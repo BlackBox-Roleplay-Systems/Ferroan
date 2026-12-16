@@ -2717,6 +2717,11 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ParcelSelectObjects {
+            local_id,
+            request_type,
+            return_ids,
+        } => queued(frame.parcel_select_objects(agent, local_id, request_type, return_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -3833,6 +3838,16 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::TriggeredSound(
                         ferroan_client::triggered_sound(&sound),
                     ));
+                }
+
+                ferroan_scene::AvatarPacket::ForceObjectSelect {
+                    reset_list,
+                    local_ids,
+                } => {
+                    out.push(ferroan_client::AvatarPacket::ForceObjectSelect {
+                        reset_list,
+                        local_ids,
+                    });
                 }
             }
         }
