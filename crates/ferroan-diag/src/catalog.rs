@@ -107,6 +107,20 @@ pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
 pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
 /// The items one client-update walk collects from the inventory service.
 pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
+/// The members one IAR save writes.
+pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
+/// One IAR save member path.
+pub const IAR_SAVE_PATH_BYTES: &str = "iar.save-path-bytes";
+/// One IAR save member body.
+pub const IAR_SAVE_MEMBER_BYTES: &str = "iar.save-member-bytes";
+/// The `archive.xml` control file one IAR save writes.
+pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
+/// The folder directory members one IAR save walk writes.
+pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
+/// The item members one IAR save walk writes.
+pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
+/// The member bodies and paths one IAR save's report retains.
+pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
