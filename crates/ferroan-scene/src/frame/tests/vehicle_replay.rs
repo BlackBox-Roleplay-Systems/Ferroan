@@ -1038,6 +1038,102 @@ fn the_forward_reaches_a_worker_only_for_a_physical_root() {
     );
 }
 
+/// The none type reaches the worker, which is the pin's rule and the reason
+/// this row's two citations of `SetVehicleType` are one block read two ways
+/// rather than a conflict: 3876 nulls `m_vehicleParams`, and the branch at
+/// 3878-3886 carries its own hand-off at 3880-3884 —
+/// `PhysActor.VehicleType = (int)Vehicle.TYPE_NONE` and
+/// `StopTargetsForVehicleType` — gated on `_parentID == 0 && PhysActor != null`,
+/// before it returns at 3885.
+///
+/// The replay drives the none code and cannot measure it. Every one of the
+/// eighty-five scripts in `fixtures/script-oracle/vehicle-scripts.lsl` opens
+/// with `llSetVehicleType(0);`, so the physical section's part — a root with
+/// physics — takes the none code eight times, and the replay asks only that the
+/// section's forward list is not empty, because the recording carries no worker
+/// forward and so holds no expectation for which code went. The forward test
+/// sends code 2 and asserts the exact list, and the discard test's frame has no
+/// physics. This is the test that says which code the none branch hands the
+/// worker: `Type(0)` must arrive and the part must store nothing. A handler
+/// that returned before `forward_vehicle` on the none code — the divergence the
+/// self-review's first remedy would have introduced — goes red here and nowhere
+/// else in the module, which is what mutation `M2` measures.
+#[test]
+fn a_none_type_reaches_the_worker_and_stores_nothing() {
+    let physical = Uuid::from_u128(VEHICLE_PHYSICAL_UUID);
+    let frame = vehicle_groups(vec![vec![vehicle_part(
+        physical,
+        crate::prim_flags::PHYSICS,
+        0,
+    )]]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(physical)
+        .expect("the physical root");
+    let car = crate::vehicle::TYPE_CAR;
+    let none = crate::vehicle::TYPE_NONE;
+
+    // A car first, so the none call nulls a store that exists and this is not
+    // green on a part that never held one.
+    let answer = vehicle_call(
+        &frame,
+        local,
+        ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+        vehicle_args(vec![car], Vec::new(), Vec::new(), Vec::new()),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "llSetVehicleType(TYPE_CAR) on a physical root did not answer the pin's void"
+    );
+    assert_eq!(
+        vehicle_forwarded(&frame),
+        vec![(local, VehicleForward::Type(car))],
+        "the car's type call did not reach the worker"
+    );
+    assert!(
+        frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten()
+            .is_some(),
+        "the car left no store for the none call to null"
+    );
+
+    // Then the none type: the store goes, and the actor still takes the code.
+    let answer = vehicle_call(
+        &frame,
+        local,
+        ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+        vehicle_args(vec![none], Vec::new(), Vec::new(), Vec::new()),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "llSetVehicleType(TYPE_NONE) on a physical root did not answer the pin's void"
+    );
+    assert_eq!(
+        vehicle_forwarded(&frame),
+        vec![
+            (local, VehicleForward::Type(2)),
+            (local, VehicleForward::Type(none))
+        ],
+        "a TYPE_NONE call did not hand the worker the pin's VehicleType = TYPE_NONE (3880-3884)"
+    );
+    assert!(
+        frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten()
+            .is_none(),
+        "a TYPE_NONE call left a store where the pin nulls m_vehicleParams (3876)"
+    );
+}
+
 /// A part that is not a vehicle refuses the four parameter calls and stores
 /// nothing, and `TYPE_NONE` nulls the store a car left: the pin's null-store
 /// rule (SceneObjectPart.cs 3914-3915, 3927-3928, 3940-3941, 3953-3954 and
