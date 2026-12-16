@@ -635,8 +635,10 @@ static class Program
     /// an uninitialized LLUDPServer over a bound socket, a real LLUDPClient
     /// with the stock throttle rates, and an uninitialized LLClientView
     /// carrying the two and the ids — the world-map oracle's harness. Every
-    /// member is read back after it is set, so a field the reflection missed
-    /// cannot put a zero into the recording.
+    /// member is read back after it is set, through the same type walk
+    /// <c>SetMember</c> writes through, so a name that resolves somewhere the
+    /// write did not land cannot put a zero into the recording; one that
+    /// resolves nowhere throws at the set.
     /// </summary>
     sealed class WireHarness : IDisposable
     {
@@ -664,8 +666,23 @@ static class Program
             SetMember(View, "m_udpClient", Client);
             SetMember(View, "m_agentId", agent);
             SetMember(View, "m_sessionId", session);
+            // Every member set above is read back through the same type walk
+            // SetMember writes through, in the same order, so a name that
+            // resolves somewhere the write did not land throws here instead of
+            // putting a zero into the recording. A name that resolves nowhere
+            // never reaches this point: SetMember throws on it. The two object
+            // members compare by reference, which is what was stored, and the
+            // two ids are UUIDs, which compare by value.
+            if (!ReferenceEquals(GetMember(Server, "m_udpSocket"), ServerSocket))
+                throw new InvalidOperationException("m_udpSocket was not set");
+            if (!ReferenceEquals(GetMember(View, "m_udpServer"), Server))
+                throw new InvalidOperationException("m_udpServer was not set");
+            if (!ReferenceEquals(GetMember(View, "m_udpClient"), Client))
+                throw new InvalidOperationException("m_udpClient was not set");
             if (!agent.Equals(GetMember(View, "m_agentId")))
                 throw new InvalidOperationException("m_agentId was not set");
+            if (!session.Equals(GetMember(View, "m_sessionId")))
+                throw new InvalidOperationException("m_sessionId was not set");
         }
 
         /// Whether `OnNewClient` subscribed the module: the event's
