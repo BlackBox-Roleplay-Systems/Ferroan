@@ -423,7 +423,7 @@ mod tests {
     }
 
     /// The verify commands the split delivered to each area job at Q591c:
-    /// 33 to `scenarios_region` and 18 to `scenarios_services`, in the old
+    /// 34 to `scenarios_region` and 18 to `scenarios_services`, in the old
     /// job's order. Each area job must still carry every one of them — the
     /// assertion is coverage, not equality — so a new row adds its verify
     /// command to its area job and edits neither list, and only retiring a
@@ -431,7 +431,7 @@ mod tests {
     /// list every oracle pull request would conflict on (the
     /// script_oracle_digests.rs lesson) while still failing when a merge
     /// resolution or an edit drops a command.
-    const REGION_VERIFY_BASELINE: [&str; 33] = [
+    const REGION_VERIFY_BASELINE: [&str; 34] = [
         "cargo xtask sound verify",
         "cargo xtask jolt substeps-verify",
         "cargo xtask jolt config-verify",
@@ -449,6 +449,7 @@ mod tests {
         "cargo xtask parcel-props verify",
         "cargo xtask return verify",
         "cargo xtask parcel-info verify",
+        "cargo xtask land-buy verify",
         "cargo xtask oar-assets verify",
         "cargo xtask oar-settings verify",
         "cargo xtask raw32 verify",
