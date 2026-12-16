@@ -826,6 +826,19 @@ mod tests {
 
     /// One changed cell: the position and the new value's exact `f32` bits,
     /// eight lowercase hex digits.
+    ///
+    /// The fixture records each cell as the three-element JSON array
+    /// `[x, y, bits]`, which is what the oracle's `Changed` writes
+    /// (`tools/terrain-brush-oracle/Program.cs`), and not as an object. serde
+    /// reads that positionally: the visitor the derive generates for a struct
+    /// with named fields implements `visit_seq` and takes the fields in
+    /// declaration order (serde_derive's `de/struct_.rs`, which generates it
+    /// for every struct that is neither untagged nor flattened), and
+    /// `serde_json`'s `deserialize_struct` sends a `[` to it. So the order is
+    /// part of the recorded shape: a field added or reordered here would read
+    /// the array's elements against the wrong names, and
+    /// `cargo xtask terrain-brush verify` is what proves the file this struct
+    /// reads is the one the pin's C# writes.
     #[derive(Deserialize, Debug, PartialEq)]
     struct Changed {
         x: i32,
