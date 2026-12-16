@@ -3065,8 +3065,10 @@ impl StoredScene {
     /// walks. The root is the part itself when it is one (`parent_id` 0),
     /// else the live part its `parent_id` names, and `None` when no layer
     /// holds that root — a linkset member whose root is gone, which the
-    /// start's gate facts then answer with the nil host, as
-    /// `crate::region_start::gate_facts` answers for a rootless group.
+    /// start's gate facts then answer with the nil host: the frame maps
+    /// `crate::region_start::gate_facts_from` over that root, and a
+    /// rootless part carries no facts — the start drives with the nil
+    /// host, as the pin's rootless group refuses.
     /// `None` overall when no layer holds the part, a hidden one, or an item
     /// the part no longer carries: the pin re-reads the item at the start
     /// (`m_items.TryGetValue`, `SceneObjectPartInventory.cs` 500-513) and
