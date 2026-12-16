@@ -1,0 +1,5 @@
+# `script.chat-name`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.chat-name` | 255 bytes | `crates/ferroan-scene/src/frame.rs`, `crates/ferroan-scripting/src/thread.rs` | hard | no | `SendChatMessage` writes the sender name with `osUTF8Getbytes` and a 255-byte destination, terminator included. An empty name is length 0. A longer name is cut on a character boundary and the readout is a truncate. A listen event posted to a held script-thread session (P4.6) with a longer name is refused before the copy and reported as a refuse on the `listen-post` route; the engine boundary refuses the same cap. That route's cap is Ferroan's own and not a port of the pin's: the pin's listen path bounds no name, `PhloxListenManager`'s `PostListenEvent` passing the speaker's name as a string (751-769) with no byte cap anywhere in the file, so 255 here is the wire field's size reused as an outside-input bound, and that field's own content is 254 because `osUTF8Getbytes` spends one byte on the terminator (`Util.cs` 2993). |
