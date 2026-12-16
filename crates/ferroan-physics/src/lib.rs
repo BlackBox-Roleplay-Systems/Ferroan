@@ -78,8 +78,8 @@
 //! masked. `charframe` keeps a step window. P3.62 records the three terrain
 //! probes — `terraintest`, `probe` and `heights` — against a recording ray
 //! surface and heightmap; a coordinate token past 64 bytes is refused as
-//! `physics.probe-token-bytes`. The sit and vehicle queries are later rows.
-//! No command is added to the Ferroan console.
+//! `physics.probe-token-bytes`. The sit, ray and reload queries are later
+//! rows. No command is added to the Ferroan console.
 //! P3.80 closes `jolt sensortest`, the avatar query marker diagnostic
 //! (`JoltScene.cs` 963–994): the missing backend and the missing subject,
 //! the two `Avatar`-filter overlap queries at the avatar and 100 m away,
@@ -97,6 +97,20 @@
 //! `physics.avatar-status-avatars`, the depth of the scene's own character table.
 //! No wall-clock field is in the text. The replay is
 //! `fixtures/jolt-file/avatar-status`.
+//! P3.83 closes `jolt vehiclestatus`, the live vehicle-state diagnostic
+//! (`JoltScene.cs` 854–866): the missing backend line before the region stamp,
+//! the raw prim and vehicle counts and the water level in the header, the
+//! NO-prim line with no early return — an empty scene still prints the legend,
+//! unlike `avatarstatus` — and one line per vehicle: the LocalID left-aligned
+//! at six, the raw name, the physical flag, and `VehicleInfo`'s four live
+//! reads (`JoltPrim.cs` 194–200): the type member name from the pin's own
+//! mapping, the active flag derived from the same source, and the Buoyancy and
+//! HoverHeight params at two decimals. The legend's hardcoded `type=Boat`
+//! differs from the lines' `TYPE_BOAT`; the found record names the pair. A
+//! report past 8,388,606 prims is refused as `physics.vehicle-status-prims`,
+//! the scene's own admission depth. No wall-clock field is in the text and the
+//! report reads no body. The replay is `fixtures/jolt-file/vehicle-status`. No
+//! command is added to the Ferroan console.
 //! P3.58 records an interval with physics disabled. The constructor reads the
 //! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
 //! debug request and the console physics key change it later. `UpdatePhysics`
@@ -181,6 +195,7 @@ mod vehicle_laws;
 mod vehicle_math;
 mod vehicle_params;
 mod vehicle_solver;
+mod vehicle_status;
 mod vehicle_step;
 
 pub use analytic::{
@@ -319,6 +334,9 @@ pub use vehicle_body::{
 pub use vehicle_laws::VehicleSettings;
 pub use vehicle_math::{Quat, Vec3};
 pub use vehicle_params::{Kind, VehicleLimits, VehicleParams};
+pub use vehicle_status::{
+    MAX_REPORTED_PRIMS, VehicleStatusPrim, type_name, vehicle_info, vehicle_status,
+};
 pub use vehicle_step::{DriverView, Dynamics, VehicleController};
 
 #[cfg(test)]
