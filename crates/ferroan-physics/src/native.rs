@@ -21475,6 +21475,75 @@ mod tests {
         });
     }
 
+    /// The welded-child forward both setters carry (`JoltPrim.cs` 1660 and
+    /// 1643: a child's call hands to its root). The recording's six cases
+    /// place a single root and the retire test welds after the root holds the
+    /// vectors, so no recorded beat and no other test here calls a setter on
+    /// a welded child's local; this drives the forward directly. A welded
+    /// child leaves `prims` when it welds, so without the forward the child's
+    /// local would find no entry and the setter would refuse where the pin
+    /// takes the call, leaving the root's state, the set and the walk
+    /// untouched — and every other test would still pass.
+    #[test]
+    fn the_script_force_setters_forward_a_welded_child_to_its_root() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = |local: u32, link: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [128.0, 128.0, 45.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
+            assert_eq!(scene.sync_prims(&[], &[prim(5151, 5150)]), 1);
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&5151),
+                "the welded child kept an entry of its own"
+            );
+            // A vector that is not a number is refused on the child before the
+            // forward runs: the pin's guard (1659) sits before its forward
+            // (1660), and the root keeps its default state.
+            assert!(!scene.set_script_force(5151, [f32::NAN, 0.0, 0.0], true));
+            assert_eq!(scene.prims[&5150].script.force, [0.0; 3]);
+            assert!(scene.script_forced.is_empty());
+            // The finite vectors forward: the root's state carries them, the
+            // set holds the root alone, and the walk runs them on the root's
+            // body.
+            assert!(scene.set_script_force(5151, [25.0, 0.0, 0.0], true));
+            assert!(scene.set_script_torque(5151, [0.0, 0.0, 0.25], false));
+            let held = &scene.prims[&5150];
+            assert_eq!(held.script.force, [25.0, 0.0, 0.0]);
+            assert!(held.script.force_local);
+            assert_ne!(held.script.force_in_body, [0.0; 3]);
+            assert_eq!(held.script.torque, [0.0, 0.0, 0.25]);
+            assert!(!held.script.torque_local);
+            assert_eq!(held.script.torque_in_body, [0.0; 3]);
+            assert_eq!(scene.script_forced, vec![5150]);
+            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            assert!(
+                scene.prims[&5150].script.attachment.is_some(),
+                "the forwarded vectors did not attach the provider on the root"
+            );
+            Ok(())
+        });
+    }
+
     /// The body destroy's clear of the script-force attachment. Every destroy
     /// this scene runs drops the body's step providers, and the destroy also
     /// clears the owning prim's `script.attachment`/`attached_body`
