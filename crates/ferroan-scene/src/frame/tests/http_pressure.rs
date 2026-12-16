@@ -17,7 +17,7 @@
 //! harness-side post the pin's section makes: Ferroan's frame exposes no public
 //! post, and a script cannot fill its own queue past the per-object ten in
 //! flight. `docs/found/Q372.md` records the gap. The publication itself is
-//! covered at `crates/ferroan-scripting/src/runtime.rs` 581, which carries 63
+//! covered at `crates/ferroan-scripting/src/runtime.rs` 722, which carries 63
 //! as one of its figures.
 
 use super::super::queue_pressure_sleep;

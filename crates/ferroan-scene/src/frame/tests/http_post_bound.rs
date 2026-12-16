@@ -3,7 +3,7 @@
 
 //! The fan-out's bound check `over_post_bound` (`frame.rs`), against the two
 //! caps `docs/LIMITS.md`'s `script.http-response-post-bytes` row names and the
-//! thread's `post_http_response` enforces per post (`thread.rs` 4259-4283).
+//! thread's `post_http_response` enforces per post (`thread.rs` 4662-4686).
 //!
 //! The check exists so one over-bound answer reports once for the prim and not
 //! once per script, the shape `script.dataserver-post-bytes`' row states for
@@ -44,18 +44,15 @@ fn a_post_under_both_caps_rides_and_each_cap_past_it_reports() {
 
     // Both at their cap exactly: the thread's own checks are `>`, so these
     // ride and no readout is raised.
-    assert_eq!(over_post_bound(&post(&vec![b'a'; 64], 0)), None);
+    assert_eq!(over_post_bound(&post(&[b'a'; 64], 0)), None);
     assert_eq!(over_post_bound(&post(&id, 16_384)), None);
 
     // The request id's byte past the cap, with a body that would ride.
-    assert_eq!(over_post_bound(&post(&vec![b'a'; 65], 0)), Some((64, 65)));
+    assert_eq!(over_post_bound(&post(&[b'a'; 65], 0)), Some((64, 65)));
     // The body's byte past its own cap, with an id that rides.
     assert_eq!(over_post_bound(&post(&id, 16_385)), Some((16_384, 16_385)));
 
     // Over both: the id is read first, in the thread's own order, so the
     // readout carries the id's pair and not the body's.
-    assert_eq!(
-        over_post_bound(&post(&vec![b'a'; 65], 16_385)),
-        Some((64, 65))
-    );
+    assert_eq!(over_post_bound(&post(&[b'a'; 65], 16_385)), Some((64, 65)));
 }

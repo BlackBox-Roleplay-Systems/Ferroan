@@ -66,6 +66,9 @@ pub const DEFAULT_MIN_SECONDS: i64 = 60;
 pub const DEFAULT_MAX_SECONDS: i64 = 600;
 /// One second in `DateTime` ticks. The scene multiplies the second counts by this.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
+/// One minute in `DateTime` ticks. `LandData.OtherCleanTime` counts minutes and
+/// the autoreturn age is a tick difference, so the comparison scales one side.
+pub const TICKS_PER_MINUTE: i64 = 60 * TICKS_PER_SECOND;
 /// `Scene.cs` `m_update_backup`.
 pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
 /// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
@@ -257,6 +260,95 @@ fn time_to_persist(facts: &BackupFacts) -> bool {
         facts.first_changed
     };
     facts.now.saturating_sub(last) > min_ticks || facts.now.saturating_sub(first) > max_ticks
+}
+
+/// The inputs of `ProcessBackup`'s autoreturn block, one root's worth. The
+/// frame's sweep ([`crate::TerrainFrame`]'s backup pass) builds these from the
+/// parcel under the root's position, the root's own fields and the sitter walk,
+/// and the preamble guards it drops before them are the block's own first
+/// four returns: the `Backup` flag (an attachment is never subscribed, so its
+/// `ProcessBackup` never runs), `IsDeleted`, `inTransit` and `UUID.IsZero()`
+/// (`SceneObjectGroup.cs` 3224-3240 at Pin10), then `TemporaryOnRez` (3238).
+/// The three scene gates ahead of the block (3246-3248: `!ShuttingDown`,
+/// `LoginsEnabled`, `!LoadingPrims`) have no Ferroan state here, and two of
+/// them hold structurally: the periodic backup pass runs only in the frame
+/// loop, after the region's prims are admitted (`!LoadingPrims`) and before
+/// the shutdown batch (`!ShuttingDown`, which the shutdown pass never sweeps).
+/// `LoginsEnabled` is the third, and the pin does not hold it on every frame
+/// either: it turns logins on at frame 20 (`Scene.cs` 1896-1909), after the
+/// heartbeat's backup gate at 1880, so a configured backup interval of 1 to 19
+/// frames sweeps a couple of seconds before the pin does. The set is the same
+/// once the region is open — the enable changes nothing this block reads — and
+/// the shipped default interval is 200 frames, whose first pass falls after the
+/// enable (Q707's review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoreturnFacts {
+    /// `parcel.LandData.OtherCleanTime` — the autoreturn number of minutes
+    /// (`LandData.cs` 710-724). Zero turns the block off (3253-3254); the pin
+    /// reads the stored value with no range test, so a negative one is not a
+    /// second off switch.
+    pub other_clean_time: i32,
+    /// `parcel.LandData.OwnerID` (3256).
+    pub parcel_owner: Uuid,
+    /// `parcel.LandData.GroupID` (3257-3258).
+    pub parcel_group: Uuid,
+    /// `SceneObjectGroup.OwnerID`, the root part's (3256).
+    pub owner: Uuid,
+    /// `SceneObjectGroup.GroupID`, the root part's (3257).
+    pub group: Uuid,
+    /// `DateTime.UtcNow` minus `RootPart.Rezzed`, in `DateTime` ticks (3260).
+    /// A future `Rezzed` reads negative, as the pin's `TimeSpan` does.
+    pub age_ticks: i64,
+    /// A live non-NPC avatar sitting on the group: the pin's sitter loop
+    /// (3266-3275) answers true when any of the group's sitting avatars is
+    /// `!IsDeleted && !IsNPC && IsSatOnObject`, and one that answers keeps the
+    /// group. `IsDeleted` is the presence's removal in Ferroan — a logout drops
+    /// the presence and its seat with it — and an NPC sitter does not keep.
+    pub sitter: bool,
+}
+
+/// `ProcessBackup`'s autoreturn decision (`SceneObjectGroup.cs` 3246-3285 at
+/// Pin10, 3186-3224 at Pin9 — the block is byte-identical at both pins), the
+/// eligibility half of the backup pass (P5.8b, Q707).
+///
+/// The object stays when its owner matches the parcel's, when its group matches
+/// a non-zero parcel group, or when the parcel's `OtherCleanTime` is 0 (3253-
+/// 3258). A zero parcel group is the escape the pin's disjunct keeps: with no
+/// group on the land, every stranger's object is eligible whatever group it
+/// carries, its own included. Past the age — `(UtcNow - Rezzed).TotalMinutes`
+/// strictly greater than `OtherCleanTime` (3260-3261) — a live non-NPC sitter
+/// keeps the group and an NPC sitter does not (3266-3275).
+///
+/// The age comparison is the pin's in integers: `TotalMinutes` is the tick
+/// difference over 10^7 as a double, and `age_ticks > other_clean_time *
+/// TICKS_PER_MINUTE` is that comparison's exact form for the minute counts a
+/// parcel carries — the division's rounding cannot move a difference of one
+/// tick (10^-7 minutes) across an integral bound while the bound is an
+/// ordinary minute count. The equal age stays, as `>` does.
+///
+/// It is not exact at the field's extremes (Q707's review, measured over the
+/// first 399 ticks past each bound): at `OtherCleanTime` 2147483647 and
+/// -2147483648 the pin's double rounds back onto the bound one tick past it and
+/// stays, where the integer comparison leaves; `OtherCleanTime` 1073741823, the
+/// third value the review named, agrees at every tick of that range, its
+/// exponent's unit in the last place (2^-23 minutes) still resolving 10^-7.
+/// None of the three is a viewer's ordinary parcel setting, and the unit tests
+/// pin the just-before and just-after cases at ordinary counts.
+pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
+    if facts.other_clean_time == 0 {
+        return false;
+    }
+    if facts.parcel_owner == facts.owner {
+        return false;
+    }
+    if facts.parcel_group == facts.group && !facts.parcel_group.is_nil() {
+        return false;
+    }
+    let bound = i64::from(facts.other_clean_time) * TICKS_PER_MINUTE;
+    if facts.age_ticks <= bound {
+        return false;
+    }
+    !facts.sitter
 }
 
 /// Replace each part's prim, shape and task-inventory rows. `parts[0]` is the
@@ -1696,5 +1788,372 @@ mod tests {
             Some(""),
             "the writer spells a null column empty"
         );
+    }
+
+    // ---- The autoreturn decision (Q707) ----
+    //
+    // These unit tests pin the decision's own arms — the threshold straddle,
+    // the two match stays, the zero-group escape, the sitter — one at a time,
+    // each mutation-checked against the pin's block. The oracle fixture's
+    // replay of the whole block follows them, and the sweep that reads the
+    // decision frame-side is tested in frame.rs.
+
+    fn autoreturn() -> AutoreturnFacts {
+        AutoreturnFacts {
+            other_clean_time: 30,
+            parcel_owner: Uuid::from_u128(2),
+            parcel_group: Uuid::nil(),
+            owner: Uuid::from_u128(3),
+            group: Uuid::nil(),
+            age_ticks: 31 * TICKS_PER_MINUTE,
+            sitter: false,
+        }
+    }
+
+    #[test]
+    fn the_stranger_s_old_object_leaves() {
+        let facts = autoreturn();
+        assert!(autoreturn_eligible(&facts), "31 minutes over a 30 bound");
+    }
+
+    #[test]
+    fn the_equal_age_stays_and_one_tick_past_leaves() {
+        // The pin compares `TotalMinutes > OtherCleanTime`, strictly: the age
+        // at exactly the bound stays, and a tick past it leaves.
+        let mut facts = autoreturn();
+        facts.age_ticks = 30 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "the equal age stays");
+        facts.age_ticks = 30 * TICKS_PER_MINUTE + 1;
+        assert!(autoreturn_eligible(&facts), "one tick past leaves");
+        facts.age_ticks = 29 * TICKS_PER_MINUTE + TICKS_PER_MINUTE - 1;
+        assert!(!autoreturn_eligible(&facts), "a tick under stays");
+    }
+
+    #[test]
+    fn the_minutes_to_ticks_scale_is_anchored_outside_the_module() {
+        // Every test above builds both sides of the comparison with
+        // `TICKS_PER_MINUTE` — the helper's age, the straddle cases below it,
+        // the fixture replay's `age_minutes` — so a wrong minutes-to-ticks
+        // factor cancels out and leaves all of them green while production ages
+        // objects at the wrong rate. The two literals are what reddens it, for
+        // the reason `a_region_start_reads_back_on_the_utc_ticks_clock` gives
+        // beside `EPOCH_TICKS` and `TICKS_PER_SECOND`: the expected values must
+        // come from the reference, not from the module's own constants.
+        // `TimeSpan.TicksPerMinute` is 600_000_000 — sixty seconds of
+        // `DateTime`'s 10_000_000 ticks.
+        assert_eq!(TICKS_PER_MINUTE, 600_000_000);
+        assert_eq!(TICKS_PER_MINUTE, 60 * TICKS_PER_SECOND);
+
+        // One straddle case in absolute ticks, so the comparison is pinned and
+        // not only the constant: 18_000_000_000 ticks is thirty minutes, the
+        // equal age stays as the pin's `>` does, a tick past it leaves, and
+        // three minutes stays well under.
+        let mut facts = autoreturn();
+        facts.age_ticks = 18_000_000_000;
+        assert!(!autoreturn_eligible(&facts), "30 minutes is not over 30");
+        facts.age_ticks = 18_000_000_001;
+        assert!(autoreturn_eligible(&facts), "a tick past thirty minutes");
+        facts.age_ticks = 1_800_000_000;
+        assert!(!autoreturn_eligible(&facts), "three minutes under thirty");
+    }
+
+    #[test]
+    fn a_future_rezzed_is_a_negative_age_and_stays() {
+        // A clock step back stamps `Rezzed` ahead of `UtcNow`; the pin's
+        // TimeSpan reads negative and the bound refuses it.
+        let mut facts = autoreturn();
+        facts.age_ticks = -TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_owner_match_stays() {
+        let mut facts = autoreturn();
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "3256");
+        // The parcel owner's own object stays whatever its age and group.
+        facts.age_ticks = 10_000 * TICKS_PER_MINUTE;
+        facts.group = facts.parcel_group;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_group_match_on_a_non_zero_parcel_group_stays() {
+        let group = Uuid::from_u128(4);
+        let mut facts = autoreturn();
+        facts.parcel_group = group;
+        facts.group = group;
+        assert!(!autoreturn_eligible(&facts), "3257-3258");
+        // The object's group differing leaves the parcel's group beside it.
+        facts.group = Uuid::from_u128(5);
+        assert!(autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_zero_parcel_group_is_the_escape() {
+        // With no group on the land the disjunct at 3258 answers regardless of
+        // the object's group: a zero-grouped stranger's object leaves, and so
+        // does a group-set one — the pin sends the second home to its owner.
+        let mut facts = autoreturn();
+        facts.group = Uuid::from_u128(4);
+        assert!(autoreturn_eligible(&facts), "parcel group zero, object set");
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "the owner still stays");
+    }
+
+    #[test]
+    fn the_zero_clean_time_turns_the_block_off() {
+        let mut facts = autoreturn();
+        facts.other_clean_time = 0;
+        assert!(!autoreturn_eligible(&facts), "3253-3254");
+        // The gate is `!= 0`, not a positivity test: the pin compares the age
+        // against the stored value as it stands, negative bound included.
+        facts.other_clean_time = -5;
+        facts.age_ticks = TICKS_PER_MINUTE;
+        assert!(autoreturn_eligible(&facts), "1 > -5 minutes");
+        facts.age_ticks = 0;
+        assert!(autoreturn_eligible(&facts), "0 > -5 minutes");
+        // A negative age under the bound stays, as the pin's comparison reads:
+        // -10 minutes is not greater than -5.
+        facts.age_ticks = -10 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "-10 > -5 is false");
+    }
+
+    #[test]
+    fn the_sitter_keeps_and_the_boundary_of_the_gate_holds() {
+        let mut facts = autoreturn();
+        facts.sitter = true;
+        assert!(!autoreturn_eligible(&facts), "3266-3275");
+        // The sitter is read inside the age gate at the pin; an unaged object
+        // with a sitter stays for the age alone, and the two answers agree.
+        facts.age_ticks = 0;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    // ---- The autoreturn fixture replay (Q707) ----
+    //
+    // [tools/autoreturn-oracle](../../../../tools/autoreturn-oracle/README.md)
+    // runs the pin's own `Backup(false)` over a real scene per case and
+    // records the `DeRezObjects` call the autoreturn block makes (3281-3282)
+    // plus the `AddReturn` entries it leaves in `m_returns` (2255-2275, read
+    // out before the module-less drain clears them). The replay runs every
+    // case through the guards the block reads ahead of the decision and
+    // [`autoreturn_eligible`], and each leaving box's return target through
+    // [`crate::take::plan_bundles`]'s `Return` arms — the same code the
+    // frame's take queue runs — so the guards, the decision and the target
+    // are all Ferroan's own code, each compared against the pin's recording.
+
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        input: Input,
+        expected: Expected,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        name: String,
+        other_clean_time: i32,
+        land_owner: String,
+        land_has_group: bool,
+        objects: Vec<ObjectSpec>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ObjectSpec {
+        tag: String,
+        owner: String,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        last_owner: Option<String>,
+        age_minutes: f64,
+        #[serde(default)]
+        temporary: bool,
+        #[serde(default)]
+        attachment: bool,
+        #[serde(default)]
+        off_parcel: bool,
+        #[serde(default)]
+        sitter: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        derez: Vec<RecordedCall>,
+        returns: Vec<RecordedReturn>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedCall {
+        client_null: bool,
+        tags: Vec<String>,
+        group_id: String,
+        action: String,
+        destination_id: String,
+        add_to_returns: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedReturn {
+        agent: String,
+        count: i32,
+        object_name: String,
+        location: String,
+        reason: String,
+    }
+
+    /// The fixture's identity uuids, the same constants the oracle writes.
+    fn fixture_identity(tag: &str) -> Uuid {
+        match tag {
+            "agent" => fixture_uuid(1),
+            "landOwner" => fixture_uuid(2),
+            "stranger" => fixture_uuid(3),
+            "group" => fixture_uuid(4),
+            "other" => fixture_uuid(5),
+            "zero" => Uuid::nil(),
+            other => panic!("the fixture names an unknown identity {other}"),
+        }
+    }
+
+    /// One of the fixture's uuids in its `00000000-0000-4000-8000-…` block.
+    fn fixture_uuid(low: u128) -> Uuid {
+        Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | low)
+    }
+
+    #[test]
+    fn the_autoreturn_fixture_replays_the_pins_block() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../fixtures/autoreturn/observations.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture.cases.len(), 18);
+        let zero = Uuid::nil().to_string();
+        for case in &fixture.cases {
+            let name = &case.input.name;
+            let input = &case.input;
+            // The guards the block reads before the parcel: a temporary
+            // object stays (3238), an attachment never subscribes at all
+            // (2360-2362), and a box over no land finds no parcel
+            // (3250-3255). The fixture's attachment case records the
+            // refusal's result, which is the same leave set.
+            let mut leaving: Vec<&ObjectSpec> = Vec::new();
+            for object in &input.objects {
+                if object.temporary || object.attachment || object.off_parcel {
+                    continue;
+                }
+                let facts = AutoreturnFacts {
+                    other_clean_time: input.other_clean_time,
+                    parcel_owner: fixture_identity(&input.land_owner),
+                    parcel_group: if input.land_has_group {
+                        fixture_identity("group")
+                    } else {
+                        Uuid::nil()
+                    },
+                    owner: fixture_identity(&object.owner),
+                    group: fixture_identity(object.group.as_deref().unwrap_or("zero")),
+                    // The age in the tick clock the `Rezzed` stamps read.
+                    // The half-minute straddle values are exact: a `.5`
+                    // minute is 3e8 ticks, well under the f64 integer range.
+                    age_ticks: (object.age_minutes * TICKS_PER_MINUTE as f64) as i64,
+                    // The sitter loop's three kinds: a live user keeps the
+                    // object, an NPC ("do not respect npcs", 3268) and a
+                    // deleted presence (3270) do not.
+                    sitter: object.sitter.as_deref() == Some("user"),
+                };
+                if autoreturn_eligible(&facts) {
+                    leaving.push(object);
+                }
+            }
+            // The leave set and the call shape: one call per leaving box,
+            // nobody as the agent, the two zero uuids, `Return`, and the
+            // returns flag false (3281-3282). The recording canonicalizes the
+            // tags sorted, so both sides sort before comparing.
+            let mut recorded_tags: Vec<String> = case
+                .expected
+                .derez
+                .iter()
+                .flat_map(|call| call.tags.iter().cloned())
+                .collect();
+            let mut ferroan_tags: Vec<String> =
+                leaving.iter().map(|object| object.tag.clone()).collect();
+            recorded_tags.sort();
+            ferroan_tags.sort();
+            assert_eq!(
+                recorded_tags, ferroan_tags,
+                "case {name}: the leaving set must be the recorded calls"
+            );
+            for call in &case.expected.derez {
+                assert!(call.client_null, "case {name}: the null-client route");
+                assert_eq!(call.tags.len(), 1, "case {name}: one box per call");
+                assert_eq!(call.action, "Return", "case {name}: the action");
+                assert_eq!(call.group_id, zero, "case {name}: the zero group");
+                assert_eq!(
+                    call.destination_id, zero,
+                    "case {name}: the zero destination"
+                );
+                assert!(!call.add_to_returns, "case {name}: the returns flag");
+            }
+            // Each leaving box's target through the real planner: the
+            // `Return` arms carry the block's ternary (3280) — the owner,
+            // or the last owner of a group-deeded object — and the merged
+            // record entries the pin's `AddReturn` leaves (2255-2275): one
+            // per agent, `count` the boxes, the first box's name in input
+            // order, the parcel position every on-parcel box carries, and
+            // the block's reason.
+            let mut entries: Vec<(String, i32, String)> = Vec::new();
+            for object in &leaving {
+                let mut part = crate::xml::blank_part();
+                part.name = object.tag.clone();
+                part.owner_id = fixture_identity(&object.owner);
+                part.group_id = fixture_identity(object.group.as_deref().unwrap_or("zero"));
+                part.last_owner_id =
+                    fixture_identity(object.last_owner.as_deref().unwrap_or("zero"));
+                let bundles = crate::take::plan_bundles(
+                    Uuid::nil(),
+                    crate::take::DerezAction::Return,
+                    Uuid::nil(),
+                    vec![crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![part],
+                    }],
+                    false,
+                );
+                assert_eq!(bundles.len(), 1, "case {name}: box {}", object.tag);
+                let target = bundles[0].item_owner.to_string();
+                match entries.iter_mut().find(|(agent, _, _)| *agent == target) {
+                    Some((_, count, _)) => *count += 1,
+                    None => entries.push((target, 1, object.tag.clone())),
+                }
+            }
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                case.expected.returns.len(),
+                entries.len(),
+                "case {name}: one record entry per agent"
+            );
+            for (entry, recorded) in entries.iter().zip(&case.expected.returns) {
+                assert_eq!(&recorded.agent, &entry.0, "case {name}: the agent");
+                assert_eq!(recorded.count, entry.1, "case {name}: the count");
+                assert_eq!(
+                    recorded.object_name, entry.2,
+                    "case {name}: the first box's name"
+                );
+                // Every on-parcel box stands at the fixture's one position.
+                assert_eq!(recorded.location, "32, 40, 22", "case {name}: the position");
+                assert_eq!(recorded.reason, "parcel autoreturn", "case {name}");
+            }
+        }
     }
 }
