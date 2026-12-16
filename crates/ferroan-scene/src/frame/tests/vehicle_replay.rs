@@ -794,7 +794,7 @@ fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
             );
             // The park, not its figure: `RegionStart::sleep` is the script's
             // remaining sleep read at the end of the drive (`executor.cpp`
-            // 10565-10567, `Script::getSleep`), the engine's own field and not
+            // 10654-10656, `Script::getSleep`), the engine's own field and not
             // the handler's, and a loaded host moves it — this row measured
             // 28.9 ms for a 15 ms pause at load average 95. The handler's own
             // figure is tied where it is produced, on the answer's `sleep_ms`,
@@ -1032,7 +1032,7 @@ fn vehicle_args(
 /// same as turning off physical, since even without being physical the prim has
 /// a physics representation for collision detection" (5158-5165). Ferroan
 /// places that part on the pin's own condition (`actor_clamps_scale`,
-/// `crates/ferroan-scene/src/stored_scene.rs` 315-335) and with `place_prim`'s
+/// `crates/ferroan-scene/src/stored_scene.rs` 322-342) and with `place_prim`'s
 /// static layer, so the plain root on the second frame forwards the same six as
 /// the physical one on the first. The two roots are two frames and not two
 /// parts of one group, so the rule under test is the group's own.
@@ -1218,7 +1218,7 @@ fn the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical(
 /// static body has none, and the dynamic one the flag makes carries the part's
 /// density (`blank_part`'s 1000). The shape and the pose are the same either
 /// way, which is what makes this the re-place and not a re-cook —
-/// `shape_only` (`crates/ferroan-scene/src/frame.rs` 9147-9160) compares every
+/// `shape_only` (`crates/ferroan-scene/src/frame.rs` 9361-9374) compares every
 /// field but the shape, and the flag change moves `dynamics`.
 #[test]
 fn a_script_vehicle_on_a_nonphysical_root_reaches_the_worker_and_survives_the_toggle() {
@@ -1232,7 +1232,7 @@ fn a_script_vehicle_on_a_nonphysical_root_reaches_the_worker_and_survives_the_to
 
     // A plain box root and nothing else: `blank_part` carries no flags, so
     // `actor_clamps_scale`'s `!phantom` half admits it and the worker places it
-    // on the static layer (`place_prim`, native.rs 4115-4123). High enough that
+    // on the static layer (`place_prim`, native.rs 4175-4183). High enough that
     // one heartbeat leaves it airborne, as the Q138 test's group is.
     let owner = Uuid::from_u128(0x4720_0201);
     let group = named_group(0x4720_0202, "Q472 worker root", owner, [64.5, 96.5, 120.0]);
