@@ -90,23 +90,25 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
-    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE,
-    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
-    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
-    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
-    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB,
+    SCENE_DETECTED_POS, SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL,
+    SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS,
+    SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER,
+    SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI,
+    SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK,
+    SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE,
+    SCENE_GET_LINK_NOTECARD_SEGMENT, SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
+    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
+    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE,
+    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
+    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
@@ -123,11 +125,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
-    ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink,
-    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
-    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
-    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
+    ItemFacts, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock,
+    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
+    SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone,
+    ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1745,6 +1748,13 @@ pub(crate) enum Request {
         config: crate::npc::NpcModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// The resolved `[Dwell]` section, installed before logins (Q654):
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
+    /// before the first client.
+    DwellModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
     /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
     /// (WorldMapModule.cs 138-181) run before the first client, and the
@@ -2263,6 +2273,13 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
+    /// parcel, or silence when the parcel is missing, its `LandData` is null
+    /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
+    ParcelDwellRequest {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -2718,6 +2735,33 @@ struct Scene {
     /// values and no buy transfers, price 0 included. The frame's tests stand
     /// in for the module through this list.
     land_buy_listeners: Vec<crate::parcels::buy::LandBuyListener>,
+    /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
+    /// region's config resolved the `[Dwell]` section's `DwellModule` key.
+    /// False until the region installs it before logins, as the pin's
+    /// `Initialise` runs before the first client; while it is false
+    /// `OnNewClient` (92-95) subscribes nobody and a `ParcelDwellRequest`
+    /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
+    /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
+    dwell_module: bool,
+    /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
+    /// packs it with the parcel's last marked cell
+    /// (`LandObject.cs` 1271, 1292 through `Util.BuildFakeParcelID`), and
+    /// `TriggerSoundLimited` writes it into a triggered sound's packet
+    /// (`SoundModule.cs` 451, Q610). Zero until the region installs it
+    /// before logins, as the pin has no region info before the scene loads
+    /// its land. Every install path carries the same `RegionConfig::handle` —
+    /// `set_region_handle` for the dwell reply, the startup install beside
+    /// the region location (Q701b) and `set_sound` for the sound line — so
+    /// the install is idempotent.
+    ///
+    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
+    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
+    /// the region installs from its config at startup — the same word
+    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
+    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
+    /// handle against it (`LandManagementModule.cs` 2316) and derives the
+    /// reply's `GlobalX/Y` from its world metres (Q701b).
+    region_handle: u64,
     /// The world map module's registration on this scene
     /// (`WorldMapModule.AddRegion`, WorldMapModule.cs 156-181), which the
     /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
@@ -3107,18 +3151,6 @@ struct Scene {
     /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
     /// ini value.
     sound_max_distance: f32,
-    /// `RegionInfo.RegionHandle`, which `TriggerSoundLimited` writes into the
-    /// packet's `Handle` (`SoundModule.cs` 451). Zero until the region
-    /// installs it, as a scene with no region info has none.
-    ///
-    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
-    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
-    /// the region installs from its config at startup — the same word
-    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
-    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
-    /// handle against it (`LandManagementModule.cs` 2316) and derives the
-    /// reply's `GlobalX/Y` from its world metres (Q701b).
-    region_handle: u64,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
@@ -3804,6 +3836,8 @@ impl TerrainFrame {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             land_buy_listeners: Vec::new(),
+            dwell_module: false,
+            region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
@@ -3894,7 +3928,6 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            region_handle: 0,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
@@ -4612,6 +4645,19 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
+    /// section's `DwellModule` key, as the region's config resolved it — on
+    /// when the key is `DefaultDwellModule` or absent with the section
+    /// present, and off without the section, where the module's `m_Enabled`
+    /// keeps its field initializer false (40). The region calls this once at
+    /// startup, before logins, as the pin's `Initialise` runs before the
+    /// first client; false until then.
+    pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
     /// `EconomyDataRequest`: the frame queues the money module's
     /// `EconomyData` when the region registered it, and nothing when it did
     /// not (`SampleMoneyModule.OnNewClient` subscribes only the registered
@@ -5312,6 +5358,13 @@ impl TerrainFrame {
             local_id,
             seconds,
         })
+    }
+
+    /// `ParcelDwellRequest` (Q654). One inbound slot; the frame answers the
+    /// seated viewer with the parcel's fake id and dwell, or nothing
+    /// (`DwellModule.cs` 92-106).
+    pub fn parcel_dwell_request(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelDwellRequest { agent, local_id })
     }
 
     /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
@@ -7020,6 +7073,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelDwellRequest { agent, local_id } => {
+            scene.answer_parcel_dwell(agent, local_id)
+        }
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -7690,6 +7746,10 @@ fn answer(
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::DwellModule { enabled, reply } => {
+            scene.dwell_module = enabled;
             let _ = reply.send(());
         }
         Request::WorldMapModule { module, reply } => {
@@ -13558,6 +13618,51 @@ impl Scene {
         }
     }
 
+    /// `ClientOnParcelDwellRequest` (`DwellModule.cs` 97-106): the land
+    /// channel's parcel for the requested local id, then its `LandData`'s
+    /// `FakeID` and `Dwell`. The module's own gate comes first: `OnNewClient`
+    /// (92-95) subscribes the client only while `m_Enabled`, and with the
+    /// `[Dwell]` section absent `Initialise` (58-61) leaves it false, so the
+    /// pin's `OnParcelDwellRequest?.Invoke` (`LLClientView.cs` 11006-11009)
+    /// finds no subscriber and the packet goes unanswered. A missing parcel
+    /// (100-101) is silence, and so is a null `LandData` (104); a stored
+    /// Ferroan parcel is its own land data, so the lookup covers both.
+    fn answer_parcel_dwell(&self, agent: Uuid, local_id: i32) {
+        if !self.dwell_module {
+            return;
+        }
+        let Some(map) = self.parcels.as_ref() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        // `LandData.FakeID`: the parcel's last marked cell packed with the
+        // region handle (`LandObject.UpdateGeometryValues` 1292, the walk x
+        // outer and y inner). The empty-bitmap branch (1271) packs (0, 0);
+        // a stored parcel always holds a cell — `open_parcels` skips the
+        // parcel with no land — and the fallback keeps the read total.
+        let parcel_id = map
+            .parcel_fake_id(self.region_handle, parcel.local_id)
+            .unwrap_or_else(|| crate::land_id::build_fake_parcel_id(self.region_handle, 0, 0));
+        // `SendParcelDwellReply` (`LLClientView.cs` 4437-4450): the receiving
+        // client's own agent id, the requested local id echoed, the parcel's
+        // fake id and its dwell as the packet's float.
+        self.send(
+            &agent,
+            AvatarPacket::ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply {
+                agent_data: ferroan_protocol::msgs::parcel_dwell_reply::AgentData {
+                    agent_id: agent,
+                },
+                data: ferroan_protocol::msgs::parcel_dwell_reply::Data {
+                    local_id,
+                    parcel_id,
+                    dwell: parcel.dwell,
+                },
+            }),
+        );
+    }
+
     /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2373,
     /// Q701b): the 30-second cache first, then the fake-id parse, the handle
     /// check, the clipped lookup, and the send path.
@@ -15589,6 +15694,20 @@ impl Scene {
                 })
             }
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
+            // Q494's ten detected pose and touch-surface reads: the answers
+            // are the running event's detect array, published by the script
+            // thread, and not the scene's — the group's own note below says
+            // why they are here and not on a part.
+            SCENE_DETECTED_POS => self.scene_detected_pos(call),
+            SCENE_DETECTED_VEL => self.scene_detected_vel(call),
+            SCENE_DETECTED_GRAB => self.scene_detected_grab(call),
+            SCENE_DETECTED_ROT => self.scene_detected_rot(call),
+            SCENE_DETECTED_TOUCH_UV => self.scene_detected_touch_uv(call),
+            SCENE_DETECTED_TOUCH_FACE => self.scene_detected_touch_face(call),
+            SCENE_DETECTED_TOUCH_POS => self.scene_detected_touch_pos(call),
+            SCENE_DETECTED_TOUCH_NORMAL => self.scene_detected_touch_normal(call),
+            SCENE_DETECTED_TOUCH_BINORMAL => self.scene_detected_touch_binormal(call),
+            SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -18554,6 +18673,135 @@ impl Scene {
     /// way Ferroan's `as i32` does.
     fn scene_get_unix_time(&self, _call: &SceneCall) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Int(unix_seconds(self.wall_now())))
+    }
+
+    // ── The Q494 detected pose and touch-geometry bindings ────────────────
+    //
+    // The pin's ten bodies are `LSLSystemAPI.cs` 5218-5221 and 5248-5253 at
+    // Pin10 7dbaf74dd6, every one of them `GetDetect(n).<field>`, where
+    // `GetDetect` (5196-5199) reads the running event's detect array —
+    // `m_thisScript?.ScriptState?.RunningEvent?.DetectVars` — and answers
+    // `InvalidDetect()` (5207-5214) for an index outside `0 <= n < len`.
+    //
+    // This is the tree's second scene row whose answers are not the scene's,
+    // after Q510's Time row: the array belongs to the script's own running
+    // event and lives on the script thread with the posted queue, so the
+    // thread publishes it through `SharedRuntime` where a drive hands an
+    // object event's head to its handler and the frame answers from it here,
+    // while that thread is blocked inside the call (D181). Nothing here reads
+    // a part, a group or the stored scene.
+    //
+    // One rule differs from Q510's and it is the pin's: a session that has
+    // published no array answers the **invalid record**, not
+    // `NO_RUNTIME_MARK`. The pin's `RunningEvent == null` makes
+    // `GetDetect` answer `InvalidDetect()`, which is a value the script
+    // reads and not an error, so a refusal here would kill a script the pin
+    // lets run. `DetectVars`' out-of-range defaults are that record, so the
+    // empty array answers exactly what an index past a published one does.
+    //
+    // The read rule itself — which field, which out-of-range answer, and the
+    // rotation's zero-versus-identity asymmetry — is `DetectVars`' in
+    // `crates/ferroan-scripting/src/detect.rs`, which cites the getters and
+    // the record's fields. These handlers only take the array and the index
+    // and answer the kind each binding's marker names.
+
+    /// The calling session's running detect array, or the empty one, and the
+    /// index the script asked for (Q494).
+    ///
+    /// The empty array is the pin's `InvalidDetect()` read through
+    /// [`DetectVars`]' out-of-range defaults. The index is the marker's one
+    /// integer argument, which the generated arm's count check already
+    /// bounded to exactly one before the call reached here; `first` keeps a
+    /// call that arrived without it answering the invalid record rather than
+    /// panicking, and `DetectVars::get` bounds it against the array's own
+    /// length, so no read of a script-supplied index can run off the end.
+    fn running_detect(&self, call: &SceneCall) -> (Arc<DetectVars>, i32) {
+        let detect = self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.detect(call.session))
+            .unwrap_or_default();
+        let index = call.args.ints.first().copied().unwrap_or(0);
+        (detect, index)
+    }
+
+    /// `llDetectedPos` (Q494): `GetDetect(n).Pos` (`LSLSystemAPI.cs` 5218),
+    /// the detected agent's or object's world position.
+    fn scene_detected_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.pos(n)))
+    }
+
+    /// `llDetectedVel` (Q494): `GetDetect(n).Vel` (5219), the detected
+    /// agent's or object's world velocity.
+    fn scene_detected_vel(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.vel(n)))
+    }
+
+    /// `llDetectedGrab` (Q494): `GetDetect(n).Grab` (5220), the offset the
+    /// region's grab path named — zero for `touch_start` and `touch_end`, the
+    /// moved offset for a grab update.
+    fn scene_detected_grab(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.grab(n)))
+    }
+
+    /// `llDetectedRot` (Q494): `GetDetect(n).Rot` (5221), the detected
+    /// agent's or object's world rotation. An out-of-range read answers the
+    /// all-zero quaternion and not identity, which is the pin's own
+    /// asymmetry; see `DETECT_ZERO_ROTATION` in the scripting crate's
+    /// `src/detect.rs`. (Plain text, not an intra-doc link: the frame crate
+    /// imports `DetectVars` and not that constant, so the link could not
+    /// resolve.)
+    fn scene_detected_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Rotation(detect.rot(n)))
+    }
+
+    /// `llDetectedTouchUV` (Q494): `GetDetect(n).TouchUV` (5253), the touch's
+    /// UV coordinates, `TOUCH_INVALID_TEXCOORD` with no surface data.
+    fn scene_detected_touch_uv(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_uv(n)))
+    }
+
+    /// `llDetectedTouchFace` (Q494): `GetDetect(n).TouchFace` (5249), the
+    /// touched face, `TOUCH_INVALID_FACE` with no surface data. The row's one
+    /// integer answer.
+    fn scene_detected_touch_face(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.touch_face(n)))
+    }
+
+    /// `llDetectedTouchPos` (Q494): `GetDetect(n).TouchPos` (5251), the
+    /// position on the surface the touch landed, zero with no surface data —
+    /// and never the detected agent's own position, which is `llDetectedPos`.
+    fn scene_detected_touch_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_pos(n)))
+    }
+
+    /// `llDetectedTouchNormal` (Q494): `GetDetect(n).TouchNormal` (5250), the
+    /// surface normal, zero with no surface data — not an invalid texcoord,
+    /// which only the ST and UV take.
+    fn scene_detected_touch_normal(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_normal(n)))
+    }
+
+    /// `llDetectedTouchBinormal` (Q494): `GetDetect(n).TouchBinormal` (5248),
+    /// the surface binormal, zero with no surface data.
+    fn scene_detected_touch_binormal(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_binormal(n)))
+    }
+
+    /// `llDetectedTouchST` (Q494): `GetDetect(n).TouchST` (5252), the touch's
+    /// ST coordinates, `TOUCH_INVALID_TEXCOORD` with no surface data.
+    fn scene_detected_touch_st(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_st(n)))
     }
 
     // ── The Q505 render-material and GLTF-override bindings ───────────────
@@ -22439,6 +22687,7 @@ mod tests {
     mod animation_replay;
     mod cache_states;
     mod creation_replay;
+    mod detected_pose_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;
@@ -22529,6 +22778,8 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             land_buy_listeners: Vec::new(),
+            dwell_module: false,
+            region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
@@ -22623,7 +22874,6 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            region_handle: 0,
         }
     }
 
@@ -40027,10 +40277,11 @@ mod tests {
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
-                // The money answers (Q614, Q615), the sit response (Q198a)
-                // and a buy refusal's blue box (Q711) fall on a viewer's own
-                // request, never on an arrival. The Q683 inventory push
-                // falls on a drive's request, not on an arrival either.
+                // The money answers (Q614, Q615), the sit response (Q198a),
+                // a buy refusal's blue box (Q711) and a dwell request's
+                // answer (Q654) fall on a viewer's own request, never on an
+                // arrival. The Q683 inventory push falls on a drive's
+                // request, not on an arrival either.
                 AvatarPacket::BulkUpdate(_)
                 | AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
@@ -40047,6 +40298,7 @@ mod tests {
                 | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
                 | AvatarPacket::Descendents(_)
+                | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
                 // terrain write, and carries no agent id to report.
                 | AvatarPacket::RegionHandshake(_)
@@ -40845,6 +41097,8 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             land_buy_listeners: Vec::new(),
+            dwell_module: false,
+            region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
@@ -40946,7 +41200,6 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            region_handle: 0,
         }
     }
 
@@ -44193,6 +44446,238 @@ mod tests {
             .unwrap();
         assert_eq!(after.flags, current.flags);
         assert_eq!(after.other_clean_time, current.other_clean_time);
+    }
+
+    /// One case of `fixtures/dwell/observations.json`: the pinned
+    /// `DefaultDwellModule` (`DwellModule.cs` 52-63, 92-106 at Pin10) over
+    /// one `[Dwell]` config and one parcel set, answering one request.
+    #[derive(serde::Deserialize)]
+    struct DwellFixture {
+        handle: u64,
+        cases: Vec<DwellFixtureCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureCase {
+        name: String,
+        /// The `[Dwell]` text the oracle fed the module. The replay installs
+        /// the verdict `observed.registered` carries — the pin's own read-back
+        /// of `RequestModuleInterface<IDwellModule>()` — and
+        /// `ferroan-region`'s `the_dwell_fixture_configs_agree_with_the_pin`
+        /// replays the text itself through the Rust loader, which lives in
+        /// that crate and not here; the field stays so this struct mirrors
+        /// the recorded case.
+        #[allow(dead_code)]
+        config: String,
+        parcels: Vec<DwellFixtureParcel>,
+        request: DwellFixtureRequest,
+        observed: DwellFixtureObserved,
+        /// The oracle records every case, but one — `null-land-data` — asks
+        /// for a state the frame's map cannot hold: a stored parcel *is* its
+        /// land data, so the pin's `land != null` guard (DwellModule.cs
+        /// 103-105) has no counterpart that could answer differently. The
+        /// case still feeds the config test (its verdict is the module flag)
+        /// and records the pin's silence; the replay skips it.
+        #[serde(default = "replayable_default")]
+        replayable: bool,
+    }
+
+    fn replayable_default() -> bool {
+        true
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureParcel {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        dwell: f32,
+        /// Inclusive cell-coordinate rectangles `(x0, y0, x1, y1)`.
+        rects: Vec<[i32; 4]>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureRequest {
+        #[serde(rename = "localId")]
+        local_id: i32,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureObserved {
+        /// Whether `AddRegion` registered `IDwellModule` — the module's own
+        /// on/off verdict, which the replay installs as the frame's flag.
+        registered: bool,
+        reply: Option<DwellFixtureReply>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureReply {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        #[serde(rename = "parcelId")]
+        parcel_id: String,
+        dwell: f32,
+    }
+
+    /// Q654: every replayable case the dwell oracle recorded from the
+    /// pinned `DefaultDwellModule` replays through the frame's inbound door
+    /// (the one non-replayable case is the null-`LandData` silence the map
+    /// cannot hold — `DwellFixtureCase::replayable`). The case's config
+    /// verdict is the installed module flag, its parcels the replay's map
+    /// with the same cells and dwell, and its recorded reply the
+    /// `ParcelDwellReply` the seated viewer's feed holds — the fake id the
+    /// pin's `UpdateGeometryValues` walk and `BuildFakeParcelID` packing
+    /// produced for those cells and that handle, the dwell the parcel
+    /// stores, and the requested local id echoed. A missing parcel and an
+    /// off module both record silence, and the handler sends nothing for
+    /// either.
+    #[tokio::test]
+    async fn the_dwell_cases_answer_as_the_pin_did() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the fixture reads");
+        let fixture: DwellFixture = serde_json::from_str(&text).expect("the fixture parses");
+        assert!(!fixture.cases.is_empty(), "the fixture carries cases");
+        let agent = Uuid::from_u128(0xd11e_1111);
+        let mut replayed = 0;
+        for case in &fixture.cases {
+            let context = case.name.clone();
+            if !case.replayable {
+                continue;
+            }
+            replayed += 1;
+            let dwell_parcels: Vec<crate::parcels::DwellCase> = case
+                .parcels
+                .iter()
+                .map(|parcel| crate::parcels::DwellCase {
+                    local_id: parcel.local_id,
+                    dwell: parcel.dwell,
+                    rects: parcel
+                        .rects
+                        .iter()
+                        .map(|rect| (rect[0], rect[1], rect[2], rect[3]))
+                        .collect(),
+                })
+                .collect();
+            let map = crate::parcels::test_dwell_map(&dwell_parcels);
+            let mut scene = scene_with(&Arc::new(map));
+            scene.dwell_module = case.observed.registered;
+            scene.region_handle = fixture.handle;
+            let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+            apply(
+                Inbound::ParcelDwellRequest {
+                    agent,
+                    local_id: case.request.local_id,
+                },
+                &mut scene,
+            );
+            let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                    _ => None,
+                })
+                .collect();
+            match &case.observed.reply {
+                None => assert!(
+                    replies.is_empty(),
+                    "{context}: the pin answered nothing, the frame sent {}",
+                    replies.len()
+                ),
+                Some(expected) => {
+                    assert_eq!(replies.len(), 1, "{context}: one reply");
+                    let reply = &replies[0];
+                    assert_eq!(reply.agent_data.agent_id, agent, "{context}: the agent");
+                    assert_eq!(
+                        reply.data.local_id, expected.local_id,
+                        "{context}: the echo"
+                    );
+                    assert_eq!(
+                        reply.data.parcel_id.to_string(),
+                        expected.parcel_id,
+                        "{context}: the fake id"
+                    );
+                    assert_eq!(reply.data.dwell, expected.dwell, "{context}: the dwell");
+                }
+            }
+        }
+        assert!(replayed > 0, "the fixture replays at least one case");
+    }
+
+    /// The round-8 self-review's ask: the fixture's off verdicts carry no
+    /// parcels — the lookup misses there with or without the guard — and
+    /// every case that carries a parcel installs the module on, so deleting
+    /// the guard would turn the pin's silence into a reply with nothing
+    /// reddening. The pin answers only through the registered module: a
+    /// region whose `[Dwell]` section is absent registers no `IDwellModule`,
+    /// so `ClientOnParcelDwellRequest` never runs and a live parcel stays
+    /// silent (`DwellModule.cs` 52-63, 92-106). This drives the guard's
+    /// false branch on the production path against the same live parcel the
+    /// control answers: module on is the pin's reply — the recorded
+    /// full-cover fake id at the parcel's dwell — and module off is the
+    /// pin's silence, so deleting the guard reddens the second half and
+    /// inverting it reddens the first (and the replay's `dwell-sent`).
+    #[tokio::test]
+    async fn the_dwell_off_module_silences_a_live_parcel() {
+        let parcels = [crate::parcels::DwellCase {
+            local_id: 1,
+            dwell: 90.0,
+            rects: vec![(0, 0, 63, 63)],
+        }];
+        let agent = Uuid::from_u128(0xd11e_2222);
+        let handle = 281_474_976_776_192_u64;
+
+        // The control: the same live parcel with the module on answers the
+        // pin's recorded full-cover reply, so the silence below is the
+        // guard's and not the map's.
+        let mut scene = scene_with(&Arc::new(crate::parcels::test_dwell_map(&parcels)));
+        scene.dwell_module = true;
+        scene.region_handle = handle;
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+        apply(
+            Inbound::ParcelDwellRequest { agent, local_id: 1 },
+            &mut scene,
+        );
+        let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), 1, "the on control answers once");
+        assert_eq!(
+            replies[0].data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell"
+        );
+        assert_eq!(replies[0].data.dwell, 90.0, "the parcel's stored dwell");
+
+        // The asked half: the same parcel, the same request, the off verdict.
+        let mut scene = scene_with(&Arc::new(crate::parcels::test_dwell_map(&parcels)));
+        scene.dwell_module = false;
+        scene.region_handle = handle;
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+        apply(
+            Inbound::ParcelDwellRequest { agent, local_id: 1 },
+            &mut scene,
+        );
+        let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            replies.is_empty(),
+            "the off module sends nothing for a live parcel, the frame sent {}",
+            replies.len()
+        );
     }
 
     /// The fixture replay answers `contains` from the case's own `cells`
