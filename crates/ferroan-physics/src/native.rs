@@ -189,6 +189,7 @@ use oxijolt_sys::{
     JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
 
+use crate::body_flags::pose_edit;
 use crate::jolt_config::BasicForces;
 use crate::materials::PrimSet;
 use crate::ray_budget::{RayCastBudget, RayCastStatus, RayClock};
@@ -662,6 +663,13 @@ pub(crate) struct SceneSettings {
     /// settings (`JoltPhysicsBackend.cs` 2102–2103) — a field Jolt 5.6 does
     /// not enforce while stepping, so the cut is the only enforcement.
     pub(crate) body_max_angular_speed: f32,
+    /// `[Jolt] KeyframedMotionCarriesRiders` (`JoltConfig.cs` 141, default
+    /// true): the hint arm of `KinematicWanted`
+    /// (`JoltPrim.Kinematic.cs` 137–139) — a prim keyframed motion moves has a
+    /// kinematic body only under this setting. Q195 (P3.75) is the hint's
+    /// producer on the scene; the setting decides whether the hint makes the
+    /// body kinematic.
+    pub(crate) keyframed_motion_carries_riders: bool,
 }
 
 impl SceneSettings {
@@ -677,6 +685,7 @@ impl SceneSettings {
         avatar_push_max_speed: 100.0,
         avatar_push_recovery: 5.0,
         body_max_angular_speed: max_angular_speed(),
+        keyframed_motion_carries_riders: true,
     };
 
     /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
@@ -700,6 +709,7 @@ impl SceneSettings {
             avatar_push_max_speed: 100.0,
             avatar_push_recovery: 5.0,
             body_max_angular_speed: max_angular_speed(),
+            keyframed_motion_carries_riders: true,
         })
     }
 
@@ -750,6 +760,17 @@ impl SceneSettings {
     pub(crate) fn with_body_max_angular_speed(self, body_max_angular_speed: f32) -> Self {
         Self {
             body_max_angular_speed,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] KeyframedMotionCarriesRiders` as given.
+    pub(crate) fn with_keyframed_motion_carries_riders(
+        self,
+        keyframed_motion_carries_riders: bool,
+    ) -> Self {
+        Self {
+            keyframed_motion_carries_riders,
             ..self
         }
     }
@@ -883,6 +904,15 @@ struct HeldPrim {
     /// `ScenePrim::shape_none`: a part of physics shape type NONE counts
     /// nothing (`ComplexityCount`, `JoltPrim.cs` 269–277).
     shape_none: bool,
+    /// Q195 (P3.75): the moving support while this part's body is the
+    /// kinematic one keyframed motion made it — `_kinematicBody` together
+    /// with the `_kin*` fields and the speed window (`None` for a static or
+    /// dynamic body, as `_kinematicBody` is false). The part's own state dies
+    /// with its entry: every path that replaces the body other than the hint
+    /// seam drops it, as `CreateBodyInternal`'s reset leaves it to the new
+    /// body, and the local is named in [`RegionScene::moving_supports`] while
+    /// it is `Some`.
+    support: Option<crate::body_flags::pose_edit::SupportMove>,
 }
 
 impl HeldPrim {
@@ -2323,6 +2353,12 @@ pub(crate) struct RegionScene {
     /// `_removedBodyIds` (2244): bodies destroyed since the last character
     /// phase, so a character standing on one finds its ground again.
     removed_ids: std::collections::HashSet<u32>,
+    /// The locals whose part is a moving support this heartbeat — the
+    /// `_kinematicPrims` snapshot `StepKinematics` (`JoltScene.cs` 249–273)
+    /// iterates, in the local's order rather than the pin's set order: one
+    /// support's move touches only its own body, so the order is not
+    /// observable. Q195 (P3.75).
+    moving_supports: std::collections::BTreeSet<u32>,
     /// The body handle table the query hits report.
     slots: HandleSlots,
     /// The force step listener's hub, created at the first attach
@@ -2451,6 +2487,7 @@ impl RegionScene {
             characters: Vec::new(),
             char_slots: HandleSlots::default(),
             removed_ids: std::collections::HashSet::new(),
+            moving_supports: std::collections::BTreeSet::new(),
             slots: HandleSlots::default(),
             step_hub: None,
             next_attachment: 0,
@@ -2734,6 +2771,12 @@ impl RegionScene {
     ) -> Result<(), NativeError> {
         self.drain_dirty_linksets();
         self.activate_more();
+        // Q195 (P3.75): the moving supports take the poses their parts last
+        // took over the time these steps cover, as `StepKinematics` runs at
+        // the top of `Simulate` after the pending activations and before the
+        // step that consumes the moves (`JoltScene.cs` 2806–2834): the pin's
+        // `timeStep` at rate 0, `n * dt` on the substepping path (3119).
+        self.step_supports(steps as f32 * dt);
         for _ in 0..steps {
             self.update(dt, collision_steps)?;
         }
@@ -3289,6 +3332,23 @@ impl RegionScene {
         let mut roots: Vec<u32> = Vec::new();
         let mut touched: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         for prim in place {
+            // Q195 (P3.75): the frame's re-place of a part that is a moving
+            // support is the pin's Position set on a kinematic body
+            // (`JoltPrim.cs` 1059): it records the pose — the object cache and
+            // the waiting target — and leaves the body, which the next
+            // heartbeat's covered time moves to it. A welded child never comes
+            // here: it left `prims` when the drain welded it, and the pin's
+            // `MoveWithinLinkset` arm is the linkset row's.
+            if self
+                .prims
+                .get(&prim.local)
+                .is_some_and(|held| held.support.is_some())
+            {
+                if self.note_prim_pose(prim.local, prim.position) {
+                    placed += 1;
+                }
+                continue;
+            }
             self.remove_prim(prim.local, &mut dirty);
             if self.admit_body().is_err() {
                 break;
@@ -4257,6 +4317,10 @@ impl RegionScene {
                             actor,
                             place,
                             shape_none: prim.shape_none,
+                            // A placed part's body is the one the descriptor
+                            // asks for; the hint seam makes it a moving support
+                            // and stores the move there (Q195, P3.75).
+                            support: None,
                         },
                     );
                     id
@@ -5754,6 +5818,18 @@ impl RegionScene {
                         // with the flag, so the half extents stay.
                         held.place.center = carried.position;
                         held.place.rotation = prim_rotation;
+                        // Q195 (P3.75): a supported part's move does not
+                        // survive a physicality toggle here. Pin9 keeps the
+                        // hint (`_keyframed`) on the prim and `CreateBodyInternal`
+                        // makes the body kinematic again when the toggle returns
+                        // it to non-physical; this scene's hint seam refuses a
+                        // part whose kind just changed and stores nothing to
+                        // rebuild from, so the support leaves with the old body
+                        // — `docs/found/Q195.md` records the divergence, which
+                        // no wired flow reaches (a moving deck's physicality is
+                        // not toggled mid-motion).
+                        held.support = None;
+                        self.moving_supports.remove(&local);
                         // `GetBodyMass` reads the record the new body was
                         // created with (`JoltPhysicsBackend.cs` 2520–2523),
                         // so the cache answers the new body's mass and the
@@ -5810,6 +5886,495 @@ impl RegionScene {
             state: Some(state),
             carried: Some(carried),
         })
+    }
+
+    // Q195 (P3.75): the hint producer `docs/found/Q130.md` left to this row —
+    // `PhysicsActor.MovedByKeyframedMotion` (`JoltPrim.Kinematic.cs` 101–126)
+    // on a placed part. Core plays llSetKeyframedMotion: the hint goes on
+    // before the motion, the pose is set about every 50 ms through the
+    // Position setter (1046–1064), and the hint goes off at the motion's last
+    // tick. [`Self::set_prim_keyframed`] is the setter,
+    // [`Self::note_prim_pose`] the Position set's kinematic arm
+    // (`NoteKinematicPose`, 172–189), and [`Self::step_supports`] the
+    // heartbeat's `StepKinematics` → `StepKinematic` (360–434) hint arm.
+    //
+    // The guards are the pin's, and `false` answers all of them: a part the
+    // scene does not hold (C#'s `pa?.` skips a part with no actor), a welded
+    // child or a root with children (`KinematicWanted`'s `_linkRoot == null`
+    // and `SyncKinematicBody`'s `IsWeldedChild` — the linkset row's), a
+    // physical, phantom or volume-detect part (`KinematicWanted`, 137–139),
+    // `[Jolt] KeyframedMotionCarriesRiders` off, and a hint state that is
+    // already the one asked for (the setter's own early returns). A welded
+    // root with children is the pin's one permission this seam withholds: its
+    // compound body would have to be rebuilt with the move, and no recording
+    // here moves a linkset (`docs/found/Q195.md` records the divergence).
+    pub(crate) fn set_prim_keyframed(&mut self, local: u32, on: bool) -> bool {
+        // The pin's decision table, read off the part before anything is
+        // written: the setter's `_hintEnding` clear on the way on, its two
+        // early returns, the pending-pose arm that ends the move one heartbeat
+        // later, and the immediate end with no pose waiting.
+        enum Act {
+            Nothing,
+            ClearEnding,
+            SetEnding,
+            MakeKinematic,
+            EndNow,
+        }
+        let (act, at, turned) = {
+            let Some(held) = self.prims.get(&local) else {
+                return false;
+            };
+            let wanted = !held.prim.physical
+                && !held.prim.phantom
+                && !held.prim.sensor
+                && held.link_root == local
+                && held.children.is_empty()
+                && self.settings.keyframed_motion_carries_riders;
+            match held.support {
+                None if on && wanted => {
+                    (Act::MakeKinematic, held.prim.position, held.prim.rotation)
+                }
+                Some(support) if on && support.ending => {
+                    (Act::ClearEnding, support.target, support.rotation)
+                }
+                Some(support) if !on && support.pending => {
+                    (Act::SetEnding, support.target, support.rotation)
+                }
+                Some(support) if !on => (Act::EndNow, support.target, support.rotation),
+                _ => (Act::Nothing, [0.0; 3], IDENTITY_ROTATION),
+            }
+        };
+        match act {
+            Act::Nothing => false,
+            Act::ClearEnding => {
+                if let Some(held) = self.prims.get_mut(&local)
+                    && let Some(support) = held.support.as_mut()
+                {
+                    support.ending = false;
+                }
+                true
+            }
+            Act::SetEnding => {
+                if let Some(held) = self.prims.get_mut(&local)
+                    && let Some(support) = held.support.as_mut()
+                {
+                    support.ending = true;
+                }
+                true
+            }
+            Act::MakeKinematic => {
+                let _guard = system_lock();
+                if self
+                    .recreate_support_body(local, at, turned, true)
+                    .is_none()
+                {
+                    return false;
+                }
+                self.moving_supports.insert(local);
+                if let Some(held) = self.prims.get_mut(&local) {
+                    held.support = Some(pose_edit::SupportMove::hinted(at, turned));
+                }
+                self.note(format!(
+                    "MovedByKeyframedMotion prim user={local:X} on=true kinematic=true"
+                ));
+                self.wake_what_rests_on(local, at, turned, at, turned);
+                true
+            }
+            Act::EndNow => {
+                let _guard = system_lock();
+                self.end_hint(local, at, turned);
+                true
+            }
+        }
+    }
+
+    /// The Position setter's kinematic arm (`JoltPrim.cs` 1059 →
+    /// `NoteKinematicPose`, `JoltPrim.Kinematic.cs` 172–189): the object cache
+    /// takes the pose and the waiting target is recorded — the body itself is
+    /// left to the next heartbeat's covered time
+    /// ([`Self::step_supports`]). The cache update is the setter's own
+    /// (`_position = value`, 1057), which runs before the dispatch; it lands
+    /// here because this seam is the arm's, and the frame's re-place of an
+    /// unsupported part goes through `sync_scene_prims`, whose supported-part
+    /// branch is this call.
+    ///
+    /// `false` answers a pose that is not a number (the pin refuses and counts
+    /// it, `NonFiniteGuard` 1051), a part the scene does not hold or that is
+    /// not a moving support (the pin's dispatch would reposition a static body
+    /// in place, 1101–1124 — this scene re-places through
+    /// `sync_scene_prims`), and a pose equal to the one the cache holds (the
+    /// setter's own early return, 1055: the drain writes `_position` directly
+    /// and only a real move records).
+    pub(crate) fn note_prim_pose(&mut self, local: u32, position: [f32; 3]) -> bool {
+        let failed = unusable_floats(&position, false);
+        if failed > 0 {
+            report_prim_finite(position.len() as u64, failed as u64, ROUTE_SCENE);
+            return false;
+        }
+        let Some(held) = self.prims.get_mut(&local) else {
+            return false;
+        };
+        let Some(support) = held.support.as_mut() else {
+            return false;
+        };
+        if support.target == position {
+            return false;
+        }
+        held.prim.position = position;
+        support.target = position;
+        support.pending = true;
+        true
+    }
+
+    /// `JoltScene.StepKinematics` (260–273) with `JoltPrim.StepKinematic`
+    /// (360–434)'s hint arm, over the seconds this heartbeat's steps cover —
+    /// the pin's `timeStep` at rate 0 and `n * dt` on the substepping path
+    /// (3119). It runs on the physics thread at the top of [`Self::advance`],
+    /// after the pending activations and before the steps that consume the
+    /// moves, as `JoltScene.cs` 2814 places it in `Simulate`.
+    ///
+    /// The pin's clock (`_kinematicClock`, `_kinematicHeartbeat`) is not
+    /// ported: the series arm alone reads it, and this scene has no producer
+    /// of a series (`docs/found/Q130.md` leaves that to the step owner). The
+    /// jump limit carries `KinematicSetSlack` (391): the hint's poses arrive
+    /// about every 50 ms and a heartbeat holds a little more than the time its
+    /// steps cover. The series arms' branches (the quiet end, the glide
+    /// segment, the gap comparison) are not here: `_moveKinematic` is never
+    /// set on this side, so they cannot fire.
+    pub(crate) fn step_supports(&mut self, seconds: f32) {
+        if self.moving_supports.is_empty() || !seconds.is_finite() || seconds <= 0.0 {
+            return;
+        }
+        // The pin iterates a snapshot of the tracked prims (249–254); a
+        // heartbeat that ends a move changes the set under it, so the walk is
+        // over a copy. One support's move touches only its own body, so the
+        // local's order is not the pin's set order's equal — and not
+        // observable either.
+        let locals: Vec<u32> = self.moving_supports.iter().copied().collect();
+        let _guard = system_lock();
+        for local in locals {
+            let (mut support, id, axis) = {
+                let Some(held) = self.prims.get(&local) else {
+                    self.moving_supports.remove(&local);
+                    continue;
+                };
+                let Some(support) = held.support else {
+                    self.moving_supports.remove(&local);
+                    continue;
+                };
+                (support, held.id, held.axis)
+            };
+            // The pin takes the waiting pose under the lock and clears it
+            // before it branches (367–373), so a step that finds no body
+            // still spends the pose.
+            let pending = std::mem::replace(&mut support.pending, false);
+            if support.ending && !pending {
+                // `EndHint` (438–446): the heartbeat that carried out the last
+                // pose of keyframed motion is over.
+                self.end_hint(local, support.target, support.rotation);
+                continue;
+            }
+            // `BodyOrientationOf(_kinRotation)` (375): the axis correction
+            // over the object's rotation, as `CreateBodyInternal` 572 and the
+            // toggle's carried pose compute it.
+            let turned = crate::analytic::numerics_multiply(axis, support.rotation);
+            // The pin reads the body's pose inside each arm (`TryGetBodyState`
+            // 379 and 341); one read serves both. A read that fails skips a
+            // pending move (380–382's `return`, the pose already spent) and
+            // lets the coast arm fall through to the stop (341's `false`).
+            let body_at = self.support_body_position(id);
+            if pending {
+                if let Some(from) = body_at {
+                    let jump = pose_edit::JUMP_DISTANCE
+                        .max(pose_edit::JUMP_SPEED * (seconds + pose_edit::SET_SLACK));
+                    if pose_edit::length(pose_edit::sub(support.target, from)) > jump {
+                        // A move across the parcel, not a motion: the body is
+                        // put there with no velocity, so nothing is flung, and
+                        // what rested on it is woken (384–398).
+                        pose_edit::place(id, self, support.target, turned);
+                        support.moving = false;
+                        pose_edit::forget_speeds(&mut support);
+                        self.wake_what_rests_on(
+                            local,
+                            from,
+                            support.rotation,
+                            support.target,
+                            support.rotation,
+                        );
+                    } else {
+                        pose_edit::track(
+                            from,
+                            support.target,
+                            turned,
+                            seconds,
+                            &mut support,
+                            id,
+                            self,
+                        );
+                    }
+                }
+            } else {
+                let coasted = body_at.is_some_and(|from| {
+                    pose_edit::coast(
+                        from,
+                        support.target,
+                        turned,
+                        seconds,
+                        &mut support,
+                        id,
+                        self,
+                    )
+                });
+                if !coasted && support.moving {
+                    // No new pose and nothing to coast on: a kinematic body
+                    // keeps the velocity it was given, so it is put at the
+                    // last pose and stopped (421–427).
+                    pose_edit::place(id, self, support.target, turned);
+                    support.moving = false;
+                    pose_edit::forget_speeds(&mut support);
+                }
+            }
+            if let Some(held) = self.prims.get_mut(&local) {
+                held.support = Some(support);
+            }
+        }
+    }
+
+    /// `EndHint` (438–446) with `SyncKinematicBody` (147–169): the move ends,
+    /// the body is made a fixed one where the object is — not where the body
+    /// trailed it to — and the support leaves with it. The pin's `ForgetSpeeds`
+    /// runs before the sync; the window leaves with the support here, and the
+    /// sync's own reset (`CreateBodyInternal` 556–567) would leave it to a
+    /// body that never reads it. The caller holds `system_lock`; a refused
+    /// recreate dropped the entry, as the toggle's does.
+    fn end_hint(&mut self, local: u32, at: [f32; 3], turned: [f32; 4]) {
+        self.moving_supports.remove(&local);
+        let recreated = self.recreate_support_body(local, at, turned, false);
+        self.note(format!(
+            "MovedByKeyframedMotion prim user={local:X} end hint kinematic=false made={}",
+            recreated.is_some()
+        ));
+        if recreated.is_some() {
+            self.wake_what_rests_on(local, at, turned, at, turned);
+            // `EndHint` (438–446) clears `_keyframed` and `_moveKinematic` with
+            // the sync, so the part leaves the support set and its move with it:
+            // a later hint turns the body kinematic again (`MakeKinematic`)
+            // instead of clearing an ending that is already over, and a frame
+            // re-place of the parked part takes `sync_prims`' normal path
+            // instead of a `note_prim_pose` the support set no longer reads. A
+            // refused recreate dropped the entry whole, leaving no move to clear.
+            if let Some(held) = self.prims.get_mut(&local) {
+                held.support = None;
+            }
+        }
+    }
+
+    /// `SyncKinematicBody`'s body swap (147–169) with `CreateBodyInternal`
+    /// (531–657) for a placed part: the body leaves and is made again where
+    /// the object is. A static body cannot become kinematic — it has no motion
+    /// properties, and allocating them for every prim is the memory cost the
+    /// static rule avoids — so the kind decides the body and its layer
+    /// (`BodyLayer`, 241–245), and the shape is the part's own (`_shape` is
+    /// reused, 570): nothing re-cooks, and the count does not grow, so no
+    /// admission is due. The old body's id is noted for the characters that
+    /// stood on it (`_removedBodyIds`, `JoltPhysicsBackend.cs` 2243–2244), so
+    /// a rider finds the new body at its next step, and its handle's
+    /// generation steps as the table reuses the slot (5404–5451) — the state
+    /// lines' `ground` and this scene's body read answer in the new one.
+    ///
+    /// The caller holds `system_lock`. `None` answers a create the body table
+    /// refuses: the entry leaves the scene, as the toggle's refused create
+    /// drops it, and the next sync re-places it.
+    fn recreate_support_body(
+        &mut self,
+        local: u32,
+        at: [f32; 3],
+        turned: [f32; 4],
+        kinematic: bool,
+    ) -> Option<()> {
+        let (old_id, shape, sensor, axis, friction, restitution) = {
+            let held = self.prims.get(&local)?;
+            let (friction, restitution) = held.prim.material();
+            (
+                held.id,
+                held.shape,
+                held.prim.sensor,
+                held.axis,
+                friction,
+                restitution,
+            )
+        };
+        // `BodyOrientationOf(_orientation)` (`CreateBodyInternal` 572): the
+        // axis correction over the object's rotation, as `place_prim`'s cook
+        // and the toggle's carried pose compute it.
+        let rotation = crate::analytic::numerics_multiply(axis, turned);
+        let layer = if kinematic {
+            LAYER_MOVING_STATIC
+        } else {
+            LAYER_STATIC
+        };
+        // SAFETY:
+        // Ownership: the old body is destroyed once, here; the shape is not —
+        // the entry keeps it (`_shape` is reused, 570), and the refused create
+        // below is the one destroy of it, compound included. The new body
+        // takes the same shape without a second reference: the entry's single
+        // ownership is unchanged.
+        // Lifetime: `bodies` lives until `Drop`; `at` and `rotation` are
+        // locals Jolt copies before the create returns.
+        // Threading: the caller holds `system_lock` on the physics thread,
+        // outside `Update2`.
+        // Bounds: the id is one this system issued; the extents are the
+        // placed part's own, finite and positive.
+        unsafe {
+            self.note_sensor_destroyed(old_id);
+            self.drop_providers_of_body(old_id);
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
+            self.release_handle(old_id);
+            if let Some(law) = self.sink.law() {
+                law.clear_parts(old_id);
+            }
+            self.retire_wants(old_id);
+            self.note_removed_body(old_id);
+            let pose = PosedStatic {
+                position: native_vec(at),
+                rotation: quat_of(rotation),
+                friction,
+                restitution,
+                layer,
+                user_data: u64::from(local),
+                sensor,
+                kinematic,
+            };
+            match add_posed_static(self.bodies, shape, &pose) {
+                Ok(id) => {
+                    self.register_handle(id);
+                    self.carry_wants(id);
+                    self.note_sensor_created(layer);
+                    if let Some(held) = self.prims.get_mut(&local) {
+                        held.id = id;
+                        // The wake box follows the object's pose, as the
+                        // toggle's does (`JoltPrim.cs` 1129–1137 reads it).
+                        held.place.center = at;
+                        held.place.rotation = turned;
+                    }
+                    Some(())
+                }
+                Err(error) => {
+                    // The old body is already gone and the new one could not
+                    // be made. Pin9 leaves the prim bodyless
+                    // (`CreateBodyInternal` 620's invalid id); the scene drops
+                    // the entry, as the toggle's refused create does, and the
+                    // next sync re-places it. `destroy_held_shapes` cannot run
+                    // here — it takes the caller's lock guard, and the caller
+                    // holds the one lock this path may not take twice — so the
+                    // two destroys it would run are inlined: the compound is
+                    // null for a part this seam supports (a root with children
+                    // is refused at the hint), and the shape is the one destroy
+                    // of the entry's reference.
+                    if let Some(held) = self.prims.remove(&local) {
+                        if !held.compound.is_null() {
+                            JPH_Shape_Destroy(held.compound);
+                        }
+                        if !held.shape.is_null() {
+                            JPH_Shape_Destroy(held.shape);
+                        }
+                    }
+                    self.moving_supports.remove(&local);
+                    self.note(format!(
+                        "SupportRecreate refused prim user={local:X} kinematic={kinematic} reason={error:?}"
+                    ));
+                    None
+                }
+            }
+        }
+    }
+
+    /// `WakeWhatRestsOn` (`JoltPrim.cs` 1129–1137) with `WakePrimsAround`
+    /// (`JoltScene.cs` 3439–3465): the physical prims whose bodies overlap the
+    /// box at `was_at` grown by the margin, and the one at the object's pose
+    /// `at`, minus the part itself, woken at their roots — the engine wakes
+    /// nothing when a body moves, so without this an object left asleep on a
+    /// platform that is moved away would hang in the air until something else
+    /// woke it. The pin queries the old pose and the new one; the hint's two
+    /// transitions pass the object's pose twice, as `SyncKinematicBody` 167
+    /// does when it passes `from ?? _position` and there is no `from`.
+    ///
+    /// The caller holds `system_lock`.
+    fn wake_what_rests_on(
+        &mut self,
+        local: u32,
+        was_at: [f32; 3],
+        was_turned: [f32; 4],
+        at: [f32; 3],
+        turned: [f32; 4],
+    ) {
+        let (half, id) = {
+            let Some(held) = self.prims.get(&local) else {
+                return;
+            };
+            (held.place.half, held.id)
+        };
+        let limit = self.settings.max_bodies as usize;
+        for (center, rotation) in [(was_at, was_turned), (at, turned)] {
+            // The query is a safe call over this system's own handles: its
+            // contract (the collector borrows the interface for the
+            // synchronous query, the extents are the placed part's own and
+            // finite, the collector stops at the scene's body table) is the
+            // function's, and the caller holds `system_lock`, outside
+            // `Update2`.
+            let found =
+                overlap_dynamic_bodies(self.system, center, half, rotation, id, false, limit);
+            for body in found {
+                // SAFETY: the no-lock interface belongs to this idle system;
+                // the query above pinned no state the read needs. The id is
+                // one the collector returned from this table.
+                let owner = unsafe { JPH_BodyInterface_GetUserData(self.bodies, body) };
+                let Some(found_local) = u32::try_from(owner).ok() else {
+                    continue;
+                };
+                if found_local == local {
+                    continue;
+                }
+                // `WakeAfterSupportMoved` (1140): the found prim's root, when
+                // it is physical and not pending.
+                let wake_root = self
+                    .linked_to
+                    .get(&found_local)
+                    .copied()
+                    .unwrap_or(found_local);
+                let Some(held) = self.prims.get(&wake_root) else {
+                    continue;
+                };
+                if held.weld.is_some() && !held.pending {
+                    // SAFETY: the no-lock interface belongs to this idle
+                    // system; the entry names a live body of this scene, and
+                    // the caller holds `system_lock`.
+                    unsafe { JPH_BodyInterface_ActivateBody(self.bodies, held.id) };
+                }
+            }
+        }
+    }
+
+    /// The body's position — `TryGetBodyState`'s position read
+    /// (`JoltPhysicsBackend.cs` 2395–2410), the `from` a support's step takes
+    /// its move from (`JoltPrim.Kinematic.cs` 379, 341). The caller holds
+    /// `system_lock`. `None` for an id this system did not issue.
+    fn support_body_position(&self, id: u32) -> Option<[f32; 3]> {
+        if id == INVALID_BODY {
+            return None;
+        }
+        // SAFETY:
+        // Ownership: the call neither takes nor frees the body; the out-param
+        // is a local.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller holds `system_lock` on the physics thread,
+        // outside `Update2`.
+        // Bounds: the id is one this system issued.
+        unsafe {
+            let mut position = zero_vec();
+            JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
+            Some([position.x, position.y, position.z])
+        }
     }
 
     /// What one placed part's body reports now: its handle, layer, motion,
@@ -5901,6 +6466,9 @@ impl RegionScene {
         // for the body that replaces it (`ReleaseHeldForces` re-reads `_body`,
         // 2333–2336) — and that hold is delivered.
         self.held_forces.remove(&local);
+        // The part's support leaves with the part, as the pin's `_kin*` fields
+        // leave the prim when it leaves the scene (Q195, P3.75).
+        self.moving_supports.remove(&local);
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
@@ -6228,6 +6796,10 @@ impl RegionScene {
                 actor,
                 place,
                 shape_none,
+                // The part left the root's list, so it was never a moving
+                // support (the hint seam refuses a welded child); its body is
+                // the dynamic one the delink made (Q195, P3.75).
+                support: None,
             },
         );
         self.register_handle(id);
@@ -11518,6 +12090,164 @@ pub(crate) fn unit_body_rotation(q: [f32; 4]) -> Option<[f32; 4]> {
 
 fn native_rotation(q: [f32; 4]) -> Option<JPH_Quat> {
     unit_body_rotation(q).map(|[x, y, z, w]| JPH_Quat { x, y, z, w })
+}
+
+/// Q195 (P3.75): the step owner's world is one of the two worlds the shared
+/// `StepKinematic` arithmetic moves in; the four methods are this type's own
+/// (their bodies carry the safety notes), reached through the fully qualified
+/// path so the trait method cannot resolve to itself.
+impl crate::body_flags::pose_edit::SupportWorld for FlagWorld {
+    fn move_kinematic(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        seconds: f32,
+    ) -> bool {
+        FlagWorld::move_kinematic(self, id, position, rotation, seconds)
+    }
+    fn set_transform(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        wake: bool,
+    ) -> bool {
+        FlagWorld::set_transform(self, id, position, rotation, wake)
+    }
+    fn set_linear_velocity(&mut self, id: u32, velocity: [f32; 3]) -> bool {
+        FlagWorld::set_linear_velocity(self, id, velocity)
+    }
+    fn set_angular_velocity(&mut self, id: u32, angular: [f32; 3]) -> bool {
+        FlagWorld::set_angular_velocity(self, id, angular)
+    }
+}
+
+/// Q195 (P3.75): the region scene is the second world the shared
+/// `StepKinematic` arithmetic moves in. The four methods are [`FlagWorld`]'s
+/// against this scene's body table — the same native calls, the same
+/// refusals — and the caller holds `system_lock`, between updates, as
+/// [`RegionScene::step_supports`] and the hint seams do.
+impl pose_edit::SupportWorld for RegionScene {
+    fn move_kinematic(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        seconds: f32,
+    ) -> bool {
+        let Some(mut rotation) = native_rotation(rotation) else {
+            return false;
+        };
+        if id == INVALID_BODY
+            || !position.iter().all(|n| n.is_finite())
+            || !seconds.is_finite()
+            || seconds <= 0.0
+        {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the calls neither take nor free the body.
+        // Lifetime: `bodies` lives until `Drop`; Jolt copies the two stack
+        // values during the call.
+        // Threading: the caller holds `system_lock` on the physics thread,
+        // outside `Update2`.
+        // Bounds: the id is one this system issued, the motion type is
+        // checked, the position is finite, the rotation is unit and the step
+        // duration is finite and positive.
+        unsafe {
+            if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Kinematic {
+                return false;
+            }
+            oxijolt_sys::JPH_BodyInterface_MoveKinematic(
+                self.bodies,
+                id,
+                &mut native_vec(position),
+                &mut rotation,
+                seconds,
+            );
+        }
+        true
+    }
+
+    fn set_transform(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        wake: bool,
+    ) -> bool {
+        let Some(rotation) = native_rotation(rotation) else {
+            return false;
+        };
+        if id == INVALID_BODY || !position.iter().all(|n| n.is_finite()) {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the call neither takes nor frees the body.
+        // Lifetime: `bodies` lives until `Drop`; Jolt copies the two stack
+        // values during the call.
+        // Threading: the caller holds `system_lock` on the physics thread,
+        // outside `Update2`.
+        // Bounds: the id is one this system issued, the position is finite
+        // and the rotation is unit.
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_SetPositionAndRotation(
+                self.bodies,
+                id,
+                &native_vec(position),
+                &rotation,
+                if wake {
+                    oxijolt_sys::JPH_Activation_Activate
+                } else {
+                    JPH_Activation_DontActivate
+                },
+            );
+        }
+        true
+    }
+
+    fn set_linear_velocity(&mut self, id: u32, velocity: [f32; 3]) -> bool {
+        if id == INVALID_BODY || !velocity.iter().all(|c| c.is_finite()) {
+            return false;
+        }
+        let velocity = JPH_Vec3 {
+            x: velocity[0],
+            y: velocity[1],
+            z: velocity[2],
+        };
+        // SAFETY:
+        // Ownership: the write does not take the body; the vector is a local
+        // and the call copies it.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller holds `system_lock` on the physics thread.
+        // Bounds: the id is one this system issued; each component is finite.
+        unsafe {
+            JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &velocity);
+        }
+        true
+    }
+
+    fn set_angular_velocity(&mut self, id: u32, angular: [f32; 3]) -> bool {
+        if id == INVALID_BODY || !angular.iter().all(|c| c.is_finite()) {
+            return false;
+        }
+        let mut angular = JPH_Vec3 {
+            x: angular[0],
+            y: angular[1],
+            z: angular[2],
+        };
+        // SAFETY:
+        // Ownership: the write does not take the body; the vector is a local
+        // and the call copies it.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller holds `system_lock` on the physics thread.
+        // Bounds: the id is one this system issued; each component is finite.
+        unsafe {
+            JPH_BodyInterface_SetAngularVelocity(self.bodies, id, &mut angular);
+        }
+        true
+    }
 }
 
 impl FlagWorld {
@@ -42503,5 +43233,1834 @@ mod tests {
             );
             Ok(())
         });
+    }
+
+    // =======================================================================
+    // Q195 (P3.75): the shuttle channels. A rider stands on a deck that
+    // keyframed motion — `PhysicsActor.MovedByKeyframedMotion`, the hint core
+    // plays llSetKeyframedMotion (`JoltPrim.Kinematic.cs` 101-126) — drives
+    // 44 m out and back (`ShuttleScenarios.cs` 8-21). The deck is the run's
+    // actor and the avatar its second actor, so a sample's `Position` is the
+    // deck object and `Other` the avatar (Harness.cs 2007-2018).
+    //
+    // The recording carries the avatar's own state lines, the deck body's line
+    // per heartbeat — the handle its generation steps as the hint recreates the
+    // body on the way on and at `EndHint` (`JoltPrim.Kinematic.cs` 438-446) —
+    // the object sample per heartbeat, and the pin's `Figures`
+    // (`ShuttleScenarios.Measure` 296-340): where the avatar is against the
+    // deck and how it moves once the deck has stopped. The row closes on
+    // retained or lost support, not on a similar endpoint height, so the
+    // figures and the per-beat ground handle answer it.
+    //
+    // `ShuttleDriver` ports the scenario's `State`/`Input`/`Glide`/
+    // `ProfileSpeed` in the pin's own f32/f64 arithmetic and applies the edits
+    // it makes through the scene seams; `shuttle_measure` ports `Measure`. Both
+    // are checked against the recording's own constants and figures before a
+    // line is compared.
+    // =======================================================================
+
+    /// One deck body line: the deck's body pose, handle and awake bit, read in
+    /// the heartbeat's Input after that heartbeat's hint toggle and pose sets
+    /// and before its step. The handle is the scene's, and its generation steps
+    /// as the hint recreates the body.
+    struct ShuttleBody {
+        index: usize,
+        handle: u32,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        active: bool,
+    }
+
+    /// One object sample line: the deck object pose (the driver's, the place
+    /// the heartbeat's pose sets left — the step does not move an object cache),
+    /// the avatar object pose and velocity (the engine's), and the engine's
+    /// awake rigid-body count, read after the heartbeat's step.
+    struct ShuttleSample {
+        deck: [u32; 3],
+        avatar: [u32; 3],
+        velocity: [u32; 3],
+        active: u32,
+    }
+
+    /// The pin's `ShuttleScenarios.Figures` (52-56).
+    #[derive(Clone, Copy)]
+    struct ShuttleFigures {
+        on_at_end: bool,
+        lost_contact_t: f64,
+        max_slide_back: f64,
+        max_ahead: f64,
+        end_distance: f64,
+        speed_while_stopped: f64,
+        end_rel_z: f64,
+        deck_stop_t: f64,
+    }
+
+    /// One beat's support read-out, from the state line taken before the
+    /// heartbeat's step: the ground body's handle (0 for none), the ground
+    /// state, the supported bit and the ground-is-terrain bit. The support the
+    /// row closes on.
+    struct SupportBeat {
+        ground: u32,
+        ground_state: u8,
+        supported: bool,
+        terrain: bool,
+    }
+
+    /// What one replay measured on the Rust side: the pin's figures and the
+    /// per-beat support the row's assertions read.
+    struct ShuttleReplay {
+        figures: ShuttleFigures,
+        support: Vec<SupportBeat>,
+    }
+
+    /// One shuttle recording: the provenance, the scenario's own constants, the
+    /// terrain rows, the descriptor block, the state lines, the deck body lines,
+    /// the object sample lines and the pin's figures.
+    struct ShuttleRecording {
+        frames: usize,
+        ahead: f32,
+        drop: f32,
+        deck_side: f32,
+        deck_thickness: f32,
+        distance: f32,
+        cruise: f32,
+        ramp: f32,
+        min_speed: f32,
+        linear_acceleration: f32,
+        start_x: f32,
+        start_y: f32,
+        settle_seconds: f64,
+        wait_seconds: f64,
+        keyframe_interval: f64,
+        trail_seconds: f64,
+        slope: f32,
+        rows: Vec<u32>,
+        terrain_sha256: String,
+        fields: std::collections::BTreeMap<String, String>,
+        states: Vec<AvatarState>,
+        bodies: Vec<ShuttleBody>,
+        samples: Vec<ShuttleSample>,
+        figures: ShuttleFigures,
+    }
+
+    impl ShuttleRecording {
+        fn parse(text: &str) -> Self {
+            let mut fields = std::collections::BTreeMap::new();
+            let mut rows = Vec::new();
+            let mut states = Vec::new();
+            let mut bodies = Vec::new();
+            let mut samples = Vec::new();
+            let mut slope = None;
+            let mut frames = None;
+            let mut terrain_sha256 = None;
+            let mut ahead = None;
+            let mut drop = None;
+            let mut deck_side = None;
+            let mut deck_thickness = None;
+            let mut distance = None;
+            let mut cruise = None;
+            let mut ramp = None;
+            let mut min_speed = None;
+            let mut linear_acceleration = None;
+            let mut start_x = None;
+            let mut start_y = None;
+            let mut settle_seconds = None;
+            let mut wait_seconds = None;
+            let mut keyframe_interval = None;
+            let mut trail_seconds = None;
+            let mut figures = ShuttleFigures {
+                on_at_end: false,
+                lost_contact_t: f64::NAN,
+                max_slide_back: 0.0,
+                max_ahead: 0.0,
+                end_distance: 0.0,
+                speed_while_stopped: 0.0,
+                end_rel_z: 0.0,
+                deck_stop_t: f64::NAN,
+            };
+            for line in text.lines() {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                match words.first().copied() {
+                    Some("slope") => slope = Some(hex_f32(words[1])),
+                    Some("frames") => frames = Some(words[1].parse().expect("frames")),
+                    Some("terrain_sha256") => terrain_sha256 = Some(words[1].to_string()),
+                    Some("row") => {
+                        let index: usize = words[1].parse().expect("row index");
+                        assert_eq!(index, rows.len(), "terrain row order");
+                        rows.push(u32::from_str_radix(words[2], 16).expect("row bits"));
+                    }
+                    Some("state") => states.push(parse_avatar_state(&words)),
+                    Some("body") => bodies.push(parse_shuttle_body(&words)),
+                    Some("sample") => samples.push(parse_shuttle_sample(&words)),
+                    Some("figure") => match words[1] {
+                        "on_at_end" => figures.on_at_end = words[2] == "1",
+                        "lost_contact_t" => figures.lost_contact_t = hex_f64(words[2]),
+                        "max_slide_back" => figures.max_slide_back = hex_f64(words[2]),
+                        "max_ahead" => figures.max_ahead = hex_f64(words[2]),
+                        "end_distance" => figures.end_distance = hex_f64(words[2]),
+                        "speed_while_stopped" => figures.speed_while_stopped = hex_f64(words[2]),
+                        "end_rel_z" => figures.end_rel_z = hex_f64(words[2]),
+                        "deck_stop_t" => figures.deck_stop_t = hex_f64(words[2]),
+                        other => panic!("figure {other}"),
+                    },
+                    // The scenario's own constants, as the bits the run used.
+                    Some("shuttle") => match words[1] {
+                        "ahead" => ahead = Some(hex_f32(words[2])),
+                        "drop" => drop = Some(hex_f32(words[2])),
+                        "deck_side" => deck_side = Some(hex_f32(words[2])),
+                        "deck_thickness" => deck_thickness = Some(hex_f32(words[2])),
+                        "distance" => distance = Some(hex_f32(words[2])),
+                        "cruise" => cruise = Some(hex_f32(words[2])),
+                        "ramp" => ramp = Some(hex_f32(words[2])),
+                        "min_speed" => min_speed = Some(hex_f32(words[2])),
+                        "linear_acceleration" => linear_acceleration = Some(hex_f32(words[2])),
+                        "start_x" => start_x = Some(hex_f32(words[2])),
+                        "start_y" => start_y = Some(hex_f32(words[2])),
+                        "settle_seconds" => settle_seconds = Some(hex_f64(words[2])),
+                        "wait_seconds" => wait_seconds = Some(hex_f64(words[2])),
+                        "keyframe_interval" => keyframe_interval = Some(hex_f64(words[2])),
+                        "trail_seconds" => trail_seconds = Some(hex_f64(words[2])),
+                        other => panic!("shuttle {other}"),
+                    },
+                    _ => {
+                        if let Some((key, rest)) = line.split_once(' ') {
+                            fields.insert(key.to_string(), rest.to_string());
+                        }
+                    }
+                }
+            }
+            let frames = frames.expect("frames");
+            assert_eq!(states.len(), frames, "state lines");
+            assert_eq!(bodies.len(), frames, "body lines");
+            assert_eq!(samples.len(), frames, "sample lines");
+            assert_eq!(rows.len(), 256, "terrain rows");
+            for (position, state) in states.iter().enumerate() {
+                assert_eq!(state.index, position, "state line order");
+            }
+            for (position, body) in bodies.iter().enumerate() {
+                assert_eq!(body.index, position, "body line order");
+            }
+            Self {
+                frames,
+                ahead: ahead.expect("ahead"),
+                drop: drop.expect("drop"),
+                deck_side: deck_side.expect("deck_side"),
+                deck_thickness: deck_thickness.expect("deck_thickness"),
+                distance: distance.expect("distance"),
+                cruise: cruise.expect("cruise"),
+                ramp: ramp.expect("ramp"),
+                min_speed: min_speed.expect("min_speed"),
+                linear_acceleration: linear_acceleration.expect("linear_acceleration"),
+                start_x: start_x.expect("start_x"),
+                start_y: start_y.expect("start_y"),
+                settle_seconds: settle_seconds.expect("settle_seconds"),
+                wait_seconds: wait_seconds.expect("wait_seconds"),
+                keyframe_interval: keyframe_interval.expect("keyframe_interval"),
+                trail_seconds: trail_seconds.expect("trail_seconds"),
+                slope: slope.expect("slope"),
+                rows,
+                terrain_sha256: terrain_sha256.expect("terrain_sha256"),
+                fields,
+                states,
+                bodies,
+                samples,
+                figures,
+            }
+        }
+
+        fn field(&self, key: &str) -> &str {
+            self.fields.get(key).expect(key).as_str()
+        }
+
+        fn field_u32(&self, key: &str) -> u32 {
+            self.field(key)
+                .parse()
+                .unwrap_or_else(|error| panic!("{key}: {error}"))
+        }
+    }
+
+    /// A recording field the writer emits as sixteen hex digits of double bits
+    /// (`AvatarOracle.F64`).
+    fn hex_f64(text: &str) -> f64 {
+        f64::from_bits(u64::from_str_radix(text, 16).expect("hex double"))
+    }
+
+    fn parse_shuttle_body(words: &[&str]) -> ShuttleBody {
+        assert_eq!(words[2], "handle", "body shape");
+        assert_eq!(words[16], "active", "body shape");
+        let hex = |at: usize| u32::from_str_radix(words[at], 16).expect("body bits");
+        ShuttleBody {
+            index: words[1].parse().expect("body index"),
+            handle: words[3].parse().expect("body handle"),
+            position: [hex(5), hex(7), hex(9)],
+            velocity: [hex(11), hex(13), hex(15)],
+            active: words[17] == "1",
+        }
+    }
+
+    fn parse_shuttle_sample(words: &[&str]) -> ShuttleSample {
+        assert_eq!(words[1], "dpx", "sample shape");
+        assert_eq!(words[19], "active", "sample shape");
+        let hex = |at: usize| u32::from_str_radix(words[at], 16).expect("sample bits");
+        ShuttleSample {
+            deck: [hex(2), hex(4), hex(6)],
+            avatar: [hex(8), hex(10), hex(12)],
+            velocity: [hex(14), hex(16), hex(18)],
+            active: words[20].parse().expect("sample active"),
+        }
+    }
+
+    /// `ShuttleScenarios.ProfileSpeed` (62-66): the deck's speed from how far
+    /// it still has to go, the script's profile. `Cruise * left / Ramp` is the
+    /// pin's left-to-right f32 product over the quotient.
+    fn profile_speed(left: f32, cruise: f32, ramp: f32, min_speed: f32) -> f32 {
+        let speed = if left < ramp {
+            cruise * left / ramp
+        } else {
+            cruise
+        };
+        speed.max(min_speed)
+    }
+
+    /// `ShuttleScenarios.State` with the keyframed, in-region, rider ride
+    /// (114-184, 264-289). The driver runs the pin's `Input` and `Glide`
+    /// arithmetic — `now`/`until`/`PhaseStart`/`NextTick` in f64, `PathX`/
+    /// `PathSpeed`/`target`/`step` in f32 — and applies the edits it makes: the
+    /// hint toggle when the settle ends and the deck's pose sets every keyframe
+    /// tick, through the scene seams. `Shift` stays zero (no crossing).
+    struct ShuttleDriver {
+        dt: f64,
+        settle_seconds: f64,
+        wait_seconds: f64,
+        keyframe_interval: f64,
+        start_x: f32,
+        start_y: f32,
+        ground_z: f32,
+        distance: f32,
+        cruise: f32,
+        ramp: f32,
+        min_speed: f32,
+        linear_acceleration: f32,
+        phase: u32,
+        phase_start: f64,
+        next_tick: f64,
+        path_x: f32,
+        path_speed: f32,
+        deck_position: [f32; 3],
+    }
+
+    impl ShuttleDriver {
+        fn new(rec: &ShuttleRecording) -> Self {
+            // The deck's centre rests `DeckThickness * 0.5` over the course, as
+            // Setup's `deckAt` (128) and Glide's Position (286) place it.
+            let ground_z = course_height(rec.start_y, rec.slope) + rec.deck_thickness * 0.5;
+            Self {
+                dt: 1.0 / HEARTBEAT_HZ,
+                settle_seconds: rec.settle_seconds,
+                wait_seconds: rec.wait_seconds,
+                keyframe_interval: rec.keyframe_interval,
+                start_x: rec.start_x,
+                start_y: rec.start_y,
+                ground_z,
+                distance: rec.distance,
+                cruise: rec.cruise,
+                ramp: rec.ramp,
+                min_speed: rec.min_speed,
+                linear_acceleration: rec.linear_acceleration,
+                phase: 0,
+                phase_start: 0.0,
+                next_tick: rec.settle_seconds,
+                path_x: 0.0,
+                path_speed: 0.0,
+                deck_position: [rec.start_x, rec.start_y, ground_z],
+            }
+        }
+
+        /// The deck object's place: the last pose set the driver made. The step
+        /// moves the body, never this cache, so a sample reads it unchanged.
+        fn deck_position(&self) -> [f32; 3] {
+            self.deck_position
+        }
+
+        /// `Ride.Input` (141-182) for one heartbeat: `r.Now = beat * r.Dt`, the
+        /// settle's end turns the hint on, then the keyframe clock glides the
+        /// deck every `KeyframeInterval` up to `until`.
+        fn input(&mut self, beat: usize, physics: &crate::Physics, deck: u32) {
+            let now = beat as f64 * self.dt;
+            let until = now + self.dt;
+            if self.phase == 0 && until > self.settle_seconds + 1e-9 {
+                self.phase = 1;
+                self.phase_start = self.settle_seconds;
+                physics
+                    .scene_prim_keyframed(deck, true)
+                    .expect("the hint goes on");
+            }
+            if self.phase == 0 {
+                return;
+            }
+            while self.next_tick < until - 1e-9 && self.phase < 4 {
+                self.next_tick += self.keyframe_interval;
+                self.glide(physics, deck);
+            }
+        }
+
+        /// `Ride.Glide` (264-289): the deck on the profile by position sets —
+        /// it speeds up at `LinearAcceleration` to the profile's speed, follows
+        /// it, stops — and the hint goes off at the last tick.
+        fn glide(&mut self, physics: &crate::Physics, deck: u32) {
+            let now = self.next_tick;
+            let dt = self.keyframe_interval;
+            let mut target = 0.0f32;
+            match self.phase {
+                1 => {
+                    if self.path_x >= self.distance - 0.05f32 {
+                        self.phase = 2;
+                        self.phase_start = now;
+                        self.path_speed = 0.0;
+                    } else {
+                        target = profile_speed(
+                            self.distance - self.path_x,
+                            self.cruise,
+                            self.ramp,
+                            self.min_speed,
+                        );
+                    }
+                }
+                2 => {
+                    if now - self.phase_start >= self.wait_seconds {
+                        self.phase = 3;
+                        self.phase_start = now;
+                    }
+                }
+                3 => {
+                    if self.path_x <= 0.05f32 {
+                        self.phase = 4;
+                        self.path_speed = 0.0;
+                    } else {
+                        target =
+                            -profile_speed(self.path_x, self.cruise, self.ramp, self.min_speed);
+                    }
+                }
+                _ => {}
+            }
+            // `step = (float)(LinearAcceleration * dt)`: the f32 acceleration
+            // over the f64 tick, cast back. The speed moves toward the target by
+            // no more than one step, and the place by no more than the speed
+            // over the tick, clamped to the path.
+            let step = (self.linear_acceleration as f64 * dt) as f32;
+            self.path_speed += (target - self.path_speed).clamp(-step, step);
+            self.path_x = (self.path_x + self.path_speed * (dt as f32)).clamp(0.0, self.distance);
+            self.deck_position = [self.start_x + self.path_x, self.start_y, self.ground_z];
+            physics
+                .scene_prim_keyframed_pose(deck, self.deck_position)
+                .expect("the deck's pose is recorded");
+            if self.phase == 4 {
+                physics
+                    .scene_prim_keyframed(deck, false)
+                    .expect("the hint goes off");
+            }
+        }
+    }
+
+    /// `ShuttleScenarios.Measure` (296-340) over the replayed samples: the
+    /// avatar's place against the deck from the end of the settle, and how it
+    /// moves against the deck while the deck is stopped. The arithmetic is the
+    /// pin's — f32 Vector3 components, f64 figures and times, a half-second
+    /// window — and a sample whose avatar is out of the engine (a crossing's
+    /// frozen rider) is skipped, which never happens on these two channels.
+    fn shuttle_measure(
+        times: &[f64],
+        deck: &[[f32; 3]],
+        avatar: &[[f32; 3]],
+        rec: &ShuttleRecording,
+    ) -> ShuttleFigures {
+        let settle = rec.settle_seconds;
+        let half_side = rec.deck_side / 2.0f32;
+        let at = times
+            .iter()
+            .rposition(|time| *time <= settle + 1e-6)
+            .expect("a sample at or before the settle");
+        let off0 = [
+            avatar[at][0] - deck[at][0],
+            avatar[at][1] - deck[at][1],
+            avatar[at][2] - deck[at][2],
+        ];
+        let mut lost = f64::NAN;
+        let mut max_back = 0.0f64;
+        let mut max_ahead = 0.0f64;
+        let mut stop_t = f64::NAN;
+        let mut while_stopped = 0.0f64;
+        let mut moved = false;
+        let mut window: Vec<usize> = Vec::new();
+        for i in (at + 1)..times.len() {
+            if avatar[i] == [0.0; 3] {
+                continue;
+            }
+            window.push(i);
+            let rel = [
+                avatar[i][0] - deck[i][0],
+                avatar[i][1] - deck[i][1],
+                avatar[i][2] - deck[i][2],
+            ];
+            max_back = max_back.max((off0[0] - rel[0]) as f64);
+            max_ahead = max_ahead.max((rel[0] - off0[0]) as f64);
+            // `DeckSide / 2 + 0.1` is an f32 half-side widened over a double
+            // 0.1; `rel.Z < off0.Z - 0.4` likewise. Both compare in f64.
+            let limit_x = half_side as f64 + 0.1f64;
+            let off = (rel[0].abs() as f64) > limit_x
+                || (rel[1].abs() as f64) > limit_x
+                || (rel[2] as f64) < (off0[2] as f64 - 0.4f64);
+            if off && lost.is_nan() {
+                lost = times[i];
+            }
+            let mut j = window.len() - 1;
+            while j > 0 && times[i] - times[window[j]] < 0.5 - 1e-9 {
+                j -= 1;
+            }
+            let prev = window[j];
+            let span = times[i] - times[prev];
+            if span < 0.4 || (deck[prev][0] - deck[i][0]).abs() > 20.0f32 {
+                continue;
+            }
+            let spanf = span as f32;
+            let dv = [
+                (deck[i][0] - deck[prev][0]) / spanf,
+                (deck[i][1] - deck[prev][1]) / spanf,
+                (deck[i][2] - deck[prev][2]) / spanf,
+            ];
+            let rv = [
+                (avatar[i][0] - avatar[prev][0]) / spanf,
+                (avatar[i][1] - avatar[prev][1]) / spanf,
+                (avatar[i][2] - avatar[prev][2]) / spanf,
+            ];
+            // `new Vector3(dv.X, dv.Y, 0f).Length()`: the horizontal speed, the
+            // deck's z never moving on this flat course.
+            let deck_speed = (dv[0] * dv[0] + dv[1] * dv[1]).sqrt();
+            if deck_speed > 2.0f32 {
+                moved = true;
+            }
+            if moved && deck_speed < 0.1f32 {
+                if stop_t.is_nan() {
+                    stop_t = times[i];
+                }
+                if times[i] - stop_t >= 0.5 {
+                    let relative = ((rv[0] - dv[0]) * (rv[0] - dv[0])
+                        + (rv[1] - dv[1]) * (rv[1] - dv[1]))
+                        .sqrt();
+                    while_stopped = while_stopped.max(relative as f64);
+                }
+            }
+        }
+        let end = times.len() - 1;
+        let rel_end = [
+            avatar[end][0] - deck[end][0],
+            avatar[end][1] - deck[end][1],
+            avatar[end][2] - deck[end][2],
+        ];
+        // `Math.Abs(relEnd.X) < DeckSide / 2` compares in f32 (no 0.1 term);
+        // the Z clause compares the f32 difference's magnitude over a double.
+        let on = avatar[end] != [0.0; 3]
+            && rel_end[0].abs() < half_side
+            && rel_end[1].abs() < half_side
+            && ((rel_end[2] - off0[2]).abs() as f64) < 0.4f64;
+        // `Math.Sqrt` of an f32 sum: the sum rounds in f32, is widened to f64,
+        // and the root is f64. `sqrt_f32 as f64` is a different value — the f32
+        // root rounds away the precision the f64 root keeps.
+        let distance = ((rel_end[0] * rel_end[0] + rel_end[1] * rel_end[1]) as f64).sqrt();
+        ShuttleFigures {
+            on_at_end: on,
+            lost_contact_t: lost,
+            max_slide_back: max_back,
+            max_ahead,
+            end_distance: distance,
+            speed_while_stopped: while_stopped,
+            end_rel_z: (rel_end[2] - off0[2]) as f64,
+            deck_stop_t: stop_t,
+        }
+    }
+
+    /// A figure the pin stores as a double. On the pinned host the bits are
+    /// compared; elsewhere D150's 0.01 slack, far above any rounding the
+    /// measure's f32 components and f64 accumulation carry (the largest figure
+    /// here is a speed under 3 m/s and a time under 63 s).
+    fn near_double(label: &str, name: &str, got: f64, want: f64) {
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        if pinned {
+            assert_eq!(got.to_bits(), want.to_bits(), "{label} {name}");
+        } else {
+            assert!(
+                (got - want).abs() <= 0.01,
+                "{label} {name}: {got} vs {want}"
+            );
+        }
+    }
+
+    fn compare_shuttle_body(
+        label: &str,
+        index: usize,
+        got: &crate::PrimBodyState,
+        want: &ShuttleBody,
+    ) {
+        assert_eq!(got.handle, want.handle, "{label} body {index} handle");
+        near_floats(label, "body position", got.position, want.position);
+        near_floats(label, "body velocity", got.velocity, want.velocity);
+        assert_eq!(got.active, want.active, "{label} body {index} active");
+    }
+
+    fn compare_shuttle_sample(
+        label: &str,
+        beat: usize,
+        got: &crate::SceneCharacterState,
+        deck: [f32; 3],
+        want: &ShuttleSample,
+    ) {
+        // The deck object pose is the driver's, not the engine's: the step moves
+        // the body, and a kinematic prim's object cache is left at the last set.
+        near_floats(label, "deck object position", deck, want.deck);
+        near_floats(label, "avatar object position", got.position, want.avatar);
+        near_floats(
+            label,
+            "avatar object velocity",
+            got.linear_velocity,
+            want.velocity,
+        );
+        assert_eq!(got.active, want.active, "{label} sample {beat} active");
+    }
+
+    fn compare_shuttle_figures(label: &str, got: &ShuttleFigures, want: &ShuttleFigures) {
+        assert_eq!(got.on_at_end, want.on_at_end, "{label} on_at_end");
+        // A time the pin holds as NaN when it never happened: the NaN-ness and,
+        // where it happened, the bits are both compared.
+        assert_eq!(
+            got.lost_contact_t.is_nan(),
+            want.lost_contact_t.is_nan(),
+            "{label} lost_contact_t NaN"
+        );
+        if !want.lost_contact_t.is_nan() {
+            assert_eq!(
+                got.lost_contact_t.to_bits(),
+                want.lost_contact_t.to_bits(),
+                "{label} lost_contact_t"
+            );
+        }
+        assert_eq!(
+            got.deck_stop_t.is_nan(),
+            want.deck_stop_t.is_nan(),
+            "{label} deck_stop_t NaN"
+        );
+        if !want.deck_stop_t.is_nan() {
+            near_double(label, "deck_stop_t", got.deck_stop_t, want.deck_stop_t);
+        }
+        near_double(
+            label,
+            "max_slide_back",
+            got.max_slide_back,
+            want.max_slide_back,
+        );
+        near_double(label, "max_ahead", got.max_ahead, want.max_ahead);
+        near_double(label, "end_distance", got.end_distance, want.end_distance);
+        near_double(label, "end_rel_z", got.end_rel_z, want.end_rel_z);
+        near_double(
+            label,
+            "speed_while_stopped",
+            got.speed_while_stopped,
+            want.speed_while_stopped,
+        );
+    }
+
+    /// Drives one recorded shuttle channel through the real thread API and
+    /// closes every line of the recording: the terrain, the descriptor and the
+    /// handles, every state line, every deck body line, every object sample, and
+    /// the pin's figures. The scenario's own Setup order is kept — the deck
+    /// first, then the rider — and the driver's hint toggle and pose sets run in
+    /// the heartbeat's Input, before its step, as the harness's do.
+    fn run_shuttle_channel(fixture: &'static str, ahead: f32, drop: f32) -> ShuttleReplay {
+        let rec = ShuttleRecording::parse(fixture);
+        let name = rec.field("scenario").to_string();
+        assert_eq!(rec.field("rate_hz"), "11", "{name} rate_hz");
+        assert_eq!(rec.field("physics_rate_hz"), "0", "{name} physics_rate_hz");
+        assert_eq!(rec.field("reads"), "2", "{name} reads");
+        assert_eq!(
+            rec.field("baseline"),
+            "det-886e0886-linux-x64",
+            "{name} baseline"
+        );
+        assert_eq!(rec.field("heartbeat"), "1/11", "{name} heartbeat");
+        assert_eq!(
+            rec.field("vehicle_behaviour"),
+            "InWorldz",
+            "{name} vehicle_behaviour"
+        );
+        // The recording's own scenario constants, against the ride the row names.
+        assert_eq!(rec.ahead.to_bits(), ahead.to_bits(), "{name} ahead");
+        assert_eq!(rec.drop.to_bits(), drop.to_bits(), "{name} drop");
+        assert_eq!(
+            rec.deck_side.to_bits(),
+            9.9f32.to_bits(),
+            "{name} deck_side"
+        );
+        assert_eq!(
+            rec.deck_thickness.to_bits(),
+            0.3f32.to_bits(),
+            "{name} deck_thickness"
+        );
+        assert_eq!(rec.distance.to_bits(), 44.0f32.to_bits(), "{name} distance");
+        assert_eq!(rec.cruise.to_bits(), 3.0f32.to_bits(), "{name} cruise");
+        assert_eq!(rec.ramp.to_bits(), 7.0f32.to_bits(), "{name} ramp");
+        assert_eq!(
+            rec.min_speed.to_bits(),
+            0.5f32.to_bits(),
+            "{name} min_speed"
+        );
+        assert_eq!(
+            rec.linear_acceleration.to_bits(),
+            1.0f32.to_bits(),
+            "{name} acceleration"
+        );
+        assert_eq!(rec.start_x.to_bits(), 60.0f32.to_bits(), "{name} start_x");
+        assert_eq!(rec.start_y.to_bits(), 128.0f32.to_bits(), "{name} start_y");
+        assert_eq!(
+            rec.settle_seconds.to_bits(),
+            3.0f64.to_bits(),
+            "{name} settle"
+        );
+        assert_eq!(rec.wait_seconds.to_bits(), 8.0f64.to_bits(), "{name} wait");
+        assert_eq!(
+            rec.keyframe_interval.to_bits(),
+            0.05f64.to_bits(),
+            "{name} keyframe"
+        );
+        assert_eq!(
+            rec.trail_seconds.to_bits(),
+            6.0f64.to_bits(),
+            "{name} trail"
+        );
+        assert_eq!(rec.slope.to_bits(), 0.0f32.to_bits(), "{name} slope");
+
+        // The course the deck rides over, bit for bit.
+        let map = course_map(rec.slope);
+        for (row, bits) in rec.rows.iter().enumerate() {
+            assert_eq!(map[row * 256].to_bits(), *bits, "{name} terrain row {row}");
+        }
+        assert_eq!(
+            terrain_digest(&map),
+            rec.terrain_sha256,
+            "{name} terrain digest"
+        );
+
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&map).expect("terrain");
+        // The harness warms the terrain before the scenario's Setup
+        // (Harness.cs 1891-1897, WarmUpStep true by default).
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+
+        // The deck: a lone non-physical box `MakeDeck` adds at
+        // (startX, StartY, ground + DeckThickness*0.5) with the material a new
+        // prim gets and its own link root (ShuttleScenarios.cs 97-112, 128).
+        const DECK_LOCAL: u32 = 1000;
+        let ground_z = course_height(rec.start_y, rec.slope) + rec.deck_thickness * 0.5;
+        let deck = ScenePrim {
+            local: DECK_LOCAL,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    rec.deck_side * 0.5,
+                    rec.deck_side * 0.5,
+                    rec.deck_thickness * 0.5,
+                ],
+            }),
+            position: [rec.start_x, rec.start_y, ground_z],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: DECK_LOCAL,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![deck])
+                .expect("sync"),
+            1,
+            "{name} deck"
+        );
+
+        // The rider, ahead of the deck's middle and `drop` above the seat
+        // (ShuttleScenarios.cs 130-136): the deck's top plus the standing
+        // half-height, five centimetres of air, and the drop.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let top = ground_z + rec.deck_thickness * 0.5;
+        let spawn = [
+            rec.start_x + ahead,
+            rec.start_y,
+            top + stand_half + 0.05 + drop,
+        ];
+        let desc = crate::marker_descriptor(crate::MarkerRequest {
+            position: spawn,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            size: crate::DEFAULT_AVATAR_SIZE,
+            jump_speed: jolt.avatar_jump_speed,
+            subscribed_ms: 100,
+            user_data: 1000,
+        });
+        let handle = physics.add_scene_character(desc).expect("character");
+        physics
+            .set_scene_character_buoyancy(handle, 0.0)
+            .expect("buoyancy");
+        // The rider asks for nothing: it stands, and the deck carries it.
+        physics
+            .set_scene_character_movement(handle, [0.0; 3], false, false)
+            .expect("movement");
+
+        // The descriptor and the handles the record holds at attach.
+        assert_eq!(
+            rec.field_u32("character_handle"),
+            handle,
+            "{name} character handle"
+        );
+        assert_eq!(rec.field("desc_user_data"), "1000", "{name} desc user data");
+        assert_eq!(
+            rec.field("desc_wants_contact_events"),
+            "1",
+            "{name} desc contact events"
+        );
+        let bits = |value: f32| format!("{:08X}", value.to_bits());
+        assert_eq!(
+            rec.field("desc_half_height"),
+            bits(desc.half_height),
+            "{name} desc half height"
+        );
+        assert_eq!(
+            rec.field("desc_radius"),
+            bits(desc.radius),
+            "{name} desc radius"
+        );
+        assert_eq!(rec.field("desc_mass"), bits(desc.mass), "{name} desc mass");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "{name} character count");
+        assert_eq!(
+            rec.field_u32("marker_handle"),
+            states[0].marker_handle,
+            "{name} marker handle"
+        );
+
+        // The driver and the run. State and body are read in the heartbeat's
+        // Input — after the driver's hint toggle and pose sets, before its step
+        // — and the sample after the step, as the harness's loop orders them.
+        let mut driver = ShuttleDriver::new(&rec);
+        let mut times = Vec::with_capacity(rec.frames);
+        let mut deck_positions = Vec::with_capacity(rec.frames);
+        let mut avatar_positions = Vec::with_capacity(rec.frames);
+        let mut support = Vec::with_capacity(rec.frames);
+        for beat in 0..rec.frames {
+            driver.input(beat, &physics, DECK_LOCAL);
+            let state = physics.scene_character_states().expect("states");
+            assert_eq!(state.len(), 1, "{name} character count");
+            let body = physics
+                .scene_prim_body_state(DECK_LOCAL)
+                .expect("body state")
+                .expect("deck body");
+            compare_avatar_state(&name, beat, &state[0], &rec.states[beat]);
+            compare_shuttle_body(&name, beat, &body, &rec.bodies[beat]);
+            support.push(SupportBeat {
+                ground: state[0].ground,
+                ground_state: state[0].ground_state,
+                supported: state[0].supported,
+                terrain: state[0].ground_is_terrain,
+            });
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let after = physics.scene_character_states().expect("states");
+            assert_eq!(after.len(), 1, "{name} character count");
+            let deck_position = driver.deck_position();
+            compare_shuttle_sample(&name, beat, &after[0], deck_position, &rec.samples[beat]);
+            times.push((beat + 1) as f64 * (1.0 / HEARTBEAT_HZ));
+            deck_positions.push(deck_position);
+            avatar_positions.push(after[0].position);
+        }
+
+        let figures = shuttle_measure(&times, &deck_positions, &avatar_positions, &rec);
+        compare_shuttle_figures(&name, &figures, &rec.figures);
+
+        // Q195 self-review (check 7): `EndHint` parks the deck as a fixed body
+        // and the part's move leaves with the support, so the parked state is
+        // pinned here, read off the seam — the body kind the recording's body
+        // line does not carry. The deck is parked at the far end of the run;
+        // re-enabling the hint must make its body kinematic again
+        // (`MakeKinematic`), stepping the handle to a new generation. On the
+        // bug this pins, `end_hint` left the part's move behind with `ending`
+        // set, so a re-enable took the `ClearEnding` arm and left the fixed
+        // body in place: the motion type would stay 0 and the handle would not
+        // step, and both assertions below turn red.
+        let parked = physics
+            .scene_prim_body_state(DECK_LOCAL)
+            .expect("parked deck body read")
+            .expect("the parked deck is placed");
+        assert_eq!(
+            parked.motion, 0,
+            "{name}: the parked deck body is not a fixed one"
+        );
+        assert_eq!(
+            parked.layer, LAYER_STATIC,
+            "{name}: the parked deck body is not on the static layer"
+        );
+        let handle_before = parked.handle;
+        assert!(
+            physics
+                .scene_prim_keyframed(DECK_LOCAL, true)
+                .expect("re-enable the hint"),
+            "{name}: re-enabling the hint after the park was refused"
+        );
+        let reenabled = physics
+            .scene_prim_body_state(DECK_LOCAL)
+            .expect("re-enabled deck body read")
+            .expect("the re-enabled deck is placed");
+        assert_eq!(
+            reenabled.motion, 1,
+            "{name}: re-enabling the hint did not make the body kinematic"
+        );
+        assert_eq!(
+            reenabled.layer, LAYER_MOVING_STATIC,
+            "{name}: the re-enabled deck body is not on the moving layer"
+        );
+        assert_ne!(
+            reenabled.handle, handle_before,
+            "{name}: re-enabling the hint did not recreate the body"
+        );
+
+        ShuttleReplay { figures, support }
+    }
+
+    /// Q195 (P3.75): the harness's `shuttle-keyframed-0` — a rider stands on a
+    /// keyframed deck that goes 44 m out and back. The rider stays aboard and
+    /// moves under 0.3 m/s against the stopped deck; its ground is the deck's
+    /// body across the hint's two recreations, never the terrain.
+    #[test]
+    fn shuttle_keyframed_stand_matches_the_recording() {
+        let fixture = include_str!("../../../fixtures/jolt-record/shuttle-keyframed-0.txt");
+        let replay = run_shuttle_channel(fixture, 0.0, 0.0);
+        let figures = replay.figures;
+        assert!(
+            figures.on_at_end,
+            "the stand rider is off the deck at the end"
+        );
+        assert!(
+            figures.lost_contact_t.is_nan(),
+            "the stand rider lost contact at {} s",
+            figures.lost_contact_t
+        );
+        assert!(
+            figures.speed_while_stopped < 0.3,
+            "the stand rider moved {} m/s against the stopped deck",
+            figures.speed_while_stopped
+        );
+        assert!(
+            !figures.deck_stop_t.is_nan(),
+            "the deck never stopped, so the measure has no stopped span"
+        );
+        // Support retained: from the landing the rider's ground is the deck's
+        // body — never the terrain — and it stays supported.
+        for (beat, support) in replay.support.iter().enumerate().skip(2) {
+            assert!(!support.terrain, "state {beat} stands on the terrain");
+            assert!(support.supported, "state {beat} is not supported");
+        }
+    }
+
+    /// Q195 (P3.75): the harness's `shuttle-keyframed-2.5-drop2.6` — a rider
+    /// 2.5 m ahead of the deck's middle drops 2.6 m onto it. The drop is in the
+    /// air with no ground, lands on the deck's body, and rides: the landing may
+    /// differ by one heartbeat, with the before and after states recorded, and
+    /// the support is lost (the air) then retained (the deck).
+    #[test]
+    fn shuttle_keyframed_drop_matches_the_recording() {
+        let fixture =
+            include_str!("../../../fixtures/jolt-record/shuttle-keyframed-2.5-drop2.6.txt");
+        let replay = run_shuttle_channel(fixture, 2.5, 2.6);
+        let figures = replay.figures;
+        assert!(
+            figures.on_at_end,
+            "the drop rider is off the deck at the end"
+        );
+        assert!(
+            figures.lost_contact_t.is_nan(),
+            "the drop rider lost contact at {} s",
+            figures.lost_contact_t
+        );
+        assert!(
+            figures.speed_while_stopped < 0.3,
+            "the drop rider moved {} m/s against the stopped deck",
+            figures.speed_while_stopped
+        );
+        assert!(!figures.deck_stop_t.is_nan(), "the deck never stopped");
+        // The drop's landing: the first beat whose ground is the deck's body.
+        let landed = replay
+            .support
+            .iter()
+            .position(|support| support.ground != 0)
+            .expect("the drop lands");
+        // The beat's range guard runs before the reads below index
+        // `landed - 1`: a landing found on beat 0 must report its beat, not
+        // panic on the subtraction — or, once the overflow checks are off,
+        // index `usize::MAX`.
+        assert!(
+            (7..=11).contains(&landed),
+            "the drop's landing beat: {landed}"
+        );
+        // The before and after the row records: in the air with no ground, then
+        // the deck's body. The free fall of 2.6 m at the settings' gravity is a
+        // handful of heartbeats; a landing one beat either side is the row's
+        // allowance, and the per-beat ground comparison above already pins the
+        // exact beat against the recording.
+        assert_eq!(
+            replay.support[landed - 1].ground,
+            0,
+            "the beat before the landing has a ground"
+        );
+        assert!(
+            !replay.support[landed - 1].terrain,
+            "the beat before the landing is on the terrain"
+        );
+        assert_ne!(
+            replay.support[landed].ground, 0,
+            "the landing has no ground"
+        );
+        assert!(
+            !replay.support[landed].terrain,
+            "the landing is on the terrain"
+        );
+        // The before and after state the row records: in the air, then on the
+        // deck's body. JPH_GroundState 3 is InAir, 0 OnGround.
+        assert_eq!(
+            replay.support[landed - 1].ground_state,
+            3,
+            "the beat before the landing is not in the air"
+        );
+        assert_eq!(
+            replay.support[landed].ground_state, 0,
+            "the landing is not on the ground"
+        );
+    }
+
+    /// A lone non-physical deck the keyframed seams drive: flat terrain and
+    /// the box the shuttle recordings place (`ShuttleScenarios.cs` 97–112's
+    /// `MakeDeck`, 9.9 × 9.9 × 0.3 m), no rider — these arms are read off the
+    /// deck's own body. `PhysicsStepRate` is 0, one step per heartbeat as the
+    /// recordings run, so `step_supports` judges a pose over the heartbeat's
+    /// own seconds (`JoltScene.cs` 3119's rate-0 path) and the jump limit is
+    /// `max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m with the pin's
+    /// `KinematicSetSlack` (`JoltPrim.Kinematic.cs` 52–59) and the bare 4.0 m
+    /// without it. `jolt_keys` are extra `[Jolt]` lines for the config. The
+    /// reply carries the deck's descriptor back so a test can re-place it,
+    /// the way the frame does.
+    fn keyframed_seam_scene(jolt_keys: &str) -> (crate::Physics, u32, [f32; 3], ScenePrim) {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(&format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n{jolt_keys}"
+        ))
+        .expect("config");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        const DECK: u32 = 1000;
+        let at = [60.0, 128.0, 10.0];
+        let deck = ScenePrim {
+            local: DECK,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [9.9 * 0.5, 9.9 * 0.5, 0.3 * 0.5],
+            }),
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: DECK,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![deck])
+                .expect("sync"),
+            1
+        );
+        (physics, DECK, at, deck)
+    }
+
+    /// Q195 first-pass review (check 4): `Act::EndNow` — the hint off with no
+    /// pose waiting (`JoltPrim.Kinematic.cs` 116–124's last arm:
+    /// `_keyframed = false; SyncKinematicBody()`) ends the move at once, the
+    /// body a fixed one at the object's place, the handle stepping a
+    /// generation. The shuttle recordings never reach this arm — their hint
+    /// always goes off with a pose waiting — so this drives the seam directly
+    /// and reads the body before and after: a setter that marked the move
+    /// ending instead, or one that left the move behind, turns the motion,
+    /// the handle, the pose refusal and the re-enable red here.
+    #[test]
+    fn keyframed_hint_off_without_a_pose_parks_the_body_now() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let placed = body();
+        assert_eq!(placed.motion, 0, "the placed deck is not a static body");
+        assert_eq!(
+            placed.layer, LAYER_STATIC,
+            "the placed deck is not on the static layer"
+        );
+
+        // The hint on: `SyncKinematicBody` (147–169) makes the body kinematic
+        // where the object is, the handle stepping a generation.
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        assert_eq!(moving.layer, LAYER_MOVING_STATIC);
+        assert_ne!(
+            moving.handle, placed.handle,
+            "the hint did not recreate the body"
+        );
+
+        // The hint off with no pose waiting: the move ends at once — the body
+        // a fixed one at the object's place, not a heartbeat later.
+        assert!(
+            physics.scene_prim_keyframed(deck, false).expect("hint off"),
+            "the hint off was refused"
+        );
+        let parked = body();
+        assert_eq!(
+            parked.motion, 0,
+            "the hint off without a pose did not park the body at once"
+        );
+        assert_eq!(
+            parked.layer, LAYER_STATIC,
+            "the parked body is not on the static layer"
+        );
+        assert_ne!(
+            parked.handle, moving.handle,
+            "the park did not recreate the body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (parked.position[axis] - at[axis]).abs() < 1e-3,
+                "the parked body is not at the object's place: {parked:?}"
+            );
+        }
+
+        // The move is over: a heartbeat leaves the parked body alone, a pose
+        // set is refused — the part is no longer a moving support, the pin's
+        // Position dispatch repositioning a static body in place
+        // (`JoltPrim.cs` 1101–1124) and this scene re-placing it through
+        // `sync_scene_prims` — and a second hint off is refused as a hint
+        // state already the one asked for (116–117).
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let still = body();
+        assert_eq!(still.motion, 0, "the parked body moved on the heartbeat");
+        assert_eq!(
+            still.handle, parked.handle,
+            "the parked body was recreated on the heartbeat"
+        );
+        assert!(
+            !physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 1.0, at[1], at[2]])
+                .expect("pose set"),
+            "a pose was taken on a part the park left behind"
+        );
+        assert!(
+            !physics
+                .scene_prim_keyframed(deck, false)
+                .expect("hint off again"),
+            "the second hint off was not refused"
+        );
+
+        // The hint on again is the `MakeKinematic` arm, not `ClearEnding`: the
+        // park left no move behind (108–113).
+        assert!(
+            physics
+                .scene_prim_keyframed(deck, true)
+                .expect("hint on again"),
+            "the hint on after the park was refused"
+        );
+        let again = body();
+        assert_eq!(
+            again.motion, 1,
+            "the hint on after the park did not make the body kinematic"
+        );
+        assert_ne!(
+            again.handle, parked.handle,
+            "the hint on after the park did not recreate the body"
+        );
+    }
+
+    /// Q195 first-pass review (check 4): `Act::SetEnding` and
+    /// `Act::ClearEnding` — the hint off while a pose waits marks the move
+    /// ending and leaves the body kinematic (`JoltPrim.Kinematic.cs`
+    /// 118–121), and the hint turned back on before the next heartbeat clears
+    /// the ending and, already keyframed, returns with the body and the
+    /// waiting pose untouched (108–110). The waiting pose is then carried out
+    /// by the next heartbeat as a motion (the track arm, 414–418), and the move
+    /// goes on: the body stays kinematic across two heartbeats and the handle
+    /// never steps. The recordings never reach either arm. A `SetEnding` that
+    /// ended at once turns the first body read red; a `ClearEnding` that left
+    /// the ending set ends the move at the second heartbeat (`EndHint`,
+    /// 438–446) — the motion, the handle and the pose refusal turn red there.
+    #[test]
+    fn keyframed_hint_back_on_before_the_beat_keeps_the_move() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        // A pose 0.15 m out: the size of the pin's own cruise sets — 3 m/s
+        // keyframed motion moves 0.27 m a heartbeat (`JoltPrim.Kinematic.cs`
+        // 47–48's comment) — and far inside the jump limit: a motion, not a
+        // jump.
+        let pose = [at[0] + 0.15, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+
+        // The waiting pose: recorded for the next heartbeat
+        // (`NoteKinematicPose`, 172–189), the body untouched until then.
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, pose)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+
+        // The hint off while the pose waits: the move is marked ending, the
+        // body stays kinematic — `SyncKinematicBody` does not run.
+        assert!(
+            physics.scene_prim_keyframed(deck, false).expect("hint off"),
+            "the hint off was refused"
+        );
+        let ending = body();
+        assert_eq!(
+            ending.motion, 1,
+            "the hint off with a pose waiting ended the move at once"
+        );
+        assert_eq!(
+            ending.handle, handle,
+            "the hint off with a pose waiting recreated the body"
+        );
+
+        // The hint turned back on before the next heartbeat: the ending is
+        // cleared and, already keyframed, the setter returns — body and
+        // waiting pose untouched.
+        assert!(
+            physics
+                .scene_prim_keyframed(deck, true)
+                .expect("hint on again"),
+            "the hint back on was refused"
+        );
+        let cleared = body();
+        assert_eq!(
+            cleared.motion, 1,
+            "the hint back on did not leave the body kinematic"
+        );
+        assert_eq!(
+            cleared.handle, handle,
+            "the hint back on recreated the body"
+        );
+
+        // The heartbeat carries the waiting pose out as a motion: the body
+        // moves towards the pose and stays kinematic — no `EndHint`, no
+        // recreation.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let carried = body();
+        assert_eq!(
+            carried.motion, 1,
+            "the carried pose's heartbeat ended the move"
+        );
+        assert_eq!(
+            carried.handle, handle,
+            "the carried pose's heartbeat recreated the body"
+        );
+        assert!(
+            carried.position[0] > at[0] + 0.05,
+            "the waiting pose was not carried out: {carried:?}"
+        );
+
+        // The second heartbeat: nothing waits and the ending is cleared, so
+        // the body coasts (`CoastTracked`, 336–348) and stays kinematic, and
+        // a new pose is still taken — the support is alive. A `ClearEnding`
+        // that left the ending set would have ended the move here: motion 0,
+        // a new handle, the pose refused.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let coasting = body();
+        assert_eq!(coasting.motion, 1, "the move ended on the second heartbeat");
+        assert_eq!(
+            coasting.handle, handle,
+            "the second heartbeat recreated the body"
+        );
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 0.3, at[1], at[2]])
+                .expect("pose set after"),
+            "the support did not survive the second heartbeat"
+        );
+    }
+
+    /// Q195 first-pass review (check 4): the jump arm of `StepKinematic` — a
+    /// pose past `max(KinematicJumpDistance, KinematicJumpSpeed * (seconds +
+    /// KinematicSetSlack))` (`JoltPrim.Kinematic.cs` 391–400) puts the body at
+    /// the pose with no velocity and wakes what rested on it; the body is not
+    /// recreated, so the handle does not step. A pose 50 m out is past the
+    /// limit with the slack (≈ 7.6 m at this heartbeat) and past the bare
+    /// 4.0 m without it, so this arm pins the landing itself: the body at the
+    /// pose, velocity zero, still kinematic. The shuttle's own sets
+    /// (~0.15–0.27 m per beat) never come close to the limit, and the
+    /// recording cannot reach this arm; an inflated slack turns the zero
+    /// velocity red here and the test below turns a zeroed one red.
+    #[test]
+    fn keyframed_pose_past_the_jump_limit_lands_the_body_stopped() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let target = [at[0] + 50.0, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+
+        // The heartbeat: the jump arm — the body is put at the pose with no
+        // velocity (`SetBodyPoseAndVelocity` at zero, 395), `WakeWhatRestsOn`
+        // runs (399, nothing rests on a deck alone) and the body is not
+        // recreated.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let landed = body();
+        assert_eq!(
+            landed.motion, 1,
+            "the jump's landing made the body non-kinematic"
+        );
+        assert_eq!(landed.layer, LAYER_MOVING_STATIC);
+        assert_eq!(
+            landed.handle, handle,
+            "the jump's landing recreated the body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (landed.position[axis] - target[axis]).abs() < 1e-3,
+                "the jump did not land the body at the pose: {landed:?}"
+            );
+        }
+        for component in landed.velocity {
+            assert!(
+                component.abs() < 1e-3,
+                "the jump's landing left the body moving: {landed:?}"
+            );
+        }
+    }
+
+    /// Q195 first-pass review (check 4): the slack's own window. The jump
+    /// limit at this heartbeat is `max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m
+    /// with the pin's `KinematicSetSlack` (0.1,
+    /// `JoltPrim.Kinematic.cs` 59, read at 391) and `max(4.0, 40.0 * 1/11)` =
+    /// 4.0 m without it; a pose 6 m out sits between the two. Under the pin's
+    /// slack it is a motion, followed (`StepTracked`, 319–332, called at
+    /// 414–418):
+    /// the body takes the velocity that carries it to the pose within the
+    /// heartbeat (`MoveKinematicBody`, `JoltPhysicsBackend.cs` 2354–2366) and
+    /// keeps it. A zeroed slack would judge it a jump and land it stopped
+    /// (395). The velocity read after the heartbeat is the difference, so
+    /// this test turns `KinematicSetSlack = 0` red where the landing test
+    /// turns an inflated one red.
+    #[test]
+    fn keyframed_pose_inside_the_slack_limit_is_followed_not_landed() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let target = [at[0] + 6.0, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let followed = body();
+        assert_eq!(
+            followed.motion, 1,
+            "the followed pose's heartbeat made the body non-kinematic"
+        );
+        assert_eq!(
+            followed.handle, handle,
+            "the followed pose's heartbeat recreated the body"
+        );
+        assert!(
+            followed.velocity[0].abs() > 1.0,
+            "the pose was landed with no velocity instead of followed: {followed:?}"
+        );
+        assert!(
+            followed.position[0] > at[0] + 3.0,
+            "the body did not move towards the pose: {followed:?}"
+        );
+    }
+
+    /// `[Jolt] KeyframedMotionCarriesRiders = false` reaches the hint's
+    /// refusal: the parsed setting (`jolt_config.rs`'s
+    /// `KeyframedMotionCarriesRiders`, compared against the pinned
+    /// `JoltConfig.FromConfig` in both polarities by the config oracle) is
+    /// passed into the scene at creation (`thread.rs`'s
+    /// `with_keyframed_motion_carries_riders`), and the hint arm of
+    /// `KinematicWanted` (`JoltPrim.Kinematic.cs` 137–139) refuses the hint
+    /// while the setting is off — the seam answers `false` as it answers
+    /// every refusal the pin makes silently, the body stays the static one it
+    /// is, and a pose set has no support to record. Dropping the pass-through
+    /// at the Engine's creation turns this red.
+    #[test]
+    fn keyframed_hint_is_refused_while_the_setting_is_off() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) =
+            keyframed_seam_scene("KeyframedMotionCarriesRiders = false\n");
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let placed = body();
+        assert_eq!(placed.motion, 0, "the placed deck is not a static body");
+
+        assert!(
+            !physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint was taken while KeyframedMotionCarriesRiders is off"
+        );
+        let refused = body();
+        assert_eq!(refused.motion, 0, "the refused hint moved the body");
+        assert_eq!(
+            refused.handle, placed.handle,
+            "the refused hint recreated the body"
+        );
+        assert!(
+            !physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 1.0, at[1], at[2]])
+                .expect("pose set"),
+            "a pose was recorded on a part the refused hint left static"
+        );
+    }
+
+    /// Q195 self-review (finding 1): the frame's re-place of a part that is a
+    /// moving support is the pin's Position set on a kinematic body
+    /// (`JoltPrim.cs` 1059 → `NoteKinematicPose`): the sync path routes it to
+    /// `note_prim_pose`, which records the pose in the object cache and
+    /// the waiting target, leaves the body to the next heartbeat's covered
+    /// time, and the batch counts the part only when the arm takes it. Both
+    /// replay tests place their decks before the hint is on, so
+    /// `held.support` is `None` there and the branch was unobserved, though the
+    /// README and the found doc both claim it. This turns the hint on and
+    /// re-places the deck with a moved pose: the body is not re-placed at once
+    /// (kinematic, at the old place, the handle unstepped), the next heartbeat
+    /// carries the recorded pose out as a motion, and a second re-place with
+    /// the pose the target holds counts 0 — the arm's own refusal
+    /// (`JoltPrim.cs` 1055's early return), which the count reports. A re-place
+    /// that fell through to the normal path (the branch gone) removes and
+    /// re-places the body as a static one at the new pose at once: red in the
+    /// motion, the handle and the position reads; one that always counts is
+    /// red in the last. The worker's own cache took the pose too
+    /// (`note_prim_pose`'s write, the pin's `_position = value` at 1057), but
+    /// no seam answers it for a kinematic part — the readout answers the body
+    /// there, as `prim_state`'s kinematic arm documents — so the heartbeat's
+    /// carry-out is what shows the recorded pose.
+    #[test]
+    fn keyframed_support_takes_the_frames_re_place_as_a_pose_set() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, deck_prim) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let pose = [at[0] + 0.15, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+
+        // The frame's re-place with a moved pose: recorded and counted, the
+        // body left where it is.
+        let mut re_placed = deck_prim;
+        re_placed.position = pose;
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![re_placed])
+                .expect("re-place"),
+            1,
+            "the supported part's re-place was not counted"
+        );
+        let untouched = body();
+        assert_eq!(
+            untouched.motion, 1,
+            "the frame's re-place made the body non-kinematic"
+        );
+        assert_eq!(
+            untouched.handle, handle,
+            "the frame's re-place recreated the body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (untouched.position[axis] - at[axis]).abs() < 1e-3,
+                "the frame's re-place moved the body at once: {untouched:?}"
+            );
+        }
+        // The next heartbeat carries the pose out: the body moves towards it
+        // and stays kinematic, the handle unstepped.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let carried = body();
+        assert_eq!(
+            carried.motion, 1,
+            "the carried pose's heartbeat made the body non-kinematic"
+        );
+        assert_eq!(
+            carried.handle, handle,
+            "the carried pose's heartbeat recreated the body"
+        );
+        assert!(
+            carried.position[0] > at[0] + 0.05,
+            "the waiting pose was not carried out: {carried:?}"
+        );
+
+        // The arm's refusal, counted: a re-place with the pose the waiting
+        // target already holds is not taken (`note_prim_pose`'s early return
+        // against the target, the pin's setter comparing its own `_position`
+        // at 1055), and the batch counts nothing for it.
+        let mut same = deck_prim;
+        same.position = pose;
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![same])
+                .expect("re-place again"),
+            0,
+            "the cached pose was counted as placed"
+        );
+        let still = body();
+        assert_eq!(still.motion, 1, "the refused re-place moved the body");
+        assert_eq!(
+            still.handle, handle,
+            "the refused re-place recreated the body"
+        );
+    }
+
+    /// Q195 self-review (finding 2, its coverage half): `wake_what_rests_on`
+    /// is `WakeWhatRestsOn` (`JoltPrim.cs` 1129–1136) with `WakePrimsAround`
+    /// (`JoltScene.cs` 3440–3464): the physical prims whose bodies overlap the
+    /// deck's box grown by the wake margin, at the old pose and the new, are
+    /// activated at their roots — `WakeAfterSupportMoved` (1139) into
+    /// `WakeBody`'s `MayWake` (1370–1376). The predicate reads
+    /// `held.weld.is_some() && !held.pending`, which is the pin's
+    /// `_isPhysical && !_activationPending`: every dynamic part takes a weld
+    /// record at placement and a static or kinematic part holds `None`, so a
+    /// physical prim standing alone on the deck is woken — the finding's
+    /// defect half read the weld record as a linkset-only thing, and the
+    /// selected clause has no counterpart because this scene holds no
+    /// selection. Its coverage half stands: the shuttle's rider is a character,
+    /// not a prim, and no test of the item rested a body on the deck, so the
+    /// branch was unobserved. This puts a lone physical box to sleep on the
+    /// deck and asserts it is woken at each wake site — the hint on
+    /// (`Act::MakeKinematic`, twice), the hint off with no pose waiting
+    /// (`end_hint`) and the jump landing (`step_supports`) — an object left
+    /// asleep on a platform moved away would hang in the air until something
+    /// else woke it, the comment's whole reason. The waits are bounded and
+    /// fail loudly, as the resize test's witness box does.
+    #[test]
+    fn keyframed_support_wakes_the_physical_prim_sleeping_on_it() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        const BOX: u32 = 1001;
+        let deck_body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let box_active = || {
+            physics
+                .scene_prim_body_state(BOX)
+                .expect("body read")
+                .expect("the box is placed")
+                .active
+        };
+        // Heartbeat until the box sleeps, bounded so the wait fails loudly
+        // rather than testing nothing if the box never settles.
+        fn settle(physics: &crate::Physics, local: u32, dt: f32, label: &str) {
+            for _ in 0..300 {
+                physics.heartbeat(f64::from(dt)).expect("heartbeat");
+                let state = physics
+                    .scene_prim_body_state(local)
+                    .expect("body read")
+                    .expect("the part is placed");
+                if !state.active {
+                    return;
+                }
+            }
+            panic!("the witness box never slept {label}");
+        }
+        // The witness: a half-metre dynamic box, its bottom exactly on the
+        // deck's top as the resize recording places its parts — inside the
+        // deck's wake box (9.9 × 9.9 × 0.3 grown by the 0.05 margin) the
+        // moment it sleeps.
+        let witness = ScenePrim {
+            local: BOX,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.25, 0.25, 0.25],
+            }),
+            position: [at[0], at[1], at[2] + 0.15 + 0.25],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: BOX,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![witness])
+                .expect("sync"),
+            1,
+            "the witness box was not placed"
+        );
+        settle(&physics, BOX, dt, "on the deck");
+
+        // The hint on: `Act::MakeKinematic` recreates the deck body and wakes
+        // what rests on it at the object's pose. The read is the seam's own
+        // reply, before any heartbeat.
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = deck_body();
+        assert_eq!(moving.motion, 1, "the hint did not make the deck kinematic");
+        assert!(
+            box_active(),
+            "the hint's recreation did not wake the sleeping box"
+        );
+        settle(&physics, BOX, dt, "again after the hint on");
+
+        // The hint off with no pose waiting: `Act::EndNow` parks the body and
+        // `end_hint` wakes at the object's pose, where the box still sleeps.
+        assert!(
+            physics.scene_prim_keyframed(deck, false).expect("hint off"),
+            "the hint off was refused"
+        );
+        assert!(box_active(), "the hint off did not wake the sleeping box");
+        let parked = deck_body();
+        assert_eq!(parked.motion, 0, "the hint off did not park the body");
+        settle(&physics, BOX, dt, "after the hint off");
+
+        // The hint on again, then the jump landing: the pose 50 m out is past
+        // this heartbeat's limit (`max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m), so
+        // `step_supports` puts the body at the pose with no velocity and wakes
+        // at the old pose, where the box sleeps. The deck reads at the pose
+        // with its handle unstepped, so the wake cannot be vacuous.
+        assert!(
+            physics
+                .scene_prim_keyframed(deck, true)
+                .expect("hint on again"),
+            "the second hint on was refused"
+        );
+        assert!(
+            box_active(),
+            "the second hint on did not wake the sleeping box"
+        );
+        settle(&physics, BOX, dt, "after the second hint on");
+        let handle = deck_body().handle;
+        let target = [at[0] + 50.0, at[1], at[2]];
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let landed = deck_body();
+        assert_eq!(
+            landed.motion, 1,
+            "the jump's landing made the deck non-kinematic"
+        );
+        assert_eq!(
+            landed.handle, handle,
+            "the jump's landing recreated the deck body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (landed.position[axis] - target[axis]).abs() < 1e-3,
+                "the jump did not land the deck at the pose: {landed:?}"
+            );
+        }
+        assert!(
+            box_active(),
+            "the jump landing did not wake the sleeping box"
+        );
+    }
+
+    /// Q195 merge-round self-review (check 4): the physicality toggle drops a
+    /// supported part's move, and nothing else in this file pinned it. The
+    /// toggle (`RecreateBody`, `JoltPrim.IsPhysical` 1168–1221) clears the
+    /// held support and takes the local out of `moving_supports`, which is the
+    /// divergence `docs/found/Q195.md` and D259 record: Pin9 keeps `_keyframed`
+    /// across the toggle and `CreateBodyInternal` 558 makes the body kinematic
+    /// again on the way back, while this scene's hint seam refuses a part whose
+    /// kind just changed and stores nothing to rebuild from. The seven seam
+    /// tests above drive the deck but never toggle it, and the two lines are
+    /// not redundant with `step_supports`' own `held.support` guard unless both
+    /// go: with the support left held, that walk spends a waiting pose on a
+    /// body that is now dynamic and puts it at the pose. This test turns the
+    /// hint on, leaves a pose 50 m out waiting — past the heartbeat's jump
+    /// limit, so the arm that runs is `place`, an unmistakable 50 m — toggles
+    /// the deck physical, and reads the body across a heartbeat: the body is
+    /// dynamic and stays where the toggle left it, and the pose setter refuses
+    /// because the part is no longer a moving support. Deleting either line
+    /// turns the body read or the refusal red.
+    #[test]
+    fn keyframed_support_loses_its_move_at_the_physicality_toggle() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+
+        // The hint on, then a pose waiting. The deck is 9.9 × 9.9 × 0.3 m and
+        // has no children, so the toggle's recreate runs: it is inside the
+        // pin's `MAX_PHYSICAL_DIMENSION` 128 and the toggle's complexity check
+        // has a box to cook.
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let target = [at[0] + 50.0, at[1], at[2]];
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+        assert_eq!(body().motion, 1, "the hint did not make the deck kinematic");
+
+        // The toggle to physical.
+        let toggled = physics
+            .set_scene_prim_physical(
+                deck,
+                true,
+                Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+            )
+            .expect("toggle");
+        assert!(
+            toggled.applied,
+            "the physicality toggle was refused on a moving support"
+        );
+        let dynamic = body();
+        assert_eq!(
+            dynamic.motion, 2,
+            "the toggle did not make the deck body dynamic"
+        );
+        assert_eq!(
+            dynamic.layer, LAYER_DYNAMIC,
+            "the toggled deck is not on the dynamic layer"
+        );
+
+        // The move did not survive the toggle: the heartbeat leaves the body
+        // alone instead of spending the waiting pose on it. A support still
+        // held would take the jump arm and `place` the body 50 m out.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let after = body();
+        assert!(
+            (after.position[0] - dynamic.position[0]).abs() < 1e-3
+                && (after.position[1] - dynamic.position[1]).abs() < 1e-3,
+            "the heartbeat carried the toggled deck to a pose the toggle should \
+             have dropped: {:?} then {:?}",
+            dynamic,
+            after
+        );
+
+        // And the part is no longer a moving support: `note_prim_pose` reads
+        // the held support, which the toggle cleared, so it refuses.
+        assert!(
+            !physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 3.0, at[1], at[2]])
+                .expect("pose set after the toggle"),
+            "a pose was taken on a part the toggle left supported"
+        );
     }
 }
