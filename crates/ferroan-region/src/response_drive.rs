@@ -1079,6 +1079,25 @@ mod tests {
         out
     }
 
+    /// The folder type codes the case's recorded `folderForType:<code>` calls
+    /// name — the pin's own numbers, read out of the recording rather than
+    /// written as literals beside this test. The mock answers
+    /// `GETFOLDERFORTYPE` without reading the request's `TYPE` field and
+    /// `methods()` compares method names only, so without this the recorded
+    /// comparison cannot tell a decline that asked for the Trash from one
+    /// that asked for any other folder type; each recorded decline test
+    /// asserts the worker's request carries these codes.
+    fn recorded_folder_type_codes(case: &serde_json::Value) -> Vec<String> {
+        case["expected"]["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|call| call.as_str())
+            .filter_map(|call| call.strip_prefix("folderForType:"))
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// One recorded move, parsed: the kind, then the ids the mock's request
     /// body must carry — the principal, the moved id and the destination for an
     /// item; the id, the new parent and the owner for a folder.
@@ -1681,6 +1700,13 @@ mod tests {
             recorded_response_calls(&case),
             "the pin's decline order"
         );
+        let read = mock.body("GETFOLDERFORTYPE");
+        for code in recorded_folder_type_codes(&case) {
+            assert!(
+                read.split('&').any(|field| field == format!("TYPE={code}")),
+                "the trash read asks for the pin's folder type {code}: {read}"
+            );
+        }
         let (kind, ids) = recorded_move(&case, 0);
         assert_eq!(kind, "moveItems", "the item branch moves");
         let body = mock.body("MOVEITEMS");
@@ -1902,6 +1928,13 @@ mod tests {
                 recorded_response_calls(&case),
                 "{name}: dialog {dialog} takes the arm the pin's recording names"
             );
+            let read = mock.body("GETFOLDERFORTYPE");
+            for code in recorded_folder_type_codes(&case) {
+                assert!(
+                    read.split('&').any(|field| field == format!("TYPE={code}")),
+                    "{name}: the trash read asks for the pin's folder type {code}: {read}"
+                );
+            }
         }
     }
 
@@ -1929,6 +1962,13 @@ mod tests {
             recorded_response_calls(&case),
             "the pin's folder-branch order"
         );
+        let read = mock.body("GETFOLDERFORTYPE");
+        for code in recorded_folder_type_codes(&case) {
+            assert!(
+                read.split('&').any(|field| field == format!("TYPE={code}")),
+                "the folder decline's trash read asks for the pin's folder type {code}: {read}"
+            );
+        }
         let (kind, ids) = recorded_move(&case, 0);
         assert_eq!(kind, "moveFolder", "the folder branch moves");
         let body = mock.body("MOVEFOLDER");
@@ -2024,6 +2064,13 @@ mod tests {
             recorded_response_calls(&case),
             "the pin's decline order"
         );
+        let read = mock.body("GETFOLDERFORTYPE");
+        for code in recorded_folder_type_codes(&case) {
+            assert!(
+                read.split('&').any(|field| field == format!("TYPE={code}")),
+                "the trash read asks for the pin's folder type {code}: {read}"
+            );
+        }
         let (kind, ids) = recorded_move(&case, 0);
         assert_eq!(kind, "moveItems", "the item branch moves");
         assert_eq!(
@@ -2127,6 +2174,13 @@ mod tests {
                 recorded_response_calls(&case),
                 "{name}: the read the recording shows"
             );
+            let read = mock.body("GETFOLDERFORTYPE");
+            for code in recorded_folder_type_codes(&case) {
+                assert!(
+                    read.split('&').any(|field| field == format!("TYPE={code}")),
+                    "{name}: the trash read asks for the pin's folder type {code}: {read}"
+                );
+            }
             assert!(
                 matches!(&outcome, ResponseOutcome::Alert(text) if *text == want),
                 "{name}: the worker alerts the recording's own string: {outcome:?}"
