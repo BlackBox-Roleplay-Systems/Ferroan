@@ -557,7 +557,7 @@ pub(crate) struct Reply {
 }
 
 #[cfg(target_os = "linux")]
-fn canonical(reply: &Reply, fold: fn(&str) -> String) -> String {
+pub(crate) fn canonical(reply: &Reply, fold: fn(&str) -> String) -> String {
     format!(
         "{}\n{}\n{}",
         reply.status,
@@ -876,7 +876,7 @@ pub(crate) fn wait_listen(
 }
 
 #[cfg(target_os = "linux")]
-fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
+pub(crate) fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
     post_request(port, path, "POST", Some(body), &[])
 }
 
@@ -1015,7 +1015,7 @@ pub(crate) fn tail(path: &Path) -> String {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
-enum Engine {
+pub(crate) enum Engine {
     Mysql,
     Postgres,
 }
@@ -1338,7 +1338,7 @@ fn start_sql_presence(
 }
 
 #[cfg(target_os = "linux")]
-fn csharp_connection(engine: Engine, database: &str) -> String {
+pub(crate) fn csharp_connection(engine: Engine, database: &str) -> String {
     match engine {
         Engine::Mysql => format!(
             "Server=127.0.0.1;Port=13306;Database={database};User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
@@ -1350,7 +1350,7 @@ fn csharp_connection(engine: Engine, database: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn ferroan_connection(engine: Engine, database: &str) -> String {
+pub(crate) fn ferroan_connection(engine: Engine, database: &str) -> String {
     match engine {
         Engine::Mysql => format!(
             "Server=127.0.0.1;Port=13306;Database={database};User ID=ferroan;Password=ferroan;SslMode=None"
@@ -1362,7 +1362,7 @@ fn ferroan_connection(engine: Engine, database: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn create_database(engine: Engine, name: &str) -> Result<(), String> {
+pub(crate) fn create_database(engine: Engine, name: &str) -> Result<(), String> {
     if !valid_db_name(name) {
         return Err(format!("refusing database name {name}"));
     }
@@ -1451,7 +1451,7 @@ fn count_presence(engine: Engine, database: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
+pub(crate) fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
     if !valid_db_name(name) {
         return Err(format!("refusing database name {name}"));
     }
@@ -1474,7 +1474,7 @@ pub(crate) fn valid_db_name(name: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_mysql(sql: &str) -> Result<(), String> {
+pub(crate) fn docker_mysql(sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-mysql",
         &[
@@ -1491,7 +1491,7 @@ fn docker_mysql(sql: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_mysql_db(database: &str, sql: &str) -> Result<(), String> {
+pub(crate) fn docker_mysql_db(database: &str, sql: &str) -> Result<(), String> {
     docker_exec(
         "ferroan-q20-mysql",
         &[
@@ -1509,7 +1509,7 @@ fn docker_mysql_db(database: &str, sql: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn docker_mysql_query(database: &str, sql: &str) -> Result<String, String> {
+pub(crate) fn docker_mysql_query(database: &str, sql: &str) -> Result<String, String> {
     docker_exec(
         "ferroan-q20-mysql",
         &[
