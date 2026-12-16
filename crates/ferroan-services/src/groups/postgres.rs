@@ -282,6 +282,17 @@ impl PgGroupsStore {
         self.pool.backend()
     }
 
+    /// The pool's occupancy, for the Robust status readout (Q33f: the service
+    /// reports it on whichever engine it runs).
+    pub fn pool_occupancy(&self) -> (u32, u32) {
+        self.pool.occupancy()
+    }
+
+    /// The closer the service holds, closing this store's pool (Q33f).
+    pub fn closer(&self) -> ferroan_db::PoolCloser {
+        self.pool.closer()
+    }
+
     pub async fn close(self) {
         self.pool.close().await;
     }
