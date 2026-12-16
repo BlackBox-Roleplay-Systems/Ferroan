@@ -1511,6 +1511,60 @@ mod tests {
         }
     }
 
+    /// The folder branch's move is conditional but its walk is not: a copy
+    /// already at the destination skips `MoveFolder` — the recording's
+    /// `decline-folder-already-in-trash` case, `alreadyInPlace` — yet the
+    /// delivery still goes out, `SendBulkUpdateInventory(folder, folder.ID)`
+    /// (384/339) running whatever the parent was. Every other worker test
+    /// seeds the copy under `OBJECT_FOLDER`, and the recorded case is
+    /// replayed only at scene level (`every_recorded_response_replays`
+    /// compares call lists; it never drives `folder_branch`), so dropping
+    /// the `!= destination` guard or making the walk conditional on the
+    /// move would leave the suite green; this drives the road from outside,
+    /// the way the item arm's already-in-trash test drives its own.
+    #[tokio::test]
+    async fn a_decline_of_a_folder_already_in_the_trash_moves_nothing_but_still_walks() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        // The copy already sits under the destination: the guard's false road.
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, TRASH, 6));
+        // The served row a successful walk carries into the packet — the
+        // failed-read test above asserts its row is not walked.
+        lock(&mock.contents).insert(
+            COPY_FOLDER,
+            content_reply(&[item_row(Uuid::from_u128(0x72), OBJECT_FOLDER)]),
+        );
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            [
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=GETFOLDERCONTENT"
+            ],
+            "no move for a copy already at its destination; the walk still runs"
+        );
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("the walk still answers: {outcome:?}");
+        };
+        assert!(create_update.is_none());
+        assert!(!bulk.is_empty(), "the bulk packet still answers");
+        let packet = &bulk[0];
+        assert_eq!(packet.agent_data.transaction_id, COPY_FOLDER);
+        assert_eq!(packet.folder_data[0].folder_id, COPY_FOLDER);
+        assert_eq!(packet.folder_data[0].parent_id, TRASH);
+        assert!(
+            !packet.item_data.is_empty(),
+            "the successful walk carries the served row"
+        );
+    }
+
     /// A task accept reads the destination first (306), then the copy, then
     /// moves it under the destination (324-325) — and never the trash.
     #[tokio::test]
