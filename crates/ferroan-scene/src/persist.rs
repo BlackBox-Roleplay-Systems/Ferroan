@@ -1830,6 +1830,34 @@ mod tests {
     }
 
     #[test]
+    fn the_minutes_to_ticks_scale_is_anchored_outside_the_module() {
+        // Every test above builds both sides of the comparison with
+        // `TICKS_PER_MINUTE` — the helper's age, the straddle cases below it,
+        // the fixture replay's `age_minutes` — so a wrong minutes-to-ticks
+        // factor cancels out and leaves all of them green while production ages
+        // objects at the wrong rate. The two literals are what reddens it, for
+        // the reason `a_region_start_reads_back_on_the_utc_ticks_clock` gives
+        // beside `EPOCH_TICKS` and `TICKS_PER_SECOND`: the expected values must
+        // come from the reference, not from the module's own constants.
+        // `TimeSpan.TicksPerMinute` is 600_000_000 — sixty seconds of
+        // `DateTime`'s 10_000_000 ticks.
+        assert_eq!(TICKS_PER_MINUTE, 600_000_000);
+        assert_eq!(TICKS_PER_MINUTE, 60 * TICKS_PER_SECOND);
+
+        // One straddle case in absolute ticks, so the comparison is pinned and
+        // not only the constant: 18_000_000_000 ticks is thirty minutes, the
+        // equal age stays as the pin's `>` does, a tick past it leaves, and
+        // three minutes stays well under.
+        let mut facts = autoreturn();
+        facts.age_ticks = 18_000_000_000;
+        assert!(!autoreturn_eligible(&facts), "30 minutes is not over 30");
+        facts.age_ticks = 18_000_000_001;
+        assert!(autoreturn_eligible(&facts), "a tick past thirty minutes");
+        facts.age_ticks = 1_800_000_000;
+        assert!(!autoreturn_eligible(&facts), "three minutes under thirty");
+    }
+
+    #[test]
     fn a_future_rezzed_is_a_negative_age_and_stays() {
         // A clock step back stamps `Rezzed` ahead of `UtcNow`; the pin's
         // TimeSpan reads negative and the bound refuses it.
