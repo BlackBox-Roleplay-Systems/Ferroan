@@ -1622,5 +1622,362 @@
       "payload_hex": "1ddeadbeefdeadbeefdeadbeefdeadbeefcafe00000000000000000000000000000000000000000000000000000000000300000000000000000000000000000004ffffffffffffffffffff7f7fffff7fff9ec97f7f0000803f"
     }
   ],
+  "sound_flags": {
+    "underlying_type": "Byte",
+    "none": 0,
+    "loop": 1,
+    "sync_master": 2,
+    "sync_slave": 4,
+    "sync_pending": 8,
+    "queue": 16,
+    "stop": 32,
+    "sync_mask": 14
+  },
+  "volume_clamp": {
+    "cases": [
+      {
+        "value": "-2",
+        "value_bits": "c000000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "-1",
+        "value_bits": "bff0000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "-0",
+        "value_bits": "8000000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "8000000000000000",
+        "utils": "0",
+        "util": "-0"
+      },
+      {
+        "value": "0",
+        "value_bits": "0000000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "0.25",
+        "value_bits": "3fd0000000000000",
+        "utils_bits": "3fd0000000000000",
+        "util_bits": "3fd0000000000000",
+        "utils": "0.25",
+        "util": "0.25"
+      },
+      {
+        "value": "0.5",
+        "value_bits": "3fe0000000000000",
+        "utils_bits": "3fe0000000000000",
+        "util_bits": "3fe0000000000000",
+        "utils": "0.5",
+        "util": "0.5"
+      },
+      {
+        "value": "1",
+        "value_bits": "3ff0000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "1.5",
+        "value_bits": "3ff8000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "2",
+        "value_bits": "4000000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "NaN",
+        "value_bits": "fff8000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "1",
+        "util": "0"
+      },
+      {
+        "value": "Infinity",
+        "value_bits": "7ff0000000000000",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "-Infinity",
+        "value_bits": "fff0000000000000",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "1.7976931348623157E\u002B308",
+        "value_bits": "7fefffffffffffff",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      },
+      {
+        "value": "-1.7976931348623157E\u002B308",
+        "value_bits": "ffefffffffffffff",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "1E-300",
+        "value_bits": "01a56e1fc2f8f359",
+        "utils_bits": "01a56e1fc2f8f359",
+        "util_bits": "01a56e1fc2f8f359",
+        "utils": "1E-300",
+        "util": "1E-300"
+      },
+      {
+        "value": "-1E-300",
+        "value_bits": "81a56e1fc2f8f359",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "5E-324",
+        "value_bits": "0000000000000001",
+        "utils_bits": "0000000000000001",
+        "util_bits": "0000000000000001",
+        "utils": "5E-324",
+        "util": "5E-324"
+      },
+      {
+        "value": "-5E-324",
+        "value_bits": "8000000000000001",
+        "utils_bits": "0000000000000000",
+        "util_bits": "0000000000000000",
+        "utils": "0",
+        "util": "0"
+      },
+      {
+        "value": "0.9999999999999999",
+        "value_bits": "3fefffffffffffff",
+        "utils_bits": "3fefffffffffffff",
+        "util_bits": "3fefffffffffffff",
+        "utils": "0.9999999999999999",
+        "util": "0.9999999999999999"
+      },
+      {
+        "value": "1.0000000000000002",
+        "value_bits": "3ff0000000000001",
+        "utils_bits": "3ff0000000000000",
+        "util_bits": "3ff0000000000000",
+        "utils": "1",
+        "util": "1"
+      }
+    ],
+    "differ": 2,
+    "limits": "0, 1"
+  },
+  "gain_change_packet": [
+    {
+      "name": "half",
+      "object_id": "11111111-2222-3333-4444-555555555555",
+      "gain": "0.5",
+      "gain_bits": "3f000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e111111112222333344445555555555550000003f"
+    },
+    {
+      "name": "one",
+      "object_id": "deadbeef-dead-beef-dead-beefdeadbeef",
+      "gain": "1",
+      "gain_bits": "3f800000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0edeadbeefdeadbeefdeadbeefdeadbeef0000803f"
+    },
+    {
+      "name": "zero",
+      "object_id": "00000000-0000-0000-0000-000000000001",
+      "gain": "0",
+      "gain_bits": "00000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e0000000000000000000000000000000100000000"
+    },
+    {
+      "name": "max-float",
+      "object_id": "00000000-0000-0000-0000-000000000002",
+      "gain": "3.4028235E\u002B38",
+      "gain_bits": "7f7fffff",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e00000000000000000000000000000002ffff7f7f"
+    },
+    {
+      "name": "negative",
+      "object_id": "00000000-0000-0000-0000-000000000003",
+      "gain": "-0.25",
+      "gain_bits": "be800000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e00000000000000000000000000000003000080be"
+    },
+    {
+      "name": "nan",
+      "object_id": "00000000-0000-0000-0000-000000000004",
+      "gain": "NaN",
+      "gain_bits": "ffc00000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e000000000000000000000000000000040000c0ff"
+    },
+    {
+      "name": "neg-zero",
+      "object_id": "00000000-0000-0000-0000-000000000005",
+      "gain": "-0",
+      "gain_bits": "80000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e0000000000000000000000000000000500000080"
+    }
+  ],
+  "attachment_points": {
+    "underlying_type": "Byte",
+    "points": {
+      "Default": 0,
+      "Chest": 1,
+      "Skull": 2,
+      "LeftShoulder": 3,
+      "RightShoulder": 4,
+      "LeftHand": 5,
+      "RightHand": 6,
+      "LeftFoot": 7,
+      "RightFoot": 8,
+      "Spine": 9,
+      "Pelvis": 10,
+      "Mouth": 11,
+      "Chin": 12,
+      "LeftEar": 13,
+      "RightEar": 14,
+      "LeftEyeball": 15,
+      "RightEyeball": 16,
+      "Nose": 17,
+      "RightUpperArm": 18,
+      "RightForearm": 19,
+      "LeftUpperArm": 20,
+      "LeftForearm": 21,
+      "RightHip": 22,
+      "RightUpperLeg": 23,
+      "RightLowerLeg": 24,
+      "LeftHip": 25,
+      "LeftUpperLeg": 26,
+      "LeftLowerLeg": 27,
+      "Stomach": 28,
+      "LeftPec": 29,
+      "RightPec": 30,
+      "HUDCenter2": 31,
+      "HUDTopRight": 32,
+      "HUDTop": 33,
+      "HUDTopLeft": 34,
+      "HUDCenter": 35,
+      "HUDBottomLeft": 36,
+      "HUDBottom": 37,
+      "HUDBottomRight": 38,
+      "Neck": 39,
+      "Root": 40,
+      "Center": 40,
+      "LefHandRing1": 41,
+      "RightHandRing1": 42,
+      "TailBase": 43,
+      "TailTip": 44,
+      "LeftWing": 45,
+      "RightWing": 46,
+      "FaceJaw": 47,
+      "FaceLeftEar": 48,
+      "FaceRightEar": 49,
+      "FaceLeftEye": 50,
+      "FaceRightEye": 51,
+      "FaceTongue": 52,
+      "Groin": 53,
+      "HIndLeftFoot": 54,
+      "HindRightFoot": 55,
+      "LastValid": 55
+    },
+    "private_from": 31,
+    "private_to": 38
+  },
+  "utils_clamp_overloads": {
+    "assembly": "OpenMetaverse.Types, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null",
+    "overloads": [
+      {
+        "parameters": [
+          "Double",
+          "Double",
+          "Double"
+        ],
+        "returns": "Double"
+      },
+      {
+        "parameters": [
+          "Int32",
+          "Int32",
+          "Int32"
+        ],
+        "returns": "Int32"
+      },
+      {
+        "parameters": [
+          "Single",
+          "Single",
+          "Single"
+        ],
+        "returns": "Single"
+      }
+    ],
+    "send_sound_volume_parameters": [
+      "Double",
+      "Double"
+    ],
+    "probe_arguments": "0.5, 0, 1",
+    "probe_returns": "Double",
+    "probe_value": "0.5"
+  },
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }
