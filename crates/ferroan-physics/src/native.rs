@@ -19375,6 +19375,10 @@ mod tests {
             setup_locks: Vec<(u32, u8)>,
             actions: Vec<Action>,
         }
+        /// One body's read at one beat — name, position, velocity, angular
+        /// velocity, orientation, mass and the awake bit — as one tuple the
+        /// type-complexity lint would otherwise refuse at its use.
+        type Reading = (String, [f32; 3], [f32; 3], [f32; 3], [f32; 4], f32, bool);
         /// One recorded state line. Parsed only where the compare reads it:
         /// D150 pins the bits to linux-x64, and on every other host the
         /// parsed states would have no reader — the struct and the parse
@@ -19595,9 +19599,9 @@ mod tests {
             if !(lo..=hi).contains(&avel[axis].abs()) {
                 wrong.push(format!("{label}: turn was {} rad/s", avel[axis]));
             }
-            for other in 0..3usize {
-                if other != axis && avel[other].abs() > 0.01 {
-                    wrong.push(format!("{label}: turned off axis {other}: {}", avel[other]));
+            for (other, component) in avel.iter().enumerate() {
+                if other != axis && component.abs() > 0.01 {
+                    wrong.push(format!("{label}: turned off axis {other}: {component}"));
                 }
             }
         }
@@ -19806,8 +19810,7 @@ mod tests {
                         );
                     }
                 }
-                let mut readings: Vec<(String, [f32; 3], [f32; 3], [f32; 3], [f32; 4], f32, bool)> =
-                    Vec::new();
+                let mut readings: Vec<Reading> = Vec::new();
                 for boxed in &section.boxes {
                     let Some(state) = physics.scene_prim_state(boxed.local).expect("read") else {
                         note!(
@@ -20094,7 +20097,7 @@ mod tests {
                             }
                         }
                         let window = match beat {
-                            4 | 5 | 6 => Some((1.0f32, 2.0f32)),
+                            4..=6 => Some((1.0f32, 2.0f32)),
                             8 | 10 => Some((0.8f32, 2.2f32)),
                             _ => None,
                         };
@@ -22264,7 +22267,12 @@ mod tests {
             // the correction turned into the prim's frame, `rot(Y, 90°)` —
             // prim X maps to body −Z's axis (record Z), prim Y stays body Y
             // (record Y) and prim Z maps to body X (record X).
-            let quarter = [0.0f32, 0.0, 0.70710678, 0.70710678];
+            let quarter = [
+                0.0f32,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ];
             assert_eq!(
                 scene.sync_prims(
                     &[],
