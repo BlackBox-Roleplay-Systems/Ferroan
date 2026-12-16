@@ -975,10 +975,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         // The script-rez worker (Q450d). An admitted `llRezObject` or
         // `llRezAtRoot` waits here for the object asset the frame thread cannot
         // read (D39); the frame holds the sender and the worker is the queue's
-        // one receiver. A closed queue — no worker holds the receiver, or a
-        // missing asset URI — is not the bound: the job drops with its own log
-        // line and the caller's answer is the frame's stopped error. Only a
-        // full queue reports `region.script-rez-jobs` in docs/limits/.
+        // one receiver. A closed queue — no worker, or no asset URI — is not
+        // the bound: the frame logs its own warning and answers the same
+        // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
+        // a full queue reports `region.script-rez-jobs` in docs/limits/.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()

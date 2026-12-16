@@ -17,7 +17,7 @@
 //! One task, so one job at a time, and the hold is the worker's: it takes a job
 //! off the queue and keeps that job's reply sender across the whole `get_asset`
 //! await, so a slow asset service parks every queued caller for up to the
-//! client's thirty-second timeout (`crates/ferroan-region/src/main.rs` 976).
+//! client's thirty-second timeout (`crates/ferroan-region/src/main.rs` 986).
 //! The pin does not narrow this — each script's rez runs to completion on its
 //! own async worker. The queue's own slot frees when `recv` takes the job, so a
 //! region at its bound keeps admitting and every job behind a slow read waits
@@ -36,7 +36,7 @@
 //!
 //! Shutdown aborts the task, as it aborts the copy and rez workers: a rez in
 //! flight is abandoned the way the pin's handler thread dies with the process,
-//! and the caller's answer is the frame's stopped error rather than a hang.
+//! and the caller's reply channel drops with the task instead of hanging it.
 
 use std::sync::Arc;
 
@@ -76,8 +76,8 @@ async fn run(
             }
         };
         if let Err(error) = frame.script_rez_asset(job, reply, asset) {
-            // The reply went with the job, so dropping the send leaves the
-            // caller's answer the frame's stopped error rather than a hang.
+            // The reply went with the job, so a failed send leaves the caller's
+            // channel dropped and its wait ended, not hung.
             tracing::warn!(
                 "ferroan-region: the script rez of asset {asset_id} was not queued: {error}"
             );
@@ -195,8 +195,8 @@ mod tests {
 
     /// A failed lookup still answers the caller. The reply rides inside the job,
     /// so a worker that took the job and called the frame nothing would drop the
-    /// sender and leave the caller on the frame's stopped error: the timeout is
-    /// what turns a true hang into a failure rather than a stall.
+    /// sender and end the caller's wait on a dropped channel rather than hang it:
+    /// the timeout is what turns a true hang into a failure rather than a stall.
     #[tokio::test]
     async fn a_failed_asset_lookup_answers_the_caller_rather_than_hanging() {
         let frame = prim_frame();
