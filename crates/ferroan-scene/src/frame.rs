@@ -79,8 +79,9 @@ use ferroan_diag::{
     Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
     REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -109,16 +110,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
-    SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION,
-    SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
@@ -1956,6 +1958,12 @@ pub(crate) enum Request {
         source: Vec<u8>,
         lsl: bool,
         routing: RezRouting,
+        /// The start parameter the rezzed script keeps for
+        /// `ScriptThread::rez_start_param` (Q452): a remote load's copied
+        /// item carries the parameter its `llRemoteLoadScriptPin` had, and a
+        /// plain default-script rez carries 0, as the pin's region start and
+        /// crossing carry none (`PhloxExecutionScheduler.cs` 365-368).
+        start_param: i32,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
@@ -3130,6 +3138,18 @@ struct Scene {
     region_handle: u64,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
+    /// Remote-load starts bound for the region's remote-load worker (Q452),
+    /// bounded by [`REMOTE_LOAD_JOBS`]. The frame's `llRemoteLoadScriptPin`
+    /// handler posts one per admitted start, after the copied item has
+    /// landed; the receiver goes to the region once through
+    /// [`TerrainFrame::remote_load_inbox`].
+    remote_load_tx: tokio::sync::mpsc::Sender<crate::remote_load::RemoteLoadRez>,
+    /// The next `Command::Rez` key a remote-load post allocates (Q452): the
+    /// thread's API carries a `u64` and not the item UUID, and a destination
+    /// part's local id would collide when a second script loads into the same
+    /// part. One allocation per post, never reused; the production rez flow
+    /// owns the field that would carry the item itself.
+    next_remote_load_id: u64,
     /// The script thread's run-time state (Q510): the shared clock
     /// [`ScriptThread::set_region_clock`] freezes and the per-session
     /// run-time marks the thread publishes, which the Time row's scene
@@ -3202,6 +3222,16 @@ pub const INVENTORY_REZ_JOBS: usize = 16;
 /// (`InventoryTransferModule.cs` 161-271), so this is a Ferroan bound: the
 /// frame thread does no I/O and the inventory service calls need a worker.
 pub const GIVE_JOBS: usize = 16;
+
+/// Remote-load starts waiting for the region's remote-load worker
+/// (`region.remote-load-jobs`, Q452). The pin's `RezScriptFromPrim` rez's
+/// the copied item on the calling thread's own run, asset fetch included
+/// (`Scene.Inventory.cs` 2753-2856 at Pin10, the `CreateScriptInstance` 533);
+/// the frame does no I/O (D39), so the asset fetch rides the worker and this
+/// bounds the starts it holds. A full queue refuses the post before the frame
+/// answers: the copied item stays and the script hears the refusal the way
+/// the pin's `catch` hears an exception (`LSLSystemAPI.cs` 3065-3070).
+pub const REMOTE_LOAD_JOBS: usize = 16;
 
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
@@ -3500,6 +3530,10 @@ pub struct TerrainFrame {
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
     give_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::GiveJob>>>,
+    /// Remote-load starts the frame has accepted and the region's remote-load
+    /// worker has not taken yet, bounded by [`REMOTE_LOAD_JOBS`] (Q452).
+    /// Handed out once by [`Self::remote_load_inbox`].
+    remote_load_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::remote_load::RemoteLoadRez>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -3763,6 +3797,7 @@ impl TerrainFrame {
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
+        let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
@@ -3878,6 +3913,8 @@ impl TerrainFrame {
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
             region_handle: 0,
             script_clock: FrameScriptClock::idle(),
+            remote_load_tx,
+            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
@@ -3936,6 +3973,7 @@ impl TerrainFrame {
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
+            remote_load_rx: Mutex::new(Some(remote_load_rx)),
             take_waiting,
             buy_waiting,
             notecard_waiting,
@@ -5181,6 +5219,19 @@ impl TerrainFrame {
             .take()
     }
 
+    /// The region's remote-load worker takes this once (Q452): one receiver
+    /// per frame, the starts the frame's `llRemoteLoadScriptPin` handler
+    /// posted bounded by [`REMOTE_LOAD_JOBS`]. A second take answers `None`,
+    /// as every other inbox's does.
+    pub fn remote_load_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::remote_load::RemoteLoadRez>> {
+        self.remote_load_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
     /// One admitted offer's answer, posted by the region's give worker with the
     /// job it took. The frame resolves the recipient and seats the bulk-update
     /// element and the instant message; the worker does not wait. A stopped
@@ -6216,6 +6267,49 @@ impl TerrainFrame {
             source: source.to_vec(),
             lsl,
             routing,
+            start_param: 0,
+            reply,
+            _ticket: ticket,
+        })?;
+        Ok(answer)
+    }
+
+    /// Start one remotely-loaded script on the region's script thread (Q452):
+    /// the region's remote-load worker calls this once it holds the copied
+    /// item's asset. `source` is the item's asset bytes and `start_param` the
+    /// parameter the permitting `llRemoteLoadScriptPin` carried — the pin's
+    /// fresh instance takes it as its `StartParameter`
+    /// (`PhloxExecutionScheduler.cs` 368), and `ScriptThread::rez_start_param`
+    /// answers what the counted `id` keeps until its derez.
+    ///
+    /// The run is [`Self::rez_script`]'s: `state_entry` runs once on the
+    /// script thread under the destination part's scene-call context, `id` is
+    /// counted in `ActiveScripts` until [`Self::derez_script`], and the
+    /// answer carries the run's result — its say included. The viewer
+    /// routing of a rezzed script's chat is the production rez flow's gap, a
+    /// later row's (docs/found/Q452.md records it).
+    pub fn rez_remote_load_script(
+        &self,
+        id: u64,
+        source: &[u8],
+        start_param: i32,
+        routing: RezRouting,
+    ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(Err(RezError::Exec(error)));
+            return Ok(answer);
+        }
+        let Some(ticket) = RezTicket::take(&self.rez_waiting) else {
+            let _ = reply.send(Err(RezError::Exec(ExecError::Backlog)));
+            return Ok(answer);
+        };
+        self.request(Request::RezScript {
+            id,
+            source: source.to_vec(),
+            lsl: true,
+            routing,
+            start_param,
             reply,
             _ticket: ticket,
         })?;
@@ -8199,6 +8293,7 @@ fn answer(
             source,
             lsl,
             routing,
+            start_param,
             reply,
             _ticket,
         } => match scene.script_clock.thread.as_ref() {
@@ -8209,11 +8304,12 @@ fn answer(
                 // refusal itself.
                 let held = Arc::new(Mutex::new(Some(reply)));
                 let done = Arc::clone(&held);
-                let sent = thread.rez_script(
+                let sent = thread.rez_script_with_start_param(
                     id,
                     &source,
                     lsl,
                     routing,
+                    start_param,
                     |_say| {},
                     move |result| {
                         if let Some(reply) = take_reply(&done) {
@@ -15457,6 +15553,9 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
+            SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
+            SCENE_REMOTE_LOAD_SCRIPT => self.scene_remote_load_script(call),
             SCENE_GET_NOTECARD_LINE => self.scene_get_notecard_line(call),
             SCENE_GET_NUMBER_OF_NOTECARD_LINES => self.scene_get_number_of_notecard_lines(call),
             SCENE_GET_NOTECARD_SEGMENT => self.scene_get_notecard_segment(call),
@@ -16567,6 +16666,267 @@ impl Scene {
                 "ferroan-scene: the remote_data open event did not reach the script thread: {error}"
             );
         }
+    }
+
+    // ── The Q452 remote-script-load bindings ──────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 2961-2964 (the pin write),
+    // 2965-2968 and 2979-3074 (`llRemoteLoadScriptPin` and its shared
+    // implementation) and 10520-10524 (the deprecated call) at Pin10
+    // 7dbaf74dd6, with the copy and the rez in `Scene.Inventory.cs`
+    // 2753-2856 (`RezScriptFromPrim`), the item writes in
+    // `SceneObjectPartInventory.cs` 1011-1108 and 1472-1500, and the start
+    // in `CreateScriptInstance` 454-564. The load handler runs the pin's
+    // refusal chain in the pin's order and answers the code the trampoline
+    // turns into the pin's own chat — the texts are the pin's, spoken there,
+    // and the sleep is the trampoline's three seconds on every path (3073
+    // and the early refusals' own). The passing path writes the copied item
+    // here and posts the start to the region's remote-load worker, the frame
+    // doing no I/O (D39).
+
+    /// `llSetRemoteScriptAccessPin` (Q452): `LSLSystemAPI.cs` 2961-2964 —
+    /// the pin's whole body is `m_host.ScriptAccessPin = pin`, the plain
+    /// property the part holds (`SceneObjectPart.cs` 813-816), and the body
+    /// has no null-host check of its own (a null `m_host` there is the
+    /// exception its caller catches). The write is
+    /// [`StoredScene::set_script_access_pin`]'s, on the part the call names —
+    /// the calling script's own part, `m_host` — and a gone part answers the
+    /// no-write the other scene writes answer: nothing is spoken and nothing
+    /// is offered, as the pin's setter schedules nothing.
+    fn scene_set_remote_script_access_pin(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(&pin) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetRemoteScriptAccessPin arrived without its pin".into(),
+            );
+        };
+        self.objects.set_script_access_pin(local_id, pin);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llRemoteLoadScriptPin` (Q452): `LSLSystemAPI.cs` 2965-2968 hands the
+    /// five arguments to the shared `RemoteLoadScriptPin` (2979-3074), whose
+    /// refusals this handler runs against the stored scene in the pin's
+    /// order, answering the code the trampoline speaks as the pin's own
+    /// chat:
+    ///
+    /// 1. the zero pin (2981-2986), before the parse;
+    /// 2. the unparseable target (2988-2993), `UUID.TryParse` as
+    ///    [`crate::omv_uuid_parsed`] mirrors it — split from its nil
+    ///    collapse so an explicit zero target, which parses, reaches the
+    ///    lookup below as the part no scene holds (code 3) rather than the
+    ///    parse's refusal;
+    /// 3. the target the scene does not resolve (2996-3002), `GetScene-
+    ///    ObjectPart` resolving any part by UUID, a child in its own right;
+    /// 4. the target owned by someone else (3003-3008), the strict owner
+    ///    equality the LSL layer runs — the group-and-transfer branch
+    ///    `RezScriptFromPrim` carries (2780-2793) is unreachable from
+    ///    `llRemoteLoadScriptPin`, the owners already matching here;
+    /// 5. the script's own part (3009-3014), the pin's UUID comparison;
+    /// 6. the name the source's task inventory does not hold (3017-3037),
+    ///    the first item whose name matches and whose asset type is the
+    ///    script's 10 ([`crate::remote_load::src_script_item`]);
+    /// 7. the destination without Modify (3044-3048), the owner mask;
+    /// 8. the destination with no pin set (3049-3053), the pin's `-2`;
+    /// 9. the destination whose pin differs (3054-3058), the pin's `-1`.
+    ///
+    /// The passing path (3059-3064) copies the source item into the
+    /// destination's task inventory (`RezScriptFromPrim`,
+    /// `Scene.Inventory.cs` 2753-2856, through
+    /// [`StoredScene::add_task_item`]) and, when the running flag is on,
+    /// posts the start to the region's remote-load worker — the asset fetch
+    /// and the rez ride the worker, the frame doing no I/O (D39), and the
+    /// start parameter the pin's `CreateScriptInstance` hands the engine
+    /// (`PhloxExecutionScheduler.cs` 368) rides the job. Codes 10 and 11
+    /// are Ferroan's own — the start queue full and the part's task
+    /// inventory at its cap — the exceptions the pin's `catch` (3065-3070)
+    /// cannot reach synchronously, each reported on its limit id and
+    /// recorded in docs/found/Q452.md, with the pin's success answer for the
+    /// silent no-add the pin's own `AddInventoryItem` answers (the item
+    /// never lands, the start finds no item to rez, `SceneObjectPart-
+    /// Inventory.cs` 504). The running-off path copies the item with
+    /// `ScriptRunning` false; the pin rez's it loaded-held
+    /// (`PhloxExecutionScheduler.cs` 396-406) and Ferroan holds no loaded
+    /// script, so no start is posted — the divergence docs/found/Q452.md
+    /// records.
+    fn scene_remote_load_script_pin(&mut self, call: &SceneCall) -> SceneAnswer {
+        // The generated arm admitted the block's counts against the marker's
+        // `ksiii`, so a missing slot is the internal mismatch the tests hold
+        // out — the shape the Q443 handlers answer for their missing item.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed(
+                "llRemoteLoadScriptPin arrived without its source part".into(),
+            );
+        };
+        let Some(&pin) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llRemoteLoadScriptPin arrived without its pin".into());
+        };
+        let Some(&running) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed(
+                "llRemoteLoadScriptPin arrived without its running flag".into(),
+            );
+        };
+        let Some(&start_param) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed(
+                "llRemoteLoadScriptPin arrived without its start parameter".into(),
+            );
+        };
+        let Some(target) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llRemoteLoadScriptPin arrived without its target".into());
+        };
+        let Some(name) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed(
+                "llRemoteLoadScriptPin arrived without its script name".into(),
+            );
+        };
+        // 1: the zero pin (2981-2986).
+        if pin == 0 {
+            return SceneAnswer::Value(SceneValue::Int(1));
+        }
+        // 2: the parse (2988-2993). Text the UTF-8 boundary cannot carry is
+        // the parse's failure: the pin's string never holds bytes this bad.
+        let Ok(text) = std::str::from_utf8(target) else {
+            return SceneAnswer::Value(SceneValue::Int(2));
+        };
+        let Some(dest_id) = crate::omv_uuid_parsed(text) else {
+            return SceneAnswer::Value(SceneValue::Int(2));
+        };
+        // 3: the lookup (2996-3002). A hidden or unknown part is the pin's
+        // null, the explicit zero target included.
+        let Some(dest_local) = self.objects.local_of_uuid(dest_id) else {
+            return SceneAnswer::Value(SceneValue::Int(3));
+        };
+        // The two parts the chain reads, through the resolution the scene
+        // calls read from (Q505/Q506). The source is the calling script's own
+        // part, `m_host`; a part the frame cannot resolve here is the
+        // internal mismatch, the pin's null-host exception's shape.
+        let Some(source) = self.objects.script_part(local_id) else {
+            return SceneAnswer::Failed(
+                "llRemoteLoadScriptPin arrived without its source part".into(),
+            );
+        };
+        let Some(dest) = self.objects.script_part(dest_local) else {
+            return SceneAnswer::Value(SceneValue::Int(3));
+        };
+        // 4: the ownership (3003-3008), strict equality.
+        if source.owner_id != dest.owner_id {
+            return SceneAnswer::Value(SceneValue::Int(4));
+        }
+        // 5: the self-target (3009-3014), the pin's UUID comparison.
+        if source.uuid == dest_id {
+            return SceneAnswer::Value(SceneValue::Int(5));
+        }
+        // 6: the source scan (3017-3037). A name the UTF-8 boundary cannot
+        // carry matches no item, as the pin's string would not either.
+        let src_item = std::str::from_utf8(name)
+            .ok()
+            .and_then(|name| crate::remote_load::src_script_item(&source.items, name));
+        let Some(src_item) = src_item else {
+            return SceneAnswer::Value(SceneValue::Int(6));
+        };
+        // 7: the Modify gate (3044-3048).
+        if dest.owner_mask & ferroan_types::PERM_MODIFY == 0 {
+            return SceneAnswer::Value(SceneValue::Int(7));
+        }
+        // 8 and 9: the pin gate (3049-3058), the pin's `-2` and `-1`.
+        if dest.script_access_pin == 0 {
+            return SceneAnswer::Value(SceneValue::Int(8));
+        }
+        if dest.script_access_pin != pin {
+            return SceneAnswer::Value(SceneValue::Int(9));
+        }
+        // The passing path (3059-3064): the copy lands as `RezScriptFromPrim`
+        // lands it, the running flag riding the item.
+        let item = crate::remote_load::copy_item(src_item, &dest, running);
+        let item_id = item.item_id;
+        let asset_id = item.asset_id;
+        let flags = item.flags;
+        match self.objects.add_task_item(dest_local, item) {
+            crate::stored_scene::TaskItemAdd::Cap => {
+                // 11: Ferroan's own — the part's task inventory is at its
+                // cap. The exclusive removal, if the part held a same-name
+                // item, already ran and stands committed as the pin's removal
+                // commits before the add's abort (1053 before 1058); the
+                // copy is what landed nothing.
+                return SceneAnswer::Value(SceneValue::Int(11));
+            }
+            // The pin's silent no-add (1075-1076, 1098-1099): the item never
+            // landed — an exclusive removal that ran stands committed with
+            // it — the start the pin's `CreateScriptInstance` would post
+            // finds no item to rez (504), and the call still reports the
+            // pin's success.
+            crate::stored_scene::TaskItemAdd::Silent => {
+                return SceneAnswer::Value(SceneValue::Int(0));
+            }
+            crate::stored_scene::TaskItemAdd::Added => {}
+        }
+        if running == 0 {
+            // The copy landed with `ScriptRunning` false. The pin rez's it
+            // loaded-held — the instance kept without its `state_entry`
+            // until the flag or a reset (`PhloxExecutionScheduler.cs`
+            // 396-406) — and Ferroan holds no loaded script: no start is
+            // posted, the divergence docs/found/Q452.md records.
+            return SceneAnswer::Value(SceneValue::Int(0));
+        }
+        // The start: one job on the region's remote-load worker, keyed by the
+        // frame's next surrogate id — the thread's API carries a `u64` and
+        // not the item UUID, and a part-keyed id would collide when a second
+        // script loads into the same part, which the pin runs both.
+        let id = self.next_remote_load_id;
+        self.next_remote_load_id = self.next_remote_load_id.wrapping_add(1);
+        let job = crate::remote_load::RemoteLoadRez {
+            id,
+            object: dest_local,
+            item_id,
+            asset_id,
+            flags,
+            start_param,
+        };
+        match self.remote_load_tx.try_send(job) {
+            Ok(()) => SceneAnswer::Value(SceneValue::Int(0)),
+            // 10: Ferroan's own, the start queue full — the copied item
+            // stays, as the pin's item stays when its rez throws, and the
+            // script hears the refusal the way the pin's `catch` (3065-3070)
+            // hears an exception.
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_REMOTE_LOAD_JOBS,
+                    Kind::Hard,
+                    REMOTE_LOAD_JOBS as u64,
+                    REMOTE_LOAD_JOBS as u64 + 1,
+                    "remote load",
+                );
+                SceneAnswer::Value(SceneValue::Int(10))
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // No worker: the frame is stopped or the region never wired
+                // one. The drop is the frame's, logged as every worker-less
+                // drop is, and the call reports the pin's success over the
+                // copy that landed.
+                log::warn!(
+                    "ferroan-scene: no remote-load worker; item {} of part {} was copied but not started",
+                    job.item_id,
+                    job.object
+                );
+                SceneAnswer::Value(SceneValue::Int(0))
+            }
+        }
+    }
+
+    /// `llRemoteLoadScript` (Q452): the pin's whole body
+    /// (`LSLSystemAPI.cs` 10520-10524) is the deprecation shout — the
+    /// trampoline speaks it, after this answer — and `ScriptSleep(3000)`. It
+    /// reads no state, writes none, parses no target and loads nothing: the
+    /// handler answers void reading and writing none, the no-op the pin's
+    /// deprecated `llRemoteDataSetRegion` is answered with (Q443), keeping
+    /// the row's entries on the one bridge. The pin's body reaches no host at
+    /// all, where a context-less Ferroan run stops the script with the
+    /// bridge's own text — the divergence docs/found/Q452.md records.
+    fn scene_remote_load_script(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Void)
     }
 
     // ── The Q375 notecard readers ─────────────────────────────────────────
@@ -22202,6 +22562,7 @@ mod tests {
     mod ossl_info_replay;
     mod probes;
     mod region_identity_replay;
+    mod remote_load_replay;
     mod scale_replay;
     mod script_accounting_replay;
     mod simulator_data_replay;
@@ -22259,6 +22620,7 @@ mod tests {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
+        let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -22331,6 +22693,8 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
+            remote_load_tx,
+            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
@@ -40874,6 +41238,7 @@ mod tests {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
+        let (remote_load_tx, _remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -40953,6 +41318,8 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
+            remote_load_tx,
+            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),

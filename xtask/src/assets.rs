@@ -421,6 +421,7 @@ pub(crate) struct GridServiceDatabases<'a> {
     pub(crate) griduser: Option<&'a Path>,
     pub(crate) agentprefs: Option<&'a Path>,
     pub(crate) avatar: Option<&'a Path>,
+    pub(crate) groups: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -428,8 +429,12 @@ pub(crate) struct GridServiceDatabases<'a> {
 /// An asset database is the seeded library store. An account database is a
 /// copy of the UserAccount fixture, not Robust's file. An auth database is a
 /// copy of the AuthStore fixture. An avatar database is a copy of the Avatar
-/// fixture, not Robust's file. Asset-only keeps the ini the harness used
-/// before accounts were wired.
+/// fixture, not Robust's file. A groups database is the seeded
+/// `os_groups_Store` the regions' remote connector posts to: `[Groups]` alone
+/// selects the connector in an ini without a connector list, the way the
+/// estate and Experience connectors are selected, and a griduser database
+/// beside it is what the members read. Asset-only keeps the ini the harness
+/// used before accounts were wired.
 #[cfg(target_os = "linux")]
 pub(crate) fn start_grid_services(
     databases: GridServiceDatabases<'_>,
@@ -524,6 +529,7 @@ fn services_ini(
         griduser: griduser_database,
         agentprefs: agentprefs_database,
         avatar: avatar_database,
+        groups: groups_database,
     } = databases;
     if !grid_service
         && asset_database.is_none()
@@ -532,9 +538,10 @@ fn services_ini(
         && griduser_database.is_none()
         && agentprefs_database.is_none()
         && avatar_database.is_none()
+        && groups_database.is_none()
     {
         return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs or avatar database, or the grid service"
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar or groups database, or the grid service"
                 .to_string(),
         );
     }
@@ -642,6 +649,28 @@ fn services_ini(
              StorageProvider = \"OpenSim.Data.Null.dll\"\n    \
              {flag}\n",
             flag = crate::grid::GRID_HOME_FLAG_LINE
+        ));
+    }
+    if let Some(database) = groups_database {
+        if asset_database.is_some()
+            || account_database.is_some()
+            || auth_database.is_some()
+            || griduser_database.is_some()
+            || agentprefs_database.is_some()
+            || avatar_database.is_some()
+            || grid_service
+        {
+            ini.push('\n');
+        }
+        // `[Groups]` alone selects the connector in an ini without a
+        // connector list, and the Realm default is the store's own; the
+        // SecretKey stays unset, so the region posts without the header and
+        // the gate opens, as on a grid whose shipped example leaves it out.
+        let db = database.display();
+        ini.push_str(&format!(
+            "[Groups]\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n"
         ));
     }
     if let Some(metrics) = metrics_port {
@@ -1072,6 +1101,7 @@ mod tests {
                 griduser: None,
                 agentprefs: None,
                 avatar: None,
+                groups: None,
             },
             8080,
             None,
@@ -1103,6 +1133,7 @@ mod tests {
                 griduser: None,
                 agentprefs: None,
                 avatar: None,
+                groups: None,
             },
             8080,
             Some(8081),
@@ -1125,6 +1156,7 @@ mod tests {
                 griduser: None,
                 agentprefs: None,
                 avatar: None,
+                groups: None,
             },
             8080,
             None,

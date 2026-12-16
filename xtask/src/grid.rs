@@ -57,6 +57,12 @@
 //! `UserAccountServerURI` is that same Rust URI. The published example is
 //! not edited.
 //!
+//! `--rust groups` gives that same process the seeded `groups.db` as its
+//! `[Groups]` store, and the regions' remote groups connector posts to it;
+//! C# Robust drops its groups connector and `[Groups]` section, and a run
+//! whose region keeps the local connector refuses the request rather than
+//! start a service nothing points at.
+//!
 //! The ini text follows GridServer.ini.example, Grid.ini and
 //! GridCommon.ini.example at Tranquillity `40432e0`. Nothing here edits
 //! those files.
@@ -965,6 +971,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_agentprefs = spec.rust_agentprefs();
     let rust_presence = spec.rust_presence();
     let rust_grid = spec.rust_grid();
+    let rust_groups = spec.rust_groups();
     if rust_presence && spec.db != crate::live_args::Database::Sqlite {
         return Err(
             "the grid harness starts on sqlite; live compare presence --db mysql or pgsql shares the table"
@@ -1009,7 +1016,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         || rust_griduser
         || rust_agentprefs
         || rust_avatar
-        || rust_grid;
+        || rust_grid
+        || rust_groups;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -1033,6 +1041,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     fs::create_dir_all(&root)
         .map_err(|error| format!("could not create {}: {error}", root.display()))?;
     crate::ports::write_fixture_ports(&root)?;
+    // Parcel timing, and any Ferroan parcel seed, reads memberships from Robust.
+    // Other C# parcel scenarios keep the local connector and their region groups.db.
+    // With `--rust groups` ferroan-robust serves them instead, on the same seeded
+    // file, so the seed runs before either process starts; a run whose region keeps
+    // the local connector fails the request rather than start a service nothing
+    // points at.
+    let remote_groups = ferroan_bot::register::remote_groups(row, ferroan);
+    if rust_groups && !remote_groups {
+        return Err(format!(
+            "--rust groups needs a run whose region serves groups remotely; the {scenario} scenario keeps the region's local connector"
+        ));
+    }
+    let groups_seeded: Option<PathBuf> = if remote_groups {
+        let db = root.join("groups.db");
+        parcel_capture::seed_memberships(&db)?;
+        Some(db)
+    } else {
+        None
+    };
     let estate = live::generate_password()?;
     let chat = live::generate_password()?;
     let mut grid = Grid {
@@ -1123,7 +1150,10 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             } else {
                 None
             };
-            let griduser_database = if rust_griduser {
+            // One griduser file serves both consumers: the `[GridUserService]`
+            // section C# login may point at, and the members the groups
+            // service reads.
+            let griduser_database = if rust_griduser || rust_groups {
                 let database = root.join("griduser.db");
                 copy_sqlite_fixture("GridUserStore.db", &database)?;
                 Some(database)
@@ -1144,12 +1174,22 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             } else {
                 None
             };
+            let groups_database = if rust_groups {
+                Some(
+                    groups_seeded
+                        .clone()
+                        .ok_or("the groups database was not seeded")?,
+                )
+            } else {
+                None
+            };
             let (log_name, ini_name) = if rust_accounts
                 || rust_auth
                 || rust_griduser
                 || rust_agentprefs
                 || rust_avatar
                 || rust_grid
+                || rust_groups
             {
                 ("rust-services.log", "rust-services.ini")
             } else {
@@ -1168,6 +1208,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     griduser: griduser_database.as_deref(),
                     agentprefs: agentprefs_database.as_deref(),
                     avatar: avatar_database.as_deref(),
+                    groups: groups_database.as_deref(),
                 },
                 port,
                 robust_metrics,
@@ -1196,6 +1237,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             if rust_avatar {
                 println!("live: rust avatar on {uri}");
             }
+            if rust_groups {
+                println!("live: rust groups on {uri}");
+            }
             (
                 rust_assets.then(|| uri.clone()),
                 rust_accounts.then(|| uri.clone()),
@@ -1211,17 +1255,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
     }
-    // Parcel timing, and any Ferroan parcel seed, reads memberships from Robust.
-    // Other C# parcel scenarios keep the local connector and their region groups.db.
-    let remote_groups = ferroan_bot::register::remote_groups(row, ferroan);
-    let groups_connection = if remote_groups {
-        let db = root.join("groups.db");
-        parcel_capture::seed_memberships(&db)?;
-        Some(format!("URI=file:{}", db.display()))
-    } else {
-        None
+    // C# Robust serves the groups service from the seeded file unless
+    // `--rust groups` moved it to ferroan-robust, which opens the same file
+    // and serves the connector its `[Groups]` section selected. The seeded
+    // file exists exactly when `remote_groups` does, so the arms below are
+    // the whole state space.
+    let groups_connection = match (remote_groups, rust_groups, groups_seeded.as_deref()) {
+        (true, false, Some(db)) => Some(format!("URI=file:{}", db.display())),
+        _ => None,
     };
-    let groups_uri = remote_groups.then(|| format!("http://{ROBUST_BIND}:{robust_private}/"));
+    let groups_uri = match (rust_groups, rust_port) {
+        // The regions' remote connector posts to ferroan-robust; its client
+        // trims the trailing slash and appends `groups`, as it does the C#
+        // Robust URI's.
+        (true, Some(port)) => Some(format!("http://127.0.0.1:{port}/")),
+        (true, None) => {
+            return Err("rust groups did not allocate the services port".to_string());
+        }
+        (false, _) => remote_groups.then(|| format!("http://{ROBUST_BIND}:{robust_private}/")),
+    };
     println!(
         "live: grid Robust on {ROBUST_BIND}:{robust_public} (private {robust_private}), proxies {public_proxy}/{private_proxy}"
     );
