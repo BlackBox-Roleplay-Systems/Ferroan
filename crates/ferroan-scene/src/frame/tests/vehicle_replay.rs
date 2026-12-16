@@ -39,11 +39,19 @@
 //! `PhysActor?.` is a null-conditional no-op on both sides and the store is
 //! all either engine leaves. Ferroan's frame loop always holds a worker
 //! (`run`'s `Some(&physics)`), so the handlers do forward, and
-//! [`TerrainFrame::vehicle_forwarded`] is the only observation of it. The
-//! sections below read it for the rule it carries, that a nonphysical root
-//! forwards nothing, and `the_forward_reaches_a_worker_only_for_a_physical_root`
-//! drives the six calls directly to check the shape of what a physical root
-//! sends. [docs/found/Q472.md](../../../../../docs/found/Q472.md) names the
+//! [`TerrainFrame::vehicle_forwarded`] is the only observation of the record.
+//! Three tests carry it, and each holds a different half of it:
+//! `the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical`
+//! drives the six calls on two frames — one physical root and one plain — and
+//! compares the whole list, because the pin's gate is `_parentID == 0 &&
+//! PhysActor != null` and a non-physical part has an actor;
+//! `a_none_type_reaches_the_worker_and_stores_nothing` says which code the none
+//! branch hands over; and
+//! `a_script_vehicle_on_a_nonphysical_root_reaches_the_worker_and_survives_the_toggle`
+//! makes the same call on a real `Physics` and reads the worker's own
+//! `vehiclestatus`, which is the only place a controller's survival of the
+//! physics toggle can be seen.
+//! [docs/found/Q472.md](../../../../../docs/found/Q472.md) names the
 //! gap and the divergence the physical section records.
 
 use super::*;
@@ -1164,6 +1172,174 @@ fn the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical(
         vehicle_forwarded(&frame).len(),
         before_read,
         "a read forwarded to the worker"
+    );
+}
+
+/// The two halves of the review's second FIX, on the worker itself rather than
+/// on the record of what the frame sent: the frame's own request path, a real
+/// `Physics` and the real re-place a physics toggle makes.
+///
+/// The test above proves `forward_vehicle` sends the six on a placed root
+/// whether or not it is physical, and the record it reads is the frame's own
+/// (`vehicle_forwarded`), so it cannot show what the worker makes of a forward.
+/// Here the worker is the one the frame's loop holds, and the observation is
+/// its `vehiclestatus` (`JoltScene.VehicleStatus`, 854-866): a local with no
+/// controller reads `None`, and a local with one reads its drive and its step
+/// attachment.
+///
+/// The pin's order, on a part that is **not** physical:
+///
+/// * `llSetVehicleType(2)` reaches the actor, because the gate is
+///   `_parentID == 0 && PhysActor != null` (`SceneObjectPart.cs` 3880-3884) and
+///   a non-physical part has an actor (`ApplyPhysics` 2350-2360; the remark at
+///   5158-5165 says the quiet part out loud). `JoltPrim.VehicleType`'s setter
+///   calls `EnsureVehicle` with no flag test at all (`JoltPrim.cs` 2588-2614 at
+///   Pin10), so the controller is built on the part's static body.
+/// * The owner then turns physics on through the flag path, which is a
+///   **re-place** and not a new actor: `DoPhysicsPropertyUpdate` sets
+///   `IsPhysical` on the actor that is already there
+///   (`SceneObjectPart.cs` 2494-2541), `JoltPrim.IsPhysical` recreates the body
+///   and leaves `_vehicle` in place (`JoltPrim.cs` 1368-1399 and 1412-1436), and
+///   `CreateBodyInternal` re-asserts the vehicle's own body parameters on the
+///   fresh one (645-648).
+/// * Nothing calls `SOPVehicle.SetVehicle` on that path. `AddToPhysics` does,
+///   when an actor is *created* (`SceneObjectPart.cs` 5091-5094), and a toggle
+///   creates none (`SOPVehicle.cs` 592-597 is the setter it would have reached).
+///
+/// So the controller and every figure the script put in it have to be the same
+/// controller afterwards, and the scene store answering `llGetVehicleFlags` is
+/// not a substitute for it: the store is on the frame thread and the drive is on
+/// the worker's. Before the FIX this test goes red twice — the call registered
+/// nothing at all, because the frame's own gate turned it away, and a
+/// registration made by hand would have been dropped with the static body by
+/// `remove_prim`.
+///
+/// The body's mass is the witness that the toggle really did replace it: a
+/// static body has none, and the dynamic one the flag makes carries the part's
+/// density (`blank_part`'s 1000). The shape and the pose are the same either
+/// way, which is what makes this the re-place and not a re-cook —
+/// `shape_only` (`crates/ferroan-scene/src/frame.rs` 9147-9160) compares every
+/// field but the shape, and the flag change moves `dynamics`.
+#[test]
+fn a_script_vehicle_on_a_nonphysical_root_reaches_the_worker_and_survives_the_toggle() {
+    let config =
+        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+            .unwrap();
+    // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+    let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+    let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+    physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+
+    // A plain box root and nothing else: `blank_part` carries no flags, so
+    // `actor_clamps_scale`'s `!phantom` half admits it and the worker places it
+    // on the static layer (`place_prim`, native.rs 4065-4074). High enough that
+    // one heartbeat leaves it airborne, as the Q138 test's group is.
+    let owner = Uuid::from_u128(0x4720_0201);
+    let group = named_group(0x4720_0202, "Q472 worker root", owner, [64.5, 96.5, 120.0]);
+    let mut scene = object_scene(
+        vec![group],
+        crate::culling::CullSettings {
+            enabled: false,
+            interval_ms: 5000.0,
+            distance: 32.0,
+            region_x: 256,
+            region_y: 256,
+            viewer_cache: true,
+        },
+    );
+    sync_prim_bodies(&physics, &mut scene, true);
+    let root = scene.objects.physics_roots()[0];
+    assert_eq!(
+        physics_flag(&scene, root),
+        0,
+        "the root starts not physical, which is the whole point of the test"
+    );
+    let placed = physics
+        .scene_prim_state(root)
+        .expect("the worker answers")
+        .expect("a placed root has an actor");
+    assert!(
+        placed.body,
+        "the non-physical root is placed on the static layer"
+    );
+    assert_eq!(
+        placed.body_mass, 0.0,
+        "a static body has no mass: {placed:?}"
+    );
+
+    // The script's type call, in the shape the bridge posts: a local owner, the
+    // item's session, and the frame's worker. `TYPE_CAR` is 2.
+    let call = SceneCall {
+        func: ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+        owner: ferroan_scripting::SceneOwner::Local(root as u64),
+        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+        item: None,
+        args: vehicle_args(vec![2], Vec::new(), Vec::new(), Vec::new()),
+    };
+    assert_eq!(
+        scene.scene_call(&call, None, Some(&physics)),
+        SceneAnswer::Value(SceneValue::Void),
+        "llSetVehicleType on a non-physical root did not answer the pin's void"
+    );
+    let before = physics
+        .scene_vehicle_status(root)
+        .expect("the worker answers")
+        .unwrap_or_else(|| {
+            panic!(
+                "llSetVehicleType(2) on a placed non-physical root registered no \
+                 controller on the worker"
+            )
+        });
+    assert_eq!(
+        before.drive.branch,
+        ferroan_physics::VehicleBranch::Skip,
+        "a vehicle on a static body is skipped by the drive, as the pin's own \
+         physical-flag guard skips it: {before:?}"
+    );
+
+    // The owner turns physics on through the real flag path, and the frame
+    // carries it to the worker the way its loop does.
+    let effect = scene.objects.apply_flag_edit(&crate::PrimFlagEdit::Flags {
+        local_id: root,
+        use_physics: true,
+        temporary: false,
+        phantom: false,
+        extra: None,
+    });
+    // `FlagEffect.physics` is "valid extra physics, queue properties for the
+    // requester" and so stays false with `extra: None`; `stored` is
+    // `HasGroupChanged`, and the flag bit is what moves it.
+    assert!(effect.stored, "the toggle is stored: {effect:?}");
+    assert_eq!(physics_flag(&scene, root), 1, "the flag is on");
+    sync_prim_bodies(&physics, &mut scene, false);
+    physics.heartbeat(1.0 / 11.0).unwrap();
+
+    let swapped = physics
+        .scene_prim_state(root)
+        .expect("the worker answers")
+        .expect("the root still has an actor");
+    assert!(
+        swapped.body_mass > 0.0,
+        "the toggle did not replace the static body with a dynamic one: {swapped:?}"
+    );
+    let after = physics
+        .scene_vehicle_status(root)
+        .expect("the worker answers")
+        .unwrap_or_else(|| {
+            panic!(
+                "the controller did not survive the re-place the physics toggle \
+                 makes; nothing calls SOPVehicle.SetVehicle on that path"
+            )
+        });
+    assert!(
+        after.attached,
+        "the controller survived but the drive did not attach its step provider \
+         to the new body: {after:?}"
+    );
+    assert_ne!(
+        after.drive.branch,
+        ferroan_physics::VehicleBranch::Skip,
+        "the physical-flag guard now passes, so the drive steps it: {after:?}"
     );
 }
 
