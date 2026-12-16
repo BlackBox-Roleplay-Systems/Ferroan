@@ -2537,8 +2537,9 @@ enum ReturnOutcome {
     NoAdmittedRoot,
     /// The queue refused the job — the reservation was full, the send found
     /// the channel closed, or the snapshot found every root gone. The bound
-    /// reports the first two; the last cannot happen to a root the caller
-    /// has just read.
+    /// reports the full reservation; the closed queue logs its own line
+    /// instead, and the last cannot happen to a root the caller has just
+    /// read.
     QueueRefused,
 }
 
@@ -20477,9 +20478,10 @@ impl Scene {
             // The pin's line (3278-3279) fires ahead of `DeRezObjects`, and
             // the pin's deleter queue is unbounded, so there the line is the
             // outcome. Ferroan's bound can refuse the job, so the line rides
-            // the admission: a refused pass reports the bound (`region.take-
-            // jobs`) and retries the next due frame without claiming a
-            // return. The `AddReturn` record between the pin's two stays
+            // the admission: a refused pass retries the next due frame
+            // without claiming a return, and a full reservation reports the
+            // bound (`region.take-jobs`) while the closed queue logs its own
+            // line. The `AddReturn` record between the pin's two stays
             // deferred (docs/found/Q707.md).
             match self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate)) {
                 ReturnOutcome::Rode => {
@@ -20495,11 +20497,12 @@ impl Scene {
                     // a candidate's root in the scene until this very call.
                     // Nothing on the frame thread frees a slot between two
                     // roots of one pass, so every later root would refuse
-                    // identically and report the bound again, one line per
-                    // root per due frame into the 1000-line ring. Break here;
-                    // the refused roots stay eligible and ride the next due
-                    // frame, the retry shape the bound's row records
-                    // (docs/LIMITS.md, docs/found/Q657.md).
+                    // identically: a full queue would pour one bound line per
+                    // root per due frame into the 1000-line ring, a closed
+                    // one its own line per root. Break here; the refused
+                    // roots stay eligible and ride the next due frame, the
+                    // retry shape the bound's row records (docs/LIMITS.md,
+                    // docs/found/Q657.md).
                     break;
                 }
                 ReturnOutcome::NoAdmittedRoot => {
@@ -21316,8 +21319,9 @@ impl Scene {
     /// answers a [`ReturnOutcome`]: the describe guard or the queue. The
     /// autoreturn sweep logs its line only on [`ReturnOutcome::Rode`], breaks
     /// on [`ReturnOutcome::QueueRefused`] and continues past
-    /// [`ReturnOutcome::NoAdmittedRoot`], so a refused pass reports the bound
-    /// and not a return.
+    /// [`ReturnOutcome::NoAdmittedRoot`], so a refused pass claims no return;
+    /// the full reservation reports the bound and the closed queue logs its
+    /// own line.
     fn return_objects(
         &mut self,
         agent: Uuid,
