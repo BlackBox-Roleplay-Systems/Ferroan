@@ -77,6 +77,8 @@ avatar-stand-15
 avatar-stand-60
 avatar-stairs
 avatar-loose-gate
+shuttle-keyframed-0
+shuttle-keyframed-2.5-drop2.6
 sit-ray
 inertia
 fast-body

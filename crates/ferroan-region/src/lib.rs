@@ -40,6 +40,7 @@ pub mod objects;
 mod ordinal_case;
 pub mod owners;
 pub mod parcel_id;
+pub mod parcel_properties;
 pub mod region_info_write;
 pub mod region_scripts;
 pub mod remote_admin;
