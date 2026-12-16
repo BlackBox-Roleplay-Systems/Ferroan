@@ -925,13 +925,17 @@ mod tests {
         );
     }
 
-    /// The recorded `Vector3.Length` bits: the three the C# probe printed,
-    /// then the seven more the Rust side ran in the same session (the two
-    /// agree on the three; the rest are pinned here as regressions).
+    /// The recorded `Vector3.Length` bits: all eleven rows the C# probe
+    /// printed on the .NET 10 runtime on linux-x64, none of them the Rust
+    /// side's own output. The last row pins the accumulation order the port
+    /// claims — `Vector3.Sum`'s lane 0 is `z + (y + x)`, the (x, y) pair
+    /// first — because for that input the two other pair-first orders,
+    /// `x + (y + z)` and `y + (x + z)`, each print one ulp above the
+    /// runtime's word while the source order prints it exactly.
     #[test]
     fn length_matches_the_recorded_bits() {
         let table = [
-            // (input, expected) — the first three are the C# rows.
+            // (input, expected) — every row the runtime printed.
             (fx(), 0x41C80000),
             (mix(), 0x40843E01),
             ([0.3, -0.5, 0.1], 0x3F17739F),
@@ -942,6 +946,7 @@ mod tests {
             ([1e-20, 1e-20, 1.0], 0x3F800000),
             ([7.5, -0.25, 100.125], 0x42C8CFC7),
             ([0.1, 0.2, 0.3], 0x3EBF92A8),
+            ([0.05, 0.05, 1.0], 0x3F8051D1),
         ];
         for (v, want) in table {
             assert_eq!(bits(sn_length(v)), want, "{v:?}");
