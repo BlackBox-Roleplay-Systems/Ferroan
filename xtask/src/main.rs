@@ -113,6 +113,10 @@
 //! `crates/ferroan-scene/src/viewer_environment.rs` reads the same fixture,
 //! so `cargo xtask check` compares the port against it without the .NET SDK;
 //! the verify task is the one that re-runs the pin.
+//! `regionstore reopen` runs the Q717 region-settings reopen proofs: the
+//! viewer-write and the pin-written-row sequences in `ferroan-region`, judged
+//! by the pin's own store reader and writer and the region-write fixture's
+//! `flags` lines.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
@@ -261,6 +265,7 @@ mod friends_oracle;
 mod fsasset_live;
 mod gate;
 mod grid;
+mod grid_compare;
 mod grid_smoke;
 mod grid_state;
 mod group_memberships;
@@ -421,6 +426,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore serialize
        cargo xtask regionstore read
        cargo xtask regionstore verify
+       cargo xtask regionstore reopen   (the Q717 region-settings reopen proofs)
        cargo xtask regionstore unreadable-root
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
@@ -466,6 +472,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-props generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask return generate|verify
+       cargo xtask parcel-select generate|verify
        cargo xtask god-land generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
@@ -612,6 +619,12 @@ fn main() -> ExitCode {
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["parcel-select", "generate"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", true)
+        }
+        ["parcel-select", "verify"] => {
+            access_oracle::run("parcel-select", "ParcelSelectOracle", false)
+        }
         ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
         ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
@@ -934,6 +947,7 @@ fn main() -> ExitCode {
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),
         ["regionstore", "verify"] => regionstore::verify(),
+        ["regionstore", "reopen"] => regionstore::reopen(),
         ["regionstore", "unreadable-root"] => regionstore::unreadable_root(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
