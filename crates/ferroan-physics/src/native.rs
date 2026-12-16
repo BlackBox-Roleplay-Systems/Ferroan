@@ -42377,6 +42377,89 @@ mod tests {
         })
     }
 
+    /// The sweep's own route, which no other test in the tree reaches: a
+    /// re-place whose body could not be built. [`RegionScene::sync_prims`]
+    /// carries the host over the removal at the head of every entry of a batch
+    /// that removes and places the same local, so a placement that then fails
+    /// leaves a host in `vehicles` for a local that is out of `prims` — the
+    /// state the departed-boat bug carried, and the one
+    /// [`RegionScene::retire_unplaced_vehicles`] exists to retire. Without the
+    /// sweep this is the only assertion in the tree that can see the host.
+    ///
+    /// The refusal is the pin's own cook guard on the position: a float that is
+    /// not finite is rejected before a body is made (`NonFiniteGuard.cs` 68-72,
+    /// applied at `JoltPrim.cs` 1051 and 1071), which here is
+    /// `unusable_floats` over the position in `place_prim` and reports as
+    /// `physics.prim-finite`. The batch's other refusal cannot be the one that
+    /// ran: `admit_body` admitted the first placement below, and the second
+    /// batch's table holds one body fewer than that one did, so the cap the
+    /// sweep's doc names beside this route is nowhere near reached.
+    ///
+    /// The refusal's own counter is not read. `physics.prim-finite` is shared by
+    /// every route that guards a float, across `body_flags.rs`, `target_body.rs`
+    /// and `native.rs`'s script routes, so a delta measured inside a run is as
+    /// much another test's as this one's. What this test witnesses is the leak
+    /// and not the report.
+    #[test]
+    fn a_refused_cook_retires_the_host_the_re_place_carried() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let local = 47203u32;
+            let prim = |position: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                shape_none: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(
+                scene.sync_prims(&[], &[prim([64.5, 64.5, 40.0])]),
+                1,
+                "the part is placed, which is also the admission the next batch gets past"
+            );
+            assert!(
+                scene.set_prim_vehicle_type(local, 2),
+                "the type registers a controller on the placed body"
+            );
+            assert!(
+                vehicle_stored(scene, local).is_some(),
+                "there is no host for the sweep to retire to begin with"
+            );
+
+            // The same local, re-placed at a position the pin's guard rejects.
+            // The removal carries the host, the cook fails, and the batch ends
+            // with the local holding neither a body nor, after the sweep, a host.
+            assert_eq!(
+                scene.sync_prims(&[local], &[prim([f32::NAN, 64.5, 40.0])]),
+                0,
+                "the refused cook placed nothing"
+            );
+            assert!(
+                !scene.prims.contains_key(&local),
+                "the refused cook left a body behind, so no host was orphaned"
+            );
+            assert!(
+                !scene.vehicles.iter().any(|host| host.local == local),
+                "the host outlived the body the refused cook left it without"
+            );
+            assert!(
+                scene.vehicle_status(local).is_none(),
+                "the worker still answers a vehicle call for a local it holds no body for"
+            );
+            Ok(())
+        })
+    }
+
     /// How many `ActivateBody` notes the scene has written. Every vehicle
     /// setter ends with the pin's `WakeVehicle` (`JoltPrim.cs` 2740-2744: "A
     /// vehicle param, flag or type set by a script: the body wakes so the
