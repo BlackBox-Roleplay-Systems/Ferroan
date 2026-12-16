@@ -1,0 +1,5 @@
+# `physics.request-queue`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `physics.request-queue` | 256 waiting requests | `crates/ferroan-physics/src/thread.rs`, `crates/ferroan-scene/src/frame.rs` | hard | no | Pin8 has no request queue for these calls. It takes `_simLock` (`JoltPhysicsBackend.cs` 4583–4597) and a query waits for the step. Ferroan keeps every Jolt call on the physics thread. A caller past 256 waiting requests is answered with a refusal and does not wait. The frame heartbeat is not on this queue: it has a one-deep path the thread serves first, so waiting rays cannot refuse it. The frame holds script rays and body inserts for the next simulate under the same cap, and one heartbeat carries at most that many. A heartbeat that does not reach the worker puts that list back, including one left in the one-deep slot when the thread stops. Already-queued requests, including at shutdown, are still answered. The camera-ray backlog is a different queue (P3.17). |
