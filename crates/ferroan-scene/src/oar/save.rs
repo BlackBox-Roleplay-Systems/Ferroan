@@ -2054,7 +2054,8 @@ mod tests {
             if !seeded_sound.is_nil() {
                 part.sound = seeded_sound;
             }
-            let seeded_collision = Uuid::parse_str(prim["collision_sound"].as_str().unwrap()).unwrap();
+            let seeded_collision =
+                Uuid::parse_str(prim["collision_sound"].as_str().unwrap()).unwrap();
             if !seeded_collision.is_nil() {
                 part.collision_sound = seeded_collision;
             }

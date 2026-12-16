@@ -395,10 +395,14 @@ pub fn asset_member_path(id: Uuid, type_code: i8) -> (String, bool) {
 /// `_`); this is the write side's inverse of its own naming, not a reader.
 pub fn asset_member_id(path: &str) -> Option<Uuid> {
     let name = path.strip_prefix(super::save::ASSETS_PATH)?;
-    if name.len() < 36 {
-        return None;
-    }
-    Uuid::parse_str(&name[..36]).ok()
+    // `get` and not a slice: byte 36 of a member name is not a character
+    // boundary when a multi-byte one straddles it, and a slice there panics on
+    // input this function is public to receive. The pin's counterpart reads the
+    // name through `UUID.TryParse`, which answers false for any name whose
+    // first 36 characters are not the hex-and-hyphen spelling; `None` here is
+    // that false, boundary or not.
+    let head = name.get(..36)?;
+    Uuid::parse_str(head).ok()
 }
 
 /// One asset the gatherer's `GetAsset` (UuidGatherer.cs 775–778) and
@@ -1463,17 +1467,22 @@ where
         // reached and the repair is the identity.
         let asset_id = id;
 
-        // `assetType == AssetType.Unknown` (163–168) logs
-        // `[ARCHIVER]: Rewriting broken asset type for {0} to {1}` and keeps
-        // the gathered type, which `SLUtil.AssetTypeFromCode(-1)` names.
+        // `sbyte assetType = kvp.Value;` (163) and the
+        // `assetType == AssetType.Unknown` branch (164–168): a gathered Unknown
+        // type overwrites the asset's own — `asset.Type = assetType` (167) —
+        // logged the way `SLUtil.AssetTypeFromCode(-1)` names it. Every other
+        // case leaves `asset.Type` as the service answered, and
+        // `AssetsArchiver.WriteData` (120–140) looks the extension up by that
+        // field (125), so the member is named by the fetched type and only a
+        // gathered Unknown replaces it.
         let type_code = if gathered_type == UNKNOWN {
             tracing::info!(
                 "[ARCHIVER]: Rewriting broken asset type for {asset_id} to {}",
                 asset_type_name(UNKNOWN)
             );
-            gathered_type
+            UNKNOWN
         } else {
-            gathered_type
+            asset.type_code
         };
 
         write.found.push(asset_id);
@@ -1898,6 +1907,73 @@ mod tests {
         assert_eq!(write.not_found, vec![first]);
         assert_eq!(write.assets_written, 2);
         assert_eq!(write.unrecognized, vec![third]);
+    }
+
+    /// The `assets/` member's extension comes from the fetched asset's own
+    /// type: `AssetsRequest.Execute` rewrites `asset.Type` only when the
+    /// gathered type is `Unknown` (163–168, the overwrite at 167), and
+    /// `AssetsArchiver.WriteData` (120–140) looks the extension up by that
+    /// field (125), writing the name without an extension for a type the table
+    /// does not know (131–133). A service answering a different type than the
+    /// gatherer assumed therefore names the member by what it answered; the
+    /// fixture's recording answers matching types (its `asked` block is seeded
+    /// from the same literals), so this test is the only thing pinning the
+    /// source of the extension.
+    #[test]
+    fn the_member_takes_its_extension_from_the_fetched_type() {
+        let gathered_sound = id(0xc1);
+        let gathered_unknown = id(0xc2);
+        let gathered = [(gathered_sound, SOUND), (gathered_unknown, UNKNOWN)];
+        let mut source = |asked: Uuid| match asked {
+            x if x == gathered_sound || x == gathered_unknown => Some(AssetData {
+                type_code: TEXTURE,
+                data: b"texture-bytes".to_vec(),
+            }),
+            _ => None,
+        };
+        let (members, write) = request_assets(&gathered, &mut source);
+
+        // The gathered SOUND id answers a Texture asset: the member is named
+        // by the fetched type, and `SavedAsset` carries it.
+        assert_eq!(
+            members[0].path,
+            format!("assets/{gathered_sound}_texture.jp2")
+        );
+        assert_eq!(members[0].type_code, TEXTURE);
+        // The gathered UNKNOWN id's fetched type is overwritten by the pin's
+        // rewrite (167): the member is named without an extension and the
+        // unrecognized-type record fires for it.
+        assert_eq!(members[1].path, format!("assets/{gathered_unknown}"));
+        assert_eq!(members[1].type_code, UNKNOWN);
+        assert_eq!(write.found, vec![gathered_sound, gathered_unknown]);
+        assert_eq!(write.unrecognized, vec![gathered_unknown]);
+        assert!(write.not_found.is_empty());
+    }
+
+    /// `asset_member_id` answers `None` where byte 36 of the name falls inside
+    /// a multi-byte character: the id span is read with `get`, not a slice, and
+    /// a name straddling like this comes from an archive member or another
+    /// writer, never from `member_plan`, which builds every `assets/` path from
+    /// a [`Uuid`]'s own hyphenated form.
+    #[test]
+    fn asset_member_id_refuses_a_name_whose_id_span_straddles_a_character() {
+        // Thirty-five ASCII characters and then a two-byte one: byte 36 is its
+        // second, so the span [0, 36) ends mid-character.
+        let mut name = "a".to_string();
+        for _ in 0..34 {
+            name.push('a');
+        }
+        name.push('é');
+        name.push_str("_texture.jp2");
+        let path = format!("assets/{name}");
+        assert!(asset_member_id(&path).is_none());
+
+        // A name `member_plan` builds still parses, and short or foreign paths
+        // still answer `None`.
+        let good = format!("assets/{}_texture.jp2", id(0xd1));
+        assert_eq!(asset_member_id(&good), Some(id(0xd1)));
+        assert!(asset_member_id("objects/x.xml").is_none());
+        assert!(asset_member_id("assets/short").is_none());
     }
 
     /// `GetAssetUuids` (538–642) over a stored object asset, and the four
