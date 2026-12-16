@@ -124,11 +124,16 @@ use ferroan_diag::{
     SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
     SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
     SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
+    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::detect::DetectVars;
+// The record the tests below build to post and to publish; the production
+// side of this module moves the array and never names one of its records.
+#[cfg(test)]
+use crate::detect::DetectRecord;
 use crate::events::{
     DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent, ObjectPost,
     POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
@@ -140,7 +145,8 @@ use crate::executor::{
     MemoryGrow, MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, RAN_CHANGED,
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script, run_script_says, run_snapshot_script, session_handles_touch,
+    memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
+    session_handles_touch,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -156,9 +162,12 @@ use crate::service::{
     ServiceDoorSource, ServiceHost, ServiceMail, admit_email_post, email_next_body,
     no_services_door,
 };
+use crate::slots::{assign_global_slots, state_names};
 use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
+use crate::tokenize::tokenize;
+use crate::xstate::{DOCUMENT_BYTES, DocumentError, Plan, plan_document, refuse_document_bytes};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -695,6 +704,31 @@ enum Command {
         /// `state_entry` that makes a scene call is answered instead of
         /// deadlocking the frame that waits for this command.
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
+    },
+    /// One fresh region start of a loaded prim's LSL item that carries an
+    /// imported state document (Q247). `body` carries the source and the
+    /// document together, after the queue admits them, as `Snapshot`'s does;
+    /// a document past its bound rides as the observed length, never as the
+    /// bytes ([`DocumentBody`]). Everything else is `RegionStart`'s, and the
+    /// completion carries the [`DocumentStart`] the plan and the engine's
+    /// readouts produce.
+    RegionStartDocument {
+        item: Uuid,
+        asset: Uuid,
+        body: Receiver<(Vec<u8>, DocumentBody)>,
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        /// The part, flags and engine layout the YEngine-only refusal names
+        /// and reads when the compile refuses, as `RegionStart`'s does.
+        routing: StartRouting,
+        /// The host and item facts the OSSL gate reads for this session's
+        /// gated calls (Q347), as `RegionStart`'s does.
+        facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
+        /// Runs on this worker with the record, after the start ran or was
+        /// refused, as `RegionStart`'s does (Q432c).
+        done: Box<dyn FnOnce(Result<DocumentStart, ScheduleError>) + Send>,
     },
     /// The record of the region-start session `item` keeps, if it is held.
     RegionState {
@@ -1479,6 +1513,40 @@ impl Host {
     }
 }
 
+/// One region start that carries an imported state (Q247): the record the
+/// start produced, the plan the document read to, the refusal that sent the
+/// start down the pin's fresh default start, and the engine's state register
+/// after the import.
+///
+/// The pin's reader never refuses a start: `SetXMLState` refuses the
+/// document's form before the `.state` file is written, and a read failure
+/// inside `processXstate` deletes the file and starts the script fresh
+/// (`XMRInstCtor.cs` 376-440). [`DocumentStart::failure`] carries that
+/// refusal, and `start` is then the fresh start's record: `queued_state_entry`
+/// true again, the state `default`, and nothing the document placed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentStart {
+    /// The record [`ScriptThread::region_start`]'s completion carries: the
+    /// drive's says, ran events, sleep and finished readouts. For an applied
+    /// document `queued_state_entry` is false — the import posts none — and
+    /// `queued_changed` is the document's Running flag conjoined with the
+    /// imported state handling `changed()`.
+    pub start: RegionStart,
+    /// The plan the document read to: the state index, the Running flag, the
+    /// encoded globals and the per-entry outcomes. `None` when the document
+    /// was refused and the start ran without it.
+    pub plan: Option<Plan>,
+    /// The refusal, when the document was refused or its blob crossed a
+    /// bound. The pin logs the failure and starts fresh
+    /// (`XMRInstCtor.cs` 377-390); this start is that fresh start.
+    pub failure: Option<DocumentError>,
+    /// The engine's state register after the import and the drive: the index
+    /// the recording's `state` line resolves through the name table. `0` on
+    /// the fresh-start fallback — the pin's reset answers stateCode 0
+    /// (`XMRInstCtor.cs` 426-440), and the name table's 0 is `default`.
+    pub current_state: i32,
+}
+
 /// One loaded prim script the thread keeps from a fresh region start.
 /// `held_id` is its key on the region sessions' run queue and sleep heap;
 /// `paused` is the parcel's pause, kept for the session's whole lifetime;
@@ -2143,6 +2211,74 @@ fn drive_held(
         Some(PostRef::Object(object)) => Some(object.clone()),
         _ => None,
     };
+    // The running event's detect array, published for the frame to answer
+    // the ten `llDetected*` pose and touch-surface reads from (Q494). The
+    // pin reads it off the running event (`LSLSystemAPI.cs` 5198) and sets
+    // that event when a handler starts (`RuntimeState.DoEvent` 468),
+    // clearing it only when the script goes idle to wait for its next event
+    // (`TransitionToWait`, 1518-1519) and at a reset and a restore — so
+    // across a park and a resume the array a read answers belongs to the
+    // event whose handler is in flight. The publication is therefore made
+    // here — before the drive, where the head is still the queue's front and
+    // the handler has not run — only for a drive that delivers a head:
+    //
+    //   * a drive with a handler in flight resumes it instead of reaching
+    //     its delivery point (`drive_region_start` tests `isHandlerActive`
+    //     at the top of every slice), so it publishes nothing and the array
+    //     the parked event published stands across the park and the resume:
+    //     a touch posted while a `touch_start` handler sleeps becomes this
+    //     drive's head, but the resumed handler still reads the parked
+    //     event's records, as the pin's `RunningEvent` does — the sleep's
+    //     park goes through `TrackSleep` and the resume through
+    //     `AddToRunQueue`, neither touching `RunningEvent`
+    //     (`PhloxExecutionScheduler.cs` 1492-1496, 1588-1589);
+    //   * an object head publishes the records the post carried, the array
+    //     the pin's `ConvertDetectParams` stored on the posted event;
+    //   * a timer, remote-data and dataserver head publishes the empty
+    //     array, and there the pin agrees: those three posts carry an empty
+    //     detect array — `new DetectParams[0]` (`ScriptTimer.cs` 139-141,
+    //     `Dataserver.cs` 238 and 256), `Array.Empty<DetectParams>()`
+    //     (`XmlRequest.cs` 126 and 143) — so the pin's `GetDetect` answers
+    //     `InvalidDetect()` on the out-of-range read (`LSLSystemAPI.cs`
+    //     5196-5199), the record this arm publishes;
+    //   * a **listen** head publishes the empty array too, and for a listen
+    //     that is a divergence and not a match. The pin attaches
+    //     `BotListenDetect(entry.HostID)` to a listen post
+    //     (`PhloxListenManager.cs` 761): `null` while the host is not a
+    //     presence and a one-record array carrying only `BotID` when it is
+    //     (745-749), and a listen's host is its prim or, for `botListen`,
+    //     the bot's avatar (542). `GetDetect` answers `InvalidDetect()` on
+    //     a null array as well, so an ordinary prim listen agrees with this
+    //     arm record for record; a `botListen` whose host is present does
+    //     not — the pin answers `default(int)` 0 for `llDetectedTouchFace(0)`
+    //     and `(0,0,0)` for `llDetectedTouchST(0)` and
+    //     `llDetectedTouchUV(0)`, where this arm answers the invalid record's
+    //     −1 and (−1,−1,0), and the other seven getters answer the same
+    //     zeroes either way. It is recorded rather than carried because this
+    //     seam takes no host id and the scripting crate holds no presence, so
+    //     it cannot tell the two listen kinds apart, and the record's one set
+    //     field has no reader here: `DetectRecord` carries sixteen fields and
+    //     no bot id, and `iwDetectedBot` is a declaration at
+    //     `slua-patch/ossl-builtins.txt` 49 with no binding behind it;
+    //     closing it needs the production chat delivery, which is residual
+    //     gap (5) in `docs/found/Q494.md`;
+    //   * no head publishes nothing.
+    //
+    // The clone is bounded by the cap `post_object` checked before it
+    // admitted the post (`POST_DETECT_RECORDS`), and the entry retires with
+    // the session where `runtime.forget` runs.
+    if let Some(head) = held.posted.front()
+        // The engine's own flag the drive's delivery point tests: a handler
+        // in flight means this drive resumes it and delivers no head.
+        && !session_handler_active(&held.session)
+    {
+        match head {
+            PostRef::Object(object) => {
+                runtime.publish_detect(SessionId::Item(item), object.detect.clone());
+            }
+            _ => runtime.publish_detect(SessionId::Item(item), DetectVars::empty()),
+        }
+    }
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
     // region frame installed, for the part the session belongs to and the
@@ -4129,6 +4265,117 @@ impl ScriptThread {
         Ok(())
     }
 
+    /// One fresh region start of a loaded prim's LSL item that carries an
+    /// imported state document (Q247), and waits for its record.
+    ///
+    /// `document` is the `<Variables>` state document the pin's reader would
+    /// be handed; the start reads it the way `processXstate` reads it
+    /// ([`crate::plan_document`]) and applies what it placed through the
+    /// engine's state import. A document the read refuses does not refuse
+    /// the start: the failure rides the [`DocumentStart`], and the script
+    /// runs the fresh default start the pin answers a failed read with
+    /// (`XMRInstCtor.cs` 376-440).
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_document(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        document: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
+    ) -> Result<DocumentStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.region_start_document_async(
+            item,
+            asset,
+            source,
+            document,
+            change,
+            run,
+            sink,
+            routing,
+            facts,
+            url,
+            Box::new(move |result| {
+                let _ = reply.send(result);
+            }),
+        )?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// [`Self::region_start_document`] without waiting: `done` receives the
+    /// record on this thread when the start ran or was refused, as
+    /// [`Self::region_start_async`]'s does (Q432c). A refusal of the
+    /// admission itself comes back as the `Err` of this call and `done` does
+    /// not run; once the command is queued, `done` runs whichever way the
+    /// start goes. A document too large for its bound is not an admission
+    /// refusal either: its bytes are never copied — the worker takes the
+    /// observed length, answers the reader's own bound refusal, and the
+    /// start runs fresh with the failure recorded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn region_start_document_async(
+        &self,
+        item: Uuid,
+        asset: Uuid,
+        source: &[u8],
+        document: &[u8],
+        change: i32,
+        run: bool,
+        sink: RegionSink,
+        routing: StartRouting,
+        facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
+        done: Box<dyn FnOnce(Result<DocumentStart, ScheduleError>) + Send>,
+    ) -> Result<(), ScheduleError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ScheduleError::Chunk);
+        }
+        // The over-bound document is never copied: the bound's purpose is
+        // keeping the oversized bytes out of the queue, so the worker takes
+        // the observed length and answers the reader's own bound refusal —
+        // the start still runs fresh, as every document failure does.
+        let doc_len = u64::try_from(document.len()).unwrap_or(u64::MAX);
+        let body = if doc_len > DOCUMENT_BYTES {
+            DocumentBody::Oversize(doc_len)
+        } else {
+            DocumentBody::Within(document.to_vec())
+        };
+        let (body_tx, body_rx) = mpsc::channel();
+        self.submit(Command::RegionStartDocument {
+            item,
+            asset,
+            body: body_rx,
+            change,
+            run,
+            sink,
+            routing,
+            facts,
+            url,
+            done,
+        })?;
+        // The send fails only once the receiver — which rides inside the
+        // queued command — has been dropped, so the command and its `done`
+        // are gone and no worker ever answers it, as in
+        // `region_start_async`.
+        if body_tx.send((owned_source(source), body)).is_err() {
+            return Err(ScheduleError::Closed);
+        }
+        Ok(())
+    }
+
     /// The record of the last drive of the region-start session `item`
     /// keeps, or `None` when the item is not held. The lifetime readout: a
     /// started script stays held after its start finishes, as the pin's
@@ -4964,6 +5211,63 @@ fn owned_source(source: &[u8]) -> Vec<u8> {
     source.to_vec()
 }
 
+/// What the document read of a region start answered (Q247).
+/// The state document a [`Command::RegionStartDocument`] carries: the bytes
+/// inside [`DOCUMENT_BYTES`], or the observed length of a document past the
+/// bound, which the admission wrapper never copies. The worker answers the
+/// marker with the reader's own bound refusal, so the record is the one a
+/// planned read of the same document would carry and the start still runs
+/// fresh — a document failure never refuses the start, and the bound's
+/// purpose is keeping the oversized bytes out of the queue in the first
+/// place.
+enum DocumentBody {
+    Within(Vec<u8>),
+    Oversize(u64),
+}
+
+enum DocumentRead {
+    /// The document read to a plan against the script's own tables: the
+    /// globals the blob places, the state the import names and whether the
+    /// script runs.
+    Planned(Plan),
+    /// The read refused the document — a form the pin's `SetXMLState` would
+    /// not have written, or a value it failed to decode. The pin deletes the
+    /// state file and runs the fresh default start
+    /// (`XMRInstCtor.cs` 376-440), so the refusal rides the record and the
+    /// start runs fresh.
+    Refused(DocumentError),
+    /// The tokenizer refused the source, so the slot and state-name tables
+    /// do not exist: the compile refuses the same source — the shim compiles
+    /// what `asset_text` converted, exactly as the token walk read it — and
+    /// the open reports the compile's refusal. The document is not read.
+    Unreadable,
+}
+
+/// Reads a state document for the region-start worker (Q247): the token walk
+/// and the document read both see what the shim compiles and what
+/// `processXstate` would parse, so the plan answers for the script the engine
+/// builds.
+fn read_start_document(source: &[u8], document: &[u8]) -> DocumentRead {
+    // One text for both walks: `asset_text` strips the trailing NUL the
+    // asset carries and replaces malformed UTF-8, exactly as the compile
+    // path converts it (`executor.rs` `region_open_inner`), so the slot
+    // table answers for the same source the engine compiles.
+    let text = executor::asset_text(source);
+    let Ok(text) = std::str::from_utf8(&text) else {
+        // `asset_text` answers lossy UTF-8: this arm cannot fire.
+        return DocumentRead::Unreadable;
+    };
+    let Ok(parsed) = tokenize(text) else {
+        return DocumentRead::Unreadable;
+    };
+    let globals = assign_global_slots(&parsed.tokens);
+    let names = state_names(&parsed.tokens);
+    match plan_document(document, &globals, &names) {
+        Ok(plan) => DocumentRead::Planned(plan),
+        Err(failure) => DocumentRead::Refused(failure),
+    }
+}
+
 // Each test counts the copies its own caller threads make, so two tests that
 // run at once do not see each other's copies.
 #[cfg(test)]
@@ -5461,6 +5765,364 @@ fn script_main(
                                         // once, and nothing is held (D125).
                                         // On another route it is an
                                         // ordinary error.
+                                        ExecError::Compile(reason) => {
+                                            match refuse_yengine_only_if(
+                                                &source,
+                                                routing.flags,
+                                                &routing.layout,
+                                                routing.object,
+                                                item,
+                                                Some(&reason),
+                                            ) {
+                                                Some(refusal) => {
+                                                    Err(ScheduleError::Refused(refusal))
+                                                }
+                                                None => Err(from_exec(ExecError::Compile(reason))),
+                                            }
+                                        }
+                                        error => Err(from_exec(error)),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => Err(ScheduleError::Closed),
+                };
+                note(&ran);
+                done(result);
+            }
+            Command::RegionStartDocument {
+                item,
+                asset,
+                body,
+                change,
+                run,
+                mut sink,
+                routing,
+                facts,
+                url,
+                done,
+            } => {
+                let result = match body.recv() {
+                    Ok((source, document)) => {
+                        if started.contains_key(&item) {
+                            Err(ScheduleError::Engine(
+                                "the item is already held on the script thread".to_owned(),
+                            ))
+                        } else if started.len() >= REGION_HELD {
+                            refuse(
+                                SCRIPT_REGION_HELD,
+                                Kind::Hard,
+                                count(REGION_HELD),
+                                count(started.len()).saturating_add(1),
+                                "script region",
+                            );
+                            Err(ScheduleError::Held)
+                        } else {
+                            let clock = RegionClock {
+                                sim_fps: account.region_fps(),
+                                time_dilation: account.region_time_dilation(),
+                            };
+                            // The first drive runs under the start's scene-call
+                            // context (Q432c), the item rides it (Q476, Q443)
+                            // and the run-time mark goes in before it (Q510),
+                            // as the region start's does.
+                            let owner = SceneOwner::Part(routing.object);
+                            runtime.mark(SessionId::Item(item), runtime.now_ms());
+                            // The document's read happens before the open: the
+                            // plan names the state the import sets and carries
+                            // the blob the shim places, and a refusal or an
+                            // unreadable source decides the open's shape before
+                            // the engine runs. An over-bound document rode as
+                            // the observed length — the admission wrapper never
+                            // copied it — and answers the reader's own bound
+                            // refusal, the same record a planned read would
+                            // carry.
+                            let read = match document {
+                                DocumentBody::Within(doc) => read_start_document(&source, &doc),
+                                DocumentBody::Oversize(len) => {
+                                    DocumentRead::Refused(refuse_document_bytes(len))
+                                }
+                            };
+                            // The fresh default start every document failure
+                            // falls back to: the pin deletes the state file and
+                            // re-runs the default state
+                            // (`XMRInstCtor.cs` 376-440), so a refused document
+                            // starts as if there were none, and the refusal
+                            // rides the record. The URL rides a clone: the
+                            // planned open takes the original.
+                            let url_fresh = url.clone();
+                            let fresh = |failure: Option<DocumentError>| {
+                                executor::region_open(&source, change, run, clock, facts, url_fresh)
+                                    .map(|(session, start, drive)| {
+                                        (
+                                            session,
+                                            DocumentStart {
+                                                start,
+                                                plan: None,
+                                                failure,
+                                                current_state: 0,
+                                            },
+                                            drive,
+                                        )
+                                    })
+                            };
+                            // The document open's wall clock, which folds into
+                            // the session's decaying execution time when the
+                            // drive ran and completed (Q772), over the same
+                            // span the region start's fold measures: after
+                            // the state import returns, the pin still posts
+                            // the start events when `m_Running`
+                            // (`XMRInstCtor.cs` 393-422 — the return at 626
+                            // is inside `LoadScriptState`), and those events
+                            // are the slices the open runs before it returns,
+                            // each charged at its slice end
+                            // (`PhloxExecutionScheduler.cs` 1467-1471).
+                            let drive_started = Instant::now();
+                            let opened = {
+                                let _context = drive_context(
+                                    scene_bridge.as_ref(),
+                                    Some(owner),
+                                    SessionId::Item(item),
+                                    Some(item),
+                                );
+                                match read {
+                                    DocumentRead::Planned(plan) => {
+                                        match executor::region_open_document(
+                                            &source,
+                                            &plan.blob,
+                                            plan.state_index,
+                                            plan.running,
+                                            change,
+                                            run,
+                                            clock,
+                                            facts,
+                                            url,
+                                        ) {
+                                            Ok((session, restore)) => Ok((
+                                                session,
+                                                DocumentStart {
+                                                    start: restore.start,
+                                                    plan: Some(plan),
+                                                    failure: None,
+                                                    current_state: restore.current_state,
+                                                },
+                                                restore.drive,
+                                            )),
+                                            Err(fault) => {
+                                                // The bound crossings fall back
+                                                // to the fresh default start, as
+                                                // every document failure does;
+                                                // the refuse readout already
+                                                // fired in the wrapper. Any
+                                                // other fault is the start's
+                                                // answer.
+                                                let failure = match &fault.error {
+                                                    ExecError::SnapshotParse => {
+                                                        Some(DocumentError::Bound {
+                                                            id: SCRIPT_SNAPSHOT_PARSE_BYTES,
+                                                        })
+                                                    }
+                                                    ExecError::SnapshotDepth => {
+                                                        Some(DocumentError::Bound {
+                                                            id: SCRIPT_SNAPSHOT_DEPTH,
+                                                        })
+                                                    }
+                                                    _ => None,
+                                                };
+                                                match failure {
+                                                    Some(failure) => fresh(Some(failure)),
+                                                    None => Err(fault),
+                                                }
+                                            }
+                                        }
+                                    }
+                                    DocumentRead::Refused(failure) => fresh(Some(failure)),
+                                    DocumentRead::Unreadable => fresh(None),
+                                }
+                            };
+                            // The guard matches the pause below: the fresh
+                            // fallback runs on `run` alone and a planned
+                            // document on `run && plan.running` — a parcel
+                            // pause and a cleared Running flag run nothing,
+                            // and the ordinary arm folds nothing for them
+                            // either; a faulted drive is the pin's terminated
+                            // slice, which the guard at 1467 skips. The fold
+                            // lands on the mark published above the open, so
+                            // the session is there to take it.
+                            let folds = match &opened {
+                                Ok((_, state, _)) => match &state.plan {
+                                    Some(plan) => run && plan.running,
+                                    None => run,
+                                },
+                                Err(_) => false,
+                            };
+                            if folds {
+                                runtime.note_drive(
+                                    SessionId::Item(item),
+                                    drive_started.elapsed().as_secs_f64() * 1000.0,
+                                );
+                            }
+                            match opened {
+                                Ok((mut session, mut state, drive)) => {
+                                    let held_id = next_held;
+                                    next_held = next_held.wrapping_add(1);
+                                    // A running document holds its session
+                                    // unpaused; a stopped one holds it paused,
+                                    // as the pin's `m_Running = false` leaves
+                                    // the script (XMRInstCtor.cs 394: the post
+                                    // block the run loop reads is gated on it),
+                                    // and a parcel pause holds it paused as the
+                                    // run flag does. A refused document holds
+                                    // the fresh start, which the run flag alone
+                                    // pauses.
+                                    let paused = match &state.plan {
+                                        Some(plan) => !(run && plan.running),
+                                        None => !run,
+                                    };
+                                    state.start.paused = paused;
+                                    hand_says(&mut sink, &state.start);
+                                    hand_ran(&mut sink, &state.start);
+                                    let mut lane_fault: Option<String> = None;
+                                    if state.start.lane_parked {
+                                        // The first drive stopped in a lane
+                                        // host call (P4.21): hand the request
+                                        // it packed to the lane before the
+                                        // session is kept, as the region
+                                        // start's does. A call the lane cannot
+                                        // take faults the session, as a
+                                        // faulted drive leaves nothing held.
+                                        match hand_parked_call(&mut lane, &mut session, item) {
+                                            Ok(LanePark::Handed) => {}
+                                            Ok(LanePark::Inline(Ok(outcome))) => {
+                                                // `LaneMode::Never` ran the
+                                                // body inline: store the
+                                                // answer so the next drive
+                                                // resumes the handler.
+                                                let event = outcome
+                                                    .event
+                                                    .as_ref()
+                                                    .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                                                match executor::lane_answer(
+                                                    &mut session,
+                                                    outcome.value.kind(),
+                                                    outcome.value.bytes(),
+                                                    event,
+                                                ) {
+                                                    Ok(()) => state.start.lane_parked = false,
+                                                    Err(error) => {
+                                                        lane_fault = Some(error.to_string())
+                                                    }
+                                                }
+                                            }
+                                            Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
+                                                lane_fault = Some(fault.message);
+                                            }
+                                        }
+                                    }
+                                    if let Some(message) = lane_fault {
+                                        // The start faulted before the session
+                                        // was kept: retire the mark published
+                                        // above (Q510).
+                                        runtime.forget(SessionId::Item(item));
+                                        sink(RegionNote::Fault(message.clone()));
+                                        Err(ScheduleError::Engine(message))
+                                    } else {
+                                        // A fresh session's posted queue is
+                                        // empty: nothing waits to deliver, and
+                                        // its timer state is the default, as
+                                        // the region start's is.
+                                        let mut posted = PostedQueue::new();
+                                        let mut timer = TimerState::default();
+                                        let now = runtime.now_ms();
+                                        // The start's own minimum event delay
+                                        // observations fold in (P4.10): the
+                                        // floor the imported state's
+                                        // `llMinEventDelay` left, the deadline
+                                        // its handler starts armed, and the
+                                        // trace's lines. A start that ran
+                                        // nothing — a parcel pause or the
+                                        // document's cleared Running flag —
+                                        // leaves the state empty; the first
+                                        // drive's report mirrors it back
+                                        // either way.
+                                        let mut delay = DelayState::new();
+                                        sync_delay(&mut delay, &state.start, &drive, now);
+                                        // The first drive's request applies
+                                        // here, as the pin's SetTimer runs
+                                        // inside the call during the changed
+                                        // handler (PhloxExecutionScheduler.cs
+                                        // 1231-1256). A parked start's request
+                                        // arms too: its event waits in the
+                                        // posted queue until the answer resumes
+                                        // the session (P4.21), and the fired
+                                        // wake does not make a lane-held
+                                        // session runnable.
+                                        apply_timer_request(
+                                            &mut timer,
+                                            &mut region_host,
+                                            held_id,
+                                            &mut posted,
+                                            state.start.timer_request,
+                                            false,
+                                            now,
+                                        );
+                                        schedule_held(
+                                            &mut region_host,
+                                            held_id,
+                                            paused,
+                                            &state.start,
+                                            now,
+                                            false,
+                                        );
+                                        started.insert(
+                                            item,
+                                            RegionHeld {
+                                                session,
+                                                held_id,
+                                                paused,
+                                                asset,
+                                                owner: Some(owner),
+                                                sink,
+                                                state: state.start.clone(),
+                                                facts,
+                                                posted,
+                                                timer,
+                                                delay,
+                                                touch: TouchState::default(),
+                                                posted_log: PostedLog::default(),
+                                                pending_post: None,
+                                            },
+                                        );
+                                        Ok(state)
+                                    }
+                                }
+                                Err(fault) => {
+                                    // The start faulted: nothing is held, so
+                                    // the mark published before it is retired
+                                    // here (Q510). The says the start made
+                                    // before the fault are handed on once, then
+                                    // the fault is the start's answer. A kill
+                                    // hands the pin's shout over as the say it
+                                    // is and then RegionNote::Killed, in the
+                                    // pin's order (Q336).
+                                    runtime.forget(SessionId::Item(item));
+                                    if !fault.says.is_empty() {
+                                        sink(RegionNote::Says(fault.says));
+                                    }
+                                    if fault.killed {
+                                        let message = fault.error.to_string();
+                                        sink(RegionNote::Says(vec![kill_shout(asset, &message)]));
+                                        sink(RegionNote::Killed { message });
+                                    }
+                                    match fault.error {
+                                        // The compile phase refused the
+                                        // source. When the region routes this
+                                        // item to YEngine, that is the refusal:
+                                        // the report named the part, the item
+                                        // and the reason once, and nothing is
+                                        // held (D125). On another route it is
+                                        // an ordinary error.
                                         ExecError::Compile(reason) => {
                                             match refuse_yengine_only_if(
                                                 &source,
@@ -10613,21 +11275,28 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// session would make code 9 count a script the engine dropped and codes
     /// 12 and 10001 read a dead session's figures.
     ///
-    /// This is also the reason the fold's `is_ok()` guards at the continue and
-    /// delivery sites carry no assertion of their own (docs/found/Q772.md, the
-    /// 15 December entry on the two unobservable fold guards): a guard's whole
-    /// job is to skip the fold of a drive that faulted, and the fault path this
-    /// test pins removes the mark a statement after the guard would have
-    /// written to it. `exec_ms` has exactly one reader —
-    /// [`SharedRuntime::script_totals`] — so no observation distinguishes a
-    /// faulted drive that folded from one that did not, and no test can make
-    /// either guard red. The folds themselves are not unobservable and are
-    /// pinned: [`a_held_continue_drive_moves_the_execution_time`] and
+    /// This is also the reason the fold's `is_ok()` guards at the continue
+    /// and delivery sites — and the document arm's `Err` half, which the
+    /// document arm's own fault path retires the mark after — carry no
+    /// assertion of their own (docs/found/Q772.md, the 15 December entry on
+    /// the unobservable fold guards): a guard's whole job is to skip the
+    /// fold of a drive that faulted, and the fault paths remove the mark a
+    /// statement or two after the guard would have written to it. `exec_ms`
+    /// has exactly one reader — [`SharedRuntime::script_totals`] — so no
+    /// observation distinguishes a faulted drive that folded from one that
+    /// did not, and no test can make either guard red. The folds themselves
+    /// are not unobservable and are pinned:
+    /// [`a_held_continue_drive_moves_the_execution_time`] and
     /// [`a_delivered_event_drive_moves_the_execution_time`] move the reading
-    /// through those two sites, and
-    /// [`a_parcel_paused_start_folds_no_execution_time`] pins the start site's
-    /// observable `run` guard. What no test can do is turn the `is_ok()` half
-    /// of any of the three red.
+    /// through those two sites,
+    /// [`a_parcel_paused_start_folds_no_execution_time`] pins the start
+    /// site's observable `run` guard, and the document arm's guards — the
+    /// run flag on the fresh fallback and the Running flag on a planned
+    /// document — are pinned by
+    /// `a_document_start_folds_only_when_its_drive_runs` and
+    /// `a_refused_document_fresh_start_folds_its_first_drive` in
+    /// `tests/variables_restore.rs`. What no test can do is turn the
+    /// `is_ok()` half of any of the four sites red.
     #[test]
     fn a_faulted_drive_retires_the_item_s_run_time_mark() {
         let mut thread = ScriptThread::start().unwrap();
@@ -10667,6 +11336,349 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_eq!(after.running, 0, "the faulted session's mark is retired");
         assert_eq!(after.time_s, 0.0, "and the elapsed it folded goes with it");
         assert!(thread.region_state(item_id).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A head that is not the object post clears the published array (Q494).
+    /// The pin's timer, listen, remote-data and dataserver posts carry no
+    /// detect data, so the running event such a drive delivers holds a posted
+    /// event with an empty `DetectVars` and every `llDetected*` read answers
+    /// the invalid record (`GetDetect`, `LSLSystemAPI.cs` 5196-5199). The
+    /// touch's array stands from its own drive until the next head replaces
+    /// it, so the pair of readings below is the whole claim: the record before
+    /// the tick and nothing after it. Every other test this row adds posts
+    /// object heads only, so an arm that left the last touch's records readable
+    /// from `timer` would keep all of them green.
+    #[test]
+    fn a_non_object_head_clears_the_published_detect_array() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(777);
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); }\
+            touch_start(integer count) { llSay(0, \"touched\"); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(777),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The start's drive runs through `region_open` and not `drive_held`,
+        // so nothing is published yet: a session that has delivered no event
+        // answers the invalid record, which is the pin's `RunningEvent` before
+        // its first delivery.
+        assert_eq!(
+            runtime.detect(SessionId::Item(item_id)),
+            None,
+            "the start published an array before any post"
+        );
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        let report = thread.set_region_clock(Some(t0)).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let touched = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(touched.len(), 1, "the touch's record is not published");
+        assert_eq!(
+            touched.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the published array is not the post's own"
+        );
+        // The tick: the timer's own drive, whose head carries no detect data,
+        // so the array the touch published is replaced by the empty one.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"tick")]);
+        let ticked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the timer's drive published one");
+        assert!(
+            ticked.is_empty(),
+            "the timer head left the touch's {} record(s) standing",
+            ticked.len()
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// The thread's own teardown retires the published array (Q494):
+    /// `Command::Stop` runs `SharedRuntime::clear` before the loop breaks and
+    /// before `stop` joins the thread, and the frame holds an `Arc` of this
+    /// runtime after the thread is gone — so a clear that left the arrays
+    /// standing would answer a touch from a session no thread drives any more.
+    /// The publication before the stop is what makes the reading mean
+    /// something: without it the answer would be `None` whether or not `clear`
+    /// removed anything. The `forget` half of the pair, the one a faulted or
+    /// derezzed session takes, is driven through its own route by
+    /// [`a_faulted_drive_retires_the_item_s_run_time_mark`], which calls the
+    /// same `forget` body that retires both maps.
+    #[test]
+    fn a_stopped_thread_retires_the_published_detect_array() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(778);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) { llSay(0, \"touched\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(778),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let runtime = thread.shared_runtime();
+        assert_eq!(
+            runtime
+                .detect(SessionId::Item(item_id))
+                .expect("the touch's drive published one")
+                .len(),
+            1,
+            "the touch's record is published before the stop"
+        );
+        thread.stop().unwrap();
+        assert_eq!(
+            runtime.detect(SessionId::Item(item_id)),
+            None,
+            "the stopped thread left the session's records standing"
+        );
+        assert_quiet(&notes);
+    }
+
+    /// A drive with no head in hand leaves the previous array standing
+    /// (Q494). The pin sets `RunningEvent` when a handler starts and clears
+    /// it nowhere but a reset and a restore, so a script that parks inside a
+    /// touch handler and is resumed off the sleep heap still reads the event
+    /// it parked on — `GetDetect` reads `RunningEvent?.DetectVars`
+    /// (`LSLSystemAPI.cs` 5196-5199) and nothing between the park and the
+    /// resume replaces the event. The touch's record is therefore still what
+    /// the session answers after the resume drive runs, and an arm that
+    /// published the empty array on a headless drive would lose it. Every
+    /// other test this row adds reads during an object head's drive, after a
+    /// non-object head, or before any publication at all, so all of them
+    /// would stay green.
+    #[test]
+    fn a_parked_handler_keeps_the_array_its_event_published() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(779);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSay(0, \"touched\");\
+                llSleep(0.2);\
+                llSay(0, \"woke\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(779),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The touch's own drive: it publishes the post's record, says, and
+        // parks on the sleep with the posted queue empty behind it.
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let parked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(parked.len(), 1, "the touch's record is not published");
+        // The resume drive, which has no head: the queue is empty behind the
+        // parked handler, so the arm publishes nothing and the record above
+        // is still what the session answers.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"woke")]);
+        let resumed = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the resume drive published nothing and the touch's array stands");
+        assert_eq!(resumed.len(), 1, "the park lost the touch's record");
+        assert_eq!(
+            resumed.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the resume drive answered a different record"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A touch posted while a handler is parked does not replace the array
+    /// the parked event published (Q494, the first-pass review's check 4).
+    /// The pin's `RunningEvent` is still the parked event's when the sleep
+    /// serves: `CheckSleepingScripts` puts the script back on the run queue
+    /// with `RunningEvent` untouched (`PhloxExecutionScheduler.cs`
+    /// 1588-1589), and `DoEvent` sets it only at the next handler's start
+    /// (`RuntimeState.cs` 468) — so the resumed handler's `llDetected*`
+    /// reads answer the parked event's records and not the queued event's.
+    /// The publication keys off the engine's own handler-in-flight flag, the
+    /// same flag the drive's delivery point tests: a drive that resumes a
+    /// parked handler delivers no head, so it publishes nothing and the
+    /// parked event's array stands. The handler sleeps a second time so the
+    /// resume drive does not reach its delivery point and the queued touch
+    /// is not delivered in it — the claim is about the resumed handler's
+    /// array, and the queued touch's own delivery reading the parked array
+    /// is residual gap (3) in `docs/found/Q494.md`, which this row records
+    /// and does not close. Read by key, as the tests above do, so a different
+    /// record cannot pass.
+    #[test]
+    fn a_parked_handler_keeps_the_array_its_event_published_with_a_post_behind_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(780);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSay(0, \"touched\");\
+                llSleep(0.2);\
+                llSay(0, \"resumed\");\
+                llSleep(0.2);\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(780),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The first touch, and the drive that publishes its record and parks
+        // on the sleep with the posted queue empty behind it.
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let parked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(parked.key(0), "00000000-0000-0000-0000-000000000494");
+        // The second touch, posted while the first handler is parked: it
+        // becomes the resume drive's head.
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [31.25, 62.5, 45.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000495".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        // The resume drive: the parked handler resumes and says, then sleeps
+        // again, so the drive parks before its delivery point and the queued
+        // touch waits. The publication is suppressed — a handler is in
+        // flight — so the parked event's array is still what the session
+        // answers, and the resumed handler's reads answer it.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"resumed")]);
+        let resumed = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the parked event's array stands");
+        assert_eq!(
+            resumed.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the resume drive answered the queued event's record"
+        );
         assert_quiet(&notes);
         thread.stop().unwrap();
     }
