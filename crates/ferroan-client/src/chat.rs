@@ -2008,6 +2008,29 @@ mod tests {
         // the ini, so the compare compares the numbers the run enforced.
         assert_eq!(rec.caps, (64, 1000, 20));
         assert_eq!(rec.ranges, (10, 20, 100));
+        // The caps the delivery applies are the recorded ranges, squared. The
+        // pin's `TrySendChatMessage` compares a squared distance against a
+        // per-type maximum (`ChatModule.cs` 418-459 at Pin10) and `DebugChannel`
+        // carries no range at all, which the recording's debug section is the
+        // evidence for: its two seats stand past a hundred metres and the owner's
+        // is served anyway. Without this tie a wrong square in `range_limit`
+        // would show up only as one seat's missing packet, and the seat count is
+        // the one thing a collapsed comparison lets through.
+        let (whisper, say, shout) = rec.ranges;
+        assert_eq!(
+            range_limit(wss_pin_type("whisper")),
+            Some((whisper * whisper) as f32)
+        );
+        assert_eq!(range_limit(wss_pin_type("say")), Some((say * say) as f32));
+        assert_eq!(
+            range_limit(wss_pin_type("shout")),
+            Some((shout * shout) as f32)
+        );
+        assert_eq!(
+            range_limit(wss_pin_type("debug")),
+            None,
+            "the debug channel carries no range"
+        );
         assert_eq!(rec.debug_channel, 2147483647);
         assert_eq!(rec.sections.len(), 6, "the recording holds six sections");
         assert_eq!(rec.queue, Some(0), "the listeners' queues are empty");
