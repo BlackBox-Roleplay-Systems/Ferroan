@@ -179,14 +179,22 @@ drawn point, its relation to the box it came from: within on each axis, clamped
 inside the region, and lifted onto the terrain only where the stage's ground is
 above it. The zero-distance stages carry the origin's own answer as literals,
 two zeros leaving nothing to relate, and the teleport stages record the pose
-written onto the bot and the velocity the stop zeroed. Three shapes work around
+written onto the bot and the velocity the stop zeroed. Four shapes work around
 the doubled presence, which has no move update and keeps the last argument across
 a stop: the terrain stage's origins stand two metres off the bot's axis, the
 new-path stage's bot stands one metre off the drawn point — inside the 1.5 m
-arrival window (778–780), outside the 0.5 m move window — and the lifted stage
+arrival window (778–780), outside the 0.5 m move window — the lifted stage
 records counts and flags only, the double's raw argument being the module's
 pre-lift target while Ferroan's move door applies the presence's own lift
-(`ScenePresence.cs` 3253–3260) on top. The mode stage's fly scenario runs last
+(`ScenePresence.cs` 3253–3260) on top, and the wait stage's float form puts the
+bot back on the seat the create gave it before it re-wanders. That last is the
+one shape whose divergence is a draw rather than a placement, and so the only
+one of the four that was a rare red rather than a certainty: the arrival leaves
+the bot standing on the first draw, the re-wander draws into the same 20 m box,
+and the two draws meet inside the move window about one run in 500. The seat is
+88 m off the box's nearest corner and nothing the stage records reads the
+position, so the recording is unchanged by the reset. The mode stage's fly
+scenario runs last
 for the same family of reasons: the fly rule keeps a bot already flying flying
 (3266–3272). The wall-clock stamps are pushed into the past on both sides and
 never recorded as values, so the 60 s default and the option's own bound are
