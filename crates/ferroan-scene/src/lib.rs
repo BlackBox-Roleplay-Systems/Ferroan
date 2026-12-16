@@ -88,6 +88,7 @@ pub mod animation;
 pub mod avatars;
 mod bits;
 pub mod bot;
+pub mod bot_persistence;
 pub mod buy;
 pub mod client_flags;
 pub mod coarse;
@@ -106,16 +107,19 @@ mod estate_store;
 pub mod features;
 mod frame;
 mod gltf;
+pub mod grid_info;
 pub mod health;
 mod height;
 pub mod iar;
 mod initial;
+pub mod instant_message;
 pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+mod look_at;
 pub mod map_refresh;
 pub mod media_write;
 mod merge;
@@ -142,9 +146,11 @@ mod raw32;
 pub mod region_info;
 mod region_start;
 pub mod remote_data;
+pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod server_teleport;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
@@ -154,6 +160,8 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod terrain_brush;
+pub mod terrain_handshake;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -207,7 +215,11 @@ pub use estate::{
 };
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
-pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
+pub use region_info::{
+    EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
+    WaterApplied, WaterDone, WaterWrite,
+};
+pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
@@ -257,7 +269,8 @@ pub use oar::{
 pub use object_change::PrimEdit;
 pub use objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, ObjectGroup, ObjectPart, ObjectRaw,
-    ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, open_objects,
+    ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, omv_uuid_parsed,
+    open_objects,
 };
 pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
@@ -276,6 +289,7 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
+pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
@@ -283,12 +297,13 @@ pub use settings::{
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
-    store_loaded_baked_terrain,
+    store_baked_terrain, store_loaded_baked_terrain, store_terrain,
 };
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
+pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;

@@ -37,6 +37,11 @@ pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
+/// One circuit's queued movement-complete events for the region's Hypergrid
+/// arrival listener, past whose depth a fired event drops with this readout
+/// (`crates/ferroan-client/src/circuit.rs` fires, `crates/ferroan-region`
+/// arms and drains).
+pub const REGION_MOVEMENT_LISTENER: &str = "region.movement-listener";
 pub const UDP_CIRCUIT_INBOX: &str = "udp.circuit-inbox";
 pub const UDP_PENDING_LOGINS: &str = "udp.pending-logins";
 pub const UDP_PENDING_LOGIN_BURST: &str = "udp.pending-login-burst";
@@ -55,6 +60,19 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
+/// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
+/// circuit seat does, and `SetInTransit`'s per-agent refusal is its nearest
+/// bound.
+pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen home reads in flight (Q482c). A command drained
+/// into a read leaves the seat queue while the read runs, so the queue's
+/// bound does not bound the reads; this is the concurrent-read bound, the
+/// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
+/// and has no matching cap.
+pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -109,6 +127,20 @@ pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
 pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
 /// The items one client-update walk collects from the inventory service.
 pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
+/// The members one IAR save writes.
+pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
+/// One IAR save member path.
+pub const IAR_SAVE_PATH_BYTES: &str = "iar.save-path-bytes";
+/// One IAR save member body.
+pub const IAR_SAVE_MEMBER_BYTES: &str = "iar.save-member-bytes";
+/// The `archive.xml` control file one IAR save writes.
+pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
+/// The folder directory members one IAR save walk writes.
+pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
+/// The item members one IAR save walk writes.
+pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
+/// The member bodies and paths one IAR save's report retains.
+pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -136,6 +168,9 @@ pub const TEXTURE_BYTES: &str = "texture.bytes";
 pub const TEXTURE_FACES: &str = "texture.faces";
 pub const TEXTURE_BITFIELD: &str = "texture.bitfield";
 pub const MAPTILE_TEXTURE_SAMPLES: &str = "maptile.texture-samples";
+pub const MAPTILE_PRIM_COUNT: &str = "maptile.prim-count";
+pub const MAPTILE_TEXTURE_CHANNEL: &str = "maptile.texture-channel";
+pub const MAPTILE_EDGE_BOUND: &str = "maptile.edge-bound";
 pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
@@ -185,6 +220,48 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
+/// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
+/// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
+/// the parcel's active rows, so a configured 0 and a negative value both refuse
+/// every bot, unlike the NPC cap's `> 0` test. `region.bot-persistent-per-owner`
+/// and `region.bot-persistent-per-region` are the other two of the three; the
+/// capacity test reports whichever it reaches first, in the pin's order.
+pub const BOT_PERSISTENT_PER_PARCEL: &str = "region.bot-persistent-per-parcel";
+/// Active persistent bots one owner may hold in one region (Q632).
+/// `[BotPersistence] MaxPerOwner`, default 15 (`BotPersistenceManager.cs` 138),
+/// counted over the owner's active rows in this region (616-626). Same
+/// `>=` test and no unlimited gate as `region.bot-persistent-per-parcel`.
+pub const BOT_PERSISTENT_PER_OWNER: &str = "region.bot-persistent-per-owner";
+/// Active persistent bots one region may hold (Q632). `[BotPersistence]
+/// MaxPerRegion`, default 50 (`BotPersistenceManager.cs` 139), counted over the
+/// region's active rows (606-613). The pin tests it first, so a store at both
+/// this cap and the owner's answers `REGION_CAP`; the same `>=` test and no
+/// unlimited gate as the other two.
+pub const BOT_PERSISTENT_PER_REGION: &str = "region.bot-persistent-per-region";
+/// Bytes one stored bot appearance may carry (Q632). The pin reads no cap:
+/// `SetPersistent` packs the presence's appearance and writes the result
+/// (`BotPersistenceManager.cs` 294-310, 353-354) whatever its size. 1 MiB is
+/// the class `region.npc-appearance-bytes` puts on an NPC create, and the bound
+/// is charged before any byte is bound into the insert, under the route
+/// `bot.set-persistent`.
+pub const BOT_APPEARANCE_BYTES: &str = "region.bot-appearance-bytes";
+/// Bytes each of a stored bot's two names may carry (Q632). The pin reads no
+/// cap: `SetPersistent` writes `sp.Firstname ?? "Bot"` and
+/// `sp.Lastname ?? "Resident"` (`BotPersistenceManager.cs` 344-345) whatever
+/// their length. 255 is the class the pin writes these strings in, and the same
+/// number `region.npc-name-bytes` and `region.bot-outfit-name-bytes` use.
+/// Charged before either name is bound into the insert, under the route
+/// `bot.set-persistent`.
+pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
+/// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
+/// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
+/// it (749–837). The parallel travel-mode list (629, read per index at
+/// 706–708) rides the same script input and is charged against the same bound;
+/// Ferroan refuses either list past the cap before any of it is kept. 1024 is
+/// far past any patrolled route and bounds the teleport chain's recursion
+/// (713–720) at the same number. Charged under the route `bot.navigation`.
+pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -215,14 +292,34 @@ pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
+pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
+pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
+/// one parcel id's snapshot of the land, its parsed x/y and the region access
+/// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
+/// The text bytes the `ParcelInfoRequest` reply cache's entries retain
+/// (Q701b). One entry's charge is its snapshot's Name and Description UTF-8
+/// lengths; the pin's entries hold a reference to the live `LandData` and
+/// never duplicate the text, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
 /// or asset services (a Copy or a Contents buy); an Original buy never queues.
 pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
+/// Notecard assets the frame's queue holds (`region.notecard-assets`, Q537).
+/// One job is one admitted `osMakeNotecard` whose asset is on its way to the
+/// asset service's `Store`. The pin stores synchronously inside the deferred
+/// call and cannot queue; Ferroan's frame thread does no I/O (D6), so the
+/// hand-off is bounded and a job past the bound is refused and reported while
+/// the inventory item still lands — the pin's own store failure leaves the
+/// item pointing at an asset the service never took, and this leaves it the
+/// same way.
+pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
@@ -246,6 +343,14 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
+/// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
+/// item has landed; the pin rez's on the calling run itself
+/// (`Scene.Inventory.cs` 2753–2856), and the frame does no I/O (D39), so the
+/// asset fetch rides the region's remote-load worker and this bounds the
+/// starts it holds. A full queue refuses the post: the copy stays and the
+/// script hears the refusal the way the pin's `catch` hears an exception.
+pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -288,11 +393,20 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// Region-info writes queued for the write worker and not taken yet
-/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
-/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
-/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// (`region.info-writes`, Q616). Every path that writes the stored
+/// `RegionSettings` queues here: the `DispatchRegionInfo` cap, the (260)
+/// `setregioninfo` method and the two (260) estate-terrain methods (Q621),
+/// one job per (260) packet whatever its parameter-block count. The pin's cap
+/// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Converted blocks one (260) terrain packet may put on the write queue
+/// (`region.terrain-blocks`, Q621). The pin's `foreach` over a packet's
+/// parameter blocks (`LLClientView.cs` 11059, 11077) fires one event per
+/// block and each handler saves and fans out (`EstateManagementModule.cs`
+/// 681-683, 710-712), with no bound on the count beyond the wire. Ferroan
+/// keeps the packet's prefix and cuts the rest, reporting here.
+pub const REGION_TERRAIN_BLOCKS: &str = "region.terrain-blocks";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
@@ -308,6 +422,16 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Terrain patch `LayerData` packets a viewer's terrain check has produced
+/// and the viewer's circuit has not taken yet (`region.terrain-patches`,
+/// Q624). The pin writes each tainted patch straight out
+/// (`SendToClients`' legacy branch, `TerrainModule.cs` 1152-1161); Ferroan
+/// queues them per viewer and the circuit moves them onto its land bucket
+/// only while that bucket's ACK gate has room, so a viewer that stops
+/// acknowledging leaves them here. A push past the
+/// bound refuses the newest patch and reports this limit, as
+/// `region.avatar-packets` does for the avatar queue.
+pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
 /// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
 /// and a value past the bound would space the tick past reason; Ferroan
@@ -342,6 +466,13 @@ pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
 /// refuses past the rows one regions lookup can return, because a larger value
 /// cannot answer more rows than `regions.results` allows.
 pub const GRID_SEARCH_MAX: &str = "grid.search-max";
+
+/// The area of the snapped `get_region_range` box, in 256 m region cells. C#
+/// reads any four `Int32` world coordinates; Ferroan refuses a box spanning
+/// more than 1,048,576 cells (1024 x 1024, a 256 km x 256 km area), because
+/// the store answers at most `regions.results` rows from any box and no map or
+/// grid client asks for a world-sized one.
+pub const GRID_RANGE_AREA: &str = "grid.range-area";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
@@ -390,10 +521,19 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
+/// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
+/// before the update is refused (Q660).
+pub const PARCEL_CAP_TEXT: &str = "parcel.cap-text";
 pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
+/// Bytes one text field of the `ParcelInfoReply` may carry before the cut
+/// reports it (Q701b): 63 for the name, 255 for the description and 255 for
+/// the sim name. The pin's own two-argument `StringToBytes` cut reports the
+/// first two; the sim name's bound is Ferroan's cut where the pin writes the
+/// whole text under a truncating length byte (TB354).
+pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -525,6 +665,18 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
+/// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
+/// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
+/// character whole. Ferroan reports the truncate; the pin cuts silently.
+pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
+/// The bytes `llInstantMessage`'s binary bucket may carry (Q369):
+/// `Util.StringToBytes256` of the body's `Region/x/y/z` text (`Util.cs`
+/// 2880-2883 at Pin10), which is `Utils.StringToBytes(str, 255)` in OpenMetaverse
+/// and so outside the pin; the crate's port of that conversion counts the
+/// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
+/// is silent.
+pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
@@ -546,6 +698,12 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The bytes a posted `email` event's four texts may carry together (Q273a):
+/// the time, the sender, the subject and the message. Ferroan's own bound — the
+/// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
+/// 15461-15470) — refused before any session's queue is touched, and the mail
+/// is dropped rather than cut.
+pub const SCRIPT_EMAIL_POST: &str = "script.email-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -555,6 +713,11 @@ pub const SCRIPT_FORMAT_BYTES: &str = "script.format-bytes";
 pub const SCRIPT_SNAPSHOT_BYTES: &str = "script.snapshot-bytes";
 pub const SCRIPT_SNAPSHOT_PARSE_BYTES: &str = "script.snapshot-parse-bytes";
 pub const SCRIPT_SNAPSHOT_DEPTH: &str = "script.snapshot-depth";
+/// The bytes one `<Variables>` state document may carry (Q247).
+pub const SCRIPT_DOCUMENT_BYTES: &str = "script.document-bytes";
+/// The element nesting depth one `<Variables>` state document may carry
+/// (Q247).
+pub const SCRIPT_DOCUMENT_DEPTH: &str = "script.document-depth";
 pub const SCRIPT_STATE_BYTES: &str = "script.state-bytes";
 pub const SCRIPT_ASSET_BYTES: &str = "script.asset-bytes";
 /// The bytes one scene-call list argument carries (Q432c): sixty-four per
@@ -720,6 +883,9 @@ pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
 /// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
 pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
 
+/// Entries the dynamic-texture reuse cache holds.
+pub const DYNAMIC_TEXTURE_CACHE_ENTRIES: &str = "modules.dynamic-texture-cache-entries";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
@@ -761,5 +927,37 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
 
+/// Bytes one `[LoginService] MessageUrl` welcome download keeps
+/// (`LLLoginService.cs` 174–193 at Pin10). A body past it is refused and the
+/// configured `WelcomeMessage` answers in its place, the same way a failed
+/// download does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_WELCOME_BYTES: &str = "login.welcome-bytes";
+
+/// Bytes one of the four access-control texts may hold — `AllowedClients`,
+/// `DeniedClients`, `DeniedMacs` and `DeniedID0s` (`LLLoginService.cs`
+/// 142–172). Each key is bounded on its own and the four are not summed; a
+/// longer value is refused at startup with a warning and this report.
+/// [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
+
+/// Bytes one region's `grid_instant_message` god-kill reply may hold
+/// (`InstantMessageServiceConnector.cs` 48–77 at Pin10). The reply decides
+/// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
+/// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The LSL script seeds one agent-inventory rez may start
+/// (`region.rez-script-seeds`, Q450b). The pin's door starts every LSL item
+/// the rezzed object's task inventory carries (`CreateScriptInstances`,
+/// `InventoryAccessModule.cs` 1114) and caps nothing: `object.task-items`
+/// allows 10,000 items per part and one rez can build a linkset, so one rez
+/// packet can otherwise drive one asset fetch and one script session per
+/// item on the region's single rez worker. Ferroan starts the seeds in the
+/// object's inventory order past 256 — the count `inventory.fetch-items`
+/// puts on one inventory answer's items — and refuses the rest under this
+/// id; the rez itself and the consumed item's delete are not the bound's to
+/// refuse. Charged before the first fetch, under the route `rez-seeds`.
+pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";

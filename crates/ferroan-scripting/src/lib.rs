@@ -141,6 +141,7 @@ mod routing;
 mod runtime;
 mod scene;
 mod sensors;
+mod service;
 mod sleeps;
 mod slots;
 mod snapshot;
@@ -153,6 +154,7 @@ mod tokenize;
 mod touchcollision;
 mod wallclock;
 mod write;
+mod xstate;
 
 // The `script.replace-chars` refusal counter is process-global, and two
 // tests drive a refusal past that cap: the entry test in `functions` and
@@ -174,8 +176,8 @@ fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use detect::{
     DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
-    DETECT_TYPE_SCRIPTED, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
-    TOUCH_INVALID_TEXCOORD,
+    DETECT_TYPE_SCRIPTED, DETECT_ZERO_ROTATION, DetectRecord, DetectVars, NIL_KEY,
+    TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
@@ -211,7 +213,7 @@ pub use functions::{
     iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
     iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
     ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
-    try_parse_float_component, uuid_try_parse,
+    string_to_bytes_no_term, try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -239,7 +241,7 @@ pub use routing::{
     YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
     refuse_yengine_only_if, resolve_engine, yengine_only,
 };
-pub use runtime::SharedRuntime;
+pub use runtime::{ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
 };
@@ -251,7 +253,10 @@ pub use scene::{
 pub mod scene_ids {
     include!(concat!(env!("OUT_DIR"), "/ferroan_scene_ids.rs"));
 }
-pub use slots::{GlobalArray, assign_global_slots};
+/// The service door (Q273a): the region's services a lane body reaches, and the
+/// per-session box the thread makes one of at a region start.
+pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the
 // snapshot blob and the refusal of a snapshot that carries stack frames.
@@ -276,8 +281,8 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS,
-    PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
+    DEBUG_CHANNEL, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS,
+    POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
     REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent, RegionNote, RegionPump,
     RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
     SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
@@ -292,3 +297,7 @@ pub use wallclock::{
     unix_seconds, wallclock_seconds,
 };
 pub use write::{ArrayData, Encode, ListData, MigrateWriter, write_migrate_arrays};
+pub use xstate::{
+    DOCUMENT_BYTES, DOCUMENT_DEPTH, DocumentError, EntryRefusal, Outcome, OutcomeKind, Plan,
+    plan_document,
+};

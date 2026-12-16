@@ -86,8 +86,11 @@
 //! row held. A zero
 //! classic texture is stored as the shipped default, as the property setter
 //! substitutes it, and the elevation, water and limit setters clamp; a NaN
-//! clamps to the maximum because `Utils.Clamp` compares through
-//! `Double.CompareTo`, which ranks NaN above every value. The spawn list is
+//! clamps to the maximum because `Utils.Clamp` is a chain of comparisons,
+//! `(value < max) ? (value > min ? value : min) : max`
+//! (`OpenMetaverse.Types/Utils.cs` 100-103 at libopenmetaverse
+//! `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`), and every comparison with a
+//! NaN is false, so the chain lands on the maximum. The spawn list is
 //! bounded by `region.spawn-points` on the way in, truncated and reported like
 //! a read. MySQL and PostgreSQL also carry `loaded_creation_datetime` and
 //! `loaded_creation_id`; the SQLite table has no such columns, so a SQLite
@@ -108,10 +111,30 @@ use crate::objects::ObjectStoreKind;
 pub const MAX_SPAWN_POINTS: i64 = 256;
 const SPAWN_FETCH: i64 = MAX_SPAWN_POINTS + 1;
 
-const MIN_TERRAIN: f64 = -100.0;
-const MAX_TERRAIN: f64 = 4000.0;
-const MIN_WATER: f64 = 0.0;
-const MAX_WATER: f64 = 8000.0;
+/// `Constants.MinTerrainHeightmap` (`Constants.cs` 60). The OAR settings load
+/// and the live terrain write (Q621) both clamp through it.
+pub(crate) const MIN_TERRAIN: f64 = -100.0;
+/// `Constants.MaxTerrainHeightmap` (`Constants.cs` 61).
+pub(crate) const MAX_TERRAIN: f64 = 4000.0;
+/// `Constants.MinWaterHeight` (`Constants.cs` 62), the
+/// `RegionSettings.WaterHeight` setter's lower bound (`RegionSettings.cs` 346).
+/// The OAR settings load and the viewer water write (Q622) both clamp through
+/// it.
+pub(crate) const MIN_WATER: f64 = 0.0;
+/// `Constants.MaxWaterHeight` (`Constants.cs` 63), the same setter's upper
+/// bound. It is **not** the viewer panel's 100 m: that is
+/// `EstateManagementModule.MaxWaterHeight` (`EstateManagementModule.cs` 67),
+/// which the method clamps to before the property ever sees the value (730).
+pub(crate) const MAX_WATER: f64 = 8000.0;
+/// `RegionSettings.TerrainRaiseLimit`'s setter bounds (`RegionSettings.cs`
+/// 353): `Utils.Clamp(value, 0, 200f)`. Both are literals in the setter, not
+/// constants, and neither is the viewer panel's `MaxTerrainLimit` of 100 m
+/// (`EstateManagementModule.cs` 68), which 731 clamps to first.
+pub(crate) const MIN_TERRAIN_RAISE: f64 = 0.0;
+pub(crate) const MAX_TERRAIN_RAISE: f64 = 200.0;
+/// `RegionSettings.TerrainLowerLimit`'s setter bounds (`RegionSettings.cs`
+/// 360): `Utils.Clamp(value, -200f, 0)`.
+pub(crate) const MIN_TERRAIN_LOWER: f64 = -200.0;
 /// `DEFAULT_TERRAIN_TEXTURE_1` to `_4` (`RegionSettings.cs`). The OAR
 /// settings load substitutes them through the classic texture setter when it
 /// copies a zero, as [`prepared`] does on the write side.
@@ -440,7 +463,9 @@ pub async fn store_region_settings_on(
 /// classic texture setter substitutes the shipped default for a zero texture
 /// (`RegionSettings.cs` 227–255); the PBR setters do not. The elevation,
 /// water and limit setters clamp through `Utils.Clamp`, which ranks a NaN
-/// above every value and so stores the maximum. `SunVector`, `FixedSun` and
+/// above every value and so stores the maximum. [`clamp_csharp`] is that
+/// clamp; [`clamp_utils`] is the same function carrying the signed-zero rank
+/// this path does not measure (Q622). `SunVector`, `FixedSun` and
 /// `SunPosition` are inert properties whose getters are constants
 /// (`RegionSettings.cs` 377–407), so Pin stores those whatever a legacy row
 /// kept. The spawn list is bounded like a read, `region.spawn-points`.
@@ -467,10 +492,23 @@ fn prepared(settings: &RegionSettings) -> RegionSettings {
     stored
 }
 
-/// `Utils.Clamp` (`Util.cs` 644): above the maximum returns the maximum,
-/// below the minimum returns the minimum. .NET's `Double.CompareTo` ranks a
-/// NaN above every value, so a NaN returns the maximum. The OAR settings
-/// load applies the same comparison through the property setters.
+/// The clamp the settings load, the OAR load and the terrain handshake apply:
+/// above the maximum the maximum, below the minimum the minimum, a NaN the
+/// maximum.
+///
+/// The name this was written against is ambiguous, and Q622 records which of
+/// the two it is. `RegionSettings.cs` 339-360 call `Utils.Clamp`, which is
+/// `OpenMetaverse.Utils` (`OpenMetaverse.Types/Utils.cs` 100-103 at
+/// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`) and
+/// [`clamp_utils`] reproduces. `Util.cs` 644-653 is a different function,
+/// `Util.Clamp<T>`, commented "obsolete use Math.Clamp" in the pin, which
+/// goes through `Double.CompareTo` — probed on the installed runtime and
+/// recorded in `docs/found/Q622.md`: NaN ranks below every value under it
+/// and −0.0 equals +0.0, so `Util.Clamp` answers the minimum for a NaN and
+/// returns a −0.0 unchanged, where `Utils.Clamp` answers the maximum and
+/// +0.0. This function agrees with `Utils.Clamp` on a NaN and with both on
+/// every finite value that is not a signed zero; the pair they part on is
+/// left unmeasured here and [`clamp_utils`] carries it for the path that is.
 pub(crate) fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
     if value.is_nan() {
         return max;
@@ -481,6 +519,33 @@ pub(crate) fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
         min
     } else {
         value
+    }
+}
+
+/// `OpenMetaverse.Utils.Clamp(double, double, double)`, the overload
+/// `RegionSettings.cs` 346, 353 and 360 call through their setters. Its body
+/// is `(value < max) ? (value > min ? value : min) : max`
+/// (`OpenMetaverse.Types/Utils.cs` 100-103 at libopenmetaverse
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, BSD-3-Clause), so the answer is
+/// whichever bound a comparison rejects: a NaN rejects both and lands on the
+/// maximum, and −0.0 — equal to +0.0 under every operator — rejects the bound
+/// it is not strictly inside of. `Utils.Clamp(-0.0, 0.0, 8000.0)` therefore
+/// answers the minimum +0.0 and `Utils.Clamp(-0.0, -200.0, 0.0)` answers the
+/// maximum +0.0; a −0.0 never survives any of the three setters.
+///
+/// The viewer water write (Q622) needs the signed-zero rank because 730-732 of
+/// `EstateManagementModule.cs` are `Math.Clamp` on `float`s, which compares
+/// with the operators and keeps the sign, so a packet of `-0.0` reaches the
+/// setter as −0.0 and is stored as +0.0. `fixtures/region-write` measures the
+/// three `negative_zero_*` rows.
+///
+/// This is not [`clamp_csharp`]: that one is the settings, OAR and handshake
+/// paths, unmeasured for a signed zero, and the two agree everywhere else.
+pub(crate) fn clamp_utils(value: f64, min: f64, max: f64) -> f64 {
+    if value < max {
+        if value > min { value } else { min }
+    } else {
+        max
     }
 }
 

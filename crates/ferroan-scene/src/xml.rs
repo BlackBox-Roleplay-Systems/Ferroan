@@ -495,7 +495,11 @@ fn write_part(
     out.elem("SoundGain", &format_f64(part.sound_gain));
     out.display("SoundFlags", part.sound_flags);
     out.elem("SoundRadius", &format_f64(part.sound_radius));
-    out.bool("SoundQueueing", false);
+    // `SceneObjectSerializer.cs` 1817 writes `SoundQueueing.ToString().ToLower()`,
+    // so the stored value goes out as it stands; before Q612 this emitted a
+    // fixed `false` and the reader dropped the element, which lost the flag an
+    // archive carried.
+    out.bool("SoundQueueing", part.sound_queueing);
     if let Some(anims) = &part.animations {
         let bytes = animation_bytes(anims);
         if !bytes.is_empty() {

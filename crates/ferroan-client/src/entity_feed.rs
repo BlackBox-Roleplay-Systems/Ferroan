@@ -61,8 +61,8 @@ use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionDat
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
     CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
-    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
-    SoundTrigger, avatar_animation, kill_object,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, ParcelDwellReply,
+    PayPriceReply, SoundTrigger, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use glam::Vec3;
@@ -151,6 +151,17 @@ pub enum AvatarPacket {
     /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
     /// session, which is what `SessionId` is.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
+    /// write resends to every open client, built by the region's installed
+    /// builder for this viewer and carrying that viewer's post-write terrain.
+    /// C# writes it with `SendUDPPacket` on the `Unknown` category
+    /// (`LLClientView.cs` 1049), a category this circuit does not model, so
+    /// the task outbox carries it as it carries `CreateUpdate` above
+    /// (docs/found/Q213.md, docs/found/Q683.md). The packet class is reliable
+    /// and the template marks it zero-coded, so `encode_payload` gives the
+    /// same bytes the login send writes. Unlike `RegionInfo` it carries no
+    /// `AgentData`, so there is no session for the circuit to stamp.
+    RegionHandshake(Box<ferroan_protocol::msgs::RegionHandshake>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
@@ -174,11 +185,52 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendParcelDwellReply` (Q654): the frame's dwell answer to this
+    /// viewer's `ParcelDwellRequest`, built with the recipient's own agent
+    /// id. C# writes it on the land category as a reliable, not zero-coded
+    /// `ParcelDwellReply` (`LLClientView.cs` 4437-4450, template 219
+    /// `Trusted Unencoded`); the circuit encodes it from the land bucket.
+    ParcelDwellReply(ParcelDwellReply),
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the frame's
+    /// `ParcelInfoRequest` handler answers with, already built. C# writes it
+    /// on the land category as a reliable, zero-coded packet; the circuit
+    /// carries it on the task outbox the way `ParcelOverlay` does.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer, `LLClientView.cs`
+    /// 6920-6962. C# writes it on the task category, reliable: the pin sets
+    /// only `ResetList`, `Data` and `Header.Zerocoded` (6959) and never clears
+    /// the reliable bit the constructed header carries. The circuit zero-codes
+    /// it and `build_raw` clears the flag when coding does not help, as
+    /// `SendPacketData` does (`LLUDPServer.cs` 774-783).
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
     /// `SendTriggeredSound` (`LLClientView.cs` 3327–3339): `OutPacket` on the
     /// task category. The generated `SoundTriggerPacket` sets
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
     /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
     TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendAttachedSoundGainChange` (`LLClientView.cs` 3341–3348): `OutPacket`
+    /// on the task category, like the trigger above. The generated packet class
+    /// sets `Header.Reliable` and leaves `Zerocoded` clear, and the template
+    /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
+    /// not zero-coded.
+    AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
+}
+
+/// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348): the part's UUID and the clamped gain into `DataBlock`, in the
+/// order the template carries them. The method touches no header field, so the
+/// generated packet's own defaults are the wire's.
+pub fn attached_sound_gain_change(
+    change: &ferroan_scene::avatars::AttachedSoundGainChange,
+) -> ferroan_protocol::msgs::AttachedSoundGainChange {
+    let mut packet = ferroan_protocol::msgs::AttachedSoundGainChange::default();
+    packet.data_block.object_id = change.object_id;
+    packet.data_block.gain = change.gain;
+    packet
 }
 
 /// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
@@ -396,6 +448,17 @@ pub trait EntityUpdates: Send + Sync {
     /// gate leaves this `None`.
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         None
+    }
+    /// At most `max` of the terrain `LayerData` patches the frame's terrain
+    /// check produced for this viewer since the last take, oldest first. The
+    /// pin's legacy `SendToClients` (`TerrainModule.cs` 1126-1165) sends one
+    /// patch per tainted patch to every client at once; a feed that never
+    /// reaches the terrain gate leaves this empty. The circuit asks for the
+    /// room the land bucket's reliable window leaves and the rest wait in the
+    /// feed, bounded by `region.terrain-patches`, as
+    /// [`Self::take_avatar_packets`] does for the avatar queue.
+    fn take_terrain_patches(&self, _max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        Vec::new()
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {

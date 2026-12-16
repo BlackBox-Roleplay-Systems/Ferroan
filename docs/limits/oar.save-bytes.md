@@ -1,0 +1,5 @@
+# `oar.save-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `oar.save-bytes` | 4 GiB in one saved OAR | `crates/ferroan-scene/src/oar/save.rs` | hard | no | The pin counts nothing: `TarArchiveWriter` declares each member's size and `ArchiveWriteRequest.Save` (`ArchiveWriteRequest.cs` 168–203) writes every body it is given, while `AssetsRequest.Execute` holds each fetched asset until its member is written. This is the bound `oar.save-member-bytes` waited for, and the row that lands it is P5.65: a total only means something once the asset members are in the archive. 4 GiB is Ferroan's figure and not a ported one — it is past the total the fixtures reach and past the bytes a region's gathered assets carry, so it refuses only a save that would hold more in memory than the process should. Charged as each body is written, after `oar.save-member-bytes`, so the more specific limit reports a single oversized body and the members before the one that would carry the total past are already in the stream, as they would be in the pin's on any failure after the first header. |

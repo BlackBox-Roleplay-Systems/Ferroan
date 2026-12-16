@@ -27,4 +27,104 @@ One hundred and two of the files are the oracle's. Forty-four are the Q36a recor
 
 - The reply's two key sets, the buddy list and both serializers over twenty fixed input sets (Q36f): `reply-keys-*.xml`, `reply-keys-*.llsd` and `request-keys.json`. Each case records the same object twice, as `BaseHttpServer` serializes `ToHashtable` (492–610) and through `OSDParser.SerializeLLSDXmlBytes` over `ToOSDMap` (612–732). The XML-RPC comparison is byte for byte, which is what makes the pin's `XmlTextWriter` spellings observable — a CLR null as `<value />` and not `<value><nil/>`, an empty `ArrayList` as `<array><data /></array>` — and the LLSD comparison folds every map ordinally, because `XmlRpcResponseSerializer` writes members in ordinal key order and `ArrayListToOSDArray` walks a real `Hashtable` (740) whose enumeration is a per-process one. Array order is not folded. `request-keys.json` carries each case's inputs, the `seconds_since_epoch` both serializers read from the wall clock (525, 631) and `osd_top_level_keys`, the live `OSDMap`'s insertion order per case. `SerializeLLSDXmlBytes` sorts every map before it writes one, so all twenty recorded files are in ordinal order and that sequence is a property of the recording rather than of the wire; the two forms test their conditionals in a different order (557–597 against 696–720), and the recording is where that shows. `tests/login_keys.rs` (13 tests) also drives every case through `LLLoginHandlers`' two registered handlers and compares the XML-RPC bytes with the fixture.
 
+## `flow/` — what the service decides (Q36b)
+
+The files beside this one record the wire: what `LLLoginHandlers` and
+`LLLoginResponse` answer. [`flow/`](flow/) records the service behind them, and
+it is written by the same tool in its second mode:
+
+```sh
+cargo xtask login flow generate
+cargo xtask login flow verify
+```
+
+- `flow/startup.json` — nineteen configs, each constructed by the pin's real
+  `LLLoginService`, recording every protected field the constructor's reads land
+  in (`LLLoginService.cs` 73–96), the two compiled client patterns as present or
+  null, the fourteen plugin slots as loaded or null, and the stored welcome
+  message by its byte length, digest and first and last 24 characters. Each
+  also carries `downloads`, the count of requests the case's own loopback
+  listeners answered: the download at 174–193 is the constructor's one side
+  effect that leaves the process, and a case whose constructor throws stores no
+  field to show it in, so the count is recorded for every case and not only for
+  the four whose `MessageUrl` names a listener that answers. The four cases the
+  constructor refuses are recorded as the exception each throws: `no-section`
+  (`No section LoginService in config file`, 106–107), `missing-service-specs`
+  (`LoginService is missing service specifications`, 237–238)
+  `missing-service-specs-with-a-bad-level`, which carries no account service
+  *and* a `MinLoginLevel` that will not parse and throws `FormatException` over
+  the value instead — 236–238 is the last read the constructor makes, after
+  `GetInt` at 123 and after the download at 174–193, so another faulty read
+  wins — and `bad-groups-after-the-download`, which carries a `MessageUrl` and a
+  `[Groups] MaxAgentGroups` that will not parse, throws `FormatException` over
+  the value with `downloads` 1, recording that the GET at 174–193 ran before the
+  read at 198–201 refused. The section-walk precedence is measured, not assumed:
+  `access-control-both` and `access-control-later-empty` show the later section
+  winning even when its value is empty, and `gatekeeper-sections` shows
+  `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,
+  which is what `Util.GetConfigVarFromSections` (2154–2174) does by carrying the
+  running value as the next section's default.
+- `flow/admission.json` — thirty-seven cases, each carrying the config, the eleven
+  `Login` arguments, the reply, the three console commands the constructor
+  registered, the ordered call log of every service call the admission made and
+  every HTTP request it sent. The reply is named by the
+  `LLFailedLoginResponse` static the pin returned, so the eight refusals are told
+  apart by the recording and not by a transcription of their text. The client
+  rule's two arms are separated by an anchored pattern in both directions, the
+  duplicate-presence branch is recorded five ways (stale, live, past the
+  branch by a nil `LastRegionID`, past it by no record at all, and
+  switched off), the exception path is recorded twice — once from a null skeleton
+  whose count throws at 540 and once from a store that refuses — and the token
+  rule at 489 is recorded four ways, the plain refusal beside the braced and
+  the `urn:uuid:` spellings the pin's `UUID.TryParse` takes and the dashed
+  form it refuses. Seven `SetLevel` cases and one console case share the file
+  and are checked by their own tests. The twenty-second is
+  `live-session-message-key-controls`, whose `[Messaging] MessageKey` carries a
+  carriage return, a line feed, a tab, a vertical tab, a form feed, a NUL, a
+  DEL, a no-break space and the three entity characters; the ini format is
+  line-based and Nini-core 0.9.2.16 refuses a line feed inside a value, so the
+  case carries the key as a `config_memory` row the oracle installed on the
+  loaded config source before the constructor read it, beside the ini text the
+  file held.
+  Each case also carries the `stubs` block its stubs were configured with — the
+  account's level, principal, scope and refusal, the token and real id, the
+  GridUser record, the region's shape and URI, the presence count and the
+  inventory skeleton — so a Rust test can be fed the pin's own inputs and
+  compared on its outputs alone; a recording of outputs only would leave such a
+  test comparing Ferroan against its own expectations. The call log carries the
+  pin's own signature for every call, down to the `out realID` the
+  four-argument `Authenticate` writes and the `(position)` and `(look)` the
+  `LoggedOut` calls carry.
+- `flow/god-kill-request.xml` — the `grid_instant_message` body the pin's
+  `InstantMessageServiceConnector.SendInstantMessage` put on the wire, captured
+  from a loopback listener rather than read out of the service's fields. This is
+  the evidence for the member tags: sixteen `<string>` members, the
+  connector's own `region_handle` as an **`<i4>`** (its caller assigns a CLR
+  `int` at `InstantMessageServiceConnector.cs` 51, after the converter
+  returned), and `message_key` present only when `[Messaging]` holds one — the
+  no-key case is in `admission.json` with seventeen members against this one's
+  eighteen.
+- `flow/god-kill.json` — the same POSTs a second time, as the writer emitted
+  them and not as a document reads them: one row per `grid_instant_message`,
+  carrying the key the pin read, the body's own `to_agent_id` and `region_id`
+  checked against the recorders' answers, the fixed timestamp, the posted byte
+  count, the folded body's byte count and digest, the folded body itself, and
+  the request head's `Content-Type` as the listener received it — the writer is
+  `XmlRpcRequest.Send` inside the pinned `Library/xmlrpc.dll`, a binary and not
+  source in the tree, and it posts the bare media type with no charset.
+  This is the evidence for the **escaping**: the file above is re-rendered from
+  a parsed document, and a parsed value read through `InnerText` decodes a
+  character reference back to the character it names, so it cannot tell `&#xD;`
+  from a carriage return. The pin posts the carriage return, the line feed and
+  the tab **raw**, spells the vertical tab, the form feed and the NUL `&#xB;`,
+  `&#xC;` and `&#x0;` — uppercase, unpadded — and leaves the DEL and the
+  no-break space raw, which is the rule `crates/ferroan-services/src/login/god_kill.rs`'s
+  `escape()` now carries and `every_posted_god_kill_body_is_the_pin_s` compares
+  byte for byte. The response-side recording above says the same rule, so the
+  two serializers of `xmlrpc.dll` agree.
+- `flow/manifest.txt` — the revision and every member the recording fixes
+  rather than captures.
+
+`flow/` holds exactly those five files and `flow verify` fails on a stray one.
+
 The identities are fixed test values. No live grid or real account is involved.
