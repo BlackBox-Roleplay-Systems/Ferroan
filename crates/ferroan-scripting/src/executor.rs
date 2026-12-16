@@ -1213,6 +1213,30 @@ pub(crate) fn session_event_handlers(session: &RegionSession) -> u64 {
     unsafe { ferroan_executor_region_event_handlers(session.raw) }
 }
 
+/// Whether the session has a handler in flight (Q494): the engine's own
+/// `Script::isHandlerActive`, which the drive's delivery point tests at the
+/// top of every slice — a drive that finds a handler active resumes it
+/// instead of delivering the posted head. The scheduler reads it between
+/// drives so the detect-array publication keys off the drive it is about to
+/// run: a resume drive delivers no head, and the pin's `RunningEvent`
+/// (`RuntimeState.cs` 468, set when a handler starts and left standing
+/// across the sleep's park and resume) still carries the parked event's
+/// records, so the publication must leave the parked event's array standing.
+pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call neither frees it nor keeps it. The answer
+    // is one int the engine computed from the session it owns.
+    // Lifetime: no borrow of the session outlives the call, and the answer
+    // borrows nothing.
+    // Threading: the script thread is the caller and owns the session; the
+    // type is not `Send`, so no other thread calls through this handle while
+    // a drive runs.
+    // Bounds: the call takes that one pointer and returns one int; no buffer
+    // crosses the boundary.
+    unsafe { ferroan_executor_region_handler_active(session.raw) != 0 }
+}
+
 /// Whether the session's script declares a `touch` handler, the pin's
 /// `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631, which asks the
 /// engine's `FindEvent(TOUCH)` for the same handler set). The touch event is
@@ -5088,6 +5112,7 @@ unsafe extern "C" {
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
+    fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,
