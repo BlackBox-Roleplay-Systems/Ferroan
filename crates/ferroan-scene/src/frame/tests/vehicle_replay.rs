@@ -54,6 +54,13 @@ const VEHICLE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// The longest the replay waits for the frame's say note.
 const VEHICLE_WAIT: Duration = Duration::from_secs(30);
 
+/// The silence a parked start's last drive must leave after the recording's
+/// own say count. Paid only by the nine cases the pin refuses, because only
+/// they have a later drive to wait out: `finished` is "no pending event, no
+/// handler in flight and no sleep", so a start that ran to its end has no
+/// note after its first.
+const VEHICLE_SILENCE: Duration = Duration::from_millis(1000);
+
 /// The part ids of the replay, distinct per section.
 const VEHICLE_ROOT_UUID: u128 = 0x4720_0001;
 const VEHICLE_PHYSICAL_UUID: u128 = 0x4720_0002;
@@ -551,9 +558,29 @@ fn vehicle_part(uuid: Uuid, flags: u32, item: u128) -> ObjectPart {
     part
 }
 
-/// A frame holding one group per entry, each with its own parts.
+/// The stock ini `TerrainFrame::with_objects` builds its worker from
+/// (`default_jolt_config`, `crates/ferroan-scene/src/frame.rs` 8921-8923). It
+/// carries no `[InWorldz.Phlox]` section, so the region runs the engine
+/// throttles' own defaults, both switches on (`PhloxEngine.cs` 185 and 304,
+/// `EngineThrottles::defaults` at `crates/ferroan-scripting/src/throttles.rs`
+/// 46-53).
+const VEHICLE_INI_STOCK: &str = "[Startup]\nphysics = Jolt\n";
+
+/// A frame holding one group per entry, each with its own parts, on the stock
+/// ini.
 fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
-    TerrainFrame::with_objects(
+    vehicle_groups_with_ini(VEHICLE_INI_STOCK, groups)
+}
+
+/// The same frame on an ini the caller names. This is how the refusal tests
+/// reach the region's `ChatThrottle`: `EngineThrottles::from_config`
+/// (`crates/ferroan-scripting/src/throttles.rs` 61-77) reads
+/// `[InWorldz.Phlox] ChatThrottle` and answers the pin's default `true` when
+/// the section is absent, and the frame holds that reading as
+/// `notecard_chat_throttle` (`crates/ferroan-scene/src/frame.rs` 3687).
+fn vehicle_groups_with_ini(ini: &str, groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
+    TerrainFrame::with_object_settings(
+        None,
         None,
         Arc::new(
             groups
@@ -566,6 +593,11 @@ fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
                 .collect(),
         ),
         None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        ferroan_config::Config::parse(ini).unwrap(),
     )
     .unwrap()
 }
@@ -605,14 +637,27 @@ fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
 /// went red three runs in five at load average 78 on the same test binary
 /// hash, green on the retry (`.scratch/test-vehicle8.log`,
 /// `.scratch/retry1.log`, `.scratch/retry2.log`, `.scratch/retry3.log`).
+/// The sink's says arrive over as many drives as the script needs, so this
+/// drains them up to `expected` — the recording's own count for the case — and
+/// a parked start, the nine the pin refuses, must then leave [`VEHICLE_SILENCE`]
+/// of nothing. A refused call pauses the script inside its `state_entry` for
+/// `ChatSleep`'s 15 ms (`LSLSystemAPI.cs` 258-261, through `ScriptShoutError`
+/// 269-272 and `LSLError` 277), so its shout is the first drive's whole note
+/// and the three channel-0 lines come from the drive the scheduler runs when it
+/// serves the wake; the pin's own harness pumps past that pause the same way
+/// (`Set/Vehicle.cs`'s section runs "pumps to its says"). A start that ran to
+/// its end has one drive and one note, as it always had.
 fn run_case(
     frame: &TerrainFrame,
     part: Uuid,
     item: u128,
     source: &str,
+    expected: usize,
+    what: &str,
 ) -> (
     bool,
     bool,
+    f32,
     Vec<HostSay>,
     Vec<HostSay>,
     Option<Option<crate::Vehicle>>,
@@ -631,22 +676,41 @@ fn run_case(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let (ran_state_entry, finished, answered, truncated) = match outcome {
+    let (ran_state_entry, finished, sleep, answered, truncated) = match outcome {
         RegionScriptOutcome::Started {
             says,
             ran_state_entry,
             finished,
+            sleep,
             says_truncated,
             ..
-        } => (ran_state_entry, finished, says, says_truncated),
+        } => (ran_state_entry, finished, sleep, says, says_truncated),
         other => panic!("the case did not start: {other:?}"),
     };
-    let notes = match rx.recv_timeout(VEHICLE_WAIT) {
-        Ok(ferroan_scripting::RegionNote::Says(notes)) => notes,
-        Ok(other) => panic!("the sink got {other:?}"),
-        // A start that said nothing need not raise the note at all.
-        Err(_) => Vec::new(),
-    };
+    let mut notes: Vec<HostSay> = Vec::new();
+    while notes.len() < expected {
+        let note = rx.recv_timeout(VEHICLE_WAIT).unwrap_or_else(|error| {
+            panic!(
+                "{what}: the run delivered {} of the {expected} says the pin recorded: {error}",
+                notes.len()
+            )
+        });
+        match note {
+            ferroan_scripting::RegionNote::Says(more) => notes.extend(more),
+            other => panic!("{what}: the sink got {other:?}"),
+        }
+    }
+    if !finished
+        && let Ok(ferroan_scripting::RegionNote::Says(more)) = rx.recv_timeout(VEHICLE_SILENCE)
+    {
+        panic!(
+            "{what}: {} says arrived after the recording's {expected}: {:?}",
+            more.len(),
+            more.iter()
+                .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+                .collect::<Vec<_>>()
+        );
+    }
     assert!(
         !truncated,
         "the start's says were cut at the cap, so the sink's are not the script's"
@@ -668,7 +732,7 @@ fn run_case(
         .local_id_of_uuid(part)
         .unwrap_or_else(|| panic!("no live part carries {part}"));
     let store = frame.part_vehicle(local).unwrap().blocking_wait().unwrap();
-    (ran_state_entry, finished, notes, answered, store)
+    (ran_state_entry, finished, sleep, notes, answered, store)
 }
 
 /// Every forward the frame's vehicle handlers made, read on the frame thread
@@ -693,11 +757,50 @@ fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
         let part_uuid = Uuid::from_u128(uuid);
         let item = VEHICLE_ITEM_BASE + index as u128;
         let frame = vehicle_groups(vec![vec![vehicle_part(part_uuid, flags, item)]]);
-        let (ran_state_entry, finished, notes, _answered, store) =
-            run_case(&frame, part_uuid, item, source);
         let what = format!("{} case {}", section.name, case.name);
-        assert!(ran_state_entry, "{what}: state_entry did not run");
-        assert!(finished, "{what}: the region start did not finish");
+        let (ran_state_entry, finished, sleep, notes, _answered, store) =
+            run_case(&frame, part_uuid, item, source, case.says.len(), &what);
+        // A case the pin refused parks the script inside its `state_entry` for
+        // `ChatSleep`'s 15 ms, so the start's first drive ends with the handler
+        // suspended and both readouts of a completed start read false:
+        // `ran_state_entry` is "state_entry ran to completion" and `finished` is
+        // "no pending event, no handler in flight and no sleep". The recording's
+        // nine four-line cases are exactly those, the DEBUG_CHANNEL shout ahead
+        // of the three channel-0 lines, and the pause is what splits them across
+        // two drives. A case with no shout ran to its end on one drive, as it
+        // did before the pause existed.
+        let refused = case
+            .says
+            .iter()
+            .any(|say| say.channel == ferroan_scripting::DEBUG_CHANNEL);
+        if refused {
+            assert!(
+                !finished,
+                "{what}: the refused case's start reports it finished while the handler was \
+                 parked for the pin's ChatSleep"
+            );
+            assert!(
+                !ran_state_entry,
+                "{what}: state_entry ran to completion on a call the pin refused, so the pause \
+                 never reached the script"
+            );
+            // The park, not its figure: `RegionStart::sleep` is the script's
+            // remaining sleep read at the end of the drive (`executor.cpp`
+            // 10565-10567, `Script::getSleep`), the engine's own field and not
+            // the handler's, and a loaded host moves it — this row measured
+            // 28.9 ms for a 15 ms pause at load average 95. The handler's own
+            // figure is tied where it is produced, on the answer's `sleep_ms`,
+            // by the throttle test below and the two refusal tests beside it.
+            assert!(
+                sleep > 0.0,
+                "{what}: the refused case's start reports no sleep at all, so the pin's \
+                 ChatSleep never reached the engine (LSLSystemAPI.cs 258-261, through \
+                 ScriptShoutError 269-272 and LSLError 277)"
+            );
+        } else {
+            assert!(ran_state_entry, "{what}: state_entry did not run");
+            assert!(finished, "{what}: the region start did not finish");
+        }
         // The sink's says are the whole of what the script said, which is what
         // the recording holds; the answer's are the first drive's alone and the
         // prefix check inside `run_case` ties the two together.
@@ -795,9 +898,12 @@ fn the_linkset_section_matches_the_phlox_recording() {
         let mut child_part = vehicle_part(child, 0, item);
         child_part.link_num = 2;
         let frame = vehicle_groups(vec![vec![root_part, child_part]]);
-        let (ran_state_entry, finished, notes, _answered, _unused) =
-            run_case(&frame, child, item, source);
         let what = format!("linkset case {}", case.name);
+        // Neither of the linkset section's two cases is refused, so neither
+        // parks and both readouts of a completed start hold, as they did before
+        // the refusal's pause existed.
+        let (ran_state_entry, finished, _sleep, notes, _answered, _unused) =
+            run_case(&frame, child, item, source, case.says.len(), &what);
         assert!(ran_state_entry, "{what}: state_entry did not run");
         assert!(finished, "{what}: the region start did not finish");
         assert_says(&what, &notes, &case.says);
@@ -1378,7 +1484,15 @@ fn an_invalid_type_is_shouted_and_stores_nothing() {
             shout,
         } => {
             assert_eq!(value, SceneValue::Void);
-            assert_eq!(sleep_ms, 0, "the refusal slept");
+            // The pin's own figure, not Ferroan's constant: `ChatSleep`
+            // (`LSLSystemAPI.cs` 258-261) is `ScriptSleep(15)`, and `LSLError`
+            // (277) reaches it through `ScriptShoutError` (269-272). This frame
+            // runs `ChatThrottle`'s default, true (`PhloxEngine.cs` 185), so
+            // the pause is the 15 and not nothing.
+            assert_eq!(
+                sleep_ms, 15,
+                "the refusal did not leave the pin's ChatSleep pause of 15 ms"
+            );
             assert_eq!(
                 shout.as_deref(),
                 Some("Script error: LSL Runtime Error: llSetVehicleType(6) is not valid."),
@@ -1490,6 +1604,71 @@ fn vehicle_refusal_cases() -> Vec<(&'static str, i32, ferroan_scripting::SceneAr
     ]
 }
 
+/// The refusal's pause is `ChatSleep`'s, and it follows the region's
+/// `ChatThrottle` rather than a constant of its own. All four refusals are
+/// `LSLError` (2561, 2578, 2594 and 2610); `LSLError` (277) is
+/// `ScriptShoutError("LSL Runtime Error: " + msg)`; `ScriptShoutError`
+/// (269-272) shouts and then calls `ChatSleep`; and `ChatSleep` (258-261) is
+/// `ScriptSleep(15)` while `ChatThrottle` is on and nothing when it is off.
+/// The switch defaults to true (`PhloxEngine.cs` 185) and is read from
+/// `[InWorldz.Phlox] ChatThrottle` at 304.
+///
+/// Neither figure comes from a fixture, and that is stated rather than hidden:
+/// the pin's own harness runs the switch **off** — `simulator-data.txt`'s
+/// section inis carry `ChatThrottle = false`, the same ini
+/// `simulator_data_replay.rs` 199-200 uses — so no recording carries a
+/// refusal's pause. 15 is `ScriptSleep(15)` at 259 and 0 is the same line's
+/// `if`. `PhySleep` is not measured here and cannot be: the four refusals
+/// `return` before the `try`, so the three `finally { PhySleep(); }` bodies
+/// (2569, 2586 and 2602) never run it on this path.
+///
+/// Both surfaces are here because one figure alone cannot tell the wrong
+/// implementations apart: a refusal that slept nothing fails the first frame,
+/// and one that slept 15 whatever the switch says fails the second. The shout
+/// is the recording's own on both, so the pause is read off an answer whose
+/// text is already tied to the pin.
+#[test]
+fn a_refusal_pauses_under_the_chat_throttle_and_not_otherwise() {
+    let off = "[Startup]\nphysics = Jolt\n[InWorldz.Phlox]\nChatThrottle = false\n";
+    for (ini, want) in [(VEHICLE_INI_STOCK, 15u32), (off, 0u32)] {
+        let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
+        let frame = vehicle_groups_with_ini(ini, vec![vec![vehicle_part(plain, 0, 0)]]);
+        let local = frame.objects.local_id_of_uuid(plain).expect("the root");
+        for (name, func, args, shout) in vehicle_refusal_cases() {
+            let answer = vehicle_call(&frame, local, func, args);
+            match answer {
+                SceneAnswer::ValueDelayed {
+                    value,
+                    sleep_ms,
+                    shout: raised,
+                } => {
+                    assert_eq!(
+                        value,
+                        SceneValue::Void,
+                        "{name} on a ChatThrottle-ini answered {value:?}"
+                    );
+                    assert_eq!(
+                        sleep_ms,
+                        want,
+                        "{name} paused {sleep_ms} ms on an ini whose ChatThrottle leaves {}",
+                        if want == 0 {
+                            "no pause at all"
+                        } else {
+                            "the pin's 15 ms pause"
+                        }
+                    );
+                    assert_eq!(
+                        raised.as_deref(),
+                        Some(shout.as_str()),
+                        "{name} did not refuse with the text the recording carries"
+                    );
+                }
+                other => panic!("{name} answered {other:?}, not a shouted void"),
+            }
+        }
+    }
+}
+
 /// A call whose part is gone answers the pin's null host on all seven, and the
 /// order that makes it so is the row's own: every guarding body carries the
 /// group-present test as its first condition (2559, 2575-2576 and
@@ -1542,7 +1721,12 @@ fn a_gone_part_answers_the_null_host_on_all_seven() {
                     SceneValue::Void,
                     "{name} answered {value:?} on the live part"
                 );
-                assert_eq!(sleep_ms, 0, "{name} slept on the live part");
+                assert_eq!(
+                    sleep_ms, 15,
+                    "{name} on the live part did not leave the pin's ChatSleep pause of 15 ms \
+                     (`LSLSystemAPI.cs` 258-261 through 269-272 and 277, on `ChatThrottle`'s \
+                     default true at `PhloxEngine.cs` 185)"
+                );
                 assert_eq!(
                     raised.as_deref(),
                     Some(shout.as_str()),

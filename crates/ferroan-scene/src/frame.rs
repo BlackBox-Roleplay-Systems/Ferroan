@@ -17467,18 +17467,30 @@ impl Scene {
     /// (657-662). The value is nothing, the three writes answer, and the
     /// script runs on.
     ///
-    /// `sleep_ms` is 0 on every path this answers. The three bodies that carry
-    /// `finally { PhySleep(); }` (2569, 2586 and 2602) `return` before the
-    /// `try` on the refusal path, so the sleep does not run there; and on the
-    /// paths that do run it, `PhySleep` (297-303) sleeps only while
-    /// `PhysicsThrottle` is on and `PhysicsFrameTimeAvg` is above
-    /// `MAX_PHYSICS_TIME_BEFORE_DILATION` (291), thirty — a scene with no
-    /// physics backend never gets past it. The rotation, flag and read bodies
-    /// carry no `finally` at all.
-    fn vehicle_refusal(body: String) -> SceneAnswer {
+    /// `sleep_ms` is [`line_miss_sleep`] of this region's `ChatThrottle`, the
+    /// pin's own `ChatSleep` (258-261): `ScriptShoutError` (269-272) runs
+    /// `ShoutError` and then `ChatSleep`, and `ChatSleep` is `ScriptSleep(15)`
+    /// while `ChatThrottle` is on and nothing when it is off. The switch
+    /// defaults to true (`PhloxEngine.cs` 185) and is read from
+    /// `[InWorldz.Phlox] ChatThrottle` at 304; the frame holds it as
+    /// [`Self::notecard_chat_throttle`], the same key the notecard misses take
+    /// (`notecard.rs` 929-935, where `line_miss_sleep` is the shout's 15 ms
+    /// and nothing else).
+    ///
+    /// `PhySleep` is not this answer's, and the 15 ms is not it either. The
+    /// three bodies that carry `finally { PhySleep(); }` (2569, 2586 and
+    /// 2602) `return` before the `try` on the refusal path, so that sleep does
+    /// not run there; and on the paths that do run it, `PhySleep` (297-303)
+    /// sleeps only while `PhysicsThrottle` is on and `PhysicsFrameTimeAvg` is
+    /// above `MAX_PHYSICS_TIME_BEFORE_DILATION` (291), thirty — a scene with
+    /// no physics backend never gets past it. The rotation, flag and read
+    /// bodies carry no `finally` at all. `ChatSleep` runs on every one of the
+    /// four refusals, because `LSLError` is the shout and the shout is what
+    /// carries the pause.
+    fn vehicle_refusal(&self, body: String) -> SceneAnswer {
         SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
-            sleep_ms: 0,
+            sleep_ms: line_miss_sleep(self.notecard_chat_throttle),
             shout: Some(script_error_shout(&body)),
         }
     }
@@ -17593,7 +17605,7 @@ impl Scene {
             return SceneAnswer::Failed("llSetVehicleType arrived without its type".into());
         };
         if !crate::vehicle::type_valid(code) {
-            return Self::vehicle_refusal(format!(
+            return self.vehicle_refusal(format!(
                 "LSL Runtime Error: llSetVehicleType({code}) is not valid."
             ));
         }
@@ -17647,7 +17659,7 @@ impl Scene {
             || !(crate::vehicle::float_param_valid(code)
                 || crate::vehicle::vector_param_valid(code))
         {
-            return Self::vehicle_refusal(format!(
+            return self.vehicle_refusal(format!(
                 "LSL Runtime Error: llSetVehicleFloatParam({code}, {}) is not valid.",
                 crate::xml::format_f32(value)
             ));
@@ -17696,7 +17708,7 @@ impl Scene {
             );
         };
         if value.iter().any(|axis| axis.is_nan()) || !crate::vehicle::vector_param_valid(code) {
-            return Self::vehicle_refusal(format!(
+            return self.vehicle_refusal(format!(
                 "LSL Runtime Error: llSetVehicleVectorParam({code}, <{}, {}, {}>) is not valid.",
                 crate::xml::format_f32(value[0]),
                 crate::xml::format_f32(value[1]),
@@ -17749,7 +17761,7 @@ impl Scene {
         };
         if rotation.iter().any(|word| word.is_nan()) || !crate::vehicle::rotation_param_valid(code)
         {
-            return Self::vehicle_refusal(format!(
+            return self.vehicle_refusal(format!(
                 "LSL Runtime Error: llSetVehicleRotationParam({code}, <{}, {}, {}, {}>) is not valid.",
                 crate::xml::format_f32(rotation[0]),
                 crate::xml::format_f32(rotation[1]),
