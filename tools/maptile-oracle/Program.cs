@@ -81,8 +81,8 @@ foreach (Oracle.MapTileCase tile in Oracle.Cases())
         return 1;
     }
 
-    Oracle.SetHeightmap(scene, tile);
-    Oracle.SetSettings(scene, tile);
+    Oracle.SetHeightmap(scene, tile.Width, tile.Height, tile.Pattern);
+    Oracle.SetSettings(scene, tile.Water, tile.Start, tile.Range, tile.Textures);
     foreach (UUID id in tile.Textures)
     {
         if (textures.TryGetValue(id, out byte[] data))
@@ -155,18 +155,220 @@ foreach (Oracle.MapTileCase tile in Oracle.Cases())
         .Append(tile.Pattern).Append('\n');
 }
 
+// P5.57a, Q673: the prim pass. Each case builds a fresh scene, adds its prims
+// as real SceneObjectGroup parts, reads back the values DrawObjectVolume sees
+// and records them with the pre-encode bitmap's pixels. The comparison against
+// Ferroan is the section 5 item 1 tolerance - every channel within 2 - because
+// the two rasterizers' antialiasing is not bit-identical; the terrain half of
+// each bitmap is the Q672 renderer's and matches exactly, as cases.txt proves.
+var primLines = new StringBuilder();
+primLines.Append("pin ").Append(revision).Append('\n');
+int primColourType = -1;
+int primAlphaType = -1;
+int uuidTail = 1;
+
+int primSceneIndex = 0;
+foreach (Oracle.PrimCase tile in Oracle.PrimCases())
+{
+    // A fresh scene per case: the pass draws whatever entities the scene
+    // holds, so a case must not inherit the last one's prims. Each scene
+    // registers with the grid service, which refuses a region overlapping
+    // one already registered and a second region under one name
+    // (GridService.cs 236-268), so every case carries its own name and
+    // sits one grid square east of the terrain loop's scene and of the
+    // cases before it. The name and location are inert for the bitmap:
+    // the pass reads the heightmap and the region's sizes, and all of
+    // those are scene-local.
+    Scene primScene = helpers.SetupScene(
+        $"maptile-prim-{primSceneIndex}", UUID.Random(), 1001u + (uint)primSceneIndex, 1000);
+    primSceneIndex++;
+    SceneHelpers.SetupSceneModules(primScene, new TerrainModule());
+
+    Oracle.SetHeightmap(primScene, tile.Width, tile.Height, tile.Pattern);
+    Oracle.SetSettings(primScene, tile.Water, tile.Start, tile.Range, tile.Textures);
+    foreach (UUID id in tile.Textures)
+    {
+        if (textures.TryGetValue(id, out byte[] data))
+            Oracle.Store(primScene, id, data);
+    }
+
+    var records = new List<Oracle.PrimRecord>();
+    uint localIdTail = 0;
+    foreach (Oracle.PrimSpec spec in tile.Prims)
+        records.Add(Oracle.AddPrim(primScene, spec, uuidTail++, ++localIdTail));
+
+    IConfigSource config = new IniConfigSource();
+    config.AddConfig("Map");
+    config.Configs["Map"].Set("MapImageModule", "MapImageModule");
+    config.Configs["Map"].Set("TextureOnMapTile", tile.Textured ? "true" : "false");
+    config.Configs["Map"].Set("MapColorWater", tile.Colours[0]);
+    for (int index = 0; index < 4; index++)
+        config.Configs["Map"].Set($"MapColor{index + 1}", tile.Colours[index + 1]);
+
+    var module = new MapImageModule();
+    module.Initialise(config);
+    module.AddRegion(primScene);
+
+    SKBitmap bitmap = module.CreateMapTile();
+    if (bitmap == null)
+    {
+        Console.Error.WriteLine($"case {tile.Name}: CreateMapTile returned null");
+        return 1;
+    }
+
+    if (primColourType < 0)
+    {
+        primColourType = (int)bitmap.ColorType;
+        primAlphaType = (int)bitmap.AlphaType;
+        if (bitmap.RowBytes != bitmap.Width * 4)
+        {
+            Console.Error.WriteLine($"case {tile.Name}: row bytes {bitmap.RowBytes}");
+            return 1;
+        }
+    }
+
+    string heightmap = Oracle.HeightmapDigest(primScene.Heightmap);
+    string pixels = Oracle.BitmapPixels(bitmap);
+    bitmap.Dispose();
+
+    RegionSettings settings = primScene.RegionInfo.RegionSettings;
+    primLines.Append("case ")
+        .Append(tile.Name).Append(' ')
+        .Append(tile.Textured ? "textured" : "shaded").Append(' ')
+        .Append(tile.Width).Append(' ').Append(tile.Height).Append(' ')
+        .Append(Oracle.Number(tile.Water)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1SW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1NW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1SE)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation1NE)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2SW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2NW)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2SE)).Append(' ')
+        .Append(Oracle.Number(settings.Elevation2NE)).Append(' ')
+        .Append(settings.TerrainTexture1).Append(' ')
+        .Append(settings.TerrainTexture2).Append(' ')
+        .Append(settings.TerrainTexture3).Append(' ')
+        .Append(settings.TerrainTexture4).Append(' ')
+        .Append(tile.Colours[0]).Append(' ')
+        .Append(tile.Colours[1]).Append(' ')
+        .Append(tile.Colours[2]).Append(' ')
+        .Append(tile.Colours[3]).Append(' ')
+        .Append(tile.Colours[4]).Append(' ')
+        .Append(heightmap).Append(' ')
+        .Append(tile.Pattern).Append(' ')
+        .Append(primScene.RegionInfo.RegionSizeX).Append(' ')
+        .Append(primScene.RegionInfo.RegionSizeY).Append(' ')
+        .Append(records.Count).Append(' ');
+    foreach (Oracle.PrimRecord record in records)
+    {
+        primLines.Append(record.LocalId).Append(';')
+            .Append(Oracle.NumberF(record.Position.X)).Append(';')
+            .Append(Oracle.NumberF(record.Position.Y)).Append(';')
+            .Append(Oracle.NumberF(record.Position.Z)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.X)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.Y)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.Z)).Append(';')
+            .Append(Oracle.NumberF(record.Rotation.W)).Append(';')
+            .Append(Oracle.NumberF(record.Scale.X)).Append(';')
+            .Append(Oracle.NumberF(record.Scale.Y)).Append(';')
+            .Append(Oracle.NumberF(record.Scale.Z)).Append(';')
+            .Append(record.PCode).Append(';');
+        if (record.Texture is OpenMetaverse.Color4 texture)
+            primLines.Append(Oracle.NumberF(texture.R)).Append(',')
+                .Append(Oracle.NumberF(texture.G)).Append(',')
+                .Append(Oracle.NumberF(texture.B)).Append(',')
+                .Append(Oracle.NumberF(texture.A));
+        else
+            primLines.Append("none");
+        primLines.Append(' ');
+    }
+    primLines.Append(pixels).Append('\n');
+}
+
+// The rotation the prim pass transcribes, measured against the shipped
+// assembly the operator comes from: every draw compares `vector * quaternion`
+// over UtopiaSkye.OpenMetaverse 1.2.9 with the exact form
+// crates/ferroan-modules/src/prim_pass.rs reproduces, products and
+// association alike. The seed and the draw order are fixed, so verify re-runs
+// the same 200,000 draws, and one bit mismatch fails the run before any file
+// is written. The samples are the shipped operator's own answers for every
+// 3125th draw — 64 of them, the even draws on normalized quaternions and the
+// odd on raw ones — and the Rust test compares `rotate` against those bits.
+var rotRnd = new Random(99);
+var rotSamples = new StringBuilder();
+int rotMismatches = 0;
+for (int i = 0; i < 200_000; i++)
+{
+    var q = new Quaternion(
+        (float)(rotRnd.NextDouble() * 2 - 1),
+        (float)(rotRnd.NextDouble() * 2 - 1),
+        (float)(rotRnd.NextDouble() * 2 - 1),
+        (float)(rotRnd.NextDouble() * 2 - 1));
+    bool normalized = i % 2 == 0;
+    if (normalized)
+        q.Normalize();
+    var v = new Vector3(
+        (float)(rotRnd.NextDouble() * 4 - 2),
+        (float)(rotRnd.NextDouble() * 4 - 2),
+        (float)(rotRnd.NextDouble() * 4 - 2));
+    Vector3 shipped = v * q;
+    Vector3 form = Oracle.OmvForm(v, q);
+    if (Oracle.SingleBits(shipped.X) != Oracle.SingleBits(form.X)
+        || Oracle.SingleBits(shipped.Y) != Oracle.SingleBits(form.Y)
+        || Oracle.SingleBits(shipped.Z) != Oracle.SingleBits(form.Z))
+    {
+        rotMismatches++;
+        if (rotMismatches <= 3)
+            Console.Error.WriteLine(
+                $"rotation mismatch v=({v.X:R},{v.Y:R},{v.Z:R}) q=({q.X:R},{q.Y:R},{q.Z:R},{q.W:R}) "
+                + $"shipped=({shipped.X:R},{shipped.Y:R},{shipped.Z:R}) form=({form.X:R},{form.Y:R},{form.Z:R})");
+    }
+    if (i % 3125 == 0)
+    {
+        rotSamples
+            .Append("sample ").Append(i / 3125).Append(normalized ? " n " : " r ")
+            .Append(Oracle.NumberF(v.X)).Append(' ').Append(Oracle.NumberF(v.Y)).Append(' ')
+            .Append(Oracle.NumberF(v.Z)).Append(' ')
+            .Append(Oracle.NumberF(q.X)).Append(' ').Append(Oracle.NumberF(q.Y)).Append(' ')
+            .Append(Oracle.NumberF(q.Z)).Append(' ').Append(Oracle.NumberF(q.W)).Append(' ')
+            .Append(Oracle.NumberF(shipped.X)).Append(' ').Append(Oracle.NumberF(shipped.Y)).Append(' ')
+            .Append(Oracle.NumberF(shipped.Z)).Append('\n');
+    }
+}
+if (rotMismatches != 0)
+{
+    Console.Error.WriteLine($"rotation: {rotMismatches} mismatches over 200000 draws");
+    return 1;
+}
+var rotLines = new StringBuilder();
+rotLines.Append("pin ").Append(revision).Append('\n');
+rotLines.Append("sweep seed 99 draws 200000 mismatches 0\n");
+rotLines.Append(rotSamples);
+
 lines.Insert(lines.ToString().IndexOf('\n') + 1,
     $"layout colour-type {colourType} alpha-type {alphaType}\n");
+primLines.Insert(primLines.ToString().IndexOf('\n') + 1,
+    $"layout colour-type {primColourType} alpha-type {primAlphaType}\n");
 
 byte[] encoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(lines.ToString());
 string digest = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
+byte[] primEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(primLines.ToString());
+string primDigest = Convert.ToHexString(SHA256.HashData(primEncoded)).ToLowerInvariant();
+byte[] rotEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(rotLines.ToString());
+string rotDigest = Convert.ToHexString(SHA256.HashData(rotEncoded)).ToLowerInvariant();
 Directory.CreateDirectory(directory);
 string casesPath = Path.Combine(directory, "cases.txt");
 string digestPath = Path.Combine(directory, "digest.txt");
+string primCasesPath = Path.Combine(directory, "prims.txt");
+string primDigestPath = Path.Combine(directory, "prims-digest.txt");
+string rotProbePath = Path.Combine(directory, "rotprobe.txt");
+string rotProbeDigestPath = Path.Combine(directory, "rotprobe-digest.txt");
 
 if (action == "verify")
 {
-    if (!File.Exists(casesPath) || !File.Exists(digestPath))
+    if (!File.Exists(casesPath) || !File.Exists(digestPath)
+        || !File.Exists(primCasesPath) || !File.Exists(primDigestPath)
+        || !File.Exists(rotProbePath) || !File.Exists(rotProbeDigestPath))
     {
         Console.Error.WriteLine("map tile fixture is missing");
         return 1;
@@ -178,14 +380,34 @@ if (action == "verify")
         Console.Error.WriteLine($"map tile fixture differs: {digest}");
         return 1;
     }
+    byte[] storedPrims = File.ReadAllBytes(primCasesPath);
+    string storedPrimDigest = File.ReadAllText(primDigestPath).Trim();
+    if (!storedPrims.AsSpan().SequenceEqual(primEncoded) || storedPrimDigest != primDigest)
+    {
+        Console.Error.WriteLine($"map tile prim fixture differs: {primDigest}");
+        return 1;
+    }
+    byte[] storedRot = File.ReadAllBytes(rotProbePath);
+    string storedRotDigest = File.ReadAllText(rotProbeDigestPath).Trim();
+    if (!storedRot.AsSpan().SequenceEqual(rotEncoded) || storedRotDigest != rotDigest)
+    {
+        Console.Error.WriteLine($"map tile rotation fixture differs: {rotDigest}");
+        return 1;
+    }
 }
 else
 {
     File.WriteAllBytes(casesPath, encoded);
     File.WriteAllText(digestPath, digest + "\n", new UTF8Encoding(false));
+    File.WriteAllBytes(primCasesPath, primEncoded);
+    File.WriteAllText(primDigestPath, primDigest + "\n", new UTF8Encoding(false));
+    File.WriteAllBytes(rotProbePath, rotEncoded);
+    File.WriteAllText(rotProbeDigestPath, rotDigest + "\n", new UTF8Encoding(false));
 }
 
 Console.WriteLine($"map tile: {colourType} {alphaType} {digest}");
+Console.WriteLine($"map tile prims: {primColourType} {primAlphaType} {primDigest}");
+Console.WriteLine($"map tile rotprobe: {rotDigest}");
 return 0;
 
 /// The cases, the scene setup and the digests.
@@ -526,13 +748,13 @@ static class Oracle
         };
     }
 
-    public static void SetHeightmap(Scene scene, MapTileCase tile)
+    public static void SetHeightmap(Scene scene, int width, int height, string pattern)
     {
-        var channel = new TerrainChannel(tile.Width, tile.Height);
-        string[] pattern = tile.Pattern.Split(':');
-        for (int x = 0; x < tile.Width; x++)
-            for (int y = 0; y < tile.Height; y++)
-                channel[x, y] = HeightAt(pattern, tile.Width, x, y);
+        var channel = new TerrainChannel(width, height);
+        string[] cells = pattern.Split(':');
+        for (int x = 0; x < width; x++)
+            for (int y = 0; y < height; y++)
+                channel[x, y] = HeightAt(cells, width, x, y);
         scene.Heightmap = channel;
     }
 
@@ -567,22 +789,27 @@ static class Oracle
         return (float)value;
     }
 
-    public static void SetSettings(Scene scene, MapTileCase tile)
+    public static void SetSettings(
+        Scene scene,
+        double water,
+        double[] start,
+        double[] range,
+        UUID[] textures)
     {
         RegionSettings settings = scene.RegionInfo.RegionSettings;
-        settings.WaterHeight = tile.Water;
-        settings.Elevation1SW = tile.Start[0];
-        settings.Elevation1NW = tile.Start[1];
-        settings.Elevation1SE = tile.Start[2];
-        settings.Elevation1NE = tile.Start[3];
-        settings.Elevation2SW = tile.Range[0];
-        settings.Elevation2NW = tile.Range[1];
-        settings.Elevation2SE = tile.Range[2];
-        settings.Elevation2NE = tile.Range[3];
-        settings.TerrainTexture1 = tile.Textures[0];
-        settings.TerrainTexture2 = tile.Textures[1];
-        settings.TerrainTexture3 = tile.Textures[2];
-        settings.TerrainTexture4 = tile.Textures[3];
+        settings.WaterHeight = water;
+        settings.Elevation1SW = start[0];
+        settings.Elevation1NW = start[1];
+        settings.Elevation1SE = start[2];
+        settings.Elevation1NE = start[3];
+        settings.Elevation2SW = range[0];
+        settings.Elevation2NW = range[1];
+        settings.Elevation2SE = range[2];
+        settings.Elevation2NE = range[3];
+        settings.TerrainTexture1 = textures[0];
+        settings.TerrainTexture2 = textures[1];
+        settings.TerrainTexture3 = textures[2];
+        settings.TerrainTexture4 = textures[3];
     }
 
     public static void Store(Scene scene, UUID id, byte[] data)
@@ -630,6 +857,26 @@ static class Oracle
         return Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
     }
 
+    /// The bitmap's pixels in logical RGBA order, row major from the top left,
+    /// as base64. Q673's prim cases compare every channel within 2 against
+    /// Ferroan's own bitmap, so the recording carries the pixels and not only
+    /// their digest.
+    public static string BitmapPixels(SKBitmap bitmap)
+    {
+        var bytes = new byte[bitmap.Width * bitmap.Height * 4];
+        int index = 0;
+        for (int y = 0; y < bitmap.Height; y++)
+            for (int x = 0; x < bitmap.Width; x++)
+            {
+                SKColor colour = bitmap.GetPixel(x, y);
+                bytes[index++] = colour.Red;
+                bytes[index++] = colour.Green;
+                bytes[index++] = colour.Blue;
+                bytes[index++] = colour.Alpha;
+            }
+        return Convert.ToBase64String(bytes);
+    }
+
     public static Dictionary<UUID, byte[]> ReadTextures(string path)
     {
         var textures = new Dictionary<UUID, byte[]>();
@@ -655,7 +902,360 @@ static class Oracle
     public static string Number(double value) =>
         value.ToString("R", CultureInfo.InvariantCulture);
 
+    /// A `float` in the shortest form that round-trips, so the Rust side's
+    /// `parse::<f32>()` answers the same bits.
+    public static string NumberF(float value) =>
+        value.ToString("R", CultureInfo.InvariantCulture);
+
+    /// The exact form of OpenMetaverse's `Vector3.operator *(Vector3,
+    /// Quaternion)` (`OpenMetaverse.Types/Vector3.cs` 1557–1582 at the
+    /// libopenmetaverse pin), with the operator's own intermediate products
+    /// and association — the same form `crates/ferroan-modules/src/prim_pass.rs`'s
+    /// `rotate` reproduces in Rust. The sweep compares it against the shipped
+    /// operator bit for bit over 200,000 fixed-seed draws.
+    public static Vector3 OmvForm(Vector3 vec, Quaternion rot)
+    {
+        float x2 = rot.X + rot.X;
+        float y2 = rot.Y + rot.Y;
+        float z2 = rot.Z + rot.Z;
+        float wx2 = rot.W * x2;
+        float wy2 = rot.W * y2;
+        float wz2 = rot.W * z2;
+        float xx2 = rot.X * x2;
+        float xy2 = rot.X * y2;
+        float xz2 = rot.X * z2;
+        float yy2 = rot.Y * y2;
+        float yz2 = rot.Y * z2;
+        float zz2 = rot.Z * z2;
+        float vX = vec.X, vY = vec.Y, vZ = vec.Z;
+        return new Vector3(
+            vX * (1.0f - yy2 - zz2) + vY * (xy2 - wz2) + vZ * (xz2 + wy2),
+            vX * (xy2 + wz2) + vY * (1.0f - xx2 - zz2) + vZ * (yz2 - wx2),
+            vX * (xz2 - wy2) + vY * (yz2 + wx2) + vZ * (1.0f - xx2 - yy2));
+    }
+
+    /// A `float` as its bits, so the sweep compares answers by value and not
+    /// by rounding.
+    public static uint SingleBits(float value) => BitConverter.SingleToUInt32Bits(value);
+
     static double Parse(string text) => double.Parse(text, CultureInfo.InvariantCulture);
 
     static int ToInt(string text) => int.Parse(text, CultureInfo.InvariantCulture);
+
+    /// One prim case: the terrain fields of a `MapTileCase` plus the prims the
+    /// scene holds.
+    public sealed class PrimCase
+    {
+        public string Name = "";
+        public bool Textured;
+        public int Width = 16;
+        public int Height = 16;
+
+        /// The same four pattern kinds as `MapTileCase.Pattern`.
+        public string Pattern = "flat:20";
+        public double Water = 10;
+
+        /// Elevation1 and Elevation2 in wire order SW, NW, SE, NE.
+        public double[] Start = { 10, 10, 10, 10 };
+        public double[] Range = { 60, 60, 60, 60 };
+        public UUID[] Textures = { UUID.Zero, UUID.Zero, UUID.Zero, UUID.Zero };
+
+        /// `MapColorWater`, then `MapColor1` to `MapColor4`.
+        public string[] Colours = { "#1D475F", "#A58976", "#455931", "#A29A8D", "#C8C8C8" };
+        public PrimSpec[] Prims = Array.Empty<PrimSpec>();
+    }
+
+    /// One prim's intended inputs. `AddPrim` writes them into a real part and
+    /// reads back what `DrawObjectVolume` will see; the read-back, not these,
+    /// is what the fixture records.
+    public sealed class PrimSpec
+    {
+        public Vector3 Position;
+        public Quaternion Rotation = Quaternion.Identity;
+        public Vector3 Scale = new Vector3(2, 2, 2);
+
+        /// `PCodeEnum.Primitive`, 9: any pcode but Tree (255), NewTree (111)
+        /// and Grass (95) is drawn.
+        public byte PCode = 9;
+
+        /// The default texture's RGBA, or null for a part whose texture entry
+        /// has no default face, which `MapImageModule.cs` 330-333 skips. The
+        /// literals carry their `f` suffixes on purpose: the shipped
+        /// `UtopiaSkye.OpenMetaverse` 1.2.9 `Color4` has both a
+        /// `(byte, byte, byte, byte)` and a `(float, float, float, float)`
+        /// constructor, and C#'s implicit constant conversion binds an int
+        /// literal to the byte one, so `new Color4(1, 1, 1, 1)` is 1/255 per
+        /// channel and not white.
+        public Color4? Texture = new Color4(1f, 1f, 1f, 1f);
+    }
+
+    /// What `DrawObjectVolume` reads from one part after the scene holds it.
+    public sealed class PrimRecord
+    {
+        /// The per-case sequential stand-in for the id the scene allocated;
+        /// see `AddPrim`.
+        public uint LocalId;
+        public Vector3 Position;
+        public Quaternion Rotation;
+        public Vector3 Scale;
+        public byte PCode;
+        public Color4? Texture;
+    }
+
+    public static IEnumerable<PrimCase> PrimCases()
+    {
+        // The base terrain for most cases is a flat 20 m map with water at 10:
+        // every cell is land, painted (20, 100, 20) by the shaded renderer, so
+        // a prim's dot is visible against it and the terrain half of each
+        // bitmap is the Q672 renderer's exact output.
+        yield return new PrimCase
+        {
+            // A 2 m cube south of centre with a white texture: the dot is
+            // black, the inverse of white, and the Y flip about width - 1 puts
+            // it at rows 10 and 11, not 3 and 4. A port that dropped the flip
+            // answers a different bitmap; this case is square, so one flipped
+            // about the height answers the same one - prim-flip-16x32 below is
+            // the case that tells the two apart.
+            Name = "prim-box-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 4, 25) },
+            },
+        };
+        yield return new PrimCase
+        {
+            // A mid-tone texture inverts channel by channel: 0.5, 0.25 and
+            // 0.75 give 128, 192 and 64 after the byte round trip.
+            Name = "prim-inverse-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec
+                {
+                    Position = new Vector3(8, 8, 25),
+                    Texture = new Color4(0.5f, 0.25f, 0.75f, 1f),
+                },
+            },
+        };
+        yield return new PrimCase
+        {
+            // A black texture inverts to white, which 341-343 reads as "keep
+            // the default grey": the dot is (128, 128, 128), not white.
+            Name = "prim-grey-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 8, 25), Texture = new Color4(0f, 0f, 0f, 1f) },
+            },
+        };
+        yield return new PrimCase
+        {
+            // A 2x4x2 box rotated 90 degrees about Z: the footprint swaps from
+            // two columns by four rows to four columns by two, so the rotation
+            // is visible in the bitmap, and every projected edge lands on an
+            // integer pixel boundary, which keeps the case free of the
+            // antialiased pixels where the two rasterizers' coverage models
+            // part ways (docs/found/Q673.md measures them).
+            Name = "prim-rotate-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec
+                {
+                    Position = new Vector3(8, 8, 25),
+                    Rotation = new Quaternion(0, 0, 0.70710678f, 0.70710678f),
+                    Scale = new Vector3(2, 4, 2),
+                },
+            },
+        };
+        yield return new PrimCase
+        {
+            // The same cube tilted 30 degrees about X: the projection ignores
+            // Z, so the top, bottom and both Y faces project to four
+            // overlapping axis-aligned bands at fractional rows. The bands
+            // double and triple up, the fringe rows are antialiased at
+            // horizontal edges, and both rasterizers render those edges the
+            // same way, within 1 per channel.
+            Name = "prim-tilt-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec
+                {
+                    Position = new Vector3(8, 8, 25),
+                    Rotation = new Quaternion(0.258819f, 0, 0, 0.9659258f),
+                },
+            },
+        };
+        yield return new PrimCase
+        {
+            // Two cubes at the same place, Z 25 and Z 30. The sort is
+            // ascending, so the higher one paints last and the block is its
+            // grey; a port that sorted the other way answers black.
+            Name = "prim-zsort-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 8, 25) },
+                new PrimSpec
+                {
+                    Position = new Vector3(8, 8, 30),
+                    Texture = new Color4(0.5f, 0.5f, 0.5f, 1f),
+                },
+            },
+        };
+        yield return new PrimCase
+        {
+            // One drawn cube among seven the pin skips: a tree, a NewTree, a
+            // grass, a part whose every side is 1 m, one with no default
+            // texture, one 280 m above the terrain, and one whose bounding box
+            // starts at X = -1. Only the cube at (8, 8) paints. The three pcode
+            // parts pin Tree (255), NewTree (111) and Grass (95), PCodeEnum at
+            // PrimitiveBaseShape.cs 58-66, against the pin's filter at 325:
+            // the port's skip test iterates its own constants, so a wrong
+            // value would draw a part the pin skips, and this recording is
+            // the only place that can go red.
+            Name = "prim-filters-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 8, 25) },
+                new PrimSpec { Position = new Vector3(4, 4, 25), PCode = 255 },
+                new PrimSpec { Position = new Vector3(8, 12, 25), PCode = 111 },
+                new PrimSpec { Position = new Vector3(12, 4, 25), PCode = 95 },
+                new PrimSpec { Position = new Vector3(4, 12, 25), Scale = new Vector3(1, 1, 1) },
+                new PrimSpec { Position = new Vector3(12, 12, 25), Texture = null },
+                new PrimSpec { Position = new Vector3(8, 4, 300) },
+                new PrimSpec { Position = new Vector3(0, 12, 25) },
+            },
+        };
+        yield return new PrimCase
+        {
+            // A part centred at X = -0.25 with a 1 m X side: its bounding box
+            // starts at -0.75, which truncates to 0 and passes the edge check,
+            // and it would cover a quarter of column 0 — but
+            // PositionIsInCurrentRegion refuses X below zero first, as at
+            // 3074-3085. A port that dropped that check paints the quarter.
+            Name = "prim-outside-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec
+                {
+                    Position = new Vector3(-0.25f, 8, 25),
+                    Scale = new Vector3(1, 2, 1),
+                },
+            },
+        };
+        yield return new PrimCase
+        {
+            // A part at a NaN position: the pin's non-finite check (371-374)
+            // skips it, and neither rasterizer paints a NaN polygon.
+            Name = "prim-nan-16",
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(float.NaN, 8, 25) },
+            },
+        };
+        yield return new PrimCase
+        {
+            // The pass over a textured tile: the stock terrain textures are
+            // not in the asset service, so the terrain is the config keys'
+            // interpolation, and the cube paints over it.
+            Name = "prim-textured-16",
+            Textured = true,
+            Pattern = "flat:20",
+            Water = 10,
+            Textures = new[]
+            {
+                RegionSettings.DEFAULT_TERRAIN_TEXTURE_1,
+                RegionSettings.DEFAULT_TERRAIN_TEXTURE_2,
+                RegionSettings.DEFAULT_TERRAIN_TEXTURE_3,
+                RegionSettings.DEFAULT_TERRAIN_TEXTURE_4,
+            },
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 8, 25) },
+            },
+        };
+        yield return new PrimCase
+        {
+            // The one non-square map: every case above is 16 by 16, so
+            // hm.Width - 1 and hm.Height - 1 are the same number and no
+            // recorded bitmap can tell the pin's flip about the width from a
+            // flip about the height. Here they are 15 and 31: a 2 m cube at
+            // (8, 4, 25) puts its centre row at 11 under the width flip and at
+            // 27 under the height one, and the pin's recording says which it
+            // drew. The quirk is the pin's own (633-646) and no production
+            // region reaches it - every region the pin serves is square - but
+            // the port's Terrain carries a width and a height nothing ties
+            // together, so the mirror is pinned here.
+            Name = "prim-flip-16x32",
+            Width = 16,
+            Height = 32,
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 4, 25) },
+            },
+        };
+    }
+
+    /// Builds one part in the scene from a spec and reads back what
+    /// `DrawObjectVolume` will see: the world position and rotation, the
+    /// shape's scale and pcode, and the default texture's RGBA after the
+    /// entry's byte round trip. The recorded local id is the per-case
+    /// sequential stand-in the caller passes, not the one the scene
+    /// allocated: the scene derives its ids from `Random.Shared`
+    /// (`Scene.cs` 870), so an allocated id changes on every run, while the
+    /// id is not visible in the bitmap — the pass sorts by Z and needs the
+    /// ids only unique — and two runs whose records differed in nothing but
+    /// the allocated ids answered byte-identical pixels.
+    public static PrimRecord AddPrim(Scene scene, PrimSpec spec, int uuidTail, uint localId)
+    {
+        var sog = SceneHelpers.CreateSceneObject(1, UUID.Random(), uuidTail);
+        SceneObjectPart part = sog.RootPart;
+        var shape = PrimitiveBaseShape.CreateBox();
+        shape.PCode = spec.PCode;
+        shape.Scale = spec.Scale;
+        part.Shape = shape;
+        if (spec.Texture is Color4 colour)
+        {
+            var entry = new Primitive.TextureEntry(UUID.Zero);
+            entry.DefaultTexture.RGBA = colour;
+            part.Shape.Textures = entry;
+        }
+        else
+        {
+            // A one-byte texture entry deserialises to an entry with no
+            // default face, which 330-333 skips.
+            part.Shape.TextureEntry = new byte[1];
+        }
+        part.GroupPosition = spec.Position;
+        part.RotationOffset = spec.Rotation;
+        scene.AddNewSceneObject(sog, true);
+
+        Primitive.TextureEntry stored = part.Shape.Textures;
+        return new PrimRecord
+        {
+            LocalId = localId,
+            Position = part.GetWorldPosition(),
+            Rotation = part.GetWorldRotation(),
+            Scale = part.Shape.Scale,
+            PCode = part.Shape.PCode,
+            Texture = stored?.DefaultTexture?.RGBA,
+        };
+    }
 }
