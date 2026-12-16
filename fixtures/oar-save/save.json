@@ -9,7 +9,10 @@
     "Source/OpenSim.Framework.Serialization/TarArchiveReader.cs",
     "Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs",
     "Source/OpenSim.Framework.Serialization/External/ExternalRepresentationUtils.cs",
-    "Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs"
+    "Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs",
+    "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
+    "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
+    "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs"
   ],
   "scene": {
     "id": "11111111-2222-3333-4444-555555555555",
@@ -2093,5 +2096,202 @@
         }
       ]
     }
+  },
+  "assets": {
+    "seeded": [
+      {
+        "name": "BoxPart1",
+        "id": "00000000-0000-0000-0000-00000000000b",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "texture": "aaaaaaaa-0000-4000-8000-0000000000a1",
+        "sound": "aaaaaaaa-0000-4000-8000-0000000000a2",
+        "collision_sound": "aaaaaaaa-0000-4000-8000-0000000000a3"
+      },
+      {
+        "name": "SkipPart1",
+        "id": "00000000-0000-0000-0000-00000000001a",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "texture": "11111111-1111-0000-0000-000100bba000",
+        "sound": "00000000-0000-0000-0000-000000000000",
+        "collision_sound": "00000000-0000-0000-0000-000000000000"
+      }
+    ],
+    "seed_error": null,
+    "removed": [
+      {
+        "name": "KeepPart1",
+        "id": "00000000-0000-0000-0000-00000000000c"
+      },
+      {
+        "name": "AttachPart1",
+        "id": "00000000-0000-0000-0000-00000000000d"
+      },
+      {
+        "name": "TempPart1",
+        "id": "00000000-0000-0000-0000-00000000000e"
+      },
+      {
+        "name": "TransitPart1",
+        "id": "00000000-0000-0000-0000-00000000000f"
+      },
+      {
+        "name": "DeletedPart1",
+        "id": "00000000-0000-0000-0000-000000000010"
+      },
+      {
+        "name": "OwnCTPart1",
+        "id": "00000000-0000-0000-0000-000000000011"
+      },
+      {
+        "name": "OwnCPart1",
+        "id": "00000000-0000-0000-0000-000000000012"
+      },
+      {
+        "name": "OwnTPart1",
+        "id": "00000000-0000-0000-0000-000000000013"
+      },
+      {
+        "name": "GrpEveryoneCopyPart1",
+        "id": "00000000-0000-0000-0000-000000000014"
+      },
+      {
+        "name": "GrpCopyPart1",
+        "id": "00000000-0000-0000-0000-000000000015"
+      },
+      {
+        "name": "EveryCopyPart1",
+        "id": "00000000-0000-0000-0000-000000000016"
+      },
+      {
+        "name": "EveryNonePart1",
+        "id": "00000000-0000-0000-0000-000000000017"
+      },
+      {
+        "name": "CreatorOverridePart1",
+        "id": "00000000-0000-0000-0000-000000000018"
+      },
+      {
+        "name": "OwnEveryCopyPart1",
+        "id": "00000000-0000-0000-0000-000000000019"
+      }
+    ],
+    "removed_error": null,
+    "remaining_groups": 2,
+    "texture": "aaaaaaaa-0000-4000-8000-0000000000a1",
+    "sound": "aaaaaaaa-0000-4000-8000-0000000000a2",
+    "missing": "aaaaaaaa-0000-4000-8000-0000000000a3",
+    "skipped": "11111111-1111-0000-0000-000100bba000",
+    "asked": [
+      "aaaaaaaa-0000-4000-8000-0000000000a1",
+      "aaaaaaaa-0000-4000-8000-0000000000a3",
+      "aaaaaaaa-0000-4000-8000-0000000000a2"
+    ],
+    "saves": [
+      {
+        "name": "assets-on",
+        "args": [
+          "save",
+          "oar"
+        ],
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true,
+        "members": [
+          {
+            "path": "archive.xml",
+            "kind": "TYPE_NORMAL_FILE",
+            "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+          },
+          {
+            "path": "settings/SaveOar.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "terrains/SaveOar.r32",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/BoxPart1_000-000-000__00000000-0000-0000-0000-00000000000b.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/SkipPart1_000-000-000__00000000-0000-0000-0000-00000000001a.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a1_texture.jp2",
+            "kind": "TYPE_NORMAL_FILE",
+            "size": 13,
+            "digest": "e2067783d4e223d74c1b267330674358cfd24cecdd2ce142cdd5c68fec6d13f3"
+          },
+          {
+            "path": "assets/aaaaaaaa-0000-4000-8000-0000000000a2_sound.ogg",
+            "kind": "TYPE_NORMAL_FILE",
+            "size": 11,
+            "digest": "fab50c0c4e0e7dea82fd961288b06435b18628ccc0ebbe072a5ceeacb6a42fc6"
+          }
+        ]
+      },
+      {
+        "name": "assets-noassets",
+        "args": [
+          "save",
+          "oar",
+          "--noassets"
+        ],
+        "thrown": null,
+        "console": "",
+        "written": "region.oar",
+        "exists": true,
+        "members": [
+          {
+            "path": "archive.xml",
+            "kind": "TYPE_NORMAL_FILE",
+            "control": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00228\u0022\u003E\n  \u003Ccreation_info\u003E\n    \u003Cdatetime\u003E1700000000\u003C/datetime\u003E\n    \u003Cid\u003E11111111-2222-3333-4444-555555555555\u003C/id\u003E\n  \u003C/creation_info\u003E\n  \u003Cassets_included\u003EFalse\u003C/assets_included\u003E\n  \u003Cregion_info\u003E\n    \u003Csize_in_meters\u003E256,256\u003C/size_in_meters\u003E\n  \u003C/region_info\u003E\n\u003C/archive\u003E"
+          },
+          {
+            "path": "settings/SaveOar.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "landdata/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "landdata/dddddddd-dddd-4ddd-8ddd-dddddddddddd.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "terrains/SaveOar.r32",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/BoxPart1_000-000-000__00000000-0000-0000-0000-00000000000b.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          },
+          {
+            "path": "objects/SkipPart1_000-000-000__00000000-0000-0000-0000-00000000001a.xml",
+            "kind": "TYPE_NORMAL_FILE"
+          }
+        ]
+      }
+    ]
   }
 }

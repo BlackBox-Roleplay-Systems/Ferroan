@@ -1794,9 +1794,11 @@ mod tests {
 
     /// The save observation the pin made, from
     /// [fixtures/oar-save](../../../../fixtures/oar-save/README.md): seven console
-    /// lines run against an in-process scene, six control files and nine member
-    /// names. `cargo xtask oar-save generate` rewrites it and `verify` requires
-    /// the same bytes, and the Linux live workflow runs `verify`.
+    /// lines run against an in-process scene, six control files, nine member
+    /// names, and — since Q679 — the `assets` group's two save lines over a
+    /// seeded two-prim scene. `cargo xtask oar-save generate` rewrites it and
+    /// `verify` requires the same bytes, and the Linux live workflow runs
+    /// `verify`.
     ///
     /// The header is read here and not only written by the oracle: a fixture
     /// labelled with a revision it was not recorded at, or copied in from
@@ -1819,6 +1821,9 @@ mod tests {
             "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveWriteRequest.cs",
             "Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveScenesGroup.cs",
             "Source/OpenSim.Framework.Serialization/ArchiveConstants.cs",
+            "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
+            "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
+            "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
         ] {
             assert!(
                 sources
@@ -1966,6 +1971,295 @@ mod tests {
                 "{}",
                 at("control file")
             );
+        }
+    }
+
+    /// The recorded `assets/` members replayed: the fixture's seeded scene —
+    /// the two prims the oracle seeded and kept, every other group deleted
+    /// first so their shape-default plywood texture is in neither gather —
+    /// gathered through the live pass (`AddForInspection(sceneObject)`,
+    /// `UuidGatherer.cs` 361–476), fetched through a source that answers
+    /// exactly the ids the oracle's scripted asset service seeded — the two
+    /// seeds with their bytes and null for everything else, which is the pin's
+    /// null asset (`AssetsRequest.cs` 146–150) — and written by [`save_oar`].
+    /// The comparison is the recording's, member for member: the whole member
+    /// list of both saves, the control file each carries, the order the pin's
+    /// asset service was asked in, and for every `assets/` member the size and
+    /// the SHA-256 of the bytes the archive itself holds. The skip-listed
+    /// texture must be asked for by neither, and the null asset must be
+    /// recorded as missing without stopping the save.
+    #[test]
+    fn the_recorded_asset_saves_are_what_the_port_writes() {
+        use crate::oar::save_assets::{AssetData, UuidGatherer, asset_member_id, request_assets};
+        use sha2::{Digest as _, Sha256};
+
+        let document = save_fixture();
+        let stamp = document["stamp"].as_str().unwrap().parse::<i64>().unwrap();
+        let assets = &document["assets"];
+        assert!(
+            assets["seed_error"].is_null(),
+            "the oracle could not seed the scene: {}",
+            assets["seed_error"]
+        );
+        let texture = Uuid::parse_str(assets["texture"].as_str().unwrap()).unwrap();
+        let sound = Uuid::parse_str(assets["sound"].as_str().unwrap()).unwrap();
+        let missing = Uuid::parse_str(assets["missing"].as_str().unwrap()).unwrap();
+        let skipped = Uuid::parse_str(assets["skipped"].as_str().unwrap()).unwrap();
+        let seeded = assets["seeded"].as_array().unwrap();
+        assert_eq!(seeded.len(), 2, "the fixture's seeded prims");
+        // The replay rebuilds the two seeded prims and nothing else, so the
+        // recording has to say the scene holds exactly those two after the
+        // oracle deleted the groups the rows above placed — their plywood
+        // default texture (`PrimitiveBaseShape.cs` 81, 236) would otherwise
+        // join every gather.
+        assert!(
+            assets["removed_error"].is_null(),
+            "the oracle could not isolate the scene: {}",
+            assets["removed_error"]
+        );
+        assert_eq!(
+            assets["remaining_groups"].as_u64(),
+            Some(seeded.len() as u64),
+            "the recorded scene is not the seeded prims the replay rebuilds"
+        );
+
+        // The recording's scene: the fixture's region and its parcels, and the
+        // two seeded prims in the order the fixture lists them, positions and
+        // all, because the `objects/` member names carry them.
+        let mut scene = recorded_region(&document["scene"]);
+        scene.parcels = document["parcels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|parcel| Uuid::parse_str(parcel.as_str().unwrap()).unwrap())
+            .collect();
+        let mut groups = Vec::new();
+        for prim in seeded {
+            let position = prim["position"].as_array().unwrap();
+            let component = |index: usize| position[index].as_f64().unwrap() as f32;
+            scene.objects.push(SaveObject {
+                name: prim["name"].as_str().unwrap().to_owned(),
+                id: Uuid::parse_str(prim["id"].as_str().unwrap()).unwrap(),
+                position: [component(0), component(1), component(2)],
+            });
+            // The part the gatherer reads: the seeded texture entry, sound and
+            // collision sound, left at the blank part's own zero where the
+            // fixture records none.
+            let mut part = crate::xml::blank_part();
+            let seeded_texture = Uuid::parse_str(prim["texture"].as_str().unwrap()).unwrap();
+            if !seeded_texture.is_nil() {
+                part.shape.texture = ferroan_types::TextureEntry::new(seeded_texture).to_bytes();
+            }
+            let seeded_sound = Uuid::parse_str(prim["sound"].as_str().unwrap()).unwrap();
+            if !seeded_sound.is_nil() {
+                part.sound = seeded_sound;
+            }
+            let seeded_collision = Uuid::parse_str(prim["collision_sound"].as_str().unwrap()).unwrap();
+            if !seeded_collision.is_nil() {
+                part.collision_sound = seeded_collision;
+            }
+            groups.push(crate::objects::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            });
+        }
+
+        // The gather and the fetch, in the order the pin's own runs: the live
+        // pass records the ids, then `AssetsRequest.Execute` fetches every
+        // gathered id in gather order (134).
+        let mut gatherer = UuidGatherer::new();
+        for group in &groups {
+            gatherer.add_for_scene_object(group);
+        }
+        let mut asked = Vec::new();
+        let mut source = |queried: Uuid| {
+            asked.push(queried.to_string());
+            match queried {
+                x if x == texture => Some(AssetData {
+                    type_code: crate::oar::save_assets::TEXTURE,
+                    data: b"texture-bytes".to_vec(),
+                }),
+                x if x == sound => Some(AssetData {
+                    type_code: crate::oar::save_assets::SOUND,
+                    data: b"sound-bytes".to_vec(),
+                }),
+                _ => None,
+            }
+        };
+        gatherer.gather_all(&mut source);
+        let gathered = gatherer.gathered().to_vec();
+        let (members, write) = request_assets(&gathered, &mut source);
+
+        let recorded_asked: Vec<String> = assets["asked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(asked, recorded_asked, "the gather's fetch order");
+        assert!(
+            !asked.contains(&skipped.to_string()),
+            "the skip-listed texture was asked for: {asked:?}"
+        );
+        assert_eq!(write.found, vec![texture, sound], "the found ids");
+        assert_eq!(write.not_found, vec![missing], "the null asset");
+        assert_eq!(members.len(), 2, "the members the fetch answered");
+
+        // The bodies the writer is asked for: the fetched bytes for an
+        // `assets/` member and the empty body the other recorded saves' replay
+        // supplies, so a member whose id the source answered with null is the
+        // one recorded missing.
+        let bodies: std::collections::HashMap<Uuid, Vec<u8>> = members
+            .iter()
+            .map(|member| (member.id, member.data.clone()))
+            .collect();
+        let body_of = |member: &SaveMember| match asset_member_id(&member.path) {
+            Some(id) => bodies.get(&id).cloned(),
+            None => Some(Vec::new()),
+        };
+
+        for case in assets["saves"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let at = |what: &str| format!("assets {name}: {what}");
+            assert!(
+                case["thrown"].is_null(),
+                "{}: the pin threw {}",
+                at("result"),
+                case["thrown"]
+            );
+            assert_eq!(case["exists"].as_bool(), Some(true), "{}", at("archive"));
+
+            let args: Vec<&str> = case["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            let options = match parse_save_oar(&args) {
+                SaveOarParse::Ready(options) => options,
+                SaveOarParse::Option { message, notices } => {
+                    panic!(
+                        "{}: the line did not parse: {message} {notices:?}",
+                        at("parse")
+                    )
+                }
+            };
+            assert_eq!(
+                options.path,
+                case["written"].as_str().unwrap(),
+                "{}",
+                at("path")
+            );
+
+            // `--noassets` gathers nothing, so its replay passes the empty
+            // list; the assets save passes the gather's ids.
+            let with_assets = !options.no_assets;
+            let mut out = Vec::new();
+            let report = save_oar(
+                &mut out,
+                &options,
+                std::slice::from_ref(&scene),
+                stamp,
+                if with_assets { &gathered } else { &[] },
+                body_of,
+            )
+            .unwrap();
+            if with_assets {
+                assert_eq!(
+                    report.assets_missing,
+                    vec![missing],
+                    "{}",
+                    at("assets_missing")
+                );
+            } else {
+                assert!(report.assets_missing.is_empty(), "{}", at("assets_missing"));
+            }
+
+            let expected: Vec<String> = case["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|member| member["path"].as_str().unwrap().to_owned())
+                .collect();
+            let planned: Vec<&str> = report
+                .plan
+                .iter()
+                .map(|member| member.path.as_str())
+                .collect();
+            // The plan carries every gathered id's member, the missing one
+            // among them: the gather named it, the body source answered no
+            // bytes, and the writer skips it — `assets_missing` names it. The
+            // archive holds what was written, and that is the recording's.
+            let split = expected
+                .iter()
+                .position(|path| path.starts_with("assets/"))
+                .unwrap_or(expected.len());
+            let mut plan_expected: Vec<String> = expected[..split].to_vec();
+            if with_assets {
+                plan_expected.extend(gathered.iter().map(|(id, type_code)| {
+                    crate::oar::save_assets::asset_member_path(*id, *type_code).0
+                }));
+            }
+            let plan_expected: Vec<&str> = plan_expected.iter().map(String::as_str).collect();
+            assert_eq!(planned, plan_expected, "{}", at("member plan"));
+            let written: Vec<&str> = report
+                .written
+                .iter()
+                .map(|member| member.path.as_str())
+                .collect();
+            assert_eq!(written, expected, "{}", at("written members"));
+
+            let mut raw = Vec::new();
+            flate2::read::MultiGzDecoder::new(out.as_slice())
+                .read_to_end(&mut raw)
+                .unwrap_or_else(|error| panic!("{}: inflate: {error}", at("archive")));
+            let in_archive = tar_members(&raw);
+            let names: Vec<String> = in_archive
+                .iter()
+                .map(|(member, _)| member.clone())
+                .collect();
+            assert_eq!(names, expected, "{}", at("archive members"));
+
+            let recorded = case["members"].as_array().unwrap();
+            let control = recorded
+                .iter()
+                .find(|member| member["path"].as_str() == Some(CONTROL_FILE_PATH))
+                .unwrap_or_else(|| panic!("{}", at("control member")));
+            assert_eq!(
+                report.control_file,
+                control["control"].as_str().unwrap(),
+                "{}",
+                at("control file")
+            );
+
+            // Every `assets/` member the recording carries: the size and the
+            // digest of the bytes this archive holds for it. The name lists
+            // above already fixed the archive's `assets/` members to exactly
+            // these, so comparing each recorded digest against the archive's
+            // bytes compares both directions.
+            for member in recorded {
+                let Some(digest) = member["digest"].as_str() else {
+                    continue;
+                };
+                let path = member["path"].as_str().unwrap();
+                let (_, body) = in_archive
+                    .iter()
+                    .find(|(name, _)| name == path)
+                    .unwrap_or_else(|| panic!("{}: {path} is not in the archive", at("member")));
+                assert_eq!(
+                    body.len() as u64,
+                    member["size"].as_u64().unwrap(),
+                    "{}: {path} size",
+                    at("member")
+                );
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(body)),
+                    digest,
+                    "{}: {path} digest",
+                    at("member")
+                );
+            }
         }
     }
 
@@ -2491,6 +2785,31 @@ mod tests {
             offset += 512 + size.div_ceil(512) * 512;
         }
         names
+    }
+
+    /// The archive's members as `(name, body)` pairs, the same walk `tar_names`
+    /// does and keeping each body's bytes for the digest comparison.
+    fn tar_members(raw: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let mut members = Vec::new();
+        let mut offset = 0usize;
+        while offset + 512 <= raw.len() {
+            let header = &raw[offset..offset + 512];
+            if header.iter().all(|byte| *byte == 0) {
+                break;
+            }
+            let end = header[..100]
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(100);
+            let name = String::from_utf8_lossy(&header[..end]).into_owned();
+            let size =
+                usize::from_str_radix(std::str::from_utf8(&header[124..135]).unwrap().trim(), 8)
+                    .unwrap();
+            let body = raw[offset + 512..offset + 512 + size].to_vec();
+            members.push((name, body));
+            offset += 512 + size.div_ceil(512) * 512;
+        }
+        members
     }
 
     fn options(no_assets: bool) -> SaveOarOptions {
