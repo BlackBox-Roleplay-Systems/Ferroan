@@ -57,7 +57,7 @@ use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
     FlagUpdate, HandshakeConfig, LandLayer, NameSource, ObjectEdit, PermissionUpdate,
     RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneCall, SceneRefused, SceneReply,
-    ShapeUpdate, TerrainHeightsMessage, TerrainTextureMessage, UserName,
+    ServerTeleportHub, ShapeUpdate, TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -1139,6 +1139,35 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
+        // Q482c: the server-initiated teleport. One hub is the door between
+        // the two sides: the frame checks the presence and queues the spec to
+        // the agent's circuit seat (that sender), and the circuit seats each
+        // served agent when its circuit code opens and sends what the queue
+        // answers. Both halves install before logins are enabled, as the
+        // parcel and give sinks do. The home read is the region's —
+        // GridUser's `Home*` fields, then the grid's `GetRegionByUUID` for
+        // the handle — the same two reads the pin's `TeleportHome` runs
+        // (`EntityTransferModule.cs` 1722, 1742).
+        let teleport_hub = ServerTeleportHub::new();
+        circuit.install_server_teleport(
+            teleport_hub.clone(),
+            Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
+        );
+        let installed = frame.set_server_teleport_sender(Arc::new(move |agent, spec| {
+            teleport_hub.deliver(agent, spec)
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the teleport sender was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the teleport sender was not installed: {error}");
+            }
+        }
     }
     let mut stored_estate = None;
     match (config.estate_store.as_deref(), config.estate_kind) {
@@ -1337,6 +1366,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // unconditionally, so a region that loaded no scene keeps the command and
     // prints the zeros the monitor page falls back to.
     ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
+    // Q482c: the server-initiated teleport's console surface. The pin has no
+    // teleport console command; this is the region's operational trigger over
+    // the frame's internal call, and the live harness's `script-teleport`
+    // scenario drives it for the Ferroan side. It registers beside the
+    // monitor's, unconditionally, with the scene the region loaded.
+    ferroan_region::teleport_console::register_teleport_commands(&log_guard, terrain.as_ref());
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither

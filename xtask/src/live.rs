@@ -1195,6 +1195,7 @@ pub(crate) fn harness(
         region_log: log.to_owned(),
         require_logout_reply: false,
         neighbour: None,
+        home_console: None,
         service_probe: presence.clone(),
         metrics: None,
         after_login: None,
