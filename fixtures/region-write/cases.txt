@@ -607,6 +607,22 @@ terrain260 uuid [zzd3965aad78bf43699bbff8eca6c975] -> EX:FormatException
 terrain260 uuid [] -> EX:FormatException
 terrain260 uuid [ ] -> EX:FormatException
 terrain260 uuid [not a uuid] -> EX:FormatException
+debug module absent -> True
+debug module present -> True
+debug all-off commands-absent -> disable_physics=False disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug all-off commands-present -> disable_physics=False disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug scripts-only commands-absent -> disable_physics=False disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug scripts-only commands-present -> disable_physics=False disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug collisions-only commands-absent -> disable_physics=False disable_scripts=False disable_collisions=True scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug collisions-only commands-present -> disable_physics=False disable_scripts=False disable_collisions=True scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug physics-only commands-absent -> disable_physics=True disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug physics-only commands-present -> disable_physics=True disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=False
+debug scripts-and-physics commands-absent -> disable_physics=True disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug scripts-and-physics commands-present -> disable_physics=True disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=False
+debug all-on commands-absent -> disable_physics=True disable_scripts=True disable_collisions=True scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug all-on commands-present -> disable_physics=True disable_scripts=True disable_collisions=True scripts_before=True scripts_after=False physics_before=True physics_after=False
+debug options scripts-and-physics -> scripting=False,collisions=True,physics=False
+debug options all-off -> scripting=True,collisions=True,physics=True
 sniff-header binary-framed -> <?llsd/binary?>\n{   k  
 sniff-header notation-framed -> <? llsd/notation ?>{'a':
 sniff llsd-root -> parsed=Map

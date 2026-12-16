@@ -22,3 +22,87 @@ The tool references the pinned `OpenSim.Server.Handlers` and `OpenSim.Services.L
 - `reply-keys-*.xml`, `reply-keys-*.llsd` and `request-keys.json` are the reply's two key sets and the buddy list (Q36f). Each of twenty fixed input sets builds the pin's real `LLLoginResponse` through its twenty-nine-argument constructor (238–316) and records the reply twice: `reply-keys-<case>.xml` as `BaseHttpServer` serializes `ToHashtable` (492–610) and `reply-keys-<case>.llsd` through `OSDParser.SerializeLLSDXmlBytes` over `ToOSDMap` (612–732). `bare` is the minimal key set — a library, the full buddy list and every conditional URL text empty — so the only conditional keys it carries are `buddy-list` and `classified_fee`, whose input is the default `"0"`; the nine single-key cases (`search`, `agent-appearance`, `map-server`, `profile-server`, `destination-guide`, `avatar-picker`, `openid`, `currency`, `classified-fee-empty`) each turn one conditional on beside it, so a key written for the wrong field or a conditional whose test reads the wrong one differs from at least one file; and `all-urls` turns all ten on at once, which is what tells a first-conditional-only implementation from one that tests each. The six structural cases are the buddy list's three outcomes — `buddies` with entries present, from two rows of its own whose stored identifiers are upper and mixed-case hex so the recorded `BuddyID`s are the canonical lower-case texts `friendID.ToString()` (788) answers and not the stored spellings, an outcome every other case's lower-case identifiers cannot show; `no-friends-service` with the empty one `LLLoginService.cs` 656–662 answers when no friends service is configured, and `no-buddy-list` with the `m_buddyList` the setter's null leaves, whose key is absent from both forms — plus `no-library`, whose LLSD file is the catch's `InternalError` map (TB350) and whose XML file is the reply with a nil `inventory-lib-root`; `no-endpoint`, whose null `SimAddress` is a nil member at 517 and an empty String at 624; `negative-region`, whose `-1` and `i32::MIN` the two integer casts carry as bits; and the three `String.Replace` shapes `welcome-twice`, `welcome-token-in-name` and `welcome-none`. The shared buddy rows are seven, and every case but `buddies` carries them: one with `TheirFlags = -1`, the universal identifier's name, URL and secret halves, two junk identifiers (a short one and one whose head is not a uuid) and a thirty-two-character one the length test refuses, beside the same pair twice — so the three entries the pin answers come with the duplicate kept, because `AddNewBuddy`'s `Contains` (1168) compares references on a class that overrides neither `Equals` nor `GetHashCode` (TB384). The `buddies` case's own two rows are the upper-case-hex thirty-six-character spelling and a mixed-case head beside the universal identifier's halves, one per parse shape `ParseUniversalUserIdentifier` (4333–4340) has; the recording is the measurement of what the pin's `UUID` does with their case, re-derivable by `verify`. `request-keys.json` carries every case's inputs, `seconds_since_epoch` — the one member both serializers read from the wall clock (525, 631) — and `osd_top_level_keys`, the live `OSDMap`'s insertion order per case. `SerializeLLSDXmlBytes` sorts every map before it writes one — all 526 non-empty maps in the twenty recorded files are in ordinal order — so that sequence is a property of the pin's object and not of its bytes; the two forms still test their conditionals in a different order (557–597 against 696–720), and Ferroan reproduces the pin's in memory. Every map in both files is folded ordinally, because `XmlRpcResponseSerializer` writes members in ordinal key order and `ArrayListToOSDArray` walks a real `Hashtable` (740) whose enumeration is a per-process one, and `Ordered` and `OrderedOsd` are what make the recordings re-derivable; array order is not folded, because it is the order the pin's `ArrayList.Add` calls made.
 
 Every reply is serialized as `BaseHttpServer` serializes it: `XmlRpcResponseSerializer` on an unformatted `XmlTextWriter` with UTF-8 and no byte-order mark. The writer's escapes are recorded by `fault-set-login-level-escapes.xml` and `fault-set-login-level-escapes-controls.xml`: the three entities, the controls XML 1.0 forbids in content as uppercase hex references (`&#xB;`), and everything else raw — the carriage return, tab, line feed and the no-break space included. Struct members are written in ordinal key order: a `Hashtable` of strings enumerates in a per-process order because .NET randomizes string hashes, so the live server's member order is not fixed either.
+
+## The flow mode (Q36b)
+
+`cargo xtask login flow generate` and `cargo xtask login flow verify` run the
+same tool in a second mode, which writes `fixtures/login/flow/` instead of
+`fixtures/login/`. The wire mode above records what the handler and the reply
+serializer answer; this one constructs the pin's real `LLLoginService` and
+records what the **service** decides — its constructor's reads, its admission's
+reply and the order it called its services in, and its exception path.
+
+The constructor's plugin loads are pointed at this tool's own assembly, which
+holds no public type implementing any of the six service interfaces, so
+`ServerUtils.LoadPlugin` (`ServerUtils.cs` 186–292) answers `null` after logging
+and the constructor still completes: the two required keys are checked for
+*length* only (`LLLoginService.cs` 237–238), not for the objects loaded from
+them. The six services the admission reads are then installed over the pin's
+protected fields as `DispatchProxy` recorders, the shape
+`tools/creator-name-oracle`, `tools/parcel-props-oracle` and
+`tools/oar-parcels-oracle` use. That departs from the way Robust builds the
+service and `docs/found/Q36b.md` records it; the alternative — public stub
+classes over the six interfaces — is 168 members and buys nothing the recorder
+does not.
+
+`MainConsole.Instance` is installed before every construction and the static
+`Initialized` flag (`LLLoginService.cs` 53) is cleared, because
+`RegisterCommands` (289–293) dereferences the console and the pin registers its
+commands once per process.
+
+Every admission row also carries the `stubs` block its stubs were configured
+with — the account's level, principal, scope and refusal, the token and real
+id, the GridUser record, the region's shape and URI, the presence count and the
+inventory skeleton — beside the config, the request, the reply, the call
+sequence, the HTTP exchanges and the console transcript. A recording of outputs
+alone would leave a Rust test comparing Ferroan against its own expectations;
+with the inputs beside them the test feeds the pin the same inputs and compares
+only its outputs.
+
+Two of those blocks carry a marker rather than a value, and both mean the service
+answered nothing. The region's is `answered` with a `null` beside it, where
+`answered: false` on its own means the case never configured the stub at all —
+thirty-two of the thirty-seven rows are that — and the GridUser record's is
+`null: true` alone, for the one case whose record is null. That stub carries no
+`answered` key, because in the region's block the word means "configured" and
+would say the opposite here. `LLLoginService.cs` 502 and 511 both open with
+`guinfo is not null`, so a null record skips the duplicate-presence branch whole,
+and the recording is the only place that route is compared against the pin rather
+than against Ferroan's own unit test.
+
+The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
+real HTTP sends, so both land on a loopback listener the tool runs and the
+request the pin wrote is recorded from the wire. `fixtures/login/flow/manifest.txt`
+names every member the recording fixes rather than captures: the body's
+`timestamp`, the session id `UUID.Random()` makes at 367, a loopback port, this
+tool's own assembly path, a welcome message over 256 characters, and the member
+order inside a captured body.
+
+The POSTs are recorded twice, and the second recording is the one that fixes the
+writer's escaping. `flow/god-kill-request.xml` is a rendering: the tool parses
+the body and re-emits it with its members in ordinal order, and a parsed value
+read through `InnerText` decodes a character reference back to the character it
+names, so that file cannot tell `&#xD;` from a carriage return. `flow/god-kill.json`
+is the same POSTs as the writer emitted them, folded over the bytes and not over
+a document, one row per `grid_instant_message` with the key the pin read, the
+body's identifiers checked against the recorders' answers, the posted byte count,
+the folded body's count and digest, the body itself and the request head's
+`Content-Type`. The header is recorded rather than read because the writer that
+sets it is `XmlRpcRequest.Send` inside the pinned `Library/xmlrpc.dll`, a binary
+and not source in the tree: the listener receives the bare media type and no
+charset, and the Rust side compares that with the header its own send writes. The
+recording's `live-session-message-key-controls` case is the measurement behind the rule this
+tool's wire layer already recorded for the response serializer: the pin posts the
+carriage return, the line feed and the tab raw, spells the vertical tab, the form
+feed and the NUL `&#xB;`, `&#xC;` and `&#x0;`, and leaves the DEL and the no-break
+space raw. That case's `[Messaging] MessageKey` is installed on the loaded config
+source through `IniConfig.Set` and recorded as `config_memory` beside the ini
+text, because the ini format is line-based and Nini-core 0.9.2.16 was measured to
+keep a raw carriage return and tab inside a value while refusing a line feed: a
+quoted value throws `IniException: Expected closing quote`, a backslash and an
+`n` stay two characters, a leading line feed breaks the assignment, and a
+trailing carriage return is trimmed.
+
+The mode never starts a server or a region, and `verify` fails on a stray file
+in the directory: a fixture the Rust side reads and nothing regenerates would be
+compared against nothing.
