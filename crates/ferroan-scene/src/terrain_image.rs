@@ -132,9 +132,9 @@ const ROUTE: &str = "terrain.image";
 ///
 /// The pin bounds nothing: `LoadFromStream` (440–478) hands the stream it was
 /// given to the loader, and the loader hands it to `SKBitmap.Decode`. The value
-/// is the 16 MiB [docs/LIMITS.md](../../../docs/LIMITS.md) gives
-/// `asset.remote-body` and `modules.image-fetched-bytes`, the other two bodies
-/// this repository reads from outside.
+/// is the 16 MiB [asset.remote-body](../../../docs/limits/asset.remote-body.md)
+/// and [modules.image-fetched-bytes](../../../docs/limits/modules.image-fetched-bytes.md)
+/// give, the other two bodies this repository reads from outside.
 pub const IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// The largest edge a decoded terrain image may have (`terrain.image-edge`).
@@ -1499,7 +1499,8 @@ mod tests {
         // The recording's 4 by 1 translucent body. The pin's own `TerrainData`
         // sizes its taint array `SizeX / 16 * SizeY / 16` bits and answers zero
         // words for it, so the pin throws on its first cell; Ferroan refuses the
-        // edge before a cell buffer exists (LIMITS.md, `terrain.image-edge`).
+        // edge before a cell buffer exists; its row is
+        // `docs/limits/terrain.image-edge.md`.
         let error = load_terrain_image(&input("translucent-body.png")).unwrap_err();
         assert!(matches!(error, TerrainError::Image), "{error}");
         assert_eq!(
