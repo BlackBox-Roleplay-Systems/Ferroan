@@ -382,6 +382,7 @@ fn start(
             asset_uri: None,
             account_uri: None,
             auth_uri: None,
+            grid_uri: None,
             griduser_uri: None,
             agentprefs_uri: None,
             presence_uri: None,
