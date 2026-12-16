@@ -596,6 +596,9 @@ pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
 
 /// One rezzed prim for the parcel tally. Sitting is not tracked.
 pub(crate) struct LiveCount {
+    /// The root's local id. The tally ignores it; the parcel selection (Q705)
+    /// forces it onto a viewer.
+    pub local_id: u32,
     pub position: [f32; 3],
     pub owner: Uuid,
     pub group: Uuid,
@@ -6215,6 +6218,7 @@ impl StoredScene {
                 None => (1, prim.selected),
             };
             live.push(LiveCount {
+                local_id: prim.part.local_id,
                 position: prim.part.group_position,
                 owner: prim.part.owner_id,
                 group: prim.part.group_id,
