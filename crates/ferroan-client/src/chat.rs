@@ -1748,4 +1748,560 @@ mod tests {
             .is_none()
         );
     }
+
+    // ── P4.F3.1's recording (Q364) ───────────────────────────────────────────
+
+    /// One `line` of `fixtures/script-oracle/whisper-say-shout.txt`: a chat as
+    /// the pin's `Scene.SimChat` raised it, with the type the script spoke.
+    #[derive(Debug)]
+    struct WssLine {
+        kind: String,
+        channel: i32,
+        at: [f32; 3],
+        name: Vec<u8>,
+        from: Uuid,
+        owner: Uuid,
+        message: Vec<u8>,
+    }
+
+    /// One `viewer` line: a `SendChatMessage` call the pin's `ChatModule` made
+    /// to one seat, with the arguments as passed.
+    #[derive(Debug)]
+    struct WssCall {
+        chat_type: u8,
+        source_type: u8,
+        audible: u8,
+        from: Uuid,
+        owner: Uuid,
+        at: [f32; 3],
+        name: Vec<u8>,
+        message: Vec<u8>,
+    }
+
+    /// One `heard` line: a listen event the pin posted to one listener script.
+    #[derive(Debug)]
+    struct WssHeard {
+        listener: String,
+        channel: i32,
+        name: Vec<u8>,
+        key: Vec<u8>,
+        message: Vec<u8>,
+    }
+
+    /// One `cut` line: a `CapChatBytes` case by the length and digest of each
+    /// side, the long inputs not carried as text.
+    #[derive(Debug)]
+    struct WssCut {
+        label: String,
+        in_bytes: usize,
+        in_sha: String,
+        out_bytes: usize,
+        out_sha: String,
+    }
+
+    #[derive(Debug, Default)]
+    struct WssSection {
+        name: String,
+        speaker: Option<(String, Uuid, [f32; 3])>,
+        listeners: Vec<(String, Uuid, [f32; 3])>,
+        lines: Vec<WssLine>,
+        viewers: Vec<(String, WssCall)>,
+        packets: Vec<(String, Vec<u8>)>,
+        heard: Vec<WssHeard>,
+        cuts: Vec<WssCut>,
+    }
+
+    #[derive(Debug, Default)]
+    struct WssRecording {
+        pin: String,
+        engine: String,
+        caps: (i32, i32, i32),
+        ranges: (i32, i32, i32),
+        debug_channel: i32,
+        owner: Uuid,
+        seats: Vec<(String, Uuid, [f32; 3])>,
+        sections: Vec<WssSection>,
+        queue: Option<usize>,
+    }
+
+    fn parse_wss(text: &str) -> WssRecording {
+        let mut out = WssRecording::default();
+        let mut section = WssSection::default();
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin", sha] => out.pin = (*sha).to_owned(),
+                ["engine", name] => out.engine = (*name).to_owned(),
+                [
+                    "caps",
+                    "per-script",
+                    per_script,
+                    "per-region",
+                    per_region,
+                    "rate",
+                    rate,
+                ] => out.caps = (
+                    per_script.parse().unwrap(),
+                    per_region.parse().unwrap(),
+                    rate.parse().unwrap(),
+                ),
+                ["ranges", "whisper", w, "say", s, "shout", h] => out.ranges = (
+                    w.parse().unwrap(),
+                    s.parse().unwrap(),
+                    h.parse().unwrap(),
+                ),
+                ["debug", channel] => out.debug_channel = channel.parse().unwrap(),
+                ["owner", id] => out.owner = id.parse().unwrap(),
+                ["seat", name, id, "at", x, y, z] => out
+                    .seats
+                    .push(((*name).to_owned(), id.parse().unwrap(), vec3(&[x, y, z]))),
+                ["section", name] => {
+                    if !section.name.is_empty() {
+                        out.sections.push(std::mem::take(&mut section));
+                    }
+                    section.name = (*name).to_owned();
+                }
+                ["speaker", name, id, "at", x, y, z] => section.speaker = Some((
+                    (*name).to_owned(),
+                    id.parse().unwrap(),
+                    vec3(&[x, y, z]),
+                )),
+                ["listener", name, id, "at", x, y, z] => section
+                    .listeners
+                    .push(((*name).to_owned(), id.parse().unwrap(), vec3(&[x, y, z]))),
+                [
+                    "line",
+                    kind,
+                    channel,
+                    "at",
+                    x,
+                    y,
+                    z,
+                    "name",
+                    name,
+                    "from",
+                    from,
+                    "owner",
+                    owner,
+                    "message",
+                    message,
+                ] => section.lines.push(WssLine {
+                    kind: (*kind).to_owned(),
+                    channel: channel.parse().unwrap(),
+                    at: vec3(&[x, y, z]),
+                    name: unhex(name),
+                    from: from.parse().unwrap(),
+                    owner: owner.parse().unwrap(),
+                    message: unhex(message),
+                }),
+                [
+                    "viewer",
+                    which,
+                    "type",
+                    chat_type,
+                    "source",
+                    source_type,
+                    "audible",
+                    audible,
+                    "from",
+                    from,
+                    "owner",
+                    owner,
+                    "at",
+                    x,
+                    y,
+                    z,
+                    "name",
+                    name,
+                    "message",
+                    message,
+                ] => section.viewers.push((
+                    (*which).to_owned(),
+                    WssCall {
+                        chat_type: chat_type.parse().unwrap(),
+                        source_type: source_type.parse().unwrap(),
+                        audible: audible.parse().unwrap(),
+                        from: from.parse().unwrap(),
+                        owner: owner.parse().unwrap(),
+                        at: vec3(&[x, y, z]),
+                        name: unhex(name),
+                        message: unhex(message),
+                    },
+                )),
+                ["packet", which, datagram] => section
+                    .packets
+                    .push(((*which).to_owned(), unhex(datagram))),
+                ["heard", listener, channel, name, key, message] => section.heard.push(WssHeard {
+                    listener: (*listener).to_owned(),
+                    channel: channel.parse().unwrap(),
+                    name: unhex(name),
+                    key: unhex(key),
+                    message: unhex(message),
+                }),
+                ["cut", label, "in", in_bytes, in_sha, "out", out_bytes, out_sha] => {
+                    section.cuts.push(WssCut {
+                        label: (*label).to_owned(),
+                        in_bytes: in_bytes.parse().unwrap(),
+                        in_sha: (*in_sha).to_owned(),
+                        out_bytes: out_bytes.parse().unwrap(),
+                        out_sha: (*out_sha).to_owned(),
+                    })
+                }
+                ["queue", count] => out.queue = Some(count.parse().unwrap()),
+                _ => panic!("unknown line in whisper-say-shout.txt: {line}"),
+            }
+        }
+        if !section.name.is_empty() {
+            out.sections.push(section);
+        }
+        out
+    }
+
+    /// The pin's own chat-type literals (`ChatTypeEnum.cs` 30-42: Whisper 0,
+    /// Say 1, Shout 2, DebugChannel 6), not this workspace's constants, for the
+    /// reason the typed-chat test above names: a wrong mapping in the packet
+    /// builder must not be able to satisfy the assertion it ships with.
+    fn wss_pin_type(kind: &str) -> u8 {
+        match kind {
+            "whisper" => 0,
+            "say" => 1,
+            "shout" => 2,
+            "debug" => 6,
+            other => panic!("the recording carries a {other} chat kind"),
+        }
+    }
+
+    /// Q364 against the Phlox recording: the pin's own engine ran each
+    /// section's script, and every chat line, every viewer call, every
+    /// datagram, every listen the two listeners were posted and every cut is
+    /// in `fixtures/script-oracle/whisper-say-shout.txt`. The Rust side
+    /// computes the same lines through the frame's own `object_chat` — the
+    /// computation the whisper and shout handlers hand to the sink — delivers
+    /// them through `deliver_object_chat`, and compares each field, each
+    /// datagram byte for byte and each digest against the file. A wrong range,
+    /// a swapped type, a channel that reached a viewer, a dropped event or a
+    /// cut that kept one byte too many shows up as a difference here.
+    #[tokio::test]
+    async fn the_whisper_say_shout_recording_matches_the_phlox_run() {
+        let text = include_str!("../../../fixtures/script-oracle/whisper-say-shout.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/whisper-say-shout.sha256");
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "the recording is not the digest the oracle wrote beside it"
+        );
+        let rec = parse_wss(text);
+        // The revision and the engine the run used: docs/REFERENCES.md's main
+        // row, and the Phlox engine the shipped default script engine is.
+        assert_eq!(rec.pin, "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
+        assert_eq!(rec.engine, "InWorldz.Phlox");
+        // The caps and the ranges read back out of the engine, not taken from
+        // the ini, so the compare compares the numbers the run enforced.
+        assert_eq!(rec.caps, (64, 1000, 20));
+        assert_eq!(rec.ranges, (10, 20, 100));
+        assert_eq!(rec.debug_channel, 2147483647);
+        assert_eq!(rec.sections.len(), 6, "the recording holds six sections");
+        assert_eq!(rec.queue, Some(0), "the listeners' queues are empty");
+
+        // The frame holds every speaking prim the recording names, under the
+        // owner every one of its lines carries.
+        let mut parts = Vec::new();
+        for section in &rec.sections {
+            let (name, uuid, at) = section.speaker.clone().expect("a section names its speaker");
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = uuid;
+            part.name = name;
+            part.owner_id = rec.owner;
+            part.group_position = at;
+            parts.push(part);
+        }
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+        )
+        .unwrap();
+
+        // The places the pin resolved: every seat where it stands, every
+        // speaker and every listener at the position the file carries. The
+        // region's own resolver answers the seated agents only until Q366
+        // (D-Q364-chat-resolver-poses), so the listen compare seats the two
+        // listener prims here and the row's tripwire test in
+        // `ferroan-region` pins the gap this map would hide.
+        let mut places: HashMap<Uuid, [f32; 3]> =
+            rec.seats.iter().map(|(_, id, at)| (*id, *at)).collect();
+        for section in &rec.sections {
+            let (_, uuid, at) = section.speaker.clone().unwrap();
+            places.insert(uuid, at);
+            for (_, id, at) in &section.listeners {
+                places.insert(*id, *at);
+            }
+        }
+
+        // The two listener scripts, registered on the channel the pin's section
+        // spoke, each under its own item.
+        let mut listeners: Vec<(String, Uuid, Uuid)> = Vec::new();
+        for section in &rec.sections {
+            for (name, prim, _) in &section.listeners {
+                let item = Uuid::from_u128(0x9900 + listeners.len() as u128);
+                listeners.push((name.clone(), *prim, item));
+            }
+        }
+        let listen_channel = rec
+            .sections
+            .iter()
+            .find(|section| section.name == "channel")
+            .and_then(|section| section.heard.first())
+            .map(|heard| heard.channel)
+            .expect("the channel section records what its listeners heard");
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        for (name, prim, item) in &listeners {
+            assert!(
+                router.add(*item, *prim, listen_channel, "", Uuid::nil(), "") > 0,
+                "the {name} listen was refused"
+            );
+        }
+
+        // One section's lines, computed and delivered, compared to the file.
+        let mut delivered: Vec<ferroan_scene::chat::ScriptChat> = Vec::new();
+        for section in &rec.sections {
+            let (_, speaker, _) = section.speaker.clone().unwrap();
+            for line in &section.lines {
+                let kind = match line.kind.as_str() {
+                    "whisper" => ferroan_scripting::CHAT_WHISPER,
+                    "say" => ferroan_scripting::CHAT_SAY,
+                    "shout" => ferroan_scripting::CHAT_SHOUT,
+                    other => panic!("the recording carries a {other} line"),
+                };
+                let message = String::from_utf8(line.message.clone()).expect("UTF-8 chat");
+                let chat = frame
+                    .object_chat(speaker, kind, line.channel, &message)
+                    .expect("the frame computed the line")
+                    .expect("the speaking part is in the frame");
+                let tag = format!("the {} section's {} line", section.name, line.kind);
+                assert_eq!(chat.kind, wss_pin_type(&line.kind), "{tag}: the spoken type");
+                assert_eq!(chat.channel, line.channel, "{tag}: the channel");
+                assert_eq!(chat.message.as_bytes(), line.message.as_slice(), "{tag}: the cut text");
+                assert_eq!(chat.speaker, line.from, "{tag}: the speaking part");
+                assert_eq!(chat.name.as_bytes(), line.name.as_slice(), "{tag}: the speaker's name");
+                assert_eq!(chat.position, line.at, "{tag}: the speaking part's pose");
+                assert_eq!(chat.owner, line.owner, "{tag}: the owner the debug rule keeps");
+                delivered.push(chat);
+            }
+
+            // The cut section carries no viewer line and no chat line: its
+            // evidence is the four digests, so the inputs are rebuilt here and
+            // proved by their own digest before the cut is compared.
+            for cut in &section.cuts {
+                let input = match cut.label.as_str() {
+                    "exact" => "a".repeat(1024),
+                    "over" => "b".repeat(1025),
+                    "split" => format!("{}é", "c".repeat(1023)),
+                    "empty" => String::new(),
+                    other => panic!("the recording carries a {other} cut"),
+                };
+                assert_eq!(input.len(), cut.in_bytes, "the {} input's length", cut.label);
+                assert_eq!(
+                    sha256_hex(input.as_bytes()),
+                    cut.in_sha,
+                    "the {} input is not the text the pin cut",
+                    cut.label
+                );
+                let chat = frame
+                    .object_chat(speaker, ferroan_scripting::CHAT_WHISPER, 0, &input)
+                    .expect("the frame computed the cut")
+                    .expect("the speaking part is in the frame");
+                let cut_text = chat.message.as_bytes();
+                assert_eq!(cut_text.len(), cut.out_bytes, "the {} cut's length", cut.label);
+                assert_eq!(
+                    sha256_hex(cut_text),
+                    cut.out_sha,
+                    "the {} cut is not the pin's",
+                    cut.label
+                );
+                if cut.label == "empty" {
+                    assert!(cut_text.is_empty(), "the empty message is delivered empty");
+                }
+            }
+        }
+        assert_eq!(delivered.len(), 9, "the recording carries nine chat lines");
+
+        // Pass one: the fields, per section, per seat.
+        let hub = RegionChat::new();
+        let mut seats: Vec<(String, ChatSeat)> = rec
+            .seats
+            .iter()
+            .map(|(name, id, _)| (name.clone(), hub.seat(*id, name.clone())))
+            .collect();
+        let audience = hub.audience();
+        let mut index = delivered.iter();
+        for section in &rec.sections {
+            for line in &section.lines {
+                let chat = index.next().expect("a computed line per recorded one");
+                let packet = deliver_object_chat(&audience, &places, &mut router, chat);
+                // The pin's channel gate, read off the recording's own channel:
+                // `ChatModule.OnChatFromWorld` returns before it delivers
+                // unless the channel is 0 or DEBUG_CHANNEL (189-195).
+                let want_packet = line.channel == 0 || line.channel == rec.debug_channel;
+                assert_eq!(
+                    packet.is_some(),
+                    want_packet,
+                    "the {} section's {} on channel {}",
+                    section.name,
+                    line.kind,
+                    line.channel
+                );
+            }
+            for (name, seat) in seats.iter_mut() {
+                let items = take(&mut seat.rx);
+                let got = chat_of(&items);
+                let want: Vec<&WssCall> = section
+                    .viewers
+                    .iter()
+                    .filter(|(other, _)| *other == *name)
+                    .map(|(_, call)| call)
+                    .collect();
+                let tag = format!("seat {name} in the {} section", section.name);
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "{tag} got {} calls, the pin gave it {}",
+                    got.len(),
+                    want.len()
+                );
+                for (packet, call) in got.iter().zip(&want) {
+                    assert_eq!(packet.chat_data.chat_type, call.chat_type, "{tag}: the type");
+                    assert_eq!(
+                        packet.chat_data.source_type, call.source_type,
+                        "{tag}: the source type"
+                    );
+                    assert_eq!(
+                        packet.chat_data.audible, call.audible,
+                        "{tag}: the audible level"
+                    );
+                    assert_eq!(packet.chat_data.source_id, call.from, "{tag}: the source");
+                    assert_eq!(packet.chat_data.owner_id, call.owner, "{tag}: the owner");
+                    assert_eq!(
+                        packet.chat_data.position,
+                        Vec3::from_array(call.at),
+                        "{tag}: the speaking part's pose"
+                    );
+                    assert_eq!(
+                        wss_field(&packet.chat_data.from_name),
+                        call.name.as_slice(),
+                        "{tag}: the name field"
+                    );
+                    assert_eq!(
+                        wss_field(&packet.chat_data.message),
+                        call.message.as_slice(),
+                        "{tag}: the message field"
+                    );
+                }
+            }
+            for heard in &section.heard {
+                let (_, _, item) = listeners
+                    .iter()
+                    .find(|(name, _, _)| name == &heard.listener)
+                    .unwrap_or_else(|| panic!("no listener named {}", heard.listener));
+                let event = router
+                    .take(*item)
+                    .unwrap_or_else(|| panic!("{} heard nothing", heard.listener));
+                assert_eq!(event.channel, heard.channel, "{}: the channel", heard.listener);
+                assert_eq!(
+                    event.name.as_bytes(),
+                    heard.name.as_slice(),
+                    "{}: the speaker's name",
+                    heard.listener
+                );
+                assert_eq!(
+                    Uuid::parse_str(&event.key).expect("the speaker's key"),
+                    Uuid::parse_str(std::str::from_utf8(&heard.key).expect("UTF-8 key"))
+                        .expect("the recorded key"),
+                    "{}: the speaker's key",
+                    heard.listener
+                );
+                assert_eq!(
+                    event.message.as_bytes(),
+                    heard.message.as_slice(),
+                    "{}: the message",
+                    heard.listener
+                );
+            }
+        }
+        assert!(index.next().is_none(), "every computed line was delivered");
+        for (name, _, item) in &listeners {
+            assert!(
+                router.take(*item).is_none(),
+                "{name} heard more than the recording carries"
+            );
+        }
+
+        // Pass two: the wire bytes. The pin's recording builds every datagram
+        // on a fresh circuit, so each one is that circuit's first reliable
+        // packet (`ChatCall.Datagram` refuses any other and asserts the
+        // sequence is 1). A seat served three chats off one circuit would
+        // carry that circuit's second and third sequence numbers where the
+        // file carries ones, and the difference would be the circuit's rather
+        // than the chat's. Every chat is therefore served to every seat by a
+        // circuit of its own, seated with nothing else, and the bytes are
+        // compared whole. The channel gate stays `deliver_object_chat`'s, so a
+        // chat no viewer may hear still has to arrive at the delivery and come
+        // out of it with nothing.
+        let mut offset = 0usize;
+        for section in &rec.sections {
+            let mut chats: Vec<&ferroan_scene::chat::ScriptChat> = Vec::new();
+            for _ in 0..section.lines.len() {
+                chats.push(&delivered[offset]);
+                offset += 1;
+            }
+            for (name, id, _) in &rec.seats {
+                let want: Vec<Vec<u8>> = section
+                    .packets
+                    .iter()
+                    .filter(|(seat, _)| seat == name)
+                    .map(|(_, raw)| raw.clone())
+                    .collect();
+                let mut got: Vec<Vec<u8>> = Vec::new();
+                for chat in &chats {
+                    let hub = RegionChat::new();
+                    let send = crate::circuit::SeatedSend::prepare(&hub, *id, name);
+                    let audience = hub.audience();
+                    let mut router =
+                        ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+                            max_listens_per_script: 64,
+                            ..Default::default()
+                        });
+                    deliver_object_chat(&audience, &places, &mut router, chat);
+                    got.extend(send.datagrams().await);
+                }
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "seat {name} got {} datagrams in the {} section, the pin sent it {}",
+                    got.len(),
+                    section.name,
+                    want.len()
+                );
+                for (got, want) in got.iter().zip(&want) {
+                    assert_eq!(got, want, "seat {name} in the {} section", section.name);
+                }
+            }
+        }
+        assert_eq!(offset, delivered.len(), "every computed line was served");
+    }
+
+    /// The wire form of a chat text field. The pin's `SendChatMessage` argument
+    /// and Ferroan's `name_field`/`message_field` carry the same bytes plus the
+    /// NUL terminator the packet writes, so the comparison drops the terminator
+    /// and keeps every byte before it.
+    fn wss_field(bytes: &[u8]) -> &[u8] {
+        bytes.strip_suffix(b"\0").unwrap_or(bytes)
+    }
 }
