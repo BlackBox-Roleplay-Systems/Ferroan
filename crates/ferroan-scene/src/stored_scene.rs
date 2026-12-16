@@ -63,7 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
+use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, OBJECT_TASK_ITEMS, REGION_OBJECTS, refuse};
 use ferroan_scripting::ItemFacts;
 
 use crate::PhysicsInertia;
@@ -71,13 +71,20 @@ use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
-use crate::objects::{InventoryItem, MAX_REGION_OBJECTS};
+use crate::objects::{InventoryItem, MAX_REGION_OBJECTS, MAX_TASK_ITEMS};
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
 use crate::{KeyframeMotion, ObjectAnimation, ObjectGroup, ObjectPart, PriorityEntity, Vehicle};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
+/// `PrimFlags.Scripted`: the bit `CreateScriptInstance` adds to a part whose
+/// inventory gains a script (`SceneObjectPartInventory.cs` 492 at Pin10) and
+/// `RemoveInventoryItem` takes back when the last script item leaves
+/// (1487). `AddFlag` sets the bit and schedules nothing
+/// (`SceneObjectPart.cs` 2158-2169), so the write rides the block the
+/// replacement's own schedule revises.
+const SCRIPTED: u32 = 0x40;
 pub(crate) const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const PHYS_SHAPE_CONVEX: u8 = 2; // PhysShapeType.convex
@@ -931,6 +938,44 @@ struct TakeCommit {
     root: u32,
     part: ObjectPart,
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+}
+
+/// What [`StoredScene::add_task_item`] did with one item, as the pin's
+/// `AddInventoryItemExclusive` and its caller read the outcome
+/// (`SceneObjectPartInventory.cs` 1041-1108 at Pin10, cited by Q452's
+/// remote-load handler). The frame answers the trampoline's codes from this:
+/// [`TaskItemAdd::Added`] is the passing path's copy landing,
+/// [`TaskItemAdd::Cap`] the Ferroan-only refusal code 11, and
+/// [`TaskItemAdd::Silent`] the pin's own silent no-add — the item the script
+/// asked for never lands, the start the pin's `CreateScriptInstance` would
+/// have posted finds no item to rez (`StoreScriptError` "TaskItem ID … could
+/// not be found", `SceneObjectPartInventory.cs` 504), no chat is spoken,
+/// and the LSL call still reports the pin's success.
+pub(crate) enum TaskItemAdd {
+    /// The pin's `TryAdd` accepted the item: it is in the part's inventory
+    /// under the name `FindAvailableInventoryName` chose, the inventory
+    /// serial stepped once for the add and once more for the removal, the
+    /// `Scripted` bit set for a script item, the group marked changed and
+    /// the addressed part's block revised. The exclusive removal the pin ran
+    /// first — and with it the one CRC step the pin's `RemoveInventoryItem`
+    /// schedules (1494) — is part of the write; a fresh part adds with none.
+    Added,
+    /// Ferroan's own cap, the one the pin does not have: the part's task
+    /// inventory is at [`MAX_TASK_ITEMS`] and the add would pass it. The
+    /// count is reported on `object.task-items` with the remote-load route
+    /// before the refusal answers, past the cap as the store load's own
+    /// count reads it (`objects.rs` 507-524). An exclusive removal that ran
+    /// stands committed, as the pin's removal commits before every abort of
+    /// the add (1053 before 1058); the copy is what the cap refuses.
+    Cap,
+    /// The pin's silent no-add, after any exclusive removal already ran and
+    /// committed: `AddInventoryItem`'s length gate
+    /// (`SceneObjectPartInventory.cs` 1074-1076) dropped the empty name —
+    /// the 256 suffixes ran out (1011-1024) or a free `""` original passed
+    /// through unchanged (1012-1013) — or `TryAdd` found the random item id
+    /// already taken. Neither is a refusal the script hears; the frame
+    /// answers the pin's passing code and posts no start.
+    Silent,
 }
 
 /// One part's live state as a link or delink commit installs it (Q71). The
@@ -5163,6 +5208,306 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         removed
+    }
+
+    /// `llSetRemoteScriptAccessPin` (Q452): the pin's whole body is the one
+    /// statement `m_host.ScriptAccessPin = pin` (`LSLSystemAPI.cs`
+    /// 2961-2964 at Pin10), and the property is a plain field set
+    /// (`SceneObjectPart.cs` 813-816) — no `HasGroupChanged`, no scheduled
+    /// update, no viewer offer, and the pin is not a wire field: no update
+    /// block carries it. The write therefore lands on the part the call names
+    /// (`m_host`, the calling script's own part and not the group's root, as
+    /// [`Self::set_object_perm_mask`] writes), revises the stored block with
+    /// zero CRC steps — the posed layer takes a block, and the revised block
+    /// is the bytes the pin's unscheduled state leaves — and stamps nothing
+    /// changed: as in the pin, the column reaches the store on the group's
+    /// next edit or full save, and `timeLastChanged` stays. A hidden, unknown
+    /// or unresolvable part answers no write, the null-host shape the other
+    /// scene writes answer.
+    pub(crate) fn set_script_access_pin(&self, local_id: u32, pin: i32) -> bool {
+        if local_id == 0 || self.hidden(local_id) {
+            return false;
+        }
+        let Some(view) = self.view(local_id) else {
+            return false;
+        };
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        part.script_access_pin = pin;
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise_steps(&part, &linkset, root, 0, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// The commit the pin's exclusive removal leaves standing when the add
+    /// that follows it aborts: `RemoveInventoryItem` (1472-1500 at Pin10) has
+    /// already run when `AddInventoryItem` answers the empty name (1075-1076),
+    /// Ferroan's cap or a taken item id (1098-1099), so the removal's own
+    /// effects answer with it — the item gone, the inventory serial stepped
+    /// once (1490), the group's changed flag stamped (1493) and the removal's
+    /// `ScheduleFullUpdate` (1494) stepping the addressed part's wire CRC once
+    /// and revising the block. This is the same commit
+    /// [`Self::remove_task_items`] performs for the removal flows, for the one
+    /// removal; the pin's other removal effects — the replaced item's script
+    /// stop (`RemoveScriptInstance`, 1050-1051), the `Scripted` bit reclaim
+    /// (1487) and the deep permission invalidation (1489) — are the
+    /// no-counterpart set docs/found/Q452.md records.
+    fn commit_exclusive_removal(
+        &self,
+        local_id: u32,
+        part: &mut ObjectPart,
+        update: &Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+        root: u32,
+    ) {
+        // The serial steps once per removal (1490), and the wire reading of
+        // an unset serial over items is the 1 the C# counter reaches after
+        // its first step from zero, as in [`Self::remove_task_items`].
+        part.inventory_serial = Some(part.inventory_serial.unwrap_or(0).wrapping_add(1));
+        let linkset = self.linkset_for_edit(local_id, part);
+        let revised = match update.as_ref() {
+            Ok(block) => block.revise_steps(part, &linkset, root, 1, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let part = part.clone();
+        {
+            // The guard scopes to the write: `stamp_changed` takes the same
+            // lock below, and it is not reentrant.
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = part;
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(part),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+    }
+
+    /// The scene half of the pin's `RezScriptFromPrim` copy
+    /// (`Scene.Inventory.cs` 2753-2856 at Pin10): one item lands in the
+    /// addressed part's task inventory as `AddInventoryItemExclusive`
+    /// (`SceneObjectPartInventory.cs` 1041-1059) lands it. The pin's
+    /// exclusive removal of the first same-name item (1046-1056) runs first —
+    /// its `RemoveInventoryItem` (1472-1500) commits before the add — then
+    /// `AddInventoryItem` (1072-1108): the name
+    /// `FindAvailableInventoryName` (1011-1024) chooses, `ParentID`,
+    /// `ParentPartID` and `GroupID` from the part (1078-1081), the random id
+    /// in under `TryAdd` (1085), the inventory serial stepped once for the add
+    /// (1093) and once more for the removal (1490), so a same-name
+    /// replacement steps it twice, the `Scripted` bit set for a script item
+    /// (492 — the pin sets it in `CreateScriptInstance`, which the frame
+    /// defers to its worker and the worker cannot write part state, so the
+    /// bit rides the item's landing), the group marked changed (1107) and the
+    /// addressed part's block revised at the CRC steps the pin's removal
+    /// scheduled (1494) — the add itself schedules nothing.
+    ///
+    /// An add that aborts at its own gate — the empty name (1075-1076),
+    /// Ferroan's cap, the taken item id (1098-1099) — answers with the
+    /// removal standing: the pin's removal committed before the add ran (1053
+    /// before 1058), so [`Self::commit_exclusive_removal`] carries the gap to
+    /// the part, the serial and the wire block, and the group's changed flag,
+    /// and only the copy fails to land.
+    ///
+    /// Four things the pin runs here have no Ferroan counterpart, and each is
+    /// recorded in docs/found/Q452.md: the exclusive removal stops the
+    /// replaced item's running script (`RemoveScriptInstance`, 1050-1051),
+    /// and Ferroan has no stop path for a replaced item's session; the
+    /// removal takes the `Scripted` bit back when the last script leaves
+    /// (1487), which this add's own bit-setting masks wherever the add lands
+    /// and which has no counterpart on the abort paths the removal now stands
+    /// on, as in [`Self::remove_task_items`]; `HasInventoryChanged` (1094) is
+    /// the pin's scene-side dirty flag, as in [`Self::remove_task_items`];
+    /// and `TriggerScriptChangedEvent(Changed.INVENTORY)` with
+    /// `AggregateInnerPerms` (1104-1106) have no delivery or permission
+    /// recompute path yet.
+    ///
+    /// The handler's check chain resolves the part before the call, so a
+    /// hidden, unknown or partless destination here answers
+    /// [`TaskItemAdd::Silent`] — the pin's own no-chat shape — rather than
+    /// invent a refusal the pin cannot speak.
+    pub(crate) fn add_task_item(&self, local_id: u32, mut item: InventoryItem) -> TaskItemAdd {
+        if local_id == 0 || self.hidden(local_id) {
+            return TaskItemAdd::Silent;
+        }
+        let Some(ids) = self.group_local_ids(local_id) else {
+            return TaskItemAdd::Silent;
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return TaskItemAdd::Silent;
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let Some(index) = parts.iter().position(|part| part.local_id == local_id) else {
+            return TaskItemAdd::Silent;
+        };
+        // The exclusive removal (1046-1056): the first item of the same name
+        // leaves before the add. The pin's dictionary enumeration order is
+        // its insertion order for a dictionary without removals, which is the
+        // stored order the vector keeps.
+        let part = &mut parts[index];
+        let wanted = item.name.clone();
+        let mut replaced = false;
+        if let Some(position) = part.items.iter().position(|i| i.name == wanted) {
+            part.items.remove(position);
+            replaced = true;
+        }
+        // The add's gates, in the pin's order. The pin's removal has already
+        // committed when they run (1053 before the add at 1058), so an abort
+        // at any of them answers with the removal standing —
+        // [`Self::commit_exclusive_removal`] carries its item, serial, wire
+        // CRC step and changed stamps — and only the copy fails to land.
+        let mut abort: Option<TaskItemAdd> = None;
+        // `FindAvailableInventoryName` (1011-1024, called at 1074): the name
+        // as it stands when free, else the original with the next free
+        // numeric suffix, "name 1" through "name 255", and `String.Empty`
+        // (1023) when the suffixes run out.
+        let mut name = wanted;
+        if part.items.iter().any(|i| i.name == name) {
+            let mut chosen = None;
+            let mut suffix = 1;
+            while suffix < 256 {
+                let try_name = format!("{name} {suffix}");
+                if !part.items.iter().any(|i| i.name == try_name) {
+                    chosen = Some(try_name);
+                    break;
+                }
+                suffix += 1;
+            }
+            match chosen {
+                Some(chosen) => name = chosen,
+                None => name = String::new(),
+            }
+        }
+        // `AddInventoryItem`'s length gate (1074-1076), the one place the
+        // pin drops the add, and it catches both producers of the empty
+        // string: the exhausted search above, and a free `""` original —
+        // `FindAvailableInventoryName` returns a free name unchanged
+        // (1012-1013), so a free `""` reaches the gate as `""` (a taken
+        // `""` runs its " 1" through " 255" suffixes out and ends at the
+        // same empty string). The add returns before `TryAdd`, after the
+        // removal above has already run and committed, as the pin's does:
+        // `CreateScriptInstance` then finds no item (500-509) and the call
+        // posts no start.
+        if name.is_empty() {
+            abort = Some(TaskItemAdd::Silent);
+        }
+        // Ferroan's own cap, the one the pin does not have: the observed
+        // count is the length the add would make, past the cap as the store
+        // load's own count reads it (`objects.rs` 507-524), reported on
+        // `object.task-items` with this row's route.
+        if abort.is_none() {
+            let observed = part.items.len() as u64 + 1;
+            if observed > MAX_TASK_ITEMS {
+                refuse(
+                    OBJECT_TASK_ITEMS,
+                    Kind::Hard,
+                    MAX_TASK_ITEMS,
+                    observed,
+                    "remote-load",
+                );
+                abort = Some(TaskItemAdd::Cap);
+            } else if part.items.iter().any(|i| i.item_id == item.item_id) {
+                // `TryAdd`'s refusal (1085, 1098-1099): the random item id
+                // already taken adds nothing and marks nothing. The pin's
+                // `UUID.Random()` makes this all but unreachable; the shape
+                // is the pin's.
+                abort = Some(TaskItemAdd::Silent);
+            }
+        }
+        if let Some(abort) = abort {
+            if replaced {
+                self.commit_exclusive_removal(local_id, part, &views[index].update, ids[0]);
+            }
+            return abort;
+        }
+        let is_script = item.asset_type == ASSET_TYPE_LSL_TEXT;
+        // `AddInventoryItem`'s overwrites (1078-1081): the part's own ids
+        // and group, and the name `FindAvailableInventoryName` chose.
+        item.parent_id = part.uuid;
+        item.parent_part_id = part.uuid;
+        item.name = name;
+        item.group_id = part.group_id;
+        part.items.push(item);
+        if is_script {
+            part.flags |= SCRIPTED;
+        }
+        // The serial steps once per add (1093) and once more for the removal's
+        // own step (1490): a same-name replacement steps it twice. The wire
+        // reading of an unset serial over items is the 1 the C# counter
+        // reaches after its first step from zero, as in
+        // [`Self::remove_task_items`].
+        part.inventory_serial = Some(
+            part.inventory_serial
+                .unwrap_or(0)
+                .wrapping_add(1 + u32::from(replaced)),
+        );
+        let root = ids[0];
+        let linkset = self.linkset_for_edit(local_id, part);
+        let revised = match views[index].update.as_ref() {
+            Ok(block) => block.revise_steps(
+                part,
+                &linkset,
+                root,
+                u32::from(replaced),
+                self.is_attachment(root),
+            ),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let part = part.clone();
+        {
+            // The guard scopes to the write: `stamp_changed` takes the same
+            // lock below, and it is not reentrant.
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = part;
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(part),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        TaskItemAdd::Added
     }
 
     /// `osMakeNotecard`'s item write (`SceneObjectPartInventory.cs`
