@@ -1,0 +1,5 @@
+# TB270
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB270 | 9 Dec 2026, Q29a | Pin10 `7dbaf74dd6`, `Source/OpenSim.Data.MySQL/MySQLRegionData.cs` `Store` (310–337) | The update statement sets `locX`, `locY`, `sizeX`, `sizeY` and the caller's own fields, and binds `?regionName` at 326 without ever naming the column in its `set` list. The name reaches the table only through the insert at 337. A row stored a second time under a different `RegionName` keeps the name it was inserted with, and `Store` answers true, so the caller has no way to learn the rename did not happen | Nothing at the pin renames a stored region through `Store`; a region's name is set when it is created. A grid owner who edits a region name in a configuration file and restarts keeps the old row | Match the pin. `MySqlRegionData::store` builds the same update and the same insert, and `cargo xtask grid cross mysql` stores `alpha` under `"Alpha Renamed"`, reads `"Alpha Region"` back and then puts the name back for the checks that follow | Not filed. |

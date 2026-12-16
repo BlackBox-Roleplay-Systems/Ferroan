@@ -1,0 +1,5 @@
+# `region.appearance-saves`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.appearance-saves` | 64 jobs | `crates/ferroan-scene/src/frame.rs` | hard | no | `AvatarFactoryModule` queues one `SaveAppearance` per changed `AgentSetAppearance` on an unbounded `m_savequeue` that the 500 ms appearance timer drains (`AvatarFactoryModule.cs` `QueueAppearanceSave`, 387). Ferroan bounds that deferred row-write queue at 64 jobs, one per agent whose look changed. A full queue refuses the write and reports here; the look keeps the change, so a later edit queues it again, and `FlushAppearanceSaveOnClose` writes a pending row before the presence is removed. A closed queue — no save worker holds the receiver, the case when the region has no avatar service URI — is not this bound, and the job is dropped with its own log line instead, as `region.take-jobs` does. The worker is the region's one appearance task (`crates/ferroan-region/src/appearance_save.rs`). |
