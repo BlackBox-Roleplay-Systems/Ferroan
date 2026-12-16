@@ -88,6 +88,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -312,6 +313,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -418,6 +420,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -792,6 +795,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -1141,6 +1145,7 @@
         "blockTerraform": true,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -1222,6 +1227,7 @@
         "blockTerraform": true,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -1571,6 +1577,7 @@
         "blockTerraform": true,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -1945,6 +1952,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -2187,6 +2195,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -2544,6 +2553,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -2633,6 +2643,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -2722,6 +2733,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -2811,6 +2823,7 @@
         "blockTerraform": false,
         "bypass": true,
         "noModule": false,
+        "isGod": true,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -3168,6 +3181,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": true,
+        "isGod": true,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -3525,6 +3539,723 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": true,
+        "raiseLimit": 0.5,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [
+          {
+            "action": 1,
+            "height": 0,
+            "seconds": 4,
+            "brushSize": 4,
+            "brushIndex": 2,
+            "useExtended": true,
+            "north": 16,
+            "west": 16,
+            "south": 16,
+            "east": 16
+          }
+        ],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [
+          {
+            "changed": [
+              [
+                14,
+                13,
+                "4194efdf"
+              ],
+              [
+                15,
+                13,
+                "419a5699"
+              ],
+              [
+                16,
+                13,
+                "419c3ef1"
+              ],
+              [
+                17,
+                13,
+                "419a5699"
+              ],
+              [
+                18,
+                13,
+                "4194efdf"
+              ],
+              [
+                13,
+                14,
+                "4194efdf"
+              ],
+              [
+                14,
+                14,
+                "419e3561"
+              ],
+              [
+                15,
+                14,
+                "41a46f84"
+              ],
+              [
+                16,
+                14,
+                "41a6a09e"
+              ],
+              [
+                17,
+                14,
+                "41a46f84"
+              ],
+              [
+                18,
+                14,
+                "419e3561"
+              ],
+              [
+                19,
+                14,
+                "4194efdf"
+              ],
+              [
+                13,
+                15,
+                "419a5699"
+              ],
+              [
+                14,
+                15,
+                "41a46f84"
+              ],
+              [
+                15,
+                15,
+                "41ab30d4"
+              ],
+              [
+                16,
+                15,
+                "41ad906c"
+              ],
+              [
+                17,
+                15,
+                "41ab30d4"
+              ],
+              [
+                18,
+                15,
+                "41a46f84"
+              ],
+              [
+                19,
+                15,
+                "419a5699"
+              ],
+              [
+                13,
+                16,
+                "419c3ef1"
+              ],
+              [
+                14,
+                16,
+                "41a6a09e"
+              ],
+              [
+                15,
+                16,
+                "41ad906c"
+              ],
+              [
+                16,
+                16,
+                "41b00000"
+              ],
+              [
+                17,
+                16,
+                "41ad906c"
+              ],
+              [
+                18,
+                16,
+                "41a6a09e"
+              ],
+              [
+                19,
+                16,
+                "419c3ef1"
+              ],
+              [
+                13,
+                17,
+                "419a5699"
+              ],
+              [
+                14,
+                17,
+                "41a46f84"
+              ],
+              [
+                15,
+                17,
+                "41ab30d4"
+              ],
+              [
+                16,
+                17,
+                "41ad906c"
+              ],
+              [
+                17,
+                17,
+                "41ab30d4"
+              ],
+              [
+                18,
+                17,
+                "41a46f84"
+              ],
+              [
+                19,
+                17,
+                "419a5699"
+              ],
+              [
+                13,
+                18,
+                "4194efdf"
+              ],
+              [
+                14,
+                18,
+                "419e3561"
+              ],
+              [
+                15,
+                18,
+                "41a46f84"
+              ],
+              [
+                16,
+                18,
+                "41a6a09e"
+              ],
+              [
+                17,
+                18,
+                "41a46f84"
+              ],
+              [
+                18,
+                18,
+                "419e3561"
+              ],
+              [
+                19,
+                18,
+                "4194efdf"
+              ],
+              [
+                14,
+                19,
+                "4194efdf"
+              ],
+              [
+                15,
+                19,
+                "419a5699"
+              ],
+              [
+                16,
+                19,
+                "419c3ef1"
+              ],
+              [
+                17,
+                19,
+                "419a5699"
+              ],
+              [
+                18,
+                19,
+                "4194efdf"
+              ]
+            ],
+            "digest": "e22507e7ea594146656a52767c00843581f69ecf49fad8347cbbbdc0f8d0062e"
+          }
+        ],
+        "kind": 76,
+        "patches": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "bodies": [
+          {
+            "patchX": 0,
+            "patchY": 0,
+            "bits": "8b0000904104000038f7fb303b3031b832a031b8390839b039b0390830983118312831183098385838a838c838c838a83858302830603080308830803060302838103830384838583858384838303810180818101818181c181818101808038083818381838183818380800c020c020c0208",
+            "bitPos": 6
+          },
+          {
+            "patchX": 1,
+            "patchY": 0,
+            "bits": "8b000090410400203cefb4e03d0832b03c00326831303a503288399030e839a03198394030803020389030e8391030f838783038388830a83898306838203808381030083018384030603858304038101c0818141c1818101c041c04180c1c080c040e040c0207010602070103008180401c0418081c081804018041c0418041c0418041c0418041c0403808300838083008380830080003008380830082",
+            "bitPos": 0
+          },
+          {
+            "patchX": 0,
+            "patchY": 1,
+            "bits": "8b000090410400013cefbd0834e032683c0032b0399032883a50313030803940319839a030e8387830f8391030e838903020380838203068389830a838883038381030403858306038403018300838103810301838083808302038303028381018040e020c040e02060107020602018041c0818081c040180407010601070106010701060107010601000601070106010701060107010018041c04180410",
+            "bitPos": 5
+          },
+          {
+            "patchX": 1,
+            "patchY": 1,
+            "bits": "8b000090410500213a57b600360032e834c032e8316832c032c031683090317031b8317030903018309830e830e83098301838103020306030803060302038103818381030103030303030103810381838103820381018040e040e080e040702070307020701070107020703070200e040e040e020e020e020e040e04007010701070107010701070104",
+            "bitPos": 7
+          }
+        ],
+        "unknownActionLogs": [],
+        "taintedEvent": false
+      }
+    },
+    {
+      "input": {
+        "id": "no-module-skips-limits",
+        "map": null,
+        "baked": null,
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "landlord",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": true,
+        "raiseLimit": 0.5,
+        "lowerLimit": -100,
+        "brushes": null,
+        "waitMsBefore": null,
+        "wiring": false
+      },
+      "observed": {
+        "id": "no-module-skips-limits",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 18
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "landlord",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": false,
+        "noModule": true,
+        "isGod": true,
+        "raiseLimit": 0.5,
+        "lowerLimit": -100,
+        "wiring": false,
+        "waitMsBefore": null,
+        "brushes": [
+          {
+            "action": 1,
+            "height": 0,
+            "seconds": 4,
+            "brushSize": 4,
+            "brushIndex": 2,
+            "useExtended": true,
+            "north": 16,
+            "west": 16,
+            "south": 16,
+            "east": 16
+          }
+        ],
+        "startDigest": "1c56ca1577e426ce5c7c06e9cd5a65d0e33eeaf876b060f820795346e1067c85",
+        "steps": [
+          {
+            "changed": [
+              [
+                14,
+                13,
+                "4194efdf"
+              ],
+              [
+                15,
+                13,
+                "419a5699"
+              ],
+              [
+                16,
+                13,
+                "419c3ef1"
+              ],
+              [
+                17,
+                13,
+                "419a5699"
+              ],
+              [
+                18,
+                13,
+                "4194efdf"
+              ],
+              [
+                13,
+                14,
+                "4194efdf"
+              ],
+              [
+                14,
+                14,
+                "419e3561"
+              ],
+              [
+                15,
+                14,
+                "41a46f84"
+              ],
+              [
+                16,
+                14,
+                "41a6a09e"
+              ],
+              [
+                17,
+                14,
+                "41a46f84"
+              ],
+              [
+                18,
+                14,
+                "419e3561"
+              ],
+              [
+                19,
+                14,
+                "4194efdf"
+              ],
+              [
+                13,
+                15,
+                "419a5699"
+              ],
+              [
+                14,
+                15,
+                "41a46f84"
+              ],
+              [
+                15,
+                15,
+                "41ab30d4"
+              ],
+              [
+                16,
+                15,
+                "41ad906c"
+              ],
+              [
+                17,
+                15,
+                "41ab30d4"
+              ],
+              [
+                18,
+                15,
+                "41a46f84"
+              ],
+              [
+                19,
+                15,
+                "419a5699"
+              ],
+              [
+                13,
+                16,
+                "419c3ef1"
+              ],
+              [
+                14,
+                16,
+                "41a6a09e"
+              ],
+              [
+                15,
+                16,
+                "41ad906c"
+              ],
+              [
+                16,
+                16,
+                "41b00000"
+              ],
+              [
+                17,
+                16,
+                "41ad906c"
+              ],
+              [
+                18,
+                16,
+                "41a6a09e"
+              ],
+              [
+                19,
+                16,
+                "419c3ef1"
+              ],
+              [
+                13,
+                17,
+                "419a5699"
+              ],
+              [
+                14,
+                17,
+                "41a46f84"
+              ],
+              [
+                15,
+                17,
+                "41ab30d4"
+              ],
+              [
+                16,
+                17,
+                "41ad906c"
+              ],
+              [
+                17,
+                17,
+                "41ab30d4"
+              ],
+              [
+                18,
+                17,
+                "41a46f84"
+              ],
+              [
+                19,
+                17,
+                "419a5699"
+              ],
+              [
+                13,
+                18,
+                "4194efdf"
+              ],
+              [
+                14,
+                18,
+                "419e3561"
+              ],
+              [
+                15,
+                18,
+                "41a46f84"
+              ],
+              [
+                16,
+                18,
+                "41a6a09e"
+              ],
+              [
+                17,
+                18,
+                "41a46f84"
+              ],
+              [
+                18,
+                18,
+                "419e3561"
+              ],
+              [
+                19,
+                18,
+                "4194efdf"
+              ],
+              [
+                14,
+                19,
+                "4194efdf"
+              ],
+              [
+                15,
+                19,
+                "419a5699"
+              ],
+              [
+                16,
+                19,
+                "419c3ef1"
+              ],
+              [
+                17,
+                19,
+                "419a5699"
+              ],
+              [
+                18,
+                19,
+                "4194efdf"
+              ]
+            ],
+            "digest": "e22507e7ea594146656a52767c00843581f69ecf49fad8347cbbbdc0f8d0062e"
+          }
+        ],
+        "kind": 76,
+        "patches": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "bodies": [
+          {
+            "patchX": 0,
+            "patchY": 0,
+            "bits": "8b0000904104000038f7fb303b3031b832a031b8390839b039b0390830983118312831183098385838a838c838c838a83858302830603080308830803060302838103830384838583858384838303810180818101818181c181818101808038083818381838183818380800c020c020c0208",
+            "bitPos": 6
+          },
+          {
+            "patchX": 1,
+            "patchY": 0,
+            "bits": "8b000090410400203cefb4e03d0832b03c00326831303a503288399030e839a03198394030803020389030e8391030f838783038388830a83898306838203808381030083018384030603858304038101c0818141c1818101c041c04180c1c080c040e040c0207010602070103008180401c0418081c081804018041c0418041c0418041c0418041c0403808300838083008380830080003008380830082",
+            "bitPos": 0
+          },
+          {
+            "patchX": 0,
+            "patchY": 1,
+            "bits": "8b000090410400013cefbd0834e032683c0032b0399032883a50313030803940319839a030e8387830f8391030e838903020380838203068389830a838883038381030403858306038403018300838103810301838083808302038303028381018040e020c040e02060107020602018041c0818081c040180407010601070106010701060107010601000601070106010701060107010018041c04180410",
+            "bitPos": 5
+          },
+          {
+            "patchX": 1,
+            "patchY": 1,
+            "bits": "8b000090410500213a57b600360032e834c032e8316832c032c031683090317031b8317030903018309830e830e83098301838103020306030803060302038103818381030103030303030103810381838103820381018040e040e080e040702070307020701070107020703070200e040e040e020e020e020e040e04007010701070107010701070104",
+            "bitPos": 7
+          }
+        ],
+        "unknownActionLogs": [],
+        "taintedEvent": false
+      }
+    },
+    {
+      "input": {
+        "id": "bypass-skips-limits",
+        "map": null,
+        "baked": null,
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "landlord",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": true,
+        "noModule": false,
+        "raiseLimit": 0.5,
+        "lowerLimit": -100,
+        "brushes": null,
+        "waitMsBefore": null,
+        "wiring": false
+      },
+      "observed": {
+        "id": "bypass-skips-limits",
+        "map": {
+          "kind": "flat",
+          "value": 18
+        },
+        "baked": {
+          "kind": "flat",
+          "value": 18
+        },
+        "parcels": [
+          {
+            "cells": "all",
+            "owner": "landlord",
+            "groupId": null,
+            "groupOwned": false,
+            "flags": 671096907
+          }
+        ],
+        "actor": "stranger",
+        "userLevel": 0,
+        "member": false,
+        "memberGroup": null,
+        "powers": 0,
+        "estateManagers": false,
+        "blockTerraform": false,
+        "bypass": true,
+        "noModule": false,
+        "isGod": true,
         "raiseLimit": 0.5,
         "lowerLimit": -100,
         "wiring": false,
@@ -3882,6 +4613,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 0.5,
         "lowerLimit": -100,
         "wiring": false,
@@ -4252,6 +4984,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -0.5,
         "wiring": false,
@@ -4625,6 +5358,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -5001,6 +5735,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -5194,6 +5929,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -5567,6 +6303,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -5940,6 +6677,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -6473,6 +7211,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -7003,6 +7742,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -7119,6 +7859,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -7520,6 +8261,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -8138,6 +8880,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -9251,6 +9994,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -9444,6 +10188,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -9817,6 +10562,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -15085,6 +15831,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -15278,6 +16025,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": false,
@@ -15458,6 +16206,7 @@
         "blockTerraform": false,
         "bypass": false,
         "noModule": false,
+        "isGod": false,
         "raiseLimit": 100,
         "lowerLimit": -100,
         "wiring": true,

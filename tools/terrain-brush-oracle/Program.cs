@@ -254,14 +254,24 @@ static class Program
             Actor: "stranger", Member: true, MemberGroup: OtherGroupText, Powers: 8388608),
         // `m_bypassPermissions` (2032) answers the value from
         // `[Startup] serverside_object_permissions = false` (158): the
-        // stranger paints the landlord's parcel.
+        // stranger paints the landlord's parcel. The same key makes
+        // `IsGridAdministrator` answer `m_bypassPermissionsValue` (640-643),
+        // whose initializer is true (82), so `IsAdministrator` (617-631) reports
+        // the stranger as a god and `IsGod` skips the estate clamp. The default
+        // ±100 limits here cannot show that — a +4 raise reaches neither — and
+        // `bypass-skips-limits` below records it with a limit that would bind.
         new("bypass-stranger-painted",
             Parcels: [new Parcel("all", "landlord")],
             Actor: "stranger", Bypass: true),
-        // With no permissions module the facade answers true
-        // (Scene.Permissions.cs 833-845) — and `IsGod` finds no handler, so
-        // the estate limits still run (the default limits do not clamp a
-        // +4 raise).
+        // With no permissions module the handler-less facade answers true to
+        // both of the handler's questions: `CanTerraformLand`
+        // (Scene.Permissions.cs 833-845) finds no handler and admits the
+        // stranger, and `IsGod` (883-895) finds no `OnIsAdministrator` handler
+        // — `DefaultPermissionsModule.Initialise` returns at 150-151 before 257
+        // subscribes it — and answers true, so `EnforceEstateLimits`
+        // (1424-1425) never runs. The default ±100 limits do not clamp a +4
+        // raise either way, so this row proves the admission alone and
+        // `no-module-skips-limits` below records the skip.
         new("no-module-stranger-painted",
             Parcels: [new Parcel("all", "landlord")],
             Actor: "stranger", NoModule: true),
@@ -272,7 +282,23 @@ static class Program
         new("god-skips-limits",
             Parcels: [new Parcel("all", "landlord")],
             Actor: "stranger", UserLevel: 200, RaiseLimit: 0.5),
-        // The same limit without the god: `LimitChannelChanges` (1078-1114)
+        // The same 0.5 m limit under the two other configurations that make
+        // `IsGod` true for a stranger: no permissions module, where the facade
+        // finds no handler (Scene.Permissions.cs 883-895), and
+        // `serverside_object_permissions = false`, where the module's bypass
+        // answers `m_bypassPermissionsValue` (640-643, true at 82) and
+        // `IsAdministrator` (617-631) reports the stranger as a god. Both
+        // record the raise whole — the same 45 cells `god-skips-limits`
+        // records, the centre at exactly 22.0 (`41b00000`) — where a fold that
+        // reads the administrator rule instead of `IsGod` clamps all 45 to
+        // 18.5 (`41940000`), the value `limits-clamp-nongod` below records.
+        new("no-module-skips-limits",
+            Parcels: [new Parcel("all", "landlord")],
+            Actor: "stranger", NoModule: true, RaiseLimit: 0.5),
+        new("bypass-skips-limits",
+            Parcels: [new Parcel("all", "landlord")],
+            Actor: "stranger", Bypass: true, RaiseLimit: 0.5),
+        // The same limit without a god: `LimitChannelChanges` (1078-1114)
         // clamps the painted cells against the baked map, so the raise stops
         // at +0.5. The default brush raises +4 (its `seconds` is the
         // strength).
@@ -650,6 +676,17 @@ static class Program
             blockTerraform = c.BlockTerraform,
             bypass = c.Bypass,
             noModule = c.NoModule,
+            // `bool god = m_scene.Permissions.IsGod(user)`
+            // (TerrainModule.cs 1378), the facade's own answer recorded rather
+            // than restated: true when `OnIsAdministrator` has no handler
+            // (Scene.Permissions.cs 883-895), which is the region with no
+            // `DefaultPermissionsModule` (`PermissionsModule.cs` 150-151
+            // returns before 257 subscribes it), and the module's
+            // `IsAdministrator` (617-631) when it does. The brush's gate is
+            // `if (!god) EnforceEstateLimits(...)` (1424-1425), and the two
+            // configurations where the handler is absent or bypassing are the
+            // ones the administrator rule answers differently.
+            isGod = scene.Permissions.IsGod(actor),
             raiseLimit = c.RaiseLimit,
             lowerLimit = c.LowerLimit,
             wiring = c.Wiring,

@@ -128,6 +128,16 @@ pub struct BrushWorld<'a> {
     pub map: &'a mut Heightmap,
     pub baked: &'a Heightmap,
     pub may_terraform: &'a dyn Fn(i32, i32) -> bool,
+    /// `bool god = m_scene.Permissions.IsGod(user)` (TerrainModule.cs 1378),
+    /// the flag `if (!god) EnforceEstateLimits(...)` (1424-1425) reads — and
+    /// **not** the administrator rule the admission fold takes. The facade
+    /// answers true when `OnIsAdministrator` has no handler
+    /// (Scene.Permissions.cs 883-895), which is a region with no
+    /// `DefaultPermissionsModule` (`PermissionsModule.cs` 150-151 returns
+    /// before 257 subscribes it), and the loaded module's handler answers
+    /// `m_bypassPermissionsValue` under the bypass key (640-643, whose
+    /// initializer is true at 82), so both configurations are god for a
+    /// stranger and the estate clamp never runs for them.
     pub god: bool,
     pub raise_limit: f32,
     pub lower_limit: f32,
@@ -773,6 +783,13 @@ mod tests {
         block_terraform: bool,
         bypass: bool,
         no_module: bool,
+        /// `m_scene.Permissions.IsGod(actor)` (TerrainModule.cs 1378) as the pin
+        /// answered it for this case, and the brush's `if (!god)` gate
+        /// (1424-1425). The three keys above do not derive it through the
+        /// administrator rule: `IsGod` is true with no handler at all
+        /// (Scene.Permissions.cs 883-895) and under the bypass key
+        /// (PermissionsModule.cs 640-643, whose value is true at 82).
+        is_god: bool,
         raise_limit: f64,
         lower_limit: f64,
         wiring: bool,
@@ -1008,10 +1025,22 @@ mod tests {
         // 640-660); the bypass startup key answers the bypass value before any
         // rule (2032, set at 158); the estate override is
         // `IsEstateManagerOrOwner` (EstateSettings.cs 376-379, read at 674-680),
-        // so the estate owner is estate staff whatever the config; `IsGod` is
-        // the administrator fold, and with no module the facade answers
-        // `IsGod` false while `CanTerraformLand` answers true (Scene.Permissions
-        // .cs 833-845).
+        // so the estate owner is estate staff whatever the config.
+        //
+        // `administrator` is the fold `CanTerraformLand`'s estate override
+        // reads — `GenericEstatePermission` (2035-2036), `IsEstateManager` or
+        // `IsAdministrator` — and only Enforce mode reaches it: the other two
+        // answer before any rule (2032, and the handler-less facade at
+        // Scene.Permissions.cs 833-845). `god` is a different question, and the
+        // recording carries the pin's own answer in `isGod`
+        // (`m_scene.Permissions.IsGod`, TerrainModule.cs 1378): true with no
+        // handler at all (Scene.Permissions.cs 883-895) and true under the
+        // bypass key (PermissionsModule.cs 640-643, whose value is true at 82),
+        // so a stranger is god in both configurations and `if (!god)`
+        // (1424-1425) skips the estate clamp. Deriving it from `administrator`
+        // instead clamps the two `*-skips-limits` rows: the pin records their
+        // 45 cells whole, the centre at `41b00000`, where that fold writes
+        // `41940000` in all 45, the value `limits-clamp-nongod` records.
         let mode = if obs.no_module {
             PermissionMode::NoModule
         } else if obs.bypass {
@@ -1074,7 +1103,10 @@ mod tests {
             map: &mut map,
             baked: &baked,
             may_terraform: &may_terraform,
-            god: administrator,
+            // The pin's own `IsGod` answer for this case, not the fold above:
+            // the two differ exactly where the handler is absent or bypassing,
+            // and there the pin skips `EnforceEstateLimits` (1424-1425).
+            god: obs.is_god,
             raise_limit: obs.raise_limit as f32,
             lower_limit: obs.lower_limit as f32,
         };

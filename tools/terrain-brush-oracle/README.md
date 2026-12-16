@@ -57,6 +57,17 @@ synchronous cases invoke.
   and powers, estate managers, `BlockTerraform`, the bypass startup key, the
   missing permissions module), the two estate limits, and the brushes with
   any millisecond waits before them.
+- The pin's own `IsGod` answer for the case's actor, as `isGod`:
+  `m_scene.Permissions.IsGod(user)` (`TerrainModule.cs` 1378), the flag
+  `if (!god) EnforceEstateLimits(...)` (1424-1425) reads. It is the facade's
+  answer recorded, not the administrator rule restated — true when
+  `OnIsAdministrator` has no handler (`Scene.Permissions.cs` 883-895), which
+  is a region with no `DefaultPermissionsModule` (`PermissionsModule.cs`
+  150-151 returns before 257 subscribes it), and the module's
+  `IsAdministrator` (617-631) when it does, whose bypass key answers
+  `m_bypassPermissionsValue` (640-643, true at 82). The replay reads it
+  straight into the brush's world, so the two configurations the rule answers
+  differently are recorded rather than derived.
 - Per brush step: every changed cell as `(x, y,` the new value's exact `f32
   bits in hex`)` in raster order, and the SHA-256 digest of the whole map's
   bits after the step, so the Rust replay proves the unchanged cells as well
