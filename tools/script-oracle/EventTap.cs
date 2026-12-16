@@ -165,6 +165,16 @@ internal sealed class EventTap
             if (!PumpOnce()) Thread.Sleep(1);
     }
 
+    /// <summary>
+    /// One full pass — the loader's DoWork, the tap, the execution scheduler's DoWork and the
+    /// running-event check — exposed so a caller that has just moved the frozen clock past a
+    /// sleeper's wake can run the pass that processes it. <see cref="PumpUntil"/> returns
+    /// without a pass when its condition already holds, so a script that is asleep when a
+    /// settle loop begins would never be woken by one; the caller advances the clock and runs
+    /// this pass to make the wake due, then pumps the rest of the way.
+    /// </summary>
+    public bool Pass() => PumpOnce();
+
     /// <summary><see cref="PumpUntil"/> over a group of taps on one engine; false on the cap.</summary>
     public bool PumpGroupUntil(IReadOnlyList<EventTap> group, Func<bool> done, TimeSpan cap)
     {

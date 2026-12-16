@@ -1,0 +1,1 @@
+Q122's worker edits in `body_flags.rs` and `native.rs` also follow Pin9 `JoltPrim.cs` (size hold and resize, independent hold and release at 1898–1906 and 1949–1962) and `JoltPhysicsBackend.cs` (shape replacement and density) at `41f18f983bb2bfc82e033fed410d361ba57d5aa4`, under the Jolt module notice retained in those files.

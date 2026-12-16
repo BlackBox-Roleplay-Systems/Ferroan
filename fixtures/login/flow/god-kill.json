@@ -1,0 +1,45 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "kind": "god-kill",
+  "cases": [
+    {
+      "id": "live-session",
+      "method": "grid_instant_message",
+      "content_type": "text/xml",
+      "message_key": "grid-key",
+      "agent": "00000000-0000-4000-8000-0000000000aa",
+      "scope": "00000000-0000-4000-8000-0000000000bb",
+      "timestamp": "1796000000",
+      "bytes": 1723,
+      "folded_bytes": 1723,
+      "sha256": "9b9ea4fbe528a28cc98231b76a3cfbb63a32026b6330de8f4eeeff5f84435255",
+      "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>grid_instant_message</methodName><params><param><value><struct><member><name>binary_bucket</name><value><string>AA==</string></value></member><member><name>dialog</name><value><string>+g==</string></value></member><member><name>from_agent_id</name><value><string>6571e388-6218-4574-87db-f9379718315e</string></value></member><member><name>from_agent_name</name><value><string>GRID</string></value></member><member><name>from_agent_session</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>from_group</name><value><string>FALSE</string></value></member><member><name>im_session_id</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>message</name><value><string>New login detected</string></value></member><member><name>message_key</name><value><string>grid-key</string></value></member><member><name>offline</name><value><string>AA==</string></value></member><member><name>parent_estate_id</name><value><string>0</string></value></member><member><name>position_x</name><value><string>0</string></value></member><member><name>position_y</name><value><string>0</string></value></member><member><name>position_z</name><value><string>0</string></value></member><member><name>region_handle</name><value><i4>0</i4></value></member><member><name>region_id</name><value><string>00000000-0000-4000-8000-0000000000bb</string></value></member><member><name>timestamp</name><value><string>1796000000</string></value></member><member><name>to_agent_id</name><value><string>00000000-0000-4000-8000-0000000000aa</string></value></member></struct></value></param></params></methodCall>"
+    },
+    {
+      "id": "live-session-no-message-key",
+      "method": "grid_instant_message",
+      "content_type": "text/xml",
+      "message_key": null,
+      "agent": "00000000-0000-4000-8000-0000000000aa",
+      "scope": "00000000-0000-4000-8000-0000000000bb",
+      "timestamp": "1796000000",
+      "bytes": 1642,
+      "folded_bytes": 1642,
+      "sha256": "8894eed0f826dd4bab8a31db03c8d827fa481973bebb4628e0b7536089d59159",
+      "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>grid_instant_message</methodName><params><param><value><struct><member><name>binary_bucket</name><value><string>AA==</string></value></member><member><name>dialog</name><value><string>+g==</string></value></member><member><name>from_agent_id</name><value><string>6571e388-6218-4574-87db-f9379718315e</string></value></member><member><name>from_agent_name</name><value><string>GRID</string></value></member><member><name>from_agent_session</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>from_group</name><value><string>FALSE</string></value></member><member><name>im_session_id</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>message</name><value><string>New login detected</string></value></member><member><name>offline</name><value><string>AA==</string></value></member><member><name>parent_estate_id</name><value><string>0</string></value></member><member><name>position_x</name><value><string>0</string></value></member><member><name>position_y</name><value><string>0</string></value></member><member><name>position_z</name><value><string>0</string></value></member><member><name>region_handle</name><value><i4>0</i4></value></member><member><name>region_id</name><value><string>00000000-0000-4000-8000-0000000000bb</string></value></member><member><name>timestamp</name><value><string>1796000000</string></value></member><member><name>to_agent_id</name><value><string>00000000-0000-4000-8000-0000000000aa</string></value></member></struct></value></param></params></methodCall>"
+    },
+    {
+      "id": "live-session-message-key-controls",
+      "method": "grid_instant_message",
+      "content_type": "text/xml",
+      "message_key": "A\rB\nC\tD\u000bE\u000cF\u0000G\u007fH\u00a0I&J<K>L",
+      "agent": "00000000-0000-4000-8000-0000000000aa",
+      "scope": "00000000-0000-4000-8000-0000000000bb",
+      "timestamp": "1796000000",
+      "bytes": 1761,
+      "folded_bytes": 1761,
+      "sha256": "aa7eaeb9b4458caae569295712d123ac86d4334957b2eded653afa023722d373",
+      "body": "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>grid_instant_message</methodName><params><param><value><struct><member><name>binary_bucket</name><value><string>AA==</string></value></member><member><name>dialog</name><value><string>+g==</string></value></member><member><name>from_agent_id</name><value><string>6571e388-6218-4574-87db-f9379718315e</string></value></member><member><name>from_agent_name</name><value><string>GRID</string></value></member><member><name>from_agent_session</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>from_group</name><value><string>FALSE</string></value></member><member><name>im_session_id</name><value><string>00000000-0000-0000-0000-000000000000</string></value></member><member><name>message</name><value><string>New login detected</string></value></member><member><name>message_key</name><value><string>A\rB\nC\tD&#xB;E&#xC;F&#x0;G\u007fH\u00a0I&amp;J&lt;K&gt;L</string></value></member><member><name>offline</name><value><string>AA==</string></value></member><member><name>parent_estate_id</name><value><string>0</string></value></member><member><name>position_x</name><value><string>0</string></value></member><member><name>position_y</name><value><string>0</string></value></member><member><name>position_z</name><value><string>0</string></value></member><member><name>region_handle</name><value><i4>0</i4></value></member><member><name>region_id</name><value><string>00000000-0000-4000-8000-0000000000bb</string></value></member><member><name>timestamp</name><value><string>1796000000</string></value></member><member><name>to_agent_id</name><value><string>00000000-0000-4000-8000-0000000000aa</string></value></member></struct></value></param></params></methodCall>"
+    }
+  ]
+}

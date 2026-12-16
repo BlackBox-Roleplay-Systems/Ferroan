@@ -68,21 +68,27 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ferroan_diag::{GRID_NAME_BYTES, GRID_SEARCH_MAX, Kind};
+use ferroan_diag::{GRID_NAME_BYTES, GRID_RANGE_AREA, GRID_SEARCH_MAX, Kind};
 use uuid::Uuid;
 
 use crate::dotnet::convert_i32;
-use crate::regions::{RegionData, RegionFlag, RegionStore, RegionStoreError};
+use crate::regions::{RegionData, RegionFlag, RegionStore, RegionStoreError, distance_compare};
 
 use super::region_uri::{RegionUri, RegionUriFault};
 use super::wire::{
-    GridRegion, escape_for_like, handle_to_position, parse_flags, region_fields,
+    GridRegion, REGION_SIZE, escape_for_like, handle_to_position, parse_flags, region_fields,
     region_to_world_loc, uints_to_long, world_to_region_loc,
 };
 
 /// `Constants.MaximumRegionSize` (`Constants.cs` 49), the position bound and
 /// the search widening the store applies.
 pub const MAXIMUM_REGION_SIZE: i32 = 4096;
+
+/// The area bound behind `grid.range-area` (docs/LIMITS.md), in 256 m region
+/// cells: 1024 x 1024 cells, a 256 km x 256 km area. `get_region_range` snaps
+/// the four `Int32` coordinates to the region grid and refuses a snapped box
+/// spanning more cells than this before the store is asked.
+pub const MAXIMUM_RANGE_AREA: i64 = 1_048_576;
 
 /// The `NAME` bound behind `grid.name-bytes` (docs/LIMITS.md), in bytes.
 ///
@@ -151,6 +157,11 @@ pub enum GridServiceError {
     Flags { field: &'static str },
     #[error("the stored row has no {field} cell")]
     MissingCell { field: &'static str },
+    /// A cell the console commands read directly (`GridService.cs` 1038–1039):
+    /// a missing key is the pin's `KeyNotFoundException` and a null cell its
+    /// `NullReferenceException` in `AddRow`'s `value.ToString()`.
+    #[error("the stored row has no readable {key} cell")]
+    UnreadableCell { key: &'static str },
     /// A `NAME` the port refuses to parse (`GridService.cs` 529, 590 and 626
     /// construct the URI there). The pin's `Parse` throws nothing — `RegionURI.cs`
     /// carries no `throw`, and `osUTF8Slice`'s indexer (`OSUTF8Slice.cs` 127–149),
@@ -212,6 +223,12 @@ pub struct GridSettings {
     pub default_region_flags: String,
     /// `Region_<name>` and `Region_<id>` flag lines, keyed by the suffix.
     pub region_flags: Vec<(String, String)>,
+    /// `SuppressConsoleCommands`, false by default (`GridService.cs` 67–85).
+    /// The pin reads it once at construction and it gates both the console
+    /// command registration (902–1148) and `SetExtraServiceURLs` (137–138);
+    /// the opener reads it for both and the service carries it for the
+    /// registration gate in `ferroan-robust`.
+    pub suppress_console_commands: bool,
 }
 
 impl Default for GridSettings {
@@ -223,6 +240,7 @@ impl Default for GridSettings {
             allow_duplicate_names: false,
             default_region_flags: String::new(),
             region_flags: Vec::new(),
+            suppress_console_commands: false,
         }
     }
 }
@@ -257,19 +275,41 @@ pub struct GridService<D: RegionStore + ?Sized, C: GridClock> {
     store: Arc<D>,
     clock: Arc<C>,
     settings: GridSettings,
+    /// `m_ExtraFeatures` (`GridService.cs` 57), built once at construction by
+    /// `SetExtraServiceURLs` (144–233) and handed to `GetExtraFeatures`
+    /// (1149–1152). The pin's dictionary is static and every key is written at
+    /// construction; one process holds one grid service, so the pairs live on
+    /// the service in the same insertion order.
+    extra_features: Vec<(String, String)>,
 }
 
 impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
-    pub fn new(store: Arc<D>, clock: Arc<C>, settings: GridSettings) -> Self {
+    pub fn new(
+        store: Arc<D>,
+        clock: Arc<C>,
+        settings: GridSettings,
+        extra_features: Vec<(String, String)>,
+    ) -> Self {
         Self {
             store,
             clock,
             settings,
+            extra_features,
         }
     }
 
     pub fn store(&self) -> &Arc<D> {
         &self.store
+    }
+
+    pub fn settings(&self) -> &GridSettings {
+        &self.settings
+    }
+
+    /// `GetExtraFeatures` (`GridService.cs` 1149–1152): the dictionary
+    /// `SetExtraServiceURLs` built at construction, in insertion order.
+    pub fn get_extra_features(&self) -> &[(String, String)] {
+        &self.extra_features
     }
 
     /// `RegisterRegion` (`GridService.cs` 235–400).
@@ -747,7 +787,7 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         if !uri.has_region_name() {
             // 660–665: the first default region, and this branch does test
             // the count where 559 and 615 do not.
-            let defaults = self.default_regions(scope).await?;
+            let defaults = self.get_default_regions(scope).await?;
             if let Some(first) = defaults.first() {
                 regions.push(first.clone());
             }
@@ -786,6 +826,61 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         Ok(regions)
     }
 
+    /// `GetRegionRange` (`GridService.cs` 726–739): each coordinate snapped
+    /// down to the region grid, the box handed to the store, and every row it
+    /// answers converted. The snap is C#'s `int` division, which truncates
+    /// toward zero, and Rust's `/` truncates the same way; `(v / 256) * 256`
+    /// cannot overflow at either end of `i32` (`i32::MIN / 256 * 256` is
+    /// `i32::MIN`).
+    ///
+    /// The snapped box is bounded before the store is asked: a box spanning
+    /// more than [`MAXIMUM_RANGE_AREA`] 256 m cells refuses here and reports
+    /// `grid.range-area` (docs/LIMITS.md). An inverted extent is an empty box
+    /// and clamped at zero before the product, so a box inverted on both axes
+    /// — whose two negative extents would otherwise multiply past the bound —
+    /// passes and answers the store's empty list, as the pin's no-check does.
+    /// The pin reads any four `Int32` coordinates; the store answers at most
+    /// `regions.results` rows from any box, so the bound changes no answer an
+    /// in-bound box could give and refuses the world-sized boxes no map or
+    /// grid client asks for. The area is computed in `i64`: the two extents
+    /// alone reach 2^32 at the ends of `i32`, and their product would leave
+    /// `i64` at a full world box.
+    pub async fn get_region_range(
+        &self,
+        scope: Uuid,
+        xmin: i32,
+        xmax: i32,
+        ymin: i32,
+        ymax: i32,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
+        let xmin_snap = (xmin / REGION_SIZE) * REGION_SIZE;
+        let xmax_snap = (xmax / REGION_SIZE) * REGION_SIZE;
+        let ymin_snap = (ymin / REGION_SIZE) * REGION_SIZE;
+        let ymax_snap = (ymax / REGION_SIZE) * REGION_SIZE;
+
+        // An inverted extent is an empty box, not a large one: each count is
+        // clamped at zero before the product, so a box inverted on both axes
+        // — two negative extents whose product would be a large positive —
+        // passes as the pin's no-check does and answers the store's empty
+        // list, the way docs/LIMITS.md's row says every inverted area does.
+        let cells_x =
+            ((i64::from(xmax_snap) - i64::from(xmin_snap)) / i64::from(REGION_SIZE) + 1).max(0);
+        let cells_y =
+            ((i64::from(ymax_snap) - i64::from(ymin_snap)) / i64::from(REGION_SIZE) + 1).max(0);
+        let area = cells_x.saturating_mul(cells_y);
+        check_bound(GRID_RANGE_AREA, MAXIMUM_RANGE_AREA, area)?;
+
+        let rows = self
+            .store
+            .get_range(xmin_snap, ymin_snap, xmax_snap, ymax_snap, scope)
+            .await?;
+        let mut regions = Vec::new();
+        for row in &rows {
+            regions.push(GridRegion::from_row(row)?);
+        }
+        Ok(regions)
+    }
+
     /// `GetDefaultRegions` (`GridService.cs` 776–790): the `DefaultRegion`
     /// rows that also carry `RegionOnline`, in the store's order. The `flags`
     /// cell is read through `row_flags`, as the pin's `Convert.ToInt32` does.
@@ -794,12 +889,16 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     /// `!HasRegionName` branches (559, 615 and 662) needs a URI that is valid
     /// without a region name, which means a host, and a host is not local
     /// without a linker to ask whether it is this grid's, so all three answer
-    /// before they get here (D201). What reaches it is
+    /// before they get here (D201). What reaches it over the wire is
+    /// `get_default_regions` and, through it,
     /// `the_default_regions_are_the_online_default_rows_in_the_stores_order`,
     /// which drives a store double: P1.14 is what makes a host local, and the
     /// Null provider answers a flag list from the process-wide `Instance`,
     /// which no test in this binary may install.
-    async fn default_regions(&self, scope: Uuid) -> Result<Vec<GridRegion>, GridServiceError> {
+    pub async fn get_default_regions(
+        &self,
+        scope: Uuid,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
         let mut regions = Vec::new();
         for row in self.store.get_default_regions(scope).await? {
             if row_flags(&row, "flags")? & RegionFlag::RegionOnline.as_bits() != 0 {
@@ -809,11 +908,124 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         Ok(regions)
     }
 
+    /// `GetDefaultHypergridRegions` (`GridService.cs` 792–817): the
+    /// `DefaultHgRegion` rows that also carry `RegionOnline`, with the simple
+    /// default regions appended behind them (808). The two lists are each
+    /// bounded by the store's `regions.results`, so the appended answer reaches
+    /// twice that; docs/LIMITS.md and docs/found/Q29e.md record where the
+    /// bound on this list sits.
+    pub async fn get_default_hypergrid_regions(
+        &self,
+        scope: Uuid,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
+        let mut regions = Vec::new();
+        for row in self.store.get_default_hypergrid_regions(scope).await? {
+            if row_flags(&row, "flags")? & RegionFlag::RegionOnline.as_bits() != 0 {
+                regions.push(GridRegion::from_row(&row)?);
+            }
+        }
+        regions.extend(self.get_default_regions(scope).await?);
+        Ok(regions)
+    }
+
+    /// `GetFallbackRegions` (`GridService.cs` 819–843): the `FallbackRegion`
+    /// rows sorted by their distance from `(x, y)` — `RegionDataDistanceCompare`
+    /// over the store's list, ahead of the filter — then the rows that carry
+    /// neither `Hyperlink` nor a missing `RegionOnline`.
+    ///
+    /// The pin sorts with .NET's unstable `List.Sort`, so the order of two rows
+    /// at the same distance is undefined there; the recording avoids ties and
+    /// this sorts with Rust's stable `sort_by`, which answers every distinct
+    /// distance in the one order the comparator defines.
+    pub async fn get_fallback_regions(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
+        let mut rows = self.store.get_fallback_regions(scope).await?;
+        if rows.len() > 1 {
+            let compare = distance_compare(x, y);
+            rows.sort_by(|a, b| compare(a, b));
+        }
+        let mut regions = Vec::new();
+        for row in &rows {
+            let flags = row_flags(row, "flags")?;
+            if flags & RegionFlag::Hyperlink.as_bits() != 0 {
+                continue;
+            }
+            if flags & RegionFlag::RegionOnline.as_bits() != 0 {
+                regions.push(GridRegion::from_row(row)?);
+            }
+        }
+        Ok(regions)
+    }
+
+    /// `GetOnlineRegions` (`GridService.cs` 845–870): the `RegionOnline` rows
+    /// sorted by their distance from `(x, y)`, the `Hyperlink` rows skipped,
+    /// and the list cut at `max_count` — the pin's `ret.Count >= maxCount`
+    /// break, which an `Int32` count at or below zero trips after the first
+    /// row, as the comparison here does. The handler only calls this with a
+    /// positive `MC` (`GridServerPostHandler.cs` 589–590); the comparison keeps
+    /// the service's own answer the pin's for every other caller.
+    pub async fn get_online_regions(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+        max_count: i32,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
+        let mut rows = self.store.get_online_regions(scope).await?;
+        if rows.len() > 1 {
+            let compare = distance_compare(x, y);
+            rows.sort_by(|a, b| compare(a, b));
+        }
+        let mut regions = Vec::new();
+        for row in &rows {
+            let flags = row_flags(row, "flags")?;
+            if flags & RegionFlag::Hyperlink.as_bits() != 0 {
+                continue;
+            }
+            regions.push(GridRegion::from_row(row)?);
+            if regions.len() as i32 >= max_count {
+                break;
+            }
+        }
+        Ok(regions)
+    }
+
+    /// `GetHyperlinks` (`GridService.cs` 872–886): the `Hyperlink` rows that
+    /// also carry `RegionOnline`, in the store's order.
+    pub async fn get_hyperlinks(&self, scope: Uuid) -> Result<Vec<GridRegion>, GridServiceError> {
+        let mut regions = Vec::new();
+        for row in self.store.get_hyperlinks(scope).await? {
+            if row_flags(&row, "flags")? & RegionFlag::RegionOnline.as_bits() != 0 {
+                regions.push(GridRegion::from_row(&row)?);
+            }
+        }
+        Ok(regions)
+    }
+
+    /// `GetRegionFlags` (`GridService.cs` 888–900): the row's `flags` cell as
+    /// the pin's `Convert.ToInt32` reads it, or -1 when the row is absent. A
+    /// missing or unconvertible cell is the pin's exception and reaches the
+    /// handler's catch as the bare failure, through `row_flags`.
+    pub async fn get_region_flags(
+        &self,
+        scope: Uuid,
+        region_id: Uuid,
+    ) -> Result<i32, GridServiceError> {
+        match self.store.get_by_id(region_id, scope).await? {
+            Some(row) => row_flags(&row, "flags"),
+            None => Ok(-1),
+        }
+    }
+
     /// `defregs[0]` at `GridService.cs` 559 and 615, where the list comes from
     /// `GetDefaultRegions` and is therefore never null: an empty list is the
     /// pin's `ArgumentOutOfRangeException`.
     async fn first_default(&self, scope: Uuid) -> Result<Option<GridRegion>, GridServiceError> {
-        let defaults = self.default_regions(scope).await?;
+        let defaults = self.get_default_regions(scope).await?;
         defaults
             .into_iter()
             .next()
@@ -861,7 +1073,7 @@ fn remove_at(regions: &mut Vec<GridRegion>, index: i32) -> Result<(), GridServic
 /// `trim().parse()`: `str::trim` strips the Unicode whitespace the parser
 /// refuses and keeps the trailing NUL it accepts, so a migrated row's cell
 /// would read where the pin throws and throw where the pin answers.
-fn row_flags(row: &RegionData, field: &'static str) -> Result<i32, GridServiceError> {
+pub(crate) fn row_flags(row: &RegionData, field: &'static str) -> Result<i32, GridServiceError> {
     match row.data().get(field) {
         None => Err(GridServiceError::MissingCell { field }),
         Some(None) => Ok(0),
@@ -877,6 +1089,7 @@ mod tests {
     use super::*;
     use crate::regions::{NullRegionData, RegionFuture};
     use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
     fn data(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
         pairs
@@ -912,6 +1125,7 @@ mod tests {
             Arc::new(NullRegionData::local()),
             Arc::new(SystemClock),
             settings,
+            Vec::new(),
         )
     }
 
@@ -1806,7 +2020,7 @@ mod tests {
             default_region_flags: "DefaultRegion".to_owned(),
             ..GridSettings::default()
         });
-        match service.default_regions(Uuid::nil()).await {
+        match service.get_default_regions(Uuid::nil()).await {
             Err(GridServiceError::Store(RegionStoreError::NoNullInstance)) => {}
             other => {
                 panic!("a static instance with no process instance must refuse, answered {other:?}")
@@ -1814,7 +2028,8 @@ mod tests {
         }
     }
 
-    /// A store that answers one fixed list of rows and nothing else.
+    /// A store that answers one fixed list of rows and nothing else, and
+    /// records every box `get_range` was asked for.
     ///
     /// `GridService` is generic over the store (253), so this double carries no
     /// global state and no test in this binary can race it. The Null provider
@@ -1823,11 +2038,13 @@ mod tests {
     /// one, and installing a static instance here would race whichever test
     /// already holds one.
     ///
-    /// The seven methods beside `get_flagged` are unreachable from the two
-    /// tests below and answer the shape each provider answers when nothing
-    /// matched, so a path that reached one would read as an empty result
-    /// rather than as a panic.
-    struct FlaggedStore(Vec<Arc<RegionData>>);
+    /// `get_flagged` filters the list by the requested bit, in the order the
+    /// list was given; `get_by_id` searches the list by the row's id;
+    /// `get_range` records the snapped box and answers empty. The methods
+    /// beside those three are unreachable from these tests and answer the shape
+    /// each provider answers when nothing matched, so a path that reached one
+    /// would read as an empty result rather than as a panic.
+    struct FlaggedStore(Vec<Arc<RegionData>>, Mutex<Vec<(i32, i32, i32, i32)>>);
 
     impl RegionStore for FlaggedStore {
         fn store(&self, _row: Arc<RegionData>) -> RegionFuture<'_, bool> {
@@ -1836,10 +2053,15 @@ mod tests {
 
         fn get_by_id(
             &self,
-            _region_id: Uuid,
+            region_id: Uuid,
             _scope: Uuid,
         ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
-            Box::pin(async { Ok(None) })
+            let found = self
+                .0
+                .iter()
+                .find(|row| row.region_id() == region_id)
+                .cloned();
+            Box::pin(async move { Ok(found) })
         }
 
         fn get_by_name<'a>(
@@ -1869,12 +2091,16 @@ mod tests {
 
         fn get_range(
             &self,
-            _start_x: i32,
-            _start_y: i32,
-            _end_x: i32,
-            _end_y: i32,
+            start_x: i32,
+            start_y: i32,
+            end_x: i32,
+            end_y: i32,
             _scope: Uuid,
         ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            self.1
+                .lock()
+                .unwrap()
+                .push((start_x, start_y, end_x, end_y));
             Box::pin(async { Ok(Vec::new()) })
         }
 
@@ -1904,10 +2130,26 @@ mod tests {
 
     fn flagged_service(rows: Vec<Arc<RegionData>>) -> GridService<FlaggedStore, SystemClock> {
         GridService::new(
-            Arc::new(FlaggedStore(rows)),
+            Arc::new(FlaggedStore(rows, Mutex::new(Vec::new()))),
             Arc::new(SystemClock),
             GridSettings::default(),
+            Vec::new(),
         )
+    }
+
+    /// The same double with the store shared, so a test can read what the
+    /// service asked it.
+    fn recording_service(
+        rows: Vec<Arc<RegionData>>,
+    ) -> (GridService<FlaggedStore, SystemClock>, Arc<FlaggedStore>) {
+        let store = Arc::new(FlaggedStore(rows, Mutex::new(Vec::new())));
+        let service = GridService::new(
+            store.clone(),
+            Arc::new(SystemClock),
+            GridSettings::default(),
+            Vec::new(),
+        );
+        (service, store)
     }
 
     /// `DefaultRegion` is 1 and `RegionOnline` is 4, so `5` is a default row
@@ -1923,7 +2165,7 @@ mod tests {
         ]);
 
         let regions = service
-            .default_regions(Uuid::nil())
+            .get_default_regions(Uuid::nil())
             .await
             .expect("the double answers a list");
         let names: Vec<Option<&str>> = regions
@@ -1957,7 +2199,7 @@ mod tests {
 
         assert!(
             service
-                .default_regions(Uuid::nil())
+                .get_default_regions(Uuid::nil())
                 .await
                 .expect("the double answers a list")
                 .is_empty(),
@@ -1967,6 +2209,321 @@ mod tests {
         match service.first_default(Uuid::nil()).await {
             Err(GridServiceError::NoDefaultRegion) => {}
             other => panic!("an empty list is the pin's refusal, answered {other:?}"),
+        }
+    }
+
+    /// `GetRegionRange`'s snap (`GridService.cs` 726–739): each coordinate
+    /// divided by 256 and multiplied back — C#'s `int` division and Rust's `/`
+    /// both truncate toward zero, so a negative corner snaps up to the zero
+    /// side (`-257` to `-256`, never floor's `-512`) — and the snapped box is
+    /// what the store is asked for. An inverted box goes through as it snapped:
+    /// the pin has no check there, and this row's bound refuses area only.
+    #[tokio::test]
+    async fn the_range_box_snaps_toward_zero_and_an_inverted_one_goes_through() {
+        let (service, store) = recording_service(Vec::new());
+
+        // 255 truncates to cell 0, 511 to 256, 257 to 256 and 769 to 768.
+        service
+            .get_region_range(Uuid::nil(), 255, 511, 257, 769)
+            .await
+            .expect("an in-bound box answers");
+        // Toward zero at the negative end: -257 to -256, -1 to 0, -769 to -768
+        // and -511 to -256 — truncation, not the floor the containing cell's
+        // start would be.
+        service
+            .get_region_range(Uuid::nil(), -257, -1, -769, -511)
+            .await
+            .expect("an in-bound box answers");
+        // Exact multiples do not move, and the inverted box has a non-positive
+        // area, which the bound lets through as the pin's no-check does.
+        service
+            .get_region_range(Uuid::nil(), 2048, 1024, 4608, 4352)
+            .await
+            .expect("an inverted box answers");
+        // The world box refuses (the next test pins that), so it never reaches
+        // the store.
+        service
+            .get_region_range(Uuid::nil(), i32::MIN, i32::MAX, i32::MIN, i32::MAX)
+            .await
+            .expect_err("the world box refuses");
+
+        assert_eq!(
+            *store.1.lock().unwrap(),
+            vec![
+                (0, 256, 256, 768),
+                (-256, -768, 0, -256),
+                (2048, 4608, 1024, 4352),
+            ],
+            "the snapped boxes, (xmin, ymin, xmax, ymax), the store was asked for"
+        );
+    }
+
+    /// The `grid.range-area` bound at literal coordinates, so the constant it
+    /// pins cannot move with the test: 1024 by 1024 cells — a box snapped to
+    /// 0..261888 on both axes — is the last area that answers, one cell wider
+    /// on x (262144) is 1,049,600 and refuses with the bound's own id, and the
+    /// world box refuses without overflowing: the two extents alone reach 2^32
+    /// and the area is computed in `i64`.
+    #[tokio::test]
+    async fn the_range_area_bound_refuses_one_cell_past_1048576() {
+        let (service, store) = recording_service(Vec::new());
+
+        service
+            .get_region_range(Uuid::nil(), 0, 261888, 0, 261888)
+            .await
+            .expect("1024 by 1024 cells is the bound, and the bound is inclusive");
+
+        match service
+            .get_region_range(Uuid::nil(), 0, 262144, 0, 261888)
+            .await
+        {
+            Err(GridServiceError::Limit {
+                id,
+                maximum,
+                observed,
+            }) => {
+                assert_eq!(id, "grid.range-area");
+                assert_eq!(maximum, 1_048_576);
+                assert_eq!(observed, 1_049_600);
+            }
+            other => panic!("one cell past the bound must refuse, answered {other:?}"),
+        }
+
+        match service
+            .get_region_range(Uuid::nil(), i32::MIN, i32::MAX, i32::MIN, i32::MAX)
+            .await
+        {
+            Err(GridServiceError::Limit { id, .. }) => assert_eq!(id, "grid.range-area"),
+            other => panic!("the world box must refuse, answered {other:?}"),
+        }
+
+        // The bound refuses before the store is asked: only the passing box
+        // reached it.
+        assert_eq!(
+            *store.1.lock().unwrap(),
+            vec![(0, 0, 261888, 261888)],
+            "the refusals never reached the store"
+        );
+    }
+
+    /// A box inverted on both axes is an empty box, not a large one: the two
+    /// extents are each negative, and their product would be a large positive
+    /// past the bound. The pin has no check — `GetRegionRange` (726–739) hands
+    /// the snapped box straight to the store, which answers no row for it —
+    /// so the bound clamps each count at zero and the box passes with the
+    /// store's empty list. Without the clamp this refuses, where the pin and
+    /// docs/LIMITS.md's row both answer the empty list.
+    #[tokio::test]
+    async fn a_box_inverted_on_both_axes_passes_the_area_bound() {
+        let (service, store) = recording_service(Vec::new());
+
+        let regions = service
+            .get_region_range(Uuid::nil(), i32::MAX, i32::MIN, i32::MAX, i32::MIN)
+            .await
+            .expect("a box inverted on both axes is an empty box, not a large one");
+        assert!(regions.is_empty(), "the store answers no row for it");
+
+        // The clamp lets the box reach the store, inverted and all: the
+        // snapped coordinates are what the pin would have handed it too.
+        let snap_max = (i32::MAX / 256) * 256;
+        assert_eq!(
+            *store.1.lock().unwrap(),
+            vec![(snap_max, snap_max, i32::MIN, i32::MIN)],
+            "the passing box reached the store"
+        );
+    }
+
+    /// `GetFallbackRegions` (`GridService.cs` 819–843): the distance sort runs
+    /// over the store's list ahead of the filter, so the `Hyperlink` row
+    /// nearest the origin is skipped where the offline row farther out is, and
+    /// the answer is the online non-link rows in distance order. A tie keeps
+    /// the store's order: the pin sorts with .NET's unstable `List.Sort` and
+    /// its tie order is undefined, the recording avoids ties, and this sorts
+    /// stably.
+    #[tokio::test]
+    async fn the_fallback_list_sorts_before_it_filters() {
+        // FallbackRegion is 2, RegionOnline is 4 and Hyperlink is 512.
+        let service = flagged_service(vec![
+            Arc::new(row(1, 4096, 4096, 256, "6", &[])), // far, online
+            Arc::new(row(2, 64, 64, 256, "2", &[])),     // near, offline
+            Arc::new(row(3, 256, 256, 256, "6", &[])),   // near, online
+            Arc::new(row(4, 32, 32, 256, "518", &[])),   // nearest, a link
+        ]);
+
+        let regions = service
+            .get_fallback_regions(Uuid::nil(), 0, 0)
+            .await
+            .expect("the double answers a list");
+        let names: Vec<Option<&str>> = regions
+            .iter()
+            .map(|region| region.region_name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some("Region 3"), Some("Region 1")],
+            "distance order with the link and the offline row skipped"
+        );
+
+        let tied = flagged_service(vec![
+            Arc::new(row(5, 0, 100, 256, "6", &[])),
+            Arc::new(row(6, 100, 0, 256, "6", &[])),
+        ]);
+        let tied_regions = tied
+            .get_fallback_regions(Uuid::nil(), 0, 0)
+            .await
+            .expect("the double answers a list");
+        let names: Vec<Option<&str>> = tied_regions
+            .iter()
+            .map(|region| region.region_name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some("Region 5"), Some("Region 6")],
+            "a tie keeps the store's order"
+        );
+    }
+
+    /// `GetOnlineRegions` (`GridService.cs` 845–870): the distance sort, the
+    /// `Hyperlink` skip, and the cut at `max_count` — the pin's
+    /// `ret.Count >= maxCount` break, which trips after the first row for a
+    /// count at or below zero, so a zero or negative count answers one row and
+    /// not none. The handler only asks with a positive `MC`
+    /// (`GridServerPostHandler.cs` 589–590); the comparison keeps the
+    /// service's answer the pin's for every other caller.
+    #[tokio::test]
+    async fn the_online_list_sorts_skips_links_and_cuts_at_the_pins_comparison() {
+        // RegionOnline is 4, Hyperlink 512; the link is nearest the origin.
+        let rows = || {
+            vec![
+                Arc::new(row(1, 4096, 4096, 256, "4", &[])), // far
+                Arc::new(row(2, 128, 128, 256, "516", &[])), // nearest, a link
+                Arc::new(row(3, 256, 256, 256, "4", &[])),   // near
+            ]
+        };
+        async fn online_names(
+            service: GridService<FlaggedStore, SystemClock>,
+            max: i32,
+        ) -> Vec<Option<String>> {
+            service
+                .get_online_regions(Uuid::nil(), 0, 0, max)
+                .await
+                .expect("the double answers a list")
+                .iter()
+                .map(|region| region.region_name.clone())
+                .collect()
+        }
+
+        let all = online_names(flagged_service(rows()), 100).await;
+        assert_eq!(
+            all,
+            vec![Some("Region 3".to_owned()), Some("Region 1".to_owned())],
+            "distance order with the link skipped"
+        );
+        let one = online_names(flagged_service(rows()), 1).await;
+        assert_eq!(one, vec![Some("Region 3".to_owned())], "the cut at one");
+        let zero = online_names(flagged_service(rows()), 0).await;
+        assert_eq!(
+            zero,
+            vec![Some("Region 3".to_owned())],
+            "a zero count trips the break after the first row, as the pin's does"
+        );
+        let negative = online_names(flagged_service(rows()), -5).await;
+        assert_eq!(
+            negative,
+            vec![Some("Region 3".to_owned())],
+            "a negative count trips it the same way"
+        );
+    }
+
+    /// `GetDefaultHypergridRegions` (`GridService.cs` 792–817): the online
+    /// `DefaultHgRegion` rows in the store's order, with the online simple
+    /// default rows appended behind them (808). DefaultHgRegion is 1024, so
+    /// 1028 is an online hg default and 1024 one that is not.
+    #[tokio::test]
+    async fn the_hypergrid_list_appends_the_simple_defaults_behind_the_hg_rows() {
+        let service = flagged_service(vec![
+            Arc::new(row(1, 1024, 4352, 256, "1024", &[])), // hg, offline
+            Arc::new(row(2, 1024, 4352, 256, "1028", &[])), // hg, online
+            Arc::new(row(3, 1024, 4352, 256, "1", &[])),    // default, offline
+            Arc::new(row(4, 1024, 4352, 256, "5", &[])),    // default, online
+        ]);
+
+        let regions = service
+            .get_default_hypergrid_regions(Uuid::nil())
+            .await
+            .expect("the double answers a list");
+        let names: Vec<Option<&str>> = regions
+            .iter()
+            .map(|region| region.region_name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some("Region 2"), Some("Region 4")],
+            "the online hg row, then the online default appended behind it"
+        );
+    }
+
+    /// `GetHyperlinks` (`GridService.cs` 872–886): the `Hyperlink` rows that
+    /// also carry `RegionOnline`, in the store's order.
+    #[tokio::test]
+    async fn the_hyperlink_list_keeps_only_the_online_links() {
+        let service = flagged_service(vec![
+            Arc::new(row(1, 1024, 4352, 256, "512", &[])), // offline link
+            Arc::new(row(2, 1024, 4352, 256, "516", &[])), // online link
+        ]);
+
+        let regions = service
+            .get_hyperlinks(Uuid::nil())
+            .await
+            .expect("the double answers a list");
+        let names: Vec<Option<&str>> = regions
+            .iter()
+            .map(|region| region.region_name.as_deref())
+            .collect();
+        assert_eq!(names, vec![Some("Region 2")], "the offline link is skipped");
+    }
+
+    /// `GetRegionFlags` (`GridService.cs` 888–900): the row's `flags` cell as
+    /// the pin's `Convert.ToInt32` reads it, or -1 when the row is absent, and
+    /// a row whose `flags` cell is missing is the pin's exception reaching the
+    /// handler's catch as the bare failure.
+    #[tokio::test]
+    async fn the_region_flags_scalar_reads_the_row_or_answers_minus_one() {
+        let service = flagged_service(vec![
+            Arc::new(row(7, 1024, 4352, 256, "1028", &[])),
+            Arc::new(RegionData::new(
+                Uuid::from_u128(8),
+                Uuid::nil(),
+                "No Flags".into(),
+                1024,
+                4352,
+                256,
+                256,
+                data(&[]),
+            )),
+        ]);
+
+        assert_eq!(
+            service
+                .get_region_flags(Uuid::nil(), Uuid::from_u128(7))
+                .await
+                .expect("the row answers"),
+            1028
+        );
+        assert_eq!(
+            service
+                .get_region_flags(Uuid::nil(), Uuid::from_u128(9))
+                .await
+                .expect("an absent row answers"),
+            -1,
+            "an absent row is the pin's -1, not an error"
+        );
+        match service
+            .get_region_flags(Uuid::nil(), Uuid::from_u128(8))
+            .await
+        {
+            Err(GridServiceError::MissingCell { field }) => assert_eq!(field, "flags"),
+            other => panic!("a missing flags cell is the pin's exception, answered {other:?}"),
         }
     }
 }

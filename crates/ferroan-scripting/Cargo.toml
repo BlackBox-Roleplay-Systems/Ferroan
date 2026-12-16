@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-scripting"
-description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread, listen manager, script stats, detect parameters, the OSSL gate and the C interface over Executor"
+description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, the YEngine state document, script thread, listen manager, script stats, detect parameters, the OSSL gate and the C interface over Executor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -31,6 +31,7 @@ cbc = { version = "0.2.1", features = ["alloc"] }
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }
 ferroan-format = { path = "../ferroan-format" }
+ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-regex = { path = "../ferroan-regex" }
 chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
@@ -64,6 +65,10 @@ sha1 = { version = "0.10", features = ["oid"] }
 sha2 = { version = "0.10.9", features = ["oid"] }
 tracing = "0.1"
 uuid = "1.27.0"
+# The reader for the <Variables> state documents (Q247): the same event
+# reader the services' parsers use, walked into the node tree
+# `processXstate` reads. MIT OR Apache-2.0, no native code.
+xml = "1.4.0"
 
 [dev-dependencies]
 ferroan-physics = { path = "../ferroan-physics" }

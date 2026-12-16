@@ -47,7 +47,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -55,8 +55,9 @@ use std::time::Duration;
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
-    FlagUpdate, LandLayer, NameSource, ObjectEdit, PermissionUpdate, SceneAgentData, SceneAnswer,
-    SceneCall, SceneRefused, SceneReply, ShapeUpdate, UserName,
+    FlagUpdate, HandshakeConfig, LandLayer, NameSource, ObjectEdit, PermissionUpdate,
+    RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneCall, SceneRefused, SceneReply,
+    ShapeUpdate, TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -64,7 +65,9 @@ use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
+use ferroan_region::remote_admin::{BindPolicy, RemoteAdmin};
 use ferroan_region::remote_asset::AssetClient;
+use ferroan_region::settings::region_info_model_for;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
 };
@@ -85,6 +88,12 @@ enum RunError {
     Arguments(&'static str),
     #[error(transparent)]
     Config(#[from] RegionConfigError),
+    /// `[RemoteAdmin] enabled_methods` names a method the plugin does not
+    /// register (TB242). The pin throws `KeyNotFoundException` out of
+    /// `Initialise`, because its catch is `NullReferenceException` only, so
+    /// startup stops here too.
+    #[error(transparent)]
+    RemoteAdmin(#[from] ferroan_region::remote_admin::UnknownMethod),
     #[error(transparent)]
     Log(#[from] ferroan_log::LogError),
     #[error(transparent)]
@@ -198,29 +207,6 @@ fn im_region_id_of(
     settings.map(|row| row.region_id).unwrap_or(config.id)
 }
 
-/// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
-/// from `serve` for the reason `parcel_region` above is extracted:
-/// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
-/// parameters, so a call site that swaps them compiles, and every viewer would
-/// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
-/// agent bound with nothing red. `RegionType` is the region section's own key,
-/// which the handshake already carries as its product name (`config.rs` 592, 631),
-/// and `RegionName` is the section name.
-fn region_info_model_for(
-    config: &RegionConfig,
-    settings: Option<&ferroan_scene::RegionSettings>,
-    estate: Option<&ferroan_scene::StoredEstate>,
-) -> ferroan_scene::RegionInfoModel {
-    ferroan_scene::RegionInfoModel::new(
-        &config.name,
-        &config.handshake.product_name,
-        config.agent_capacity,
-        config.object_capacity,
-        settings,
-        estate,
-    )
-}
-
 /// The region values the frame's parcel elements, `SimStats` report and
 /// region-identity script calls read: the parcel element's D108 flags and
 /// `RegionInfo.ObjectCapacity`, the `EstateManagementModule.GetRegionFlags`
@@ -268,6 +254,19 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+    // `RegionInfo.RegionHandle` (Q701b): the word the handshake advertises
+    // and the `ParcelInfoRequest` handler compares the parsed parcel id
+    // against, deriving the reply's `GlobalX/Y` from its world metres.
+    match frame.set_region_handle(config.handle()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: the region handle was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: the region handle was not installed: {error}");
         }
     }
     // `RegionInfo.ExternalHostName` (`RegionInfo.cs` 197–206, 374–379), the
@@ -376,6 +375,83 @@ async fn install_region_values(
     }
 }
 
+/// The region's HTTP app mounted the way `serve` mounts it: the remote-admin
+/// middleware in front when the bind policy is `Shared`, the request counters
+/// behind it, and the connect-info carry the middleware's address check reads.
+///
+/// `serve` and this file's `the_shared_mount_dispatches_the_root` both go
+/// through here, the test over a real socket, so the two cannot drift apart:
+/// a removed layer or a dropped carry fails the test and not only production
+/// (Q688's first-pass review). The middleware answers the root for every
+/// method but OPTIONS and passes everything else on, so the caps fallback
+/// keeps answering `/` for OPTIONS as it does when remote admin is off.
+fn shared_http_service(
+    app: axum::Router,
+    admin: Option<Arc<RemoteAdmin>>,
+    meters: Arc<RegionMeters>,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr> {
+    let mut app = app;
+    if let Some(admin) = admin {
+        app = app.layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    }
+    with_request_counts(app, meters).into_make_service_with_connect_info::<SocketAddr>()
+}
+
+/// The dedicated remote-admin listener's whole mount (P5.74): the
+/// `BindPolicy::Listen` address and port resolved to the socket the policy
+/// chose — an empty `bind_ip_address` binds where `[Network] bind_ip_address`
+/// says, which is what `MainServer.DefaultListenIPAddress` holds
+/// (`MainServer.cs` 394) — bound, and the router served with the connect-info
+/// carry the dispatch reads the caller from. `serve` and this file's
+/// `the_dedicated_listener_mount_dispatches_the_root` both go through here,
+/// the test over a real socket, so the two cannot drift apart: a dropped
+/// carry, a swapped fallback address or a router no longer wrapped in the
+/// carry fails the test and not only production — the dedicated half of the
+/// gap Q688's first-pass review closed for the shared mount.
+async fn dedicated_admin_mount(
+    admin: Arc<RemoteAdmin>,
+    address: Option<IpAddr>,
+    port: u16,
+    http_ip: IpAddr,
+) -> Result<
+    (
+        TcpListener,
+        axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>,
+    ),
+    RunError,
+> {
+    let socket = SocketAddr::new(address.unwrap_or(http_ip), port);
+    tracing::info!("ferroan-region: remote admin listening on {socket}");
+    let listener = TcpListener::bind(socket).await?;
+    Ok((
+        listener,
+        RemoteAdmin::router(admin).into_make_service_with_connect_info::<SocketAddr>(),
+    ))
+}
+
+/// The `SimulatorGeo` the region installs for `llGetEnv` and
+/// `llRequestSimulatorData` (Q460), composed from the region config: the world
+/// location is the config's location scaled by `Constants.RegionSize` (256),
+/// the size and external host and scope id the config's own fields, and the
+/// version texts the geometry's defaults (Q435's answer 5). Factored out of
+/// `serve` so the composition is tested against a configured location rather
+/// than only through the replay's hand-written geometry.
+fn simulator_geo(config: &RegionConfig) -> ferroan_scene::simulator_data::SimulatorGeo {
+    ferroan_scene::simulator_data::SimulatorGeo {
+        world_loc: (
+            config.location[0].wrapping_mul(256),
+            config.location[1].wrapping_mul(256),
+        ),
+        size: (config.size[0], config.size[1]),
+        external_host: config.external_host.clone(),
+        scope_id: config.scope_id,
+        ..Default::default()
+    }
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -405,6 +481,46 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // Q460: the simulator geometry and the neighbour grid the two
+    // environment functions read, installed before the script walk starts
+    // an item — the pin's region holds its `RegionInfo` and its
+    // `GridService` before `CreateScriptInstances` runs, and a script's
+    // first `llRequestSimulatorData` reads both. The world location is the
+    // config's location scaled by `Constants.RegionSize` — the composition
+    // `handle()` applies (config.rs 757) and the registration's `locX` and
+    // `locY` fields carry — and the version texts are the geometry's own
+    // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
+    // failure warns, as the region info model's does: the functions then
+    // answer the fresh-region state and the default neighbour reply.
+    if let Some(frame) = &terrain {
+        let geo = simulator_geo(&config);
+        match frame.set_simulator_geo(geo) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the simulator geometry was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator geometry was not installed: {error}");
+            }
+        }
+        let grid = Arc::new(ferroan_region::grid::LaneSimulatorGrid::new(
+            ferroan_region::grid::GridClient::new(&config),
+            tokio::runtime::Handle::current(),
+        ));
+        match frame.set_simulator_grid(grid) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+            }
+        }
+    }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
     // `RegionConfig::from_configs` reads the two ini keys and refuses a region
@@ -444,7 +560,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         start_chat = Some(chat);
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
-    let region_environment = load_stored_environment(&config).await?;
+    let environment_module = load_environment_module(&config).await?;
     config.resolve_control_plane().await?;
     // Install handlers before registration. A termination received while the
     // bounded grid request is in flight is handled as soon as it completes,
@@ -484,6 +600,41 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(listen) => Some(TcpListener::bind(listen).await?),
         None => None,
     };
+    // [RemoteAdmin] (P5.74, Q688). `enabled` false binds nothing, and section 5
+    // item 4 of the Phase 5 region plan refuses to bind while the password is
+    // empty or still the shipped word. A whitelist name that is not a method
+    // stops startup on the binds this build makes, as the pin's does (TB242).
+    // The refused branch below reads no table: where the pin would have died
+    // on the name there — an empty or shipped password — Ferroan instead
+    // starts the region without a listener, which is the divergence
+    // docs/found/Q688.md records.
+    let remote_admin_policy =
+        RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    let remote_admin_shared = match &remote_admin_policy {
+        // Port 0: the plugin gets the region's own HTTP server, so the dispatch
+        // goes on that server's root and no socket of its own is bound.
+        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Refused(refusal) => {
+            tracing::error!(
+                "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
+                refusal.reason()
+            );
+            None
+        }
+        BindPolicy::Off | BindPolicy::Listen { .. } => None,
+    };
+    let remote_admin_listener = match &remote_admin_policy {
+        BindPolicy::Listen { address, port } => Some(
+            dedicated_admin_mount(
+                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                *address,
+                *port,
+                config.http_bind.ip(),
+            )
+            .await?,
+        ),
+        BindPolicy::Off | BindPolicy::Refused(_) | BindPolicy::Shared => None,
+    };
     // PresenceDetector.AddRegion and ActivityDetector.AddRegion clear users
     // stranded by a previous process. Finish before exposing admission: stale
     // Robust registration may still address this listener. A refusal is
@@ -504,6 +655,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.handle(),
         config.id,
     ));
+    // The same handler registers ParcelPropertiesUpdate on every agent
+    // (LandManagementModule.cs 2087-2091, Q660): the viewer's About Land
+    // panel writes the parcel through it. The presence read, the land-list
+    // lookup and the queued edit all go through the same frame.
+    let parcel_props_caps =
+        Arc::new(ferroan_region::parcel_properties::ParcelPropertiesCaps::new(terrain.clone()));
     // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
     // on every region's cap set (`BunchOfCaps.cs` 231-232). Its write runs on
     // the region's write worker, and the (260) setregioninfo method queues
@@ -520,6 +677,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_jobs.clone(),
         Arc::clone(&region_info_gate),
     ));
+    // EstateAccessCapModule.RegisterCaps (EstateAccess.cs 127-135) registers
+    // the cap on every accepted agent of a region whose Initialise (54-68)
+    // found Cap_EstateAccess enabled; the shipped defaults enable it
+    // (RegionServerDefaults.ini 924), and caps_policy grants it there. Its
+    // four lists come from the estate row startup loads below and its gate is
+    // the region's staff gate; both bind into one context after that load,
+    // and the cap fails closed to 401 until it does, as the listener does not
+    // serve until after that.
+    let estate_access_context: Arc<OnceLock<ferroan_region::estate_access::EstateContext>> =
+        Arc::new(OnceLock::new());
+    let estate_access_caps = Arc::new(ferroan_region::estate_access::EstateAccessCaps::new(
+        terrain.clone(),
+        Arc::clone(&estate_access_context),
+    ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
@@ -530,8 +701,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(ferroan_region::viewer_bakes::compose(
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
-                    parcel_caps.service(),
-                    region_info_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        ferroan_region::viewer_bakes::compose(
+                            parcel_props_caps.service(),
+                            parcel_caps.service(),
+                        ),
+                        region_info_caps.service(),
+                    ),
+                    estate_access_caps.service(),
                 ),
                 inventory_caps,
             ),
@@ -545,7 +722,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
         SimulationState::with_meters(&config, caps.clone(), accepted, meters.clone());
-    simulation.set_region_environment(region_environment);
+    simulation.set_environment(environment_module);
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -555,9 +732,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut buy_drive = None;
     let mut appearance_save = None;
     let mut terrain_save = None;
+    let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
+    let mut remote_load_drive = None;
+    let mut notecard_drive = None;
     let mut region_write_drive = None;
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
@@ -699,6 +879,35 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the terrain save queue was already taken");
             }
         }
+        // The notecard asset store worker (Q537). The frame queues one asset
+        // per admitted `osMakeNotecard`; a region without an asset service URI
+        // stores none. The receiver is taken either way: with no worker it is
+        // dropped, which closes the queue, so the frame takes the silent
+        // closed path instead of filling the channel and reporting a
+        // full-queue refusal for a store nothing would perform.
+        match frame.notecard_asset_inbox() {
+            Some(inbox) if !config.asset_server_uri.is_empty() => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        notecard_store = Some(ferroan_region::notecard_store::spawn(inbox, assets));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: notecard assets will not be stored; the asset service request client could not be built"
+                    ),
+                }
+            }
+            Some(_inbox) => {
+                // No asset service: dropping the receiver closes the queue.
+            }
+            None => {
+                tracing::warn!("ferroan-region: the notecard asset queue was already taken");
+            }
+        }
         // The object crossing worker (Q77). A missing worker leaves the
         // channel closed, so a crossing keeps its object.
         match (
@@ -797,6 +1006,78 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the give queue was already taken");
+            }
+        }
+        // The remote-load worker (Q452). An admitted start waits here for
+        // the asset service; the frame holds the sender and the worker is
+        // the queue's one receiver. A closed queue — no worker holds the
+        // receiver, a missing asset URI, or an inbox already taken — is not
+        // the bound: the start drops with its own log line instead, and the
+        // copied item stays in the destination's task inventory. Only a full
+        // queue reports `region.remote-load-jobs` (docs/LIMITS.md).
+        match frame.remote_load_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        // The region's scripts-disabled setting, read once
+                        // at the region's open as the region start reads it.
+                        let scripts_disabled = region_settings
+                            .as_deref()
+                            .is_some_and(|settings| settings.disable_scripts);
+                        remote_load_drive = Some(ferroan_region::remote_load_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                            config.script_engines.clone(),
+                            scripts_disabled,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: remote loads will not start; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the remote-load queue was already taken");
+            }
+        }
+        // The notecard fetch worker (Q375). The frame's notecard reads queue
+        // their misses here, as the pin queues every miss on the thread pool
+        // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
+        // runs the asset GET the frame thread may not (D39). A missing asset
+        // service URI leaves the queue without a worker: the inbox drops with
+        // this block, the frame's queue closes, and every read answers the
+        // fetch-failure shape with the frame's own log line — the row's one
+        // refusal, and not `region.notecard-fetch-jobs`, which bounds the
+        // queue only while a worker holds it open.
+        match frame.notecard_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match assets {
+                    Some(assets) => {
+                        notecard_drive = Some(ferroan_region::notecard_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: notecard fetches will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -904,6 +1185,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
         }
     }
+    // The EstateAccess cap's context (Q718): the staff gate and the estate
+    // lists snapshot from the row loaded above — a store that gave nothing
+    // snapshots to the fresh EstateSettings shape, the empty lists the pin's
+    // cap answers on a region without an estate row. Binding happens after
+    // the estate load and before the listener serves, as the gate above is.
+    let _ = estate_access_context.set(ferroan_region::estate_access::EstateContext {
+        gate: simulation.staff_gate(),
+        lists: ferroan_region::estate_access::EstateLists::from_stored(stored_full_estate.as_ref()),
+    });
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -939,11 +1229,55 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the region info model was not installed: {error}");
             }
         }
-        // The region's write worker (Q616): the DispatchRegionInfo cap and
-        // the (260) setregioninfo method queue here, and the worker owns the
-        // model move, the stored row and the fan-out, in the pin's order. It
-        // starts after the model is installed and the listener does not serve
-        // until after this block, so no job can precede the model.
+        // The live terrain half of `Scene.RegionInfo.RegionSettings` and the
+        // packet a terrain write resends (Q621). Both go on before the worker
+        // below can take a job, so the first write already has a model, a
+        // store and a builder. `region_settings` is the row
+        // `apply_stored_settings` gave `HandshakeConfig` above and
+        // `region_info_model_for` gave the model: the same four texture ids on
+        // both sets and the same eight elevations. A region with no row starts
+        // from the fresh `RegionSettings` the pin's initialisers give, which
+        // is [`ferroan_scene::TerrainSettings::default`].
+        let stored_terrain = region_settings
+            .as_deref()
+            .map(ferroan_scene::TerrainSettings::from_stored)
+            .unwrap_or_default();
+        match frame.set_terrain_settings(stored_terrain) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the terrain settings were not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the terrain settings were not installed: {error}");
+            }
+        }
+        let handshake_config = config.handshake.clone();
+        let handshake_caps = caps.clone();
+        match frame.set_handshake_builder(Arc::new(move |agent, terrain| {
+            terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)
+        })) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the region handshake builder was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the region handshake builder was not installed: {error}"
+                );
+            }
+        }
+        // The region's write worker (Q616, Q621): the DispatchRegionInfo cap,
+        // the (260) setregioninfo method and the two (260) terrain methods
+        // queue here, and the worker owns the model move, the stored row and
+        // the fan-out, in the pin's order. It starts after the model and the
+        // terrain state are installed and the listener does not serve until
+        // after this block, so no job can precede either.
         region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
             Arc::clone(frame),
             region_info_inbox,
@@ -970,12 +1304,19 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.name.clone(),
         &config.monitoring,
         meters.clone(),
+        terrain.clone(),
     );
     let mut app = simulation
         .clone()
         .router()
         .merge(caps.router())
         .merge(region_router(status));
+    // `MonitorModule.AddRegion` registers `monitor report` on the scene
+    // (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`); the remote console is
+    // this server's console, so the command goes there. The pin registers it
+    // unconditionally, so a region that loaded no scene keeps the command and
+    // prints the zeros the monitor page falls back to.
+    ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
@@ -986,17 +1327,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
-    let app = with_request_counts(app, meters.clone());
+    let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let mut http = tokio::spawn(async move {
-        axum::serve(
-            ferroan_http::accepted_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .await
+        axum::serve(ferroan_http::accepted_nodelay(listener), service)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
     });
     let (stop_metrics, mut metrics_task) = if let Some(listener) = metrics_listener {
         let metrics = metrics_router(meters.clone());
@@ -1012,6 +1350,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     } else {
         (None, None)
     };
+    let (stop_remote_admin, mut remote_admin_task) =
+        if let Some((listener, service)) = remote_admin_listener {
+            let (stop_remote_admin, stopped_remote_admin) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                axum::serve(ferroan_http::accepted_nodelay(listener), service)
+                    .with_graceful_shutdown(async {
+                        let _ = stopped_remote_admin.await;
+                    })
+                    .await
+            });
+            (Some(stop_remote_admin), Some(task))
+        } else {
+            (None, None)
+        };
     let grid = GridClient::new(&config);
     if let Err(error) = grid.register(&config).await {
         if let Some(task) = child_drive.as_mut() {
@@ -1039,6 +1391,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The notecard asset store worker too: a store in flight is abandoned
+        // the same way, and the queued assets' items stay landed pointing at
+        // assets the service never took — the pin's own ignored store
+        // failure's outcome.
+        if let Some(task) = notecard_store.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = cross_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -1057,6 +1417,19 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // A remote-load start in flight dies here with its worker, as the
+        // rez worker's does: the copied item stays in the destination's
+        // task inventory.
+        if let Some(task) = remote_load_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The notecard fetch worker goes with it (Q375): a fetch in flight is
+        // abandoned the way the buy worker's is.
+        if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -1064,6 +1437,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = stop.send(());
         }
         if let Some(task) = metrics_task.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(stop) = stop_remote_admin {
+            let _ = stop.send(());
+        }
+        if let Some(task) = remote_admin_task.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1090,6 +1470,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         hop,
         simulation.staff_gate(),
         region_info_jobs.clone(),
+        caps.clone(),
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {
@@ -1160,6 +1541,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         task.abort();
         let _ = task.await;
     }
+    // The notecard asset store worker goes with it, and the queued assets'
+    // items stay landed pointing at assets the service never took — the
+    // pin's ignored store failure's own outcome.
+    if let Some(task) = notecard_store.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     // A crossing still being posted dies here with its worker: the task is
     // cancelled before it answers, so the frame never hears and the object
     // stays, as the pin's crossing thread dies with the process.
@@ -1178,6 +1566,19 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         task.abort();
         let _ = task.await;
     }
+    // The remote-load worker goes with it: a start in flight is abandoned
+    // the way the rez worker's is, and the copied item stays.
+    if let Some(task) = remote_load_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The notecard fetch worker goes with it (Q375): a fetch in flight is
+    // abandoned the way the buy worker's is, and the reads it owed are left
+    // without their events as the pin leaves them.
+    if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     // PresenceDetector.RemoveRegion. A failure is logged and shutdown continues.
     notify_region_presence(&PresenceClient::new(&config.presence_server_uri), config.id).await;
     meters.set_registered(false);
@@ -1186,6 +1587,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = stop.send(());
     }
     if let Some(task) = metrics_task.as_mut()
+        && !task.is_finished()
+        && tokio::time::timeout(Duration::from_secs(5), &mut *task)
+            .await
+            .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(stop) = stop_remote_admin {
+        let _ = stop.send(());
+    }
+    if let Some(task) = remote_admin_task.as_mut()
         && !task.is_finished()
         && tokio::time::timeout(Duration::from_secs(5), &mut *task)
             .await
@@ -1413,27 +1826,84 @@ async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
     }
 }
 
-async fn load_stored_environment(
+/// `EnvironmentModule.Initialise` and `RegionLoaded` (76-92, 118-205): the
+/// cap gate from the config, then — enabled — the default day asset, the
+/// stored row with its WindLight migration and the clock reset. The asset
+/// fetch is the region's asset client, the read the row names:
+/// `asset.remote-body` bounds its body and `remote_asset` reports a hit
+/// through ferroan-diag. A client that is absent or whose read fails answers
+/// the null-asset branch; `docs/found/Q569c.md` records the pin's throw for
+/// a missing asset service and this part's recorded divergence.
+async fn load_environment_module(
     config: &RegionConfig,
-) -> Result<std::sync::Arc<ferroan_scene::AppliedRegionEnvironment>, RunError> {
-    let Some(store) = config.object_store.as_ref() else {
-        return Ok(std::sync::Arc::new(
-            ferroan_scene::AppliedRegionEnvironment::absent(),
-        ));
+) -> Result<ferroan_scene::EnvironmentModule, RunError> {
+    let mut module = ferroan_scene::EnvironmentModule::new(config.id, config.name.clone());
+    module.initialise(config.environment_settings_cap.as_deref());
+    if !module.enabled() {
+        return Ok(module);
+    }
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok();
+    let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    let pool = match config.object_store.as_ref() {
+        Some(store) => {
+            let backend = match store.kind {
+                ferroan_scene::ObjectStoreKind::Sqlite => ferroan_db::Backend::Sqlite,
+                ferroan_scene::ObjectStoreKind::Mysql => ferroan_db::Backend::Mysql,
+                ferroan_scene::ObjectStoreKind::Postgres => ferroan_db::Backend::Postgres,
+            };
+            // SQLite, as `open_region_settings` and the terrain load do: a
+            // missing file stores nothing, and the pool never creates one
+            // (`create_if_missing(false)`), so the module reads no stored row
+            // and runs fresh — the shape an absent store takes. The
+            // console-forms harness deletes the file between its two runs, and
+            // failing the start there hid the module behind a store the rest
+            // of the startup already treats as empty. Every other open
+            // failure — permissions, a wrong schema, a remote store down —
+            // stays fatal.
+            let missing = store.kind == ferroan_scene::ObjectStoreKind::Sqlite
+                && !ferroan_db::sqlite_filename(&store.connection)
+                    .map_err(|error| RunError::Settings(error.to_string()))?
+                    .exists();
+            if missing {
+                None
+            } else {
+                Some(
+                    ferroan_db::Pool::open(backend, &store.connection, &["RegionStore"])
+                        .await
+                        .map_err(|error| RunError::Settings(error.to_string()))?,
+                )
+            }
+        }
+        None => None,
     };
-    let text = ferroan_scene::open_region_environment(&store.connection, store.kind, config.id)
-        .await
-        .map_err(|error| RunError::Settings(error.to_string()))?;
-    let applied = ferroan_scene::apply_region_environment(&text);
-    if applied.applied {
+    let result = module
+        .region_loaded(pool.as_ref(), |id| {
+            let assets = assets.clone();
+            async move {
+                match assets {
+                    Some(client) => client.get(id).await.ok().flatten().map(|asset| asset.data),
+                    None => None,
+                }
+            }
+        })
+        .await;
+    if let Some(pool) = pool {
+        pool.close().await;
+    }
+    result.map_err(|error| RunError::Settings(error.to_string()))?;
+    if module.region_environment().is_some() {
         tracing::info!(
             "ferroan-region: applied region environment version {}",
-            applied.version
+            module.region_environment_version()
         );
     } else {
         tracing::info!("ferroan-region: no region environment is applied");
     }
-    Ok(std::sync::Arc::new(applied))
+    Ok(module)
 }
 
 async fn load_stored_settings(
@@ -1469,6 +1939,7 @@ async fn load_stored_objects(
 async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>, RunError> {
     // `SimulationDataService` keeps terrain in the same store as prims and
     // settings: `[SimulationDataStore]` over `[DatabaseService]`.
+    let mut baked: Option<ferroan_scene::Heightmap> = None;
     let map = match config.object_store.as_ref() {
         Some(store) => {
             let width = i32::try_from(config.size[0]).unwrap_or(i32::MAX);
@@ -1484,6 +1955,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
             .await
             .map_err(|error| RunError::Terrain(error.to_string()))?;
             log_world_map(&loaded, config.initial_terrain);
+            baked = loaded.baked;
             Some(loaded.map)
         }
         None => None,
@@ -1536,6 +2008,20 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
+    // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
+    // the `Revert` brush's revert map. The store's row goes in before any
+    // login can brush; when the store had none, the frame thread holds its
+    // own copy of the startup map, as the pin's `UpdateBakedMap` (752-758)
+    // copies the channel when `Scene.Bakedmap` is null.
+    if let Some(baked) = baked {
+        frame
+            .set_baked_terrain(baked)
+            .map_err(|error| RunError::Terrain(error.to_string()))?
+            .wait()
+            .await
+            .map_err(|error| RunError::Terrain(error.to_string()))?;
+    }
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -1588,6 +2074,51 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Dwell]` module (Q654): `DefaultDwellModule.Initialise`
+    // (`DwellModule.cs` 52-63) reads the section before the first client,
+    // and the region installs the resolved flag here.
+    frame
+        .set_dwell_module(config.dwell_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
+    // packs it with the parcel's last marked cell (`LandObject.cs` 1292).
+    // Installed before logins, as the pin computes `FakeID` when it loads
+    // the land.
+    frame
+        .set_region_handle(config.handle())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the same install
+    // point, as the pin's `WorldMapModule.Initialise` and `AddRegion` run
+    // before the first client, and the `refreshmapvisibility` case's
+    // `RequestModuleInterface<IWorldMapModule>()` reads their registration.
+    frame
+        .set_world_map_module(config.world_map_module.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The region's grid identity (Q544): `Scene.cs` 948 builds
+    // `SceneGridInfo` from the region's config and `RegionInfo.ServerURI`
+    // before the first script, and the six `osGet*` grid getters read it.
+    // The frame resolved the config side at open with an empty server URI;
+    // the region installs the resolved pair — the same server tree the
+    // frame's own resolution and `RegionConfig.grid_home` read — before
+    // logins, as the pin's constructor runs before the first script.
+    frame
+        .set_grid_info(ferroan_scene::grid_info::GridInfo::from_config(
+            &config.server,
+            &config.server_uri,
+        ))
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -1595,6 +2126,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
             config.reprioritization_interval_ms,
             config.root_reprioritization_distance,
         )
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
+    // `SoundModule` values the frame does not own.
+    frame
+        .set_sound(config.sound_max_distance, config.handle())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1862,7 +2401,7 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
 /// (`JobEngine.cs` 206-214) and reports the bound; the circuit gets no retry,
 /// because the pin gives none.
 fn set_region_info_write(
-    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionInfoWriteJob>,
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     staff: StaffGate,
     capacity: i32,
     agent: Uuid,
@@ -1872,11 +2411,13 @@ fn set_region_info_write(
         return SceneAnswer::Ready(Ok(SceneReply::Applied));
     }
     let write = ferroan_region::region_info_write::write_from_message(&message, capacity);
-    let job = ferroan_region::region_info_write::RegionInfoWriteJob {
-        write,
-        stage: ferroan_region::region_info_write::WriteStage::Full,
-        reply: None,
-    };
+    let job = ferroan_region::region_info_write::RegionWriteJob::Info(
+        ferroan_region::region_info_write::RegionInfoWriteJob {
+            write,
+            stage: ferroan_region::region_info_write::WriteStage::Full,
+            reply: None,
+        },
+    );
     match jobs.try_send(job) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -1895,6 +2436,226 @@ fn set_region_info_write(
         }
     }
     SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// The (260) `texturedetail` write: the gate, the viewer's terrain-PBR flag
+/// and the queue (`LLClientView.cs` 11056-11073,
+/// `EstateManagementModule.cs` 635-683). A gate failure is the pin's silent
+/// return at 11057, before the `foreach`: no alert, no write and no
+/// handshake, and the connection lives. The flag is the **requesting**
+/// viewer's (640), read once for the packet because it is the viewer's and
+/// not the block's.
+fn set_terrain_textures(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    caps: &CapsRegistry,
+    agent: Uuid,
+    textures: Vec<TerrainTextureMessage>,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let pbr = supports_terrain_pbr(caps, agent);
+    queue_terrain_writes(
+        jobs,
+        ferroan_region::region_info_write::terrain_texture_writes(&textures, pbr),
+    )
+}
+
+/// The (260) `textureheights` write (`LLClientView.cs` 11074-11091,
+/// `EstateManagementModule.cs` 686-712), with the same gate at 11075. No
+/// viewer flag rides it: `SetEstateTerrainTextureHeights`'s `client` parameter
+/// (686) is unused in its body.
+fn set_terrain_heights(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    agent: Uuid,
+    heights: Vec<TerrainHeightsMessage>,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queue_terrain_writes(
+        jobs,
+        ferroan_region::region_info_write::terrain_height_writes(&heights),
+    )
+}
+
+/// The (260) `setregionterrain` write: the gate and the queue
+/// (`LLClientView.cs` 11095-11125, `EstateManagementModule.cs` 720-756). A
+/// gate failure is the pin's silent return at 11096, which runs before the
+/// length check and the conversions: no alert, no write and no packet, and
+/// the connection lives.
+///
+/// One packet is one write here, unlike Q621's two terrain methods, so there
+/// is no block to cut and [`queue_terrain_writes`]'s bound does not reach it:
+/// the pin fires one event with the nine converted arguments (11116) and the
+/// method runs one assignment set, one `SetWaterLevel` and one fan-out. The
+/// queue bound still covers it — `region.info-writes`, whose route label is
+/// `water` so a tripped queue does not read as a terrain or a region-info
+/// refusal.
+fn set_region_terrain_write(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    agent: Uuid,
+    terrain: RegionTerrainMessage,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let job = ferroan_region::region_info_write::RegionWriteJob::Water(ferroan_scene::WaterWrite {
+        water_height: terrain.water_height,
+        terrain_raise_limit: terrain.terrain_raise_limit,
+        terrain_lower_limit: terrain.terrain_lower_limit,
+    });
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "water",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region write worker is gone; a water write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// One converted packet onto the region's write queue. The circuit posts only
+/// a packet that converted at least one block, so `writes` is never empty
+/// here, and the pin's `foreach` over an empty `ParamList` fires no event and
+/// queues nothing either (`LLClientView.cs` 11059, 11077).
+///
+/// The packet's blocks are cut to `region.terrain-blocks` before the job is
+/// built, so one packet cannot put more than that many saves and fan-outs on
+/// this worker (`region_info_write::cut_terrain_writes`,
+/// `docs/LIMITS.md`). The cut keeps the packet's prefix, which is the pin's
+/// own semantics at the throw, and reports the count the wire carried.
+///
+/// A full queue drops the job as the pin's packet queue drops one when it is
+/// full (`JobEngine.cs` 206-214) and reports the bound under the id the
+/// region-info write already reports (`region.info-writes`, `docs/LIMITS.md`):
+/// the two share one queue and one worker, so one bound covers both. The
+/// readout's route label is `terrain` rather than the region-info path's, so
+/// a tripped terrain queue does not read as a `setregioninfo` refusal. A
+/// worker that is gone logs and the packet is dropped, which is the pin's own
+/// silence for a failed job (`JobEngine.cs` 246-250).
+fn queue_terrain_writes(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    writes: Vec<ferroan_scene::TerrainWrite>,
+) -> SceneAnswer {
+    let writes = ferroan_region::region_info_write::cut_terrain_writes(writes);
+    let job = ferroan_region::region_info_write::RegionWriteJob::Terrain(
+        ferroan_region::region_info_write::TerrainWriteJob { writes },
+    );
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "terrain",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region write worker is gone; a terrain write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0`
+/// (`EstateManagementModule.cs` 640) for one viewer, and
+/// `SupportTerrainPBR` (`LLClientView.cs` 972) for the handshake that viewer
+/// would be sent. Both come from `CapsFlags.TPBR`, which the seed names that
+/// set it are `VTPBR` on a 256 m region and `VETPBR` (`BunchOfCaps.cs`
+/// 385-397) — not `ModifyMaterialParams`, which sets `CapsFlags.PBR` alone
+/// (406-408) and is the material path's bit (docs/found/Q65c3b.md). The
+/// registry's flag is the pin's: `CapsRegistry::seed_flags` answers
+/// `SeedFlags::supports_terrain_pbr`, stored by the seed handler for those
+/// two names. Ferroan's regions are all
+/// 256 × 256 (`ferroan-region`'s config refuses other sizes), so the pin's
+/// size condition on `VTPBR` is always true here. A viewer with no
+/// registration has answered no caps and so supports no PBR, which is the
+/// pin's own default before `GetViewerCaps()` (932) runs.
+fn supports_terrain_pbr(caps: &CapsRegistry, agent: Uuid) -> bool {
+    caps.seed_flags(agent)
+        .is_some_and(|flags| flags.supports_terrain_pbr.load(Ordering::Acquire))
+}
+
+/// `LLClientView.SendRegionHandshake`'s packet for one viewer, from the
+/// region's `HandshakeConfig` and the terrain a write just left behind (Q621).
+///
+/// The pin reads the live `RegionSettings` (934-1010), so the resend carries
+/// the post-write textures and elevations rather than the snapshot the config
+/// took at startup, and 972-994 picks the set with the **receiving** viewer's
+/// `SupportTerrainPBR`. [`HandshakeConfig::build`] makes that choice and every
+/// non-terrain field; this overwrites the twelve terrain fields the pin reads
+/// live. The elevations cast as 996-1010 do, `(float)`, and every value
+/// reaching them is inside the elevation clamp (−100 to 4000,
+/// `Constants.cs` 60-61), so the cast is finite and cannot be NaN.
+///
+/// Two of the pin's per-client inputs the config does not hold, answered here
+/// as the login send already answers them: 938's
+/// `Permissions.IsEstateManager` (owner or manager) is Ferroan's
+/// `estate_owner == agent` test, which the three login build sites in
+/// `ferroan-client/src/circuit.rs` run, and 1044's
+/// `IServerSideBakingRegion.BakesFor(agent)` is the config's one
+/// `server_side_baking` bit. docs/found/Q621.md records both.
+fn terrain_handshake_for(
+    config: &HandshakeConfig,
+    caps: &CapsRegistry,
+    agent: Uuid,
+    terrain: &ferroan_scene::TerrainSettings,
+) -> ferroan_protocol::msgs::RegionHandshake {
+    let pbr = supports_terrain_pbr(caps, agent);
+    let mut packet = config.build(config.estate_owner == agent, pbr);
+    let textures = if pbr { &terrain.pbr } else { &terrain.textures };
+    let info = &mut packet.region_info;
+    // 975-981 and 987-993: the four detail ids of the set the viewer's flag
+    // chose. `terrain_base0` to `_3` stay the four zero UUIDs 971 writes.
+    info.terrain_detail0 = textures[0];
+    info.terrain_detail1 = textures[1];
+    info.terrain_detail2 = textures[2];
+    info.terrain_detail3 = textures[3];
+    // 996-1002: Elevation1 SW, NW, SE, NE in the wire order.
+    info.terrain_start_height00 = terrain.start_heights[0] as f32;
+    info.terrain_start_height01 = terrain.start_heights[1] as f32;
+    info.terrain_start_height10 = terrain.start_heights[2] as f32;
+    info.terrain_start_height11 = terrain.start_heights[3] as f32;
+    // 1004-1010: Elevation2 sent as it stands, not Elevation2 minus Elevation1.
+    info.terrain_height_range00 = terrain.height_ranges[0] as f32;
+    info.terrain_height_range01 = terrain.height_ranges[1] as f32;
+    info.terrain_height_range10 = terrain.height_ranges[2] as f32;
+    info.terrain_height_range11 = terrain.height_ranges[3] as f32;
+    packet
+}
+
+/// The (260) `refreshmapvisibility` command (Q740): the estate gate and the
+/// post (`LLClientView.cs` 11290-11316). A gate failure is the pin's silent
+/// return (11291): no alert, no regeneration, and the connection lives,
+/// exactly as a post the region refuses. The frame runs the case's own
+/// checks — the world map module (11293), the shared cooldown static (11299,
+/// 11305-11306), the regeneration (11313) and the alert — and answers with
+/// the alert to this client; a full inbound queue drops the command as the
+/// pin's packet queue drops a job when it is full (`JobEngine.cs` 206-214)
+/// and reports the bound.
+fn map_visibility_refresh(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.refresh_map_visibility(agent))
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -2086,9 +2847,28 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelPropertiesUpdate { local_id, args } => {
             queued(frame.parcel_properties_update(agent, local_id, args))
         }
+        SceneCall::ParcelBuy(args) => queued(frame.parcel_buy(args)),
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelDwellRequest { local_id } => {
+            queued(frame.parcel_dwell_request(agent, local_id))
+        }
+        SceneCall::ParcelInfoRequest(parcel_id) => {
+            queued(frame.parcel_info_request(agent, parcel_id))
+        }
+        SceneCall::ParcelReturnObjects {
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
+        SceneCall::ParcelSelectObjects {
+            local_id,
+            request_type,
+            return_ids,
+        } => queued(frame.parcel_select_objects(agent, local_id, request_type, return_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -2146,6 +2926,54 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // is no queue to hand the write to.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::SetTerrainTextures(_) | SceneCall::SetTerrainHeights(_) => {
+            // The same routing as `SetRegionInfo` above, for the same reason:
+            // Q621's two (260) terrain methods go through the region's write
+            // queue, which the login-scene closure installs before the frame
+            // sees the call. Reaching this arm means the queue was never
+            // installed, and there is no write to answer.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::SetRegionTerrain(_) => {
+            // The same routing again for Q622's `setregionterrain`: the water
+            // write mutates the one `RegionSettings` object the other three
+            // paths carry, so it queues onto the same worker.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::RefreshMapVisibility => {
+            // The login-scene closure routes this call behind the estate gate
+            // before it reaches the frame; the arm keeps the match exhaustive
+            // and refuses if it is reached directly, where the gate has not
+            // run.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
+        // gate ahead of it. `HandleRequestRegionInfo`
+        // (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
+        // `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920)
+        // reads no permission, so unlike the (260) methods above there is no
+        // `CanIssueEstateCommand` to run and nothing for the login-scene
+        // closure to intercept. The frame answers with one `RegionInfo` packet
+        // to the viewer who asked.
+        SceneCall::RequestRegionInfo => queued(frame.request_region_info(agent)),
+        // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
+        // `OnSoundTrigger` with the circuit's agent id as the owner, the
+        // object and the parent, so all three are this agent. The packet's own
+        // three ids are never read.
+        SceneCall::SoundTrigger {
+            sound_id,
+            gain,
+            position,
+            handle,
+        } => queued(frame.trigger_sound(ferroan_scene::sound::TriggerSound {
+            sound_id,
+            owner_id: agent,
+            object_id: agent,
+            parent_id: agent,
+            gain: f64::from(gain),
+            position,
+            handle,
+        })),
     }
 }
 
@@ -2261,9 +3089,13 @@ async fn dispatch_circuits(
     hop: HopEnv,
     // Shared with the admission gate: the level cache and the estate store.
     staff: StaffGate,
-    // The region's region-info write queue (Q616): the (260) setregioninfo
-    // method and the DispatchRegionInfo cap share one worker.
-    region_writes: mpsc::Sender<ferroan_region::region_info_write::RegionInfoWriteJob>,
+    // The region's write queue (Q616, Q621): the (260) setregioninfo method,
+    // the two (260) terrain methods and the DispatchRegionInfo cap share one
+    // worker, because all of them mutate the one `RegionSettings` object.
+    region_writes: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    // The cap registry, for the requesting viewer's terrain-PBR flag
+    // (`EstateManagementModule.cs` 640) on the (260) terrain write.
+    caps: CapsRegistry,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -2293,6 +3125,7 @@ async fn dispatch_circuits(
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
+        let terrain_caps = caps;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -2305,6 +3138,41 @@ async fn dispatch_circuits(
                     agent,
                     write,
                 );
+            }
+            // Q621: the two terrain methods join the same queue and worker.
+            // The gate is the pin's `CanIssueEstateCommand` at 11057 and
+            // 11075, before the `foreach`, and the texture write's set comes
+            // from the requesting viewer's flag (640).
+            if let SceneCall::SetTerrainTextures(textures) = call {
+                return set_terrain_textures(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    &terrain_caps,
+                    agent,
+                    textures,
+                );
+            }
+            if let SceneCall::SetTerrainHeights(heights) = call {
+                return set_terrain_heights(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    heights,
+                );
+            }
+            // Q622: `setregionterrain` joins the same queue and worker. The
+            // gate is the pin's `CanIssueEstateCommand` at 11096, before the
+            // length check and the conversions.
+            if let SceneCall::SetRegionTerrain(terrain) = call {
+                return set_region_terrain_write(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    terrain,
+                );
+            }
+            if let SceneCall::RefreshMapVisibility = call {
+                return map_visibility_refresh(&frame, estate_gate.clone(), agent);
             }
             scene_call(&frame, agent, call)
         }));
@@ -2429,6 +3297,18 @@ async fn dispatch<T, F, R>(
         }
     }
 }
+
+/// How many movement-complete events one circuit may queue for the region's
+/// Hypergrid arrival listener before a full channel drops one. A dropped
+/// firing costs nothing the pin would have delivered: the wiring holds its
+/// fetch back while the forward delivers nothing (`hg_arrival.rs`'s
+/// `FORWARD_DELIVERS`), so no firing consumes, and once the fetch runs again
+/// the rows a dropped firing would have answered stay for a later arrival,
+/// because the service deletes only inside a `GetMessages` that answers them
+/// (`OfflineIMService.cs` 116–117). The UDP loop never waits on the listener,
+/// and the drop carries the `region.movement-listener` readout
+/// (`docs/limits/region.movement-listener.md`).
+const MOVEMENT_LISTENER_DEPTH: usize = 4;
 
 async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     let DispatchCtx {
@@ -2612,6 +3492,20 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         });
         arrival.return_slot = Some(agent.return_slot.clone());
         let mut promotions = agent.return_slot.take_promotions();
+        // The region's Hypergrid arrival listener (`hg_arrival.rs`), armed
+        // only while the connector's load gate is open: the pin's connector
+        // subscribes its handler per client only when the module loaded
+        // (`GroupsServiceHGConnectorModule.cs` 105, 160–163). The circuit
+        // raises one event per `CompleteAgentMovement` packet whose circuit
+        // code matches, with no root-or-child guard and no dedup, as the pin
+        // raises `OnCompleteMovementToRegion` (`LLClientView.cs` 9456–9463).
+        let mut movement_listener = if config.hg_arrival.active() {
+            let (sender, receiver) = mpsc::channel(MOVEMENT_LISTENER_DEPTH);
+            arrival.movement = Some(sender);
+            Some(receiver)
+        } else {
+            None
+        };
         // A different session already staged the previous root's children.
         // The closes go out on a separate task with the old session id.
         // This login does not wait on them.
@@ -2805,6 +3699,79 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         break;
                     }
                 }
+                event = async {
+                    match movement_listener.as_mut() {
+                        Some(listener) => listener.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if movement_listener.is_some() => {
+                    if event.is_none() {
+                        // The circuit ended and took its sender with it.
+                        movement_listener = None;
+                        continue;
+                    }
+                    // The pin raises the handler for this packet
+                    // (`LLClientView.cs` 9456–9463). The wiring runs to
+                    // completion before the circuit is dropped, as the
+                    // root-arrival arm does for its service work; what it runs
+                    // today is the gates and the hold-back, and the report or
+                    // its absence is logged inside the wiring.
+                    let firing = async {
+                        use ferroan_region::hg_arrival::ArrivalOutcome;
+                        let outcome = config
+                            .hg_arrival
+                            .on_movement_complete(
+                                terrain.as_deref(),
+                                agent.expect.agent_id,
+                                agent.teleport_flags,
+                            )
+                            .await;
+                        // The wiring logs the two branches that reach the
+                        // service or would have reached it (`FetchHeld`,
+                        // `FetchFailed`), and when the fetch runs it logs the
+                        // count it forwarded; a firing that stopped before
+                        // them says why here, so a closed gate is told apart
+                        // from a wiring that never ran. The three stops are
+                        // named rather than caught: a catch-all would also
+                        // bind `Fetched`, whose forwarding the wiring has
+                        // already logged, and that firing would carry a
+                        // second line denying the first. `Fetched` cannot
+                        // arrive while `FORWARD_DELIVERS` is false, and the
+                        // row that turns it owns this arm's next change.
+                        match outcome {
+                            ArrivalOutcome::FetchHeld | ArrivalOutcome::FetchFailed => {}
+                            stopped @ (
+                                ArrivalOutcome::ConnectorClosed
+                                | ArrivalOutcome::NoSeat
+                                | ArrivalOutcome::GateClosed
+                            ) => tracing::debug!(
+                                "ferroan-region: the Hypergrid arrival ran no handler for {}: {stopped:?}",
+                                agent.expect.agent_id
+                            ),
+                            // The fetch ran and the core forwarded it, and the
+                            // wiring logged the count and each message's own
+                            // report, so this arm adds no line.
+                            ArrivalOutcome::Fetched(_) => {}
+                        }
+                    };
+                    tokio::pin!(firing);
+                    let ended = tokio::select! {
+                        _ = &mut firing => None,
+                        result = &mut serving => {
+                            firing.await;
+                            Some(result)
+                        }
+                    };
+                    if let Some(result) = ended {
+                        match result {
+                            Ok(()) => tracing::info!("ferroan-region: LogoutReply sent"),
+                            Err(error) => {
+                                tracing::error!("ferroan-region: circuit ended: {error}")
+                            }
+                        }
+                        break;
+                    }
+                }
                 result = &mut serving => {
                     match result {
                         Ok(()) if agent.still_root() => {
@@ -2981,6 +3948,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.take_wind()
     }
 
+    fn take_terrain_patches(&self, max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        self.feed.take_terrain_patches(max)
+    }
+
     fn time_dilation(&self) -> f32 {
         self.feed.time_dilation()
     }
@@ -3099,6 +4070,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::RegionInfo(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
                 }
+                // The frame already built this one, from the region's
+                // installed handshake builder and the terrain the write left
+                // behind. It carries no `AgentData`, so unlike `RegionInfo`
+                // above there is no session for the circuit to stamp (Q621).
+                ferroan_scene::AvatarPacket::RegionHandshake(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RegionHandshake(packet));
+                }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
                 }
@@ -3115,6 +4093,37 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::ParcelOverlay {
                         sequence_id,
                         data: data.to_vec(),
+                    });
+                }
+                // The frame already built the reply with the recipient's own
+                // agent id (`SendParcelDwellReply`, Q654); nothing is missing.
+                ferroan_scene::AvatarPacket::ParcelDwellReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelDwellReply(packet));
+                }
+                // The frame already built the reply from the cache snapshot
+                // and the live region inputs (Q701b); the circuit encodes it
+                // reliable and zero-coded as packet 55 is.
+                ferroan_scene::AvatarPacket::ParcelInfoReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelInfoReply(packet));
+                }
+                ferroan_scene::AvatarPacket::TriggeredSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::TriggeredSound(
+                        ferroan_client::triggered_sound(&sound),
+                    ));
+                }
+                ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
+                        ferroan_client::attached_sound_gain_change(&change),
+                    ));
+                }
+
+                ferroan_scene::AvatarPacket::ForceObjectSelect {
+                    reset_list,
+                    local_ids,
+                } => {
+                    out.push(ferroan_client::AvatarPacket::ForceObjectSelect {
+                        reset_list,
+                        local_ids,
                     });
                 }
             }
@@ -3370,6 +4379,39 @@ mod tests {
         StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
     }
 
+    /// The production `SimulatorGeo` composition (Q460): the world location is
+    /// the configured location scaled by 256, and the size, external host and
+    /// scope id are the config's own fields. The replay installs a hand-written
+    /// geometry, so this is the check that `serve` reads the right fields and
+    /// scales them the way the pin's harness does — its region at (1000, 1000)
+    /// answers `DATA_SIM_POS` `<256000, 256000, 0>`.
+    #[test]
+    fn the_simulator_geo_composition_scales_the_configured_location() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000001\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=grid.example.test\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let geo = simulator_geo(&config);
+        // The location scaled by Constants.RegionSize (256): 1000 -> 256000,
+        // 1001 -> 256256, the two components distinct so a swap fails.
+        assert_eq!(geo.world_loc, (256000, 256256));
+        assert_eq!(geo.external_host, "grid.example.test");
+        assert_eq!(geo.size, (config.size[0], config.size[1]));
+        assert_eq!(geo.scope_id, config.scope_id);
+    }
+
     /// The (260) write helper: the gate's silent return, the conversion, and
     /// the queue. A refused agent queues nothing and the circuit still gets
     /// its Applied — the pin sends no alert (LLClientView.cs 11031) — and a
@@ -3378,7 +4420,7 @@ mod tests {
     #[test]
     fn the_set_region_info_write_helper_gates_converts_and_queues() {
         use ferroan_client::SetRegionInfoMessage;
-        use ferroan_region::region_info_write::{RegionInfoWriteJob, WriteStage};
+        use ferroan_region::region_info_write::{RegionInfoWriteJob, RegionWriteJob, WriteStage};
 
         let owner = Uuid::from_u128(42);
         let stranger = Uuid::from_u128(43);
@@ -3421,7 +4463,8 @@ mod tests {
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
-        let Ok(job) = inbox.try_recv() else {
+        let Ok(ferroan_region::region_info_write::RegionWriteJob::Info(job)) = inbox.try_recv()
+        else {
             panic!("the owner's write queued");
         };
         assert_eq!(job.stage, WriteStage::Full);
@@ -3445,17 +4488,627 @@ mod tests {
         // A full queue drops the job with the readout; the answer is still
         // Applied.
         let (jobs, _inbox) = mpsc::channel(1);
-        jobs.try_send(RegionInfoWriteJob {
+        jobs.try_send(RegionWriteJob::Info(RegionInfoWriteJob {
             write: ferroan_scene::RegionInfoWrite::default(),
             stage: WriteStage::Full,
             reply: None,
-        })
+        }))
         .unwrap();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
+    }
+
+    /// `terrain_handshake_for` (Q621): the twelve terrain fields come from the
+    /// settings the write left behind and not from the config's startup
+    /// snapshot, and the **receiving** viewer's flag chooses the set
+    /// (`LLClientView.cs` 972-994). The rest of the packet is
+    /// [`HandshakeConfig::build`]'s, which `ferroan-client`'s capture test
+    /// already pins byte for byte, so this checks only what the resend changes.
+    #[test]
+    fn the_terrain_handshake_carries_the_written_terrain() {
+        let owner = Uuid::from_u128(31);
+        let plain = Uuid::from_u128(32);
+        let pbr_viewer = Uuid::from_u128(33);
+        let mut config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        config.estate_owner = owner;
+        // A startup snapshot the live settings have moved past.
+        config.terrain_textures = [Uuid::from_u128(0xaa); 4];
+        config.terrain_pbr = [Uuid::from_u128(0xbb); 4];
+        config.terrain_start_heights = [1.0; 4];
+        config.terrain_height_ranges = [2.0; 4];
+        let terrain = ferroan_scene::TerrainSettings {
+            textures: [Uuid::from_u128(0x11); 4],
+            pbr: [Uuid::from_u128(0x22); 4],
+            start_heights: [11.5, 12.5, 13.5, 14.5],
+            height_ranges: [61.5, 62.5, 63.5, 64.5],
+        };
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(
+            &format!("/CAPS/{}/0000/", pbr_viewer.as_simple()),
+            pbr_viewer,
+        )
+        .unwrap();
+        // The registry's terrain-PBR flag is the pin's `CapsFlags.TPBR`,
+        // which `VTPBR` (256 m) and `VETPBR` set and `ModifyMaterialParams`
+        // does not; the seed-name mapping itself is driven through the real
+        // handler in `the_seed_names_decide_the_terrain_set_through_the_real_handler`.
+        caps.seed_flags(pbr_viewer)
+            .unwrap()
+            .supports_terrain_pbr
+            .store(true, Ordering::Release);
+        assert!(supports_terrain_pbr(&caps, pbr_viewer));
+        assert!(
+            !supports_terrain_pbr(&caps, plain),
+            "a viewer that answered no caps supports no PBR, which is the pin's \
+             own default before GetViewerCaps() runs (932)"
+        );
+
+        // 996-1010: the eight elevations in the pin's SW, NW, SE, NE wire
+        // order, and Elevation2 goes as it stands.
+        let elevations = |packet: &ferroan_protocol::msgs::RegionHandshake| {
+            assert_eq!(packet.region_info.terrain_start_height00, 11.5);
+            assert_eq!(packet.region_info.terrain_start_height01, 12.5);
+            assert_eq!(packet.region_info.terrain_start_height10, 13.5);
+            assert_eq!(packet.region_info.terrain_start_height11, 14.5);
+            assert_eq!(packet.region_info.terrain_height_range00, 61.5);
+            assert_eq!(packet.region_info.terrain_height_range01, 62.5);
+            assert_eq!(packet.region_info.terrain_height_range10, 63.5);
+            assert_eq!(packet.region_info.terrain_height_range11, 64.5);
+        };
+
+        // 987-993: the classic set, for the estate owner and for a viewer with
+        // no registration.
+        for viewer in [owner, plain] {
+            let packet = terrain_handshake_for(&config, &caps, viewer, &terrain);
+            assert_eq!(packet.region_info.terrain_detail0, Uuid::from_u128(0x11));
+            assert_eq!(packet.region_info.terrain_detail1, Uuid::from_u128(0x11));
+            assert_eq!(packet.region_info.terrain_detail2, Uuid::from_u128(0x11));
+            assert_eq!(packet.region_info.terrain_detail3, Uuid::from_u128(0x11));
+            elevations(&packet);
+            // 971: the four base ids stay the zero UUIDs, whatever the write.
+            assert_eq!(packet.region_info.terrain_base0, Uuid::nil());
+            assert_eq!(packet.region_info.terrain_base3, Uuid::nil());
+            // 938 and 958: Ferroan's estate-owner test, as the login send's
+            // three build sites run, and not the pin's owner-or-manager one.
+            assert_eq!(
+                packet.region_info.is_estate_manager,
+                viewer == owner,
+                "Ferroan's estate-owner test, as the login send's three build sites run"
+            );
+        }
+
+        // 975-981: the PBR set, for the viewer whose seed named one.
+        let packet = terrain_handshake_for(&config, &caps, pbr_viewer, &terrain);
+        assert_eq!(packet.region_info.terrain_detail0, Uuid::from_u128(0x22));
+        assert_eq!(packet.region_info.terrain_detail3, Uuid::from_u128(0x22));
+        elevations(&packet);
+        assert!(!packet.region_info.is_estate_manager);
+    }
+
+    /// Q621: `TerrainSettings::default()` and `HandshakeConfig::for_region` are
+    /// one region written twice, in two crates that cannot see each other, and
+    /// both `terrain_handshake.rs`'s `Default` doc and the region README name
+    /// that. This is the only place the claim can be asserted.
+    ///
+    /// The capture behind both: `fixtures/circuit/manifest.json` records the C#
+    /// region's own `terrain_detail` as the four ids `DEFAULT_TEXTURES` carries,
+    /// and its `terrain_start_heights` and `terrain_height_ranges` as eight
+    /// values of 10 and 60, which is what `RegionSettings.cs` 286-340 declares.
+    /// `ferroan-scene`'s own test reads those eight and the four details off the
+    /// wire. This one adds the `pbr` half, which has no capture behind it: the
+    /// pin's `TerrainPBR1` to `_4` start at `UUID.Zero` (257-282) and the fill
+    /// at `Scene.cs` 923-931 puts the classics in their place, measured by
+    /// `regionstore_empty_pbr_matches_the_csharp_scene_save` against
+    /// `fixtures/regionstore/settings.json`. So the `pbr` assertion below is the
+    /// consistency claim and nothing more; the value behind it is measured there.
+    #[test]
+    fn the_default_and_the_login_config_start_from_one_region() {
+        let default = ferroan_scene::TerrainSettings::default();
+        let config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        assert_eq!(
+            default.textures, config.terrain_textures,
+            "TerrainTexture1 to _4"
+        );
+        assert_eq!(default.pbr, config.terrain_pbr, "TerrainPBR1 to _4");
+        assert_eq!(
+            default.start_heights,
+            config.terrain_start_heights.map(f64::from),
+            "Elevation1SW to _NE"
+        );
+        assert_eq!(
+            default.height_ranges,
+            config.terrain_height_ranges.map(f64::from),
+            "Elevation2SW to _NE"
+        );
+    }
+
+    /// Q621: the corner a (260) block names and the wire field the resent
+    /// handshake reports are the same corner, on the pin's own order.
+    ///
+    /// The fixture measures it. `tools/region-write-oracle/Program.cs`
+    /// 1076-1079 seeds `Elevation1SW` to `_NE` as 11, 12, 13 and 14, and
+    /// 1092-1097 reports the four in that order, so `terrain260 set
+    /// classic_null_level0` to `_level3` and `terrain260 heights corner0` to
+    /// `corner3` name corner 0 as SW, 1 as NW, 2 as SE and 3 as NE.
+    /// `SendRegionHandshake` writes Elevation1SW to `terrain_start_height00` and
+    /// the rest in that order (996-1010), and the four detail ids come from the
+    /// same four fields (975-993).
+    ///
+    /// Each corner's expected array is written out rather than indexed by the
+    /// corner, because indexing cannot fail: `apply` puts the value at the
+    /// corner's index and `terrain_handshake_for` reports that index back, so
+    /// `field[corner]` holds by construction on either side and a reversed
+    /// switch, a reversed array or a wrong index on either side is invisible to
+    /// a per-side test. Here a corner mapped wrong on either side fails.
+    #[test]
+    fn each_corner_lands_on_the_wire_field_the_pin_names() {
+        let owner = Uuid::from_u128(62);
+        let mut config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        config.estate_owner = owner;
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let plain = ferroan_scene::TerrainSettings::default();
+        let base = terrain_handshake_for(&config, &caps, owner, &plain);
+        let base_detail = [
+            base.region_info.terrain_detail0,
+            base.region_info.terrain_detail1,
+            base.region_info.terrain_detail2,
+            base.region_info.terrain_detail3,
+        ];
+        let base_low = [
+            base.region_info.terrain_start_height00,
+            base.region_info.terrain_start_height01,
+            base.region_info.terrain_start_height10,
+            base.region_info.terrain_start_height11,
+        ];
+        let base_high = [
+            base.region_info.terrain_height_range00,
+            base.region_info.terrain_height_range01,
+            base.region_info.terrain_height_range10,
+            base.region_info.terrain_height_range11,
+        ];
+
+        // The four corners' own values, each distinct from the region's starting
+        // ones, applied one corner at a time in the pin's order.
+        let texture = [
+            Uuid::from_u128(0x6210),
+            Uuid::from_u128(0x6211),
+            Uuid::from_u128(0x6212),
+            Uuid::from_u128(0x6213),
+        ];
+        let low = [11.5f32, 12.5, 13.5, 14.5];
+        let high = [61.25f32, 62.25, 63.25, 64.25];
+
+        let mut settings = plain;
+        for corner in 0..4i32 {
+            let index = usize::try_from(corner).expect("0 to 3");
+            for write in [
+                ferroan_scene::TerrainWrite::Texture {
+                    corner,
+                    texture: texture[index],
+                    pbr: false,
+                },
+                ferroan_scene::TerrainWrite::Heights {
+                    corner,
+                    low: low[index],
+                    high: high[index],
+                },
+            ] {
+                let ferroan_scene::TerrainApplied::Moved(moved) = write.apply(&mut settings) else {
+                    panic!("corner {corner} assigns");
+                };
+                settings = moved;
+            }
+
+            // The corners already written keep their own value, this one lands on
+            // the field the pin names for it, and the ones not yet written are
+            // still where the region started. Every slot is a literal rather than
+            // the loop's index, so neither side's indexing can hide a wrong one.
+            let expected_detail = match corner {
+                0 => [texture[0], base_detail[1], base_detail[2], base_detail[3]],
+                1 => [texture[0], texture[1], base_detail[2], base_detail[3]],
+                2 => [texture[0], texture[1], texture[2], base_detail[3]],
+                _ => texture,
+            };
+            let expected_low = match corner {
+                0 => [low[0], base_low[1], base_low[2], base_low[3]],
+                1 => [low[0], low[1], base_low[2], base_low[3]],
+                2 => [low[0], low[1], low[2], base_low[3]],
+                _ => low,
+            };
+            let expected_high = match corner {
+                0 => [high[0], base_high[1], base_high[2], base_high[3]],
+                1 => [high[0], high[1], base_high[2], base_high[3]],
+                2 => [high[0], high[1], high[2], base_high[3]],
+                _ => high,
+            };
+            let info = &terrain_handshake_for(&config, &caps, owner, &settings).region_info;
+            assert_eq!(
+                [
+                    info.terrain_detail0,
+                    info.terrain_detail1,
+                    info.terrain_detail2,
+                    info.terrain_detail3,
+                ],
+                expected_detail,
+                "corner {corner} moves one TerrainTexture"
+            );
+            assert_eq!(
+                [
+                    info.terrain_start_height00,
+                    info.terrain_start_height01,
+                    info.terrain_start_height10,
+                    info.terrain_start_height11,
+                ],
+                expected_low,
+                "corner {corner} moves one Elevation1"
+            );
+            assert_eq!(
+                [
+                    info.terrain_height_range00,
+                    info.terrain_height_range01,
+                    info.terrain_height_range10,
+                    info.terrain_height_range11,
+                ],
+                expected_high,
+                "corner {corner} moves one Elevation2"
+            );
+            assert_ne!(
+                expected_detail[index], base_detail[index],
+                "corner {corner} is not where the region started"
+            );
+        }
+    }
+
+    /// The two (260) terrain helpers (Q621): the gate's silent return at
+    /// `LLClientView.cs` 11057 and 11075, the requesting viewer's
+    /// terrain-PBR flag on the texture write and not on the heights write
+    /// (`EstateManagementModule.cs` 640, and 686's `client` parameter, which
+    /// the body never reads), and the queue. A refused agent queues nothing and
+    /// the circuit still gets its Applied, and a full queue drops the job with
+    /// the `region.info-writes` readout, again behind an Applied, as the pin's
+    /// packet queue drops one (`JobEngine.cs` 206-214).
+    #[test]
+    fn the_terrain_write_helpers_gate_and_queue() {
+        use ferroan_client::{TerrainHeightsMessage, TerrainTextureMessage};
+        use ferroan_region::region_info_write::{RegionWriteJob, TerrainWriteJob};
+        use ferroan_scene::TerrainWrite;
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let gate = estate_gate(owner);
+        let texture = Uuid::from_u128(0x6210);
+        let textures = vec![
+            TerrainTextureMessage { corner: 0, texture },
+            TerrainTextureMessage {
+                corner: 2,
+                texture: Uuid::nil(),
+            },
+        ];
+        let heights = vec![TerrainHeightsMessage {
+            corner: 1,
+            low: 11.5,
+            high: 61.25,
+        }];
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+
+        // The gate failure queues nothing. The helpers take their sender by
+        // value and drop it, so a clone keeps the channel open: an empty
+        // receive is then the proof, not the disconnected answer an empty
+        // buffer with no sender also gives.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let keep_alive = jobs.clone();
+        let answer = set_terrain_textures(jobs, gate.clone(), &caps, stranger, textures.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let answer =
+            set_terrain_heights(keep_alive.clone(), gate.clone(), stranger, heights.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(keep_alive);
+
+        // The owner's texture write queues every block, in the packet's order,
+        // with the flag the registry answers for it: this viewer registered no
+        // caps, so 640 reads false and the classic set is the one 665-674
+        // would write. The zero id is still converted here — the refusal is the
+        // estate module's, at 637-638, and the worker runs it.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let answer = set_terrain_textures(jobs, gate.clone(), &caps, owner, textures.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the owner's texture write queued");
+        };
+        assert_eq!(
+            writes,
+            vec![
+                TerrainWrite::Texture {
+                    corner: 0,
+                    texture,
+                    pbr: false,
+                },
+                TerrainWrite::Texture {
+                    corner: 2,
+                    texture: Uuid::nil(),
+                    pbr: false,
+                },
+            ]
+        );
+
+        // A viewer whose seed named a terrain-PBR cap — `VTPBR` on a 256 m
+        // region or `VETPBR`, the names that set TPBR — writes the PBR set
+        // (640); `ModifyMaterialParams` sets PBR alone and writes the classic
+        // one, which the seed-name test below measures through the handler.
+        caps.register_agent(&format!("/CAPS/{}/0000/", owner.as_simple()), owner)
+            .unwrap();
+        caps.seed_flags(owner)
+            .unwrap()
+            .supports_terrain_pbr
+            .store(true, Ordering::Release);
+        let (jobs, mut inbox) = mpsc::channel(4);
+        set_terrain_textures(jobs, gate.clone(), &caps, owner, textures.clone());
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the flagged viewer's write queued");
+        };
+        assert_eq!(
+            writes[0],
+            TerrainWrite::Texture {
+                corner: 0,
+                texture,
+                pbr: true,
+            },
+            "the viewer's own flag decides the set"
+        );
+
+        // The heights write carries no flag: 686's `client` is unused.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        set_terrain_heights(jobs, gate.clone(), owner, heights);
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the owner's heights write queued");
+        };
+        assert_eq!(
+            writes,
+            vec![TerrainWrite::Heights {
+                corner: 1,
+                low: 11.5,
+                high: 61.25,
+            }]
+        );
+
+        // A full queue drops the job with the readout; the answer is still
+        // Applied, behind the gate.
+        let (jobs, _inbox) = mpsc::channel(1);
+        jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
+            writes: vec![TerrainWrite::Heights {
+                corner: 0,
+                low: 0.0,
+                high: 0.0,
+            }],
+        }))
+        .unwrap();
+        let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+    }
+
+    /// The first-pass review's heights finding through the funnel the
+    /// circuit's post reaches: a packet past `region.terrain-blocks` queues the
+    /// bound's worth of blocks and no more (`set_terrain_heights` and
+    /// `set_terrain_textures` → `queue_terrain_writes` → [`TerrainWriteJob`]),
+    /// in the packet's own order, and still answers Applied behind the gate.
+    /// The cut itself is proven in `region_info_write.rs`; this one proves the
+    /// production funnel runs it, which a funnel that forgot the call would
+    /// not, that the queue carries the prefix rather than the tail, and that
+    /// both of the packet's methods go through it.
+    #[test]
+    fn a_terrain_packet_past_the_block_bound_queues_the_bound() {
+        use ferroan_client::{TerrainHeightsMessage, TerrainTextureMessage};
+        use ferroan_region::region_info_write::{
+            RegionWriteJob, TERRAIN_BLOCKS_PER_PACKET, TerrainWriteJob,
+        };
+        use ferroan_scene::TerrainWrite;
+
+        let owner = Uuid::from_u128(42);
+        let gate = estate_gate(owner);
+        // The wire's own worst case for `textureheights`: `"0 0 0"` converts at
+        // five bytes, so the 4089 bytes a plain 4096-byte datagram leaves carry
+        // about 800 of them (docs/found/Q621.md's block-count bullet).
+        let heights: Vec<TerrainHeightsMessage> = (0..800)
+            .map(|index| TerrainHeightsMessage {
+                corner: (index % 4) as i16,
+                low: index as f32,
+                high: index as f32 + 1.0,
+            })
+            .collect();
+
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let answer = set_terrain_heights(jobs, gate.clone(), owner, heights);
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the cut packet still answers Applied, as the pin's packet does"
+        );
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the packet queued");
+        };
+        assert_eq!(
+            writes.len(),
+            TERRAIN_BLOCKS_PER_PACKET,
+            "the queued job carries the bound's blocks, not the packet's"
+        );
+        assert_eq!(
+            writes,
+            (0..TERRAIN_BLOCKS_PER_PACKET)
+                .map(|index| TerrainWrite::Heights {
+                    corner: (index % 4) as i32,
+                    low: index as f32,
+                    high: index as f32 + 1.0,
+                })
+                .collect::<Vec<_>>(),
+            "the queued job carries the packet's own prefix in its own order"
+        );
+
+        // The cut is in the funnel and not in one caller: a `texturedetail`
+        // packet past the bound is cut in the same place, into its own prefix,
+        // so a cut moved into `set_terrain_heights` fails here. The viewer
+        // registered no caps, so 640 reads false and the writes carry the
+        // classic set's flag.
+        let textures: Vec<TerrainTextureMessage> = (0..200)
+            .map(|index| TerrainTextureMessage {
+                corner: (index % 4) as i16,
+                texture: Uuid::from_u128(0x6210 + index as u128),
+            })
+            .collect();
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let (jobs, mut inbox) = mpsc::channel(4);
+        set_terrain_textures(jobs, gate, &caps, owner, textures);
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the textures packet queued");
+        };
+        assert_eq!(
+            writes.len(),
+            TERRAIN_BLOCKS_PER_PACKET,
+            "the textures packet is cut in the same funnel"
+        );
+        assert_eq!(
+            writes,
+            (0..TERRAIN_BLOCKS_PER_PACKET)
+                .map(|index| TerrainWrite::Texture {
+                    corner: (index % 4) as i32,
+                    texture: Uuid::from_u128(0x6210 + index as u128),
+                    pbr: false,
+                })
+                .collect::<Vec<_>>(),
+            "the textures packet keeps its own prefix in its own order"
+        );
+    }
+
+    /// The first-pass review's Q621 finding, as a test. The pin gates both
+    /// terrain lines on `ViewerFlags.TPBR` alone, and the seed names that set
+    /// TPBR are `VTPBR` on a 256 m region and `VETPBR` (`BunchOfCaps.cs`
+    /// 385-397); `ModifyMaterialParams` sets `PBR` alone (406-408), the
+    /// material path's bit (docs/found/Q65c3b.md).
+    /// A viewer whose seed named `ModifyMaterialParams` only therefore writes
+    /// the classic set (`EstateManagementModule.cs` 640) and receives the
+    /// classic set in the resend (`LLClientView.cs` 972-994, `SupportTerrainPBR`
+    /// set from `CapsFlags.TPBR` alone at 13776-13779). Ferroan's config
+    /// refuses every region size but 256 × 256, so the pin's size condition
+    /// on `VTPBR` is always true here. The seeds run through the real handler
+    /// over the registry's router, so the mapping under test is the production
+    /// one and not a flag the test stores itself; the fixture pins the
+    /// consequence for a viewer whose `ViewerFlags` carry PBR without TPBR —
+    /// `terrain260 set no_pbr_pbr_bit_only` (0x10000) writes the classic set
+    /// where `pbr_with_every_bit` (0x7F000) writes the PBR one.
+    #[tokio::test]
+    async fn the_seed_names_decide_the_terrain_set_through_the_real_handler() {
+        use ferroan_client::TerrainTextureMessage;
+        use ferroan_region::region_info_write::{RegionWriteJob, TerrainWriteJob};
+        use ferroan_scene::TerrainWrite;
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let caps = CapsRegistry::new(&base).unwrap();
+        let serving_caps = caps.clone();
+        let serving =
+            tokio::spawn(
+                async move { axum::serve(listener, serving_caps.router()).await.unwrap() },
+            );
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+
+        // One viewer per seed: the material cap alone, and the terrain cap.
+        // Each viewer issues from a gate whose estate owner it is.
+        let material = Uuid::from_u128(6211);
+        let tpbr_viewer = Uuid::from_u128(6212);
+        for (viewer, names) in [
+            (material, ["EventQueueGet", "ModifyMaterialParams"]),
+            (tpbr_viewer, ["EventQueueGet", "VETPBR"]),
+        ] {
+            let path = format!("/CAPS/{}0000/", viewer.as_simple());
+            caps.register_agent(&path, viewer).unwrap();
+            let mut array = ferroan_llsd::Llsd::new_array();
+            for name in names {
+                array.push(name);
+            }
+            let answer = http
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/llsd+xml")
+                .body(ferroan_llsd::to_xml(&array))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status().as_u16(), 200, "the seed of {viewer}");
+        }
+
+        let texture = Uuid::from_u128(0x6210);
+        let textures = vec![TerrainTextureMessage { corner: 0, texture }];
+        for (viewer, want_pbr) in [(material, false), (tpbr_viewer, true)] {
+            assert_eq!(
+                supports_terrain_pbr(&caps, viewer),
+                want_pbr,
+                "the seed names decide the terrain flag: {viewer}"
+            );
+            let gate = estate_gate(viewer);
+            let (jobs, mut inbox) = mpsc::channel(4);
+            let answer = set_terrain_textures(jobs, gate, &caps, viewer, textures.clone());
+            assert!(matches!(
+                answer,
+                SceneAnswer::Ready(Ok(SceneReply::Applied))
+            ));
+            let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+                panic!("the {viewer} write queued");
+            };
+            assert_eq!(
+                writes,
+                vec![TerrainWrite::Texture {
+                    corner: 0,
+                    texture,
+                    pbr: want_pbr,
+                }],
+                "the seed names decide the set the write carries: {viewer}"
+            );
+        }
+
+        // The resend's receiving viewer picks the set the same way (972-994),
+        // and the live terrain rides it rather than the config's startup
+        // snapshot.
+        let mut config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        config.estate_owner = material;
+        config.terrain_textures = [Uuid::from_u128(0xaa); 4];
+        config.terrain_pbr = [Uuid::from_u128(0xbb); 4];
+        let terrain = ferroan_scene::TerrainSettings {
+            textures: [Uuid::from_u128(0x11); 4],
+            pbr: [Uuid::from_u128(0x22); 4],
+            start_heights: [1.0; 4],
+            height_ranges: [2.0; 4],
+        };
+        for (viewer, want) in [(material, 0x11u128), (tpbr_viewer, 0x22u128)] {
+            let packet = terrain_handshake_for(&config, &caps, viewer, &terrain);
+            assert_eq!(
+                packet.region_info.terrain_detail0,
+                Uuid::from_u128(want),
+                "the resend of {viewer} carries the set the seed names picked"
+            );
+        }
+        serving.abort();
     }
 
     /// The (260) write's production routing: a `setregioninfo` packet on an
@@ -3506,10 +5159,14 @@ mod tests {
         message.agent_data.session_id = owner.session_id;
         send(&socket, &message, 3).await;
 
-        let job = tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
-            .await
-            .expect("the routed write arrives on the queue")
-            .expect("the harness holds the receiver open");
+        let ferroan_region::region_info_write::RegionWriteJob::Info(job) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("the (260) write queued a region-info job, not a terrain one");
+        };
         assert_eq!(job.stage, WriteStage::Full);
         assert!(job.reply.is_none(), "the (260) path has no answer channel");
         assert_eq!(
@@ -3546,6 +5203,976 @@ mod tests {
             "a refused agent queues nothing"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// The real offline-IM service on a temporary copy of the fixture schema,
+    /// as `hg_arrival.rs`'s own tests run it: the harness points the region's
+    /// `[Messaging] OfflineMessageURL` at its address, so the arrival wiring's
+    /// fetch is the served endpoint's read-then-delete, not a stub.
+    struct OfflineService {
+        database: std::path::PathBuf,
+        addr: SocketAddr,
+        server: Option<tokio::task::JoinHandle<()>>,
+        /// The service's pool drain handle, kept outside the spawned task so
+        /// the passing path closes every connection before the folder goes.
+        closer: Option<ferroan_db::PoolCloser>,
+        /// Ends the serve task's graceful shutdown; the task completes on it.
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        /// Declared last, so the panic path's field drops remove the folder
+        /// after everything else. `stop` takes it once the pool is drained.
+        dir: Option<ferroan_testkit::TempDir>,
+    }
+
+    impl Drop for OfflineService {
+        /// The panic path: cancel the task without a drain. The passing path
+        /// goes through `stop`, which joins the task and closes the pool
+        /// before the folder is removed and asserted gone.
+        fn drop(&mut self) {
+            if let Some(server) = &self.server {
+                server.abort();
+            }
+        }
+    }
+
+    impl OfflineService {
+        /// The passing path's teardown, the contract `ferroan-testkit` names:
+        /// stop the service and join it, drain its pool with a real await,
+        /// then remove the folder and fail when it is still there. On Windows
+        /// an open handle makes removal a sharing violation, so the drain is
+        /// what lets the guard remove the folder there.
+        async fn stop(&mut self) {
+            if let Some(shutdown) = self.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(server) = self.server.take() {
+                let _ = server.await;
+            }
+            self.closer
+                .take()
+                .expect("stop drains the service's pool once")
+                .close()
+                .await;
+            if let Some(dir) = self.dir.take() {
+                dir.assert_removed();
+            }
+        }
+    }
+
+    async fn offline_service() -> OfflineService {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q756-offline");
+        let database = dir.path().join("IM_Store.db");
+        std::fs::copy(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/IM_Store.db"),
+            &database,
+        )
+        .expect("the schema fixture");
+        let service = Config::parse(&format!(
+            "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = Data Source={};Version=3\n",
+            database.display()
+        ))
+        .expect("the service ini");
+        let http = ferroan_services::offlineim::OfflineImHttp::open(&service)
+            .await
+            .expect("the service");
+        let closer = http.closer();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, http.into_router())
+                .with_graceful_shutdown(async move {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap()
+        });
+        OfflineService {
+            database,
+            addr,
+            server: Some(server),
+            closer: Some(closer),
+            shutdown: Some(shutdown),
+            dir: Some(dir),
+        }
+    }
+
+    /// One stored message through the service's own `STORE` method, addressed
+    /// to `to` — the principal the fetch's `PrincipalID` names.
+    async fn seed_message(service: &OfflineService, to: Uuid, from: u128, message: &str) {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_string(), Field::Str("STORE".to_string()));
+        fields.insert("ToAgentID".to_string(), Field::Str(to.to_string()));
+        fields.insert(
+            "FromAgentID".to_string(),
+            Field::Str(Uuid::from_u128(from).to_string()),
+        );
+        fields.insert(
+            "FromAgentName".to_string(),
+            Field::Str("Sender Resident".to_string()),
+        );
+        fields.insert("Message".to_string(), Field::Str(message.to_string()));
+        let reply = ferroan_http::post_form(&format!("http://{}/offlineim", service.addr), &fields)
+            .await
+            .expect("the store");
+        assert_eq!(
+            reply.get("RESULT"),
+            Some(&Field::Str("True".to_string())),
+            "the store answered {reply:?}"
+        );
+    }
+
+    /// The rows the store holds for `principal`, read over a second connection
+    /// so the read cannot consume them.
+    async fn stored_message_count(service: &OfflineService, principal: Uuid) -> i64 {
+        let pool = ferroan_db::open_sqlite_file(&service.database, &["IM_Store"])
+            .await
+            .expect("the probe pool");
+        let (count,) =
+            sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM im_offline WHERE PrincipalID = ?")
+                .bind(principal.to_string())
+                .fetch_one(pool.sqlite().expect("the sqlite pool"))
+                .await
+                .expect("the count");
+        pool.close().await;
+        count
+    }
+
+    /// A `MakeWriter` collecting everything the subscriber formats, as
+    /// `terrain_save.rs`'s capture harness does, so the wiring's hold-back is
+    /// an observed fact and not a window that expired. The subscriber is this
+    /// thread's default, set before the region starts: the test's runtime is
+    /// current-thread, so the region's dispatch and its per-circuit tasks are
+    /// polled on this thread and their events reach it. A global install would
+    /// be process-wide state shared with every other test in this binary, and
+    /// one subscriber per process is all there is.
+    ///
+    /// Every subscriber built from this harness raises its maximum level to
+    /// DEBUG: `tracing_subscriber::fmt()`'s own default is INFO
+    /// (`Subscriber::DEFAULT_MAX_LEVEL`, tracing-subscriber 0.3.23
+    /// `src/fmt/mod.rs` 349), and every line these two tests wait for is a
+    /// `debug!`, so the default filters the wiring's readout out and the wait
+    /// expires on a region that ran the arm — a capture that cannot see its own
+    /// needle reads exactly like a wiring that never fired. `terrain_save.rs`'s
+    /// harness needs no such line because what it waits for is an `error!`.
+    #[derive(Clone, Default)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// Wait, bounded, for `needle` in everything the subscriber has formatted,
+    /// so the assertion after it cannot pass on a region whose movement arm
+    /// never ran: the firing is observed, and the row count that follows is the
+    /// wiring's doing rather than an arm that stayed idle.
+    async fn wait_for_log_line(lines: &CapturedLines, needle: &str) -> String {
+        let start = tokio::time::Instant::now();
+        loop {
+            let out = String::from_utf8(
+                lines
+                    .0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .expect("the subscriber formats UTF-8");
+            if out.contains(needle) {
+                return out;
+            }
+            if start.elapsed() > Duration::from_secs(20) {
+                panic!("the line {needle:?} never appeared within 20 s; captured:\n{out}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// The row's close on the real path, at the step the independent review of
+    /// 15 December 2026 marked FIX 1: an HG visitor's `CompleteAgentMovement`
+    /// packet raises the circuit's movement event — the pin's
+    /// `OnCompleteMovementToRegion` scope, `LLClientView.cs` 9456–9463 — the
+    /// region's select arm runs the arrival wiring against the scene frame, the
+    /// wiring's gates open on the `ViaHGLogin` bit with both modules set, and
+    /// the fetch is held back rather than run, because the service's
+    /// read-then-delete (`OfflineIMService.cs` 107–117) would destroy the
+    /// visitor's only copy of a forward that reaches no one. The visitor's two
+    /// rows are therefore still there when the wiring's own hold-back line has
+    /// been observed, and the direct `GET` at the end is the control that the
+    /// service in this test does delete: two rows left behind are the
+    /// hold-back's doing and not an inert store. A wiring that fetched would
+    /// drain them and fail at the count.
+    ///
+    /// The seat the wiring reads is the one the serve setup posted through
+    /// `attach_chat`; the frame answers requests in order, so a query behind
+    /// that post sees the seat.
+    #[tokio::test]
+    async fn a_completed_hg_movement_leaves_the_stored_messages() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the region starts; the
+        // current-thread runtime polls the region's tasks here.
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut service = offline_service().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_hg_arrival(Some(Arc::clone(&frame)), format!("http://{}", service.addr))
+                .await;
+        let visitor = harness.admit_hypergrid().await;
+        seed_message(&service, visitor.agent_id, 0xF1, "first").await;
+        seed_message(&service, visitor.agent_id, 0xF2, "second").await;
+        let socket = open(&harness, visitor).await;
+        movement(&socket, visitor, 2).await;
+        wait_arrival(&socket).await;
+        wait_for_log_line(
+            &lines,
+            &format!("the Hypergrid arrival for {}", visitor.agent_id),
+        )
+        .await;
+        assert_eq!(
+            stored_message_count(&service, visitor.agent_id).await,
+            2,
+            "the arrival consumed the visitor's stored messages"
+        );
+        // The control: the same service, asked directly, answers the set and
+        // deletes it, so the count above is the wiring's hold-back and not a
+        // store that never removes a row.
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_string(), Field::Str("GET".to_string()));
+        fields.insert(
+            "PrincipalID".to_string(),
+            Field::Str(visitor.agent_id.to_string()),
+        );
+        let reply = ferroan_http::post_form(&format!("http://{}/offlineim", service.addr), &fields)
+            .await
+            .expect("the get");
+        assert!(
+            matches!(reply.get("RESULT"), Some(Field::Map(_))),
+            "the direct get did not answer a set: {reply:?}"
+        );
+        assert_eq!(
+            stored_message_count(&service, visitor.agent_id).await,
+            0,
+            "the direct get left the rows the pin's delete removes"
+        );
+        harness.finish().await.unwrap();
+        service.stop().await;
+    }
+
+    /// The same packet on a plain arrival: the event fires — the circuit arms
+    /// the listener per circuit, not per login — and the wiring's gate closes
+    /// at the pin's bit test (`Constants.cs` 152,
+    /// `GroupsServiceHGConnectorModule.cs` 171–172), so the fetch never runs
+    /// and the stored set stays in place for a later HG arrival.
+    ///
+    /// The proof is the movement arm's own line for a stopped firing, which
+    /// names the branch: the packet reached the wiring and the gate closed on
+    /// the bit. A row count alone would not do it — under the hold-back every
+    /// gate configuration leaves the rows where they are, which is why
+    /// `hg_arrival.rs`'s closed-gate test asserts the outcome per branch and
+    /// why this one waits for the branch instead of for a window to expire.
+    #[tokio::test]
+    async fn a_completed_movement_without_the_hg_bit_consumes_nothing() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the region starts; the
+        // current-thread runtime polls the region's tasks here.
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut service = offline_service().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_hg_arrival(Some(Arc::clone(&frame)), format!("http://{}", service.addr))
+                .await;
+        let visitor = harness.admit(false, false).await;
+        seed_message(&service, visitor.agent_id, 0xF1, "first").await;
+        seed_message(&service, visitor.agent_id, 0xF2, "second").await;
+        let socket = open(&harness, visitor).await;
+        movement(&socket, visitor, 2).await;
+        wait_arrival(&socket).await;
+        wait_for_log_line(
+            &lines,
+            &format!(
+                "the Hypergrid arrival ran no handler for {}: GateClosed",
+                visitor.agent_id
+            ),
+        )
+        .await;
+        assert_eq!(stored_message_count(&service, visitor.agent_id).await, 2);
+        harness.finish().await.unwrap();
+        service.stop().await;
+    }
+
+    /// The two (260) terrain methods' production routing (Q621): a
+    /// `texturedetail` and a `textureheights` packet on an admitted circuit
+    /// reach the write queue through the login-scene closure
+    /// `dispatch_circuits` installs, and a stranger's reaches the same closure
+    /// and queues nothing behind the gate. The helper test above calls the two
+    /// helpers directly and the client's own test posts the converted call into
+    /// a recording scene, so neither covers the arms that join them: deleting
+    /// either would leave both green while production fell through to
+    /// `scene_call`'s refusal, which stores nothing and resends no handshake.
+    ///
+    /// The blocks are the shapes the pin's own walk leaves behind: corner 9
+    /// converts and the estate module refuses it later (656-657, 676-677), and
+    /// a doubled space makes three fields, which 11063 and 11081 skip.
+    #[tokio::test]
+    async fn a_260_terrain_packet_queues_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+        use ferroan_region::region_info_write::{RegionWriteJob, TerrainWriteJob};
+        use ferroan_scene::TerrainWrite;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let packet = |method: &[u8], parameters: &[&str]| {
+            let mut message = EstateOwnerMessage::default();
+            message.method_data.method = method.to_vec();
+            for parameter in parameters {
+                message.param_list.push(ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+            }
+            message.agent_data.agent_id = owner.agent_id;
+            message.agent_data.session_id = owner.session_id;
+            message
+        };
+        let message = packet(
+            b"texturedetail",
+            &[
+                "0 b8d3965aad78bf43699bbff8eca6c975",
+                "9 b8d3965aad78bf43699bbff8eca6c976",
+                "2  b8d3965aad78bf43699bbff8eca6c977",
+            ],
+        );
+        send(&socket, &message, 3).await;
+        let RegionWriteJob::Terrain(TerrainWriteJob { writes }) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("a terrain packet queued a terrain job");
+        };
+        assert_eq!(
+            writes,
+            vec![
+                TerrainWrite::Texture {
+                    corner: 0,
+                    texture: Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c975").unwrap(),
+                    pbr: false,
+                },
+                TerrainWrite::Texture {
+                    corner: 9,
+                    texture: Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c976").unwrap(),
+                    pbr: false,
+                },
+            ],
+            "the doubled-space block is three fields and the pin skips it \
+             (11063); corner 9 converts here and the estate module refuses it"
+        );
+
+        let message = packet(
+            b"textureheights",
+            &["1 11.5 61.25", "1 2", "3 -250 9000000"],
+        );
+        // A sequence the circuit has not seen: `open` used 1, the movement 2
+        // and the texture packet above 3, and a repeat of 3 is a duplicate the
+        // circuit does not act on twice.
+        send(&socket, &message, 4).await;
+        let RegionWriteJob::Terrain(TerrainWriteJob { writes }) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("a heights packet queued a terrain job");
+        };
+        assert_eq!(
+            writes,
+            vec![
+                TerrainWrite::Heights {
+                    corner: 1,
+                    low: 11.5,
+                    high: 61.25,
+                },
+                TerrainWrite::Heights {
+                    corner: 3,
+                    low: -250.0,
+                    high: 9_000_000.0,
+                },
+            ],
+            "the two-field block is skipped (11081), and the clamp is the \
+             elevation property's, which the write applies"
+        );
+
+        // The same closure for an agent the gate refuses: the packet posts,
+        // the helper returns its silent Applied, and nothing reaches the queue.
+        // The window is the same path the writes above took, so a misrouted job
+        // would arrive well inside it.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        let mut refused = packet(b"texturedetail", &["0 b8d3965aad78bf43699bbff8eca6c975"]);
+        refused.agent_data.agent_id = stranger.agent_id;
+        refused.agent_data.session_id = stranger.session_id;
+        send(&other, &refused, 3).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "a refused agent queues nothing"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q622's production routing: a `setregionterrain` packet on an admitted
+    /// circuit reaches the write queue through the login-scene closure
+    /// `dispatch_circuits` installs, and neither a packet whose length is not
+    /// nine nor a stranger's reaches it. The client's own test posts the
+    /// converted call into a recording scene and the region's worker test
+    /// queues a job directly, so neither covers the arms that join them:
+    /// deleting the circuit's arm, the closure's arm or the gate would leave
+    /// both green while production fell through to `scene_call`'s refusal,
+    /// which stores nothing and fans out to nobody.
+    ///
+    /// The parameters are the shapes the pin's own conversions leave behind:
+    /// a water height past the panel's 100 m, which 730 clamps, and two stored
+    /// limits outside the method's ranges, which only the worker can clamp.
+    #[tokio::test]
+    async fn a_260_water_packet_queues_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+        use ferroan_region::region_info_write::RegionWriteJob;
+        use ferroan_scene::WaterWrite;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregionterrain".to_vec();
+        for parameter in [
+            "250", "111.5", "-111.5", "true", "t", "7.5", "1", "yes", "19.25",
+        ] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let RegionWriteJob::Water(write) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("a water packet queued a water job");
+        };
+        assert_eq!(
+            write,
+            WaterWrite {
+                water_height: 250.0,
+                terrain_raise_limit: 111.5,
+                terrain_lower_limit: -111.5,
+            },
+            "the circuit converts and leaves the clamps to the method (730-732)"
+        );
+
+        // 11098-11101: a `ParamList` whose length is not nine logs and writes
+        // nothing, and the same silence is a post that never happens. Eight is
+        // the case that tells this method's exact nine apart from the
+        // region-info path's "at least nine".
+        let mut short = message.clone();
+        short.param_list.pop();
+        send(&socket, &short, 4).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "eight parameter blocks queue nothing"
+        );
+
+        // The same closure for an agent the gate refuses: 11096 runs before
+        // the length check and the conversions, so the packet posts, the
+        // helper returns its silent Applied and nothing reaches the queue.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        let mut refused = message.clone();
+        refused.agent_data.agent_id = stranger.agent_id;
+        refused.agent_data.session_id = stranger.session_id;
+        send(&other, &refused, 3).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "a refused agent queues nothing"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The next `AlertMessage` datagram on a socket: the decoded text plus
+    /// the wire header the fixture records beside every alert line — the
+    /// reliability and zero-code bits, the `AlertInfo` block count and the
+    /// packet's own id. The loop reads and drops every other packet: an
+    /// arrival's land packets and the throttle's retransmits share the
+    /// socket with the alert.
+    async fn recv_alert(socket: &tokio::net::UdpSocket) -> (String, bool, bool, usize, MsgId) {
+        use ferroan_protocol::msgs::AlertMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    let alert = packet.decode::<AlertMessage>().unwrap();
+                    return (
+                        ferroan_protocol::field_str(&alert.alert_data.message),
+                        packet.reliable(),
+                        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED != 0,
+                        alert.alert_info.len(),
+                        packet.id,
+                    );
+                }
+            }
+        })
+        .await
+        .expect("the case answers with an alert")
+    }
+
+    /// The alert header the fixture's line for `case` records: the packet
+    /// id, the reliability and zero-code bits and the `AlertInfo` block
+    /// count, parsed off the line rather than substring-matched.
+    fn fixture_alert_header(recording: &str, case: &str) -> (u16, bool, bool, usize) {
+        let line = recording
+            .lines()
+            .find(|line| line.starts_with(&format!("case {case} ")))
+            .unwrap_or_else(|| panic!("the fixture has no case {case}"));
+        let field = |key: &str| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix(key))
+                .unwrap_or_else(|| panic!("{case}: the line has no {key} field"))
+        };
+        (
+            field("id=").parse().expect("the id parses"),
+            field("reliable=") == "true",
+            field("zerocoded=") == "true",
+            field("info=").parse().expect("the count parses"),
+        )
+    }
+
+    /// One received alert's header against the fixture's line for `case`:
+    /// the reliability and zero-code bits, the `AlertInfo` count and the
+    /// packet id the recording carries for that alert.
+    fn assert_alert_header(recording: &str, case: &str, wire: (bool, bool, usize, MsgId)) {
+        let (want_id, want_reliable, want_zerocoded, want_info) =
+            fixture_alert_header(recording, case);
+        let (reliable, zerocoded, info, id) = wire;
+        assert_eq!(reliable, want_reliable, "{case}: the reliability bit");
+        assert_eq!(zerocoded, want_zerocoded, "{case}: the zero-code bit");
+        assert_eq!(info, want_info, "{case}: the AlertInfo count");
+        assert_eq!(MsgId::Low(want_id), id, "{case}: the packet id");
+    }
+
+    /// Q740: the (260) `refreshmapvisibility` packet's whole path — the
+    /// circuit posts the parameterless call, the dispatch closure's estate
+    /// gate admits the owner, the frame runs the case's checks and the
+    /// regeneration, and the client's first alert is `Terrain map generated`
+    /// (LLClientView.cs 11314). The command's own second, inside the
+    /// two-minute wait the success stored (11315), answers the wait text
+    /// (11308) — the pin's static shared by every client in the process
+    /// (11015-11016), and Ferroan's one frame runs every circuit's commands
+    /// in turn.
+    #[tokio::test]
+    async fn a_260_refreshmapvisibility_packet_alerts_generated_then_the_wait() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        // The case reads no parameter block: none travel with the packet.
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generated");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "success-first",
+            (reliable, zerocoded, info, id),
+        );
+
+        send(&socket, &message, 4).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(
+            text,
+            "Please wait at least 2 minutes between map generation commands"
+        );
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "immediate-second",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the gate is the case's first statement (LLClientView.cs
+    /// 11291), and its failure is the pin's silent return: a stranger's
+    /// command posts nothing, alerts nothing, and the module and cooldown
+    /// behind it never run. The window is the same path the admitted command
+    /// above took, so a stray alert would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_refreshmapvisibility_packet_alerts_nothing() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let stranger = harness.admit_other().await;
+        let socket = open(&harness, stranger).await;
+        movement(&socket, stranger, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&socket, &message, 3).await;
+        let mut alerts = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ferroan_protocol::msgs::AlertMessage::ID {
+                    alerts.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            alerts.is_empty(),
+            "the gate's silent return answered with {alerts:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the case's second check is the world map module's registration
+    /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
+    /// key names no module — the config parser resolves it, and the test
+    /// swaps the frame's copy the way the load would have — answers the
+    /// missing-generator alert with the pin's misspelling (11296), whatever
+    /// the cooldown holds, and regenerates nothing. The production install
+    /// of that swap — the key reaching the frame through `load_terrain` —
+    /// has its own test below, which fails when the install is removed.
+    #[tokio::test]
+    async fn a_region_without_the_world_map_module_alerts_the_misspelling() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        use ferroan_scene::map_refresh::WorldMapModule;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        frame
+            .set_world_map_module(WorldMapModule::new(false))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        // The misspelling is the text: a second command inside the wait the
+        // first did not start still answers the missing module, 11293 before
+        // 11305 — the same row's answer, header included.
+        send(&socket, &message, 4).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740 review (check 4): the misspelling test above writes the frame's
+    /// flag directly, so dropping the `set_world_map_module` install from
+    /// `load_terrain` would leave every test green while a region configured
+    /// without the module still answered it as present — the frame's default
+    /// registers the module, as the shipped configuration's default key does.
+    /// This drives the production load path instead: a bare config whose
+    /// `[Map]` key names no module, the frame `load_terrain` builds from it,
+    /// and the same (260) packet the end-to-end walks. The answer is the
+    /// misspelling with the fixture's own header, so the config-to-frame
+    /// wiring goes red when the install is removed and the frame's default
+    /// answers `Terrain map generated`.
+    #[tokio::test]
+    async fn load_terrain_installs_the_world_map_module_the_key_names() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\nWorldMapModule=None\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            !config.world_map_module.enabled(),
+            "the ini reached the config"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        assert!(
+            !frame.has_map(),
+            "the bare config builds the map-less frame"
+        );
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the fixture's gate rows and alert bytes, measured against the
+    /// region's own gate and the client's alert builder. The gate rows: the
+    /// stranger and the nil uuid the fixture ran are the two agents the
+    /// estate gate refuses — the pin's silent return (LLClientView.cs
+    /// 11291, PermissionsModule.cs 1548-1560 with its nil check at
+    /// 674-679) — and the owner and the manager it admitted are the two
+    /// `IsEstateManager` accepts. The alert bytes: every recorded text is
+    /// one of the four alert constants with the pin's `StringToBytes256`
+    /// terminator, the client's `alert_message` builder reproduces those
+    /// bytes exactly, the protocol's field read round-trips them, and the
+    /// header the pin wrote is the `AlertMessage` template's own — 134,
+    /// reliable, unencoded, with the empty `AlertInfo` the pin's
+    /// `SendAlertMessage` (3186-3193) leaves.
+    #[test]
+    fn the_fixture_gate_rows_and_alert_bytes_match_the_region() {
+        use ferroan_scene::map_refresh::{COOLDOWN, GENERATED, IN_PROGRESS, NOT_AVAILABLE};
+
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let owner = Uuid::from_u128(0x2a);
+        let manager = Uuid::from_u128(0x2b);
+        let stranger = Uuid::from_u128(0x2c);
+        let mut gate = estate_gate(owner);
+        gate.set_managers(vec![manager]);
+
+        let mut alerts = 0;
+        for line in recording.lines().filter(|line| line.starts_with("case ")) {
+            let name = line.split_whitespace().nth(1).unwrap_or_default();
+            let agent = fixture_field(line, "agent=").unwrap_or_default();
+            let admitted = match agent.as_str() {
+                "owner" | "manager" => true,
+                "stranger" | "nil" => false,
+                other => panic!("{name}: unknown agent {other}"),
+            };
+            let agent_uuid = match agent.as_str() {
+                "owner" => owner,
+                "manager" => manager,
+                "nil" => Uuid::nil(),
+                _ => stranger,
+            };
+            assert_eq!(
+                gate.can_issue_estate_command(agent_uuid),
+                admitted,
+                "{name}: the gate's verdict for {agent}"
+            );
+            if !admitted {
+                // The refusal is the pin's silent return: no datagram.
+                assert!(line.contains("datagrams=0"), "{name}: the silent refusal");
+            }
+            let Some(text_hex) = fixture_field(line, "text=") else {
+                continue;
+            };
+            alerts += 1;
+            let wire = fixture_unhex(&text_hex);
+            // The terminator NUL the pin's `StringToBytes256` appends.
+            assert_eq!(wire.last(), Some(&0), "{name}: the text's terminator");
+            let text =
+                std::str::from_utf8(&wire[..wire.len() - 1]).expect("{name}: the text's UTF-8");
+            assert!(
+                [NOT_AVAILABLE, IN_PROGRESS, COOLDOWN, GENERATED].contains(&text),
+                "{name}: {text:?} is not one of the four alerts"
+            );
+            // The client's builder reproduces the recorded bytes exactly.
+            assert_eq!(
+                ferroan_client::alert_message(text).alert_data.message,
+                wire,
+                "{name}: the builder's message field"
+            );
+            // The protocol's field read round-trips the same bytes.
+            assert_eq!(
+                ferroan_protocol::field_str(&wire),
+                text,
+                "{name}: the field read"
+            );
+            // The header the pin wrote: the `AlertMessage` template's own,
+            // parsed off the line — the end-to-end tests compare the wire's
+            // own header against these same fields, case by case.
+            let (id, reliable, zerocoded, info) = fixture_alert_header(recording, name);
+            assert_eq!(id, 134, "{name}: the packet id");
+            assert!(reliable, "{name}: the reliability bit");
+            assert!(!zerocoded, "{name}: the zero-code bit");
+            assert_eq!(info, 0, "{name}: the AlertInfo count");
+            // The packet the client builds carries the empty AlertInfo the
+            // recording's count is.
+            assert_eq!(
+                ferroan_client::alert_message(text).alert_info.len(),
+                info,
+                "{name}: the builder's AlertInfo count"
+            );
+        }
+        assert_eq!(alerts, 13, "the fixture's alert rows");
+    }
+
+    /// One `key=value` field of a fixture row. The value stops at the next
+    /// space.
+    fn fixture_field(line: &str, key: &str) -> Option<String> {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(key))
+            .map(|value| value.to_owned())
+    }
+
+    /// Uppercase hex, the fixture's spelling, back to bytes.
+    fn fixture_unhex(hex: &str) -> Vec<u8> {
+        assert!(hex.len().is_multiple_of(2), "{hex} is not byte-aligned");
+        (0..hex.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
+                    .unwrap_or_else(|error| panic!("{hex}: {error}"))
+            })
+            .collect()
     }
 
     /// The circuit's login callback keeps the frame, and therefore a backup
@@ -3769,6 +6396,164 @@ mod tests {
         assert_eq!(bare_terrain.parcels().unwrap().parcels().len(), 1);
     }
 
+    /// The Q544 install test's script: the name and the two URIs, said in
+    /// one fixed order under a ceiling that lets the gated calls through.
+    const WIRING_SCRIPT: &str = concat!(
+        "default\n{\n    state_entry()\n    {\n",
+        "        llSay(0, \"name=[\" + osGetGridName() + \"]\");\n",
+        "        llSay(0, \"home=[\" + osGetGridHomeURI() + \"]\");\n",
+        "        llSay(0, \"gatekeeper=[\" + osGetGridGatekeeperURI() + \"]\");\n",
+        "    }\n}\n",
+    );
+
+    /// Q544: the region installs the resolved grid identity at load — the
+    /// production half of `Scene.cs` 948. The frame's own open-time
+    /// resolution runs with an empty default URI, so without this install a
+    /// running region answers both URI getters the empty string; only this
+    /// wiring carries the region's config tree and the server URI the
+    /// region builds to the frame. The test drives the getters from a real
+    /// script through `start_region_script`, the region start's own entry,
+    /// and pins the name the region's config holds and the two URIs the
+    /// server URI's normalization makes.
+    #[tokio::test]
+    async fn the_region_installs_the_grid_identity_at_load() {
+        // Seed a SQLite store the way the region's backup writer saves one:
+        // a single part holding a single LSL item, so `load_terrain` loads
+        // the group and the frame holds the item the script start re-reads.
+        // The row is exactly what the scene replay's `grid_part` builds —
+        // the item id, the inventory type and the running flag — and the
+        // start drives the same three ids the replay drives.
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-grid-wiring");
+        let path = dir.path().join("store.db");
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region_id = Uuid::parse_str("54400054-4400-4000-8000-000000000544").unwrap();
+        let part_id = Uuid::from_u128(0x5440_0001);
+        let item_id = Uuid::from_u128(0x5440_0011);
+        let asset_id = Uuid::parse_str("00000000-0000-0000-0000-000005440007").unwrap();
+        {
+            // The schema-store fixture, copied the way the environment tests
+            // copy it: the migrations and object tables exist, so `Pool::open`
+            // passes its schema check and `save_groups` writes into a ready
+            // store. The fixture's own rows belong to other region ids, and
+            // the load below filters on this test's.
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/settings.db"),
+                &path,
+            )
+            .unwrap();
+            let pool =
+                ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                    .await
+                    .unwrap();
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            let mut row = ferroan_scene::blank_item(1);
+            row.item_id = item_id;
+            row.inv_type = ferroan_scene::INV_TYPE_LSL;
+            row.running = true;
+            part.items.push(row);
+            ferroan_scene::save_groups(
+                &pool,
+                region_id,
+                &[ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }],
+            )
+            .await
+            .unwrap();
+            pool.close().await;
+        }
+        // The connection string carries `;`, which the ini reader ends a
+        // value at outside a quote, so the value is quoted the way the
+        // store-bearing inis above quote theirs.
+        let server = Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nConnectionString=\"{connection}\"\n\
+             [OSSL]\nOSFunctionThreatLevel = Moderate\n\
+             [GridInfo]\nGridName = Region Installed Grid\n"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=54400054-4400-4000-8000-000000000544\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        // The store resolution the ini above must produce: a SQLite
+        // connection with no provider is the object store (`config.rs`'s
+        // `provider_kind`), which is what carries the seeded group into the
+        // frame.
+        assert!(config.object_store.is_some());
+        // The server URI the region builds from its own `ExternalHostName`
+        // and listener port (`config.rs` 550), trailing slash and all — the
+        // slash the `OSHHTPHost` normalization cuts.
+        assert_eq!(config.server_uri, "http://127.0.0.1:9100/");
+        let frame = load_terrain(&config).await.unwrap().unwrap();
+        let item = ferroan_scene::RegionScriptItem {
+            item_id,
+            part_id,
+            asset_id,
+        };
+        // The std channel the frame's own request plumbing carries: the
+        // sink runs on the script thread and the test drains it after the
+        // start's reply, with a timeout that shrinks once the first note
+        // lands.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: ferroan_scene::RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let outcome = frame
+            .start_region_script(
+                item,
+                WIRING_SCRIPT.as_bytes(),
+                true,
+                sink,
+                ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+            )
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the frame answered");
+        assert!(
+            matches!(outcome, ferroan_scene::RegionScriptOutcome::Started { .. }),
+            "the wiring script did not start: {outcome:?}"
+        );
+        let mut says = Vec::new();
+        let mut wait = Duration::from_secs(60);
+        while let Ok(note) = rx.recv_timeout(wait) {
+            if let ferroan_scene::RegionNote::Says(driven) = note {
+                says.extend(driven);
+            }
+            wait = Duration::from_millis(250);
+        }
+        let lines: Vec<(i32, String)> = says
+            .iter()
+            .map(|say| {
+                (
+                    say.channel,
+                    String::from_utf8_lossy(&say.message).into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                (0, "name=[Region Installed Grid]".to_owned()),
+                (0, "home=[http://127.0.0.1:9100]".to_owned()),
+                (0, "gatekeeper=[http://127.0.0.1:9100]".to_owned()),
+            ],
+            "the region did not install the resolved grid identity"
+        );
+    }
+
     /// Q625: the instant-message region id is the region's own even when no
     /// stored settings row exists. Every Pin10 store sets `RegionUUID =
     /// regionUUID` on the default it returns for a missing row
@@ -3905,6 +6690,322 @@ mod tests {
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
 
+    /// `serve` installs the stored terrain row on the frame and the region's own
+    /// handshake builder beside it, before the write worker can take a job
+    /// (Q621). The harness never runs that part of `serve`, and neither half of
+    /// the install is new machinery: `TerrainSettings::from_stored` over a real
+    /// store row is what
+    /// `region_info_write::tests::a_terrain_packet_moves_the_row_and_resends_the_handshake`
+    /// installs, and `terrain_handshake_for` is what this file's own packet tests
+    /// drive. What no test could see is that `serve` performs them, on the row it
+    /// loaded, in front of the worker. A frame that misses the install starts on
+    /// [`ferroan_scene::TerrainSettings::default`], so the first terrain write
+    /// would store those defaults over the row's other corners, and the resend
+    /// would answer zero with the log line saying a builder was never installed.
+    ///
+    /// The arrangement is `serve_installs_the_region_reprioritization`'s, for the
+    /// same reason: `serve`'s body is the subject, so the call is asserted in it.
+    /// A test that repeated the two expressions would pass with the body deleted,
+    /// which is the mutation this one exists to refuse. The installs are pinned
+    /// as awaited as well: both frame methods hand back the frame's `Pending`,
+    /// and a dropped `wait` is the fire-and-forget refactor the two slice
+    /// assertions below refuse.
+    #[test]
+    fn serve_installs_the_terrain_row_and_the_handshake_builder() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        let row = body
+            .find("let stored_terrain = region_settings")
+            .expect("serve maps the row it loaded");
+        // The whole call, not the method name: `serve` could keep both methods
+        // and still install something else, and the row is the point of the
+        // install. A default in place of `stored_terrain` is the mutation this
+        // refuses.
+        let terrain = body
+            .find("frame.set_terrain_settings(stored_terrain)")
+            .expect("serve installs the terrain settings");
+        let builder = body
+            .find("frame.set_handshake_builder(Arc::new(move |agent, terrain| {")
+            .expect("serve installs the handshake builder");
+        let worker = body
+            .find("spawn_write_worker(")
+            .expect("serve spawns the write worker");
+        assert!(
+            row < terrain && terrain < builder && builder < worker,
+            "the row, the install, the builder and the worker must appear in that order \
+             in serve, the worker being the first thing that can take a job: row at {row}, \
+             terrain at {terrain}, builder at {builder}, worker at {worker}"
+        );
+
+        let install = &body[row..builder];
+        assert!(
+            install.contains(".map(ferroan_scene::TerrainSettings::from_stored)"),
+            "the install must map the row `serve` loaded rather than build a fresh one; \
+             what it reads is `{}`",
+            install.lines().next().unwrap_or("")
+        );
+        assert!(
+            install.contains(".unwrap_or_default();"),
+            "a region with no stored row must start from the fresh `RegionSettings` the \
+             pin's initialisers give, which is `TerrainSettings::default`"
+        );
+        assert!(
+            install.contains("let handshake_config = config.handshake.clone();")
+                && install.contains("let handshake_caps = caps.clone();"),
+            "the builder must be made from the region's own config and caps registry, the \
+             same two the login send reads, so the resend and the login agree on every \
+             field they share"
+        );
+        assert!(
+            body.contains(
+                "terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)"
+            ),
+            "the installed builder must be the region's own `terrain_handshake_for` and \
+             not a stand-in: the resent packet's fields are its and no other's"
+        );
+
+        // Both installs are awaited, not fire-and-forget: the frame methods
+        // hand back the frame's `Pending`, and a dropped wait leaves the
+        // request queued behind the worker's first job. The same slice idiom
+        // as the install check above: the wait must sit between the fragments
+        // it orders.
+        assert!(
+            body[terrain..builder].contains("pending.wait().await"),
+            "the terrain install must be awaited before the builder goes in: a dropped \
+             `pending.wait()` leaves `SetTerrainSettings` racing the worker's first job"
+        );
+        assert!(
+            body[builder..worker].contains("pending.wait().await"),
+            "the builder install must be awaited before the worker is spawned: a dropped \
+             `pending.wait()` leaves `SetHandshakeBuilder` racing the worker's first job"
+        );
+    }
+
+    /// The dwell oracle's own recording of the fixture region's handle — the
+    /// top-level `handle` field of `fixtures/dwell/observations.json`, what
+    /// the pin's `RegionInfo` carried for `Location=256,256`
+    /// (`Util.UIntsToLong`, `RegionInfo.cs` 427-429). The round-10
+    /// self-review's ask: the two config assertions below read this recording
+    /// instead of a literal recomputed from the formula under test, so a
+    /// `handle()` that disagrees with the pin's output reddens both.
+    fn fixture_recorded_handle() -> u64 {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the dwell fixture reads");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the dwell fixture parses");
+        fixture["handle"].as_u64().expect("the fixture's handle")
+    }
+
+    /// `load_terrain` installs the resolved `[Dwell]` flag and the region's
+    /// own handle on the frame before the first login (Q654) — `serve` calls
+    /// it before anything listens: the pin's `DefaultDwellModule.Initialise`
+    /// (`DwellModule.cs` 52-63) reads the section before the first client,
+    /// and `LandObject` packs `FakeID` with the scene's own handle
+    /// (`RegionInfo.cs` 427-429, `LandObject.cs` 1292). The other dwell
+    /// tests install their own flag and handle, and the frame's defaults
+    /// (off, 0) are what a deleted or re-argumented call leaves behind with
+    /// no read-back getter to show it — so the load body's source is what
+    /// pins the wiring, in the form `serve_installs_the_region_reprioritization`
+    /// uses for the interval pair and stricter: the two calls are matched
+    /// whole, argument included. The parse beside them shows the two fields
+    /// carry the shipped section's verdict and the fixture's handle, the pair
+    /// the e2e test's literals stand for. The behavioural complement below
+    /// drives the same load over the wire and reddens when the load's install
+    /// outcome is wrong — the flag off is the pin's silence, a wrong handle
+    /// packs a different fake id — while this match is what pins each call's
+    /// own text, the handle install being an idempotent pair with the sound
+    /// line's.
+    #[test]
+    fn load_terrain_installs_the_dwell_flag_and_handle() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame\n        .set_dwell_module(config.dwell_module)"),
+            "the terrain load must install the resolved [Dwell] flag, argument whole"
+        );
+        assert!(
+            body.contains("frame\n        .set_region_handle(config.handle())"),
+            "the terrain load must install the region's own handle, argument whole"
+        );
+        // One install of the handle in this function. The sound line at its
+        // end writes the same frame field through `Request::Sound`, so a
+        // second `set_region_handle` here would be a duplicate the match
+        // above cannot tell apart from the first, and the record's "idempotent
+        // pair" would be describing two calls of one kind.
+        assert_eq!(
+            body.matches("set_region_handle(").count(),
+            1,
+            "load_terrain installs the region handle once"
+        );
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Dwell]\nDwellModule = DefaultDwellModule\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=256,256\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            config.dwell_module,
+            "the shipped section turns the module on"
+        );
+        assert_eq!(
+            config.handle(),
+            fixture_recorded_handle(),
+            "world location 256, 256 packs the fixture's recorded handle"
+        );
+    }
+
+    /// The round-4 self-review's ask: the source-text match above cannot see a
+    /// call that stays in the text but stops taking effect — moved behind an
+    /// early return, dead-coded — and every other dwell test installs its own
+    /// flag and handle by hand, so only this test drives the production load.
+    /// It runs the real `load_terrain` over the real config parse — the
+    /// shipped section's verdict and the fixture's handle, the pair the
+    /// literals below stand for — and then the e2e test's socket flow against
+    /// the frame the load returned, so the load's install outcome is pinned on
+    /// the wire. What reddens what is measured, not assumed — the battery at
+    /// this tip, both halves re-run when the first-pass review asked for it:
+    /// the flag call is the module's only writer, so re-argumenting it to
+    /// false is the pin's silence, the driven test's 30 s wait for the reply
+    /// and its red beside the source match's (`load-dwell` reddens both). The
+    /// handle install is an idempotent pair: the second writer is this
+    /// function's own sound line, `set_sound(config.sound_max_distance,
+    /// config.handle())`, the last install `load_terrain` makes, and its
+    /// `Request::Sound` arm writes the same frame field after the dwell call
+    /// (Q610; `docs/found/Q654.md` names the arm's lines at the tip the
+    /// battery ran at). So re-argumenting only the dwell call leaves the
+    /// outcome correct — the driven test stays green and the source match
+    /// reddens alone (`load-handle`) — while re-argumenting the sound line's
+    /// reddens the driven test at the pin's parcel id and Q610's own driven
+    /// test, so neither call is decoration. That is the pair dividing the
+    /// work — the text match pins each call's own line, and the driven test
+    /// reddens when no writer leaves the frame with the right handle: the
+    /// handle packs the fake id's first eight bytes little-endian
+    /// (`land_id.rs` 65-82), so the frame's default 0 packs a different id
+    /// than the pin-recorded literal below. Q610's
+    /// `load_terrain_installs_the_sounds_distance_and_the_region_handle`
+    /// established the driven form in this file. The finding's "left
+    /// unawaited" variant is inert at the API — both setters queue their
+    /// `Request` at call time (`frame.rs` 4033-4048) and the `Pending` is
+    /// only the frame's confirmation — so dropping it changes nothing the
+    /// wire can see.
+    ///
+    /// The parcel is the generated whole-region default (`fill_unclaimed`
+    /// over the empty map: local id 1, every cell marked, dwell 0.0), not the
+    /// fixture's stored one: no production fixture store carries a full cover
+    /// at dwell 90 (`fixtures/persist/seeded.db`'s single land row is the
+    /// default at 0, and `DefaultParcel` has no dwell field to write), so the
+    /// reply's dwell is the default's 0.0 and the pin-recorded full-cover
+    /// parcel id — the same literal the e2e asserts off `observations.json` —
+    /// is what the installed handle must pack.
+    #[tokio::test]
+    async fn load_terrain_installs_the_dwell_flag_and_handle_over_the_wire() {
+        use ferroan_protocol::Msg;
+        use ferroan_protocol::msgs::ParcelDwellReply;
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Dwell]\nDwellModule = DefaultDwellModule\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000007\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=256,256\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            config.object_store.is_none(),
+            "the driven load takes the storeless path: no DatabaseService section"
+        );
+        assert!(
+            config.dwell_module,
+            "the shipped section turns the module on"
+        );
+        assert_eq!(
+            config.handle(),
+            fixture_recorded_handle(),
+            "the config's handle is the oracle's recording for 256, 256"
+        );
+
+        // The production load itself — not a hand-built frame.
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+
+        let mut harness = Harness::with_god_account(Some(frame)).await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut request = ferroan_protocol::msgs::ParcelDwellRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.data.local_id = 1;
+        send(&socket, &request, 3).await;
+
+        // The arrival's own packets may still be in flight; collect until the
+        // reply shows up.
+        let reply = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ParcelDwellReply::ID {
+                    return packet.decode::<ParcelDwellReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the dwell reply arrives");
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert_eq!(reply.data.local_id, 1);
+        assert_eq!(
+            reply.data.dwell, 0.0,
+            "the generated default parcel's dwell rides the reply as the pin's F32"
+        );
+        assert_eq!(
+            reply.data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell with the handle load_terrain installed"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The startup path opens the experience connector before the terrain
     /// (Q641's review): a grid region whose remote connector cannot name its
     /// service does not start, and the error is the config error, not the
@@ -3962,6 +7063,175 @@ mod tests {
             Err(other) => panic!("startup stopped somewhere else: {other}"),
             Ok(()) => panic!("a remote connector with no section started the region"),
         }
+    }
+
+    /// The shared mount driven the way `serve` drives it (Q688's first-pass
+    /// review): the same `shared_http_service` `serve` calls, over a real
+    /// socket, with an XML-RPC body posted to `/`. The body is one the dispatch
+    /// answers 200 for if it ever sees one with an address — the wrong-password
+    /// `admin_broadcast` `fixtures/remote-admin/http.json` records — so the 200
+    /// below can only come from the middleware and the connect-info carry
+    /// together: a removed layer answers the fallback's 404, and a dropped
+    /// carry answers the refusal's 404. The non-root path shows the layer
+    /// passes the region on, with no dispatch CORS header on the fallback's
+    /// reply.
+    #[tokio::test]
+    async fn the_shared_mount_dispatches_the_root() {
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = socket.local_addr().expect("the address");
+        // A stand-in for the region's own routers: the fallback answers 404
+        // with no body for a path the region does not serve, as the caps
+        // fallback does.
+        let base = axum::Router::new().fallback(region_fallback);
+        let service = shared_http_service(base, Some(admin), Arc::new(RegionMeters::new()));
+        tokio::spawn(async move {
+            axum::serve(socket, service)
+                .await
+                .expect("the listener serves");
+        });
+        let client = reqwest::Client::new();
+        // An empty or unparsable body answers 404 from the dispatch too, so
+        // only a body that would answer 200 tells the mount from no mount.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+
+        let wrong = client
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a removed layer or a \
+             dropped connect-info carry answers 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+
+        let elsewhere = client
+            .post(format!("http://{address}/simstatus"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("another path answers");
+        assert_eq!(
+            elsewhere.status().as_u16(),
+            404,
+            "a path that is not the root is passed on to the region (HandleRequest 639)"
+        );
+        assert!(
+            elsewhere
+                .headers()
+                .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "the dispatch's CORS header is not on a reply the middleware passed on"
+        );
+    }
+
+    /// The stand-in fallback the mount test serves: 404 with no body, as the
+    /// caps fallback answers for a path the region does not serve.
+    async fn region_fallback() -> (axum::http::StatusCode, String) {
+        (axum::http::StatusCode::NOT_FOUND, String::new())
+    }
+
+    /// The dedicated listener's mount driven the way `serve` drives it (Q688's
+    /// self-review): the same `dedicated_admin_mount` `serve` calls, over a
+    /// real socket, in both directions of the address rule. The policy's
+    /// address wins over the region's own bind address, and an empty policy
+    /// address falls back to it; the decoy is TEST-NET-1, not a local address,
+    /// so a mount that swapped the two inputs fails to bind rather than
+    /// answering, and one that ignored the policy address binds the decoy. The
+    /// posted body then proves the carry: a root request with no connect-info
+    /// is refused 404 — `a_root_request_with_no_connect_info_is_refused`
+    /// records the pin's answer for it — so the 200 wrong-password fault below
+    /// can only come from the listener serving the router with the carry.
+    #[tokio::test]
+    async fn the_dedicated_listener_mount_dispatches_the_root() {
+        let decoy: IpAddr = "192.0.2.7".parse().expect("a TEST-NET-1 address");
+        let loopback: IpAddr = "127.0.0.1".parse().expect("a loopback address");
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+
+        // The policy's address wins: with the decoy as the region's own
+        // address, a swapped pair binds an interface this host does not have.
+        let (listener, service) =
+            dedicated_admin_mount(Arc::clone(&admin), Some(loopback), 0, decoy)
+                .await
+                .expect("the policy address binds");
+        let bound = listener.local_addr().expect("the bound address");
+        assert_eq!(bound.ip(), loopback, "the policy's address wins the bind");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        // The body `fixtures/remote-admin/http.json` records the dispatch
+        // answering 200 for with the pin's wrong-password fault.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+        let wrong = client
+            .post(format!("http://{bound}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a dropped carry \
+             answers the refusal's 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+        serving.abort();
+
+        // The fallback direction: an empty policy address binds where the
+        // region's own bind address says, which is what
+        // `MainServer.DefaultListenIPAddress` holds.
+        let (listener, _service) = dedicated_admin_mount(Arc::clone(&admin), None, 0, loopback)
+            .await
+            .expect("the fallback address binds");
+        let bound = listener.local_addr().expect("the bound address");
+        assert_eq!(
+            bound.ip(),
+            loopback,
+            "an empty policy address falls back to the region's own"
+        );
     }
 
     /// The stored `AllowDamage` reaches the scene through the startup path the
@@ -4048,6 +7318,60 @@ mod tests {
         assert!(
             !frame.allow_damage(None).unwrap().wait().await.unwrap(),
             "the install writes the stored row's flag, not a literal"
+        );
+    }
+
+    /// The handle the region installs at startup is the word its config
+    /// packs, read back through the frame's own request (Q701b). The whole
+    /// `ParcelInfoRequest` answer hangs on the handler comparing the parsed
+    /// id's handle against what the scene holds (`LandManagementModule.cs`
+    /// 2316): a region whose install dropped the `set_region_handle` call, or
+    /// passed it anything but `config.handle()`, answers every request as
+    /// foreign — caching the stock connector's null and replying nothing
+    /// (2330-2336) — while the frame test of the install path drives the
+    /// setter directly and every other parcel-info test writes the scene's
+    /// field itself. Measured before this test: with the call deleted, the
+    /// crate's 788 tests over 14 result sections stayed green at rc 0. This
+    /// drives `serve`'s own install helper and reads the word back through
+    /// the frame's request. The literal between the two reads is what keeps
+    /// the comparison from passing vacuously: the config must pack the
+    /// non-zero word `Location = 1000,1001` names, so the post-install read
+    /// proves the wiring carried it rather than a second reading of zero.
+    #[tokio::test]
+    async fn the_startup_installs_the_config_handle_on_the_frame() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=44444444-4444-4444-4444-444444444444\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.handle(),
+            (256_000u64 << 32) | 256_256,
+            "Location 1000,1001 packs to the world metres 256000 and 256256"
+        );
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert_eq!(
+            frame.region_handle().unwrap().wait().await.unwrap(),
+            0,
+            "a fresh frame reports 0, as the setter's document says"
+        );
+        install_region_values(&frame, &config, None, None).await;
+        assert_eq!(
+            frame.region_handle().unwrap().wait().await.unwrap(),
+            config.handle(),
+            "the install passes the config's handle to the frame"
         );
     }
 
@@ -4732,10 +8056,14 @@ mod tests {
         );
     }
 
-    /// The region process applies the document stored in a C#-written settings
-    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
-    #[tokio::test]
-    async fn sqlite_startup_applies_the_stored_region_environment() {
+    /// The settings database with the Pin9 fixture's sample cell stored in
+    /// the test region, the fixture case itself and the database's path. The
+    /// returned directory keeps the database alive for the caller.
+    async fn stored_environment_db() -> (
+        serde_json::Value,
+        ferroan_testkit::TempDir,
+        std::path::PathBuf,
+    ) {
         let fixture: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4749,8 +8077,9 @@ mod tests {
             .unwrap()
             .iter()
             .find(|case| case["name"] == "sample")
-            .unwrap();
-        let text = sample["text"].as_str().unwrap();
+            .unwrap()
+            .clone();
+        let text = sample["text"].as_str().unwrap().to_owned();
         let dir = ferroan_testkit::TempDir::new("ferroan-region-env");
         let path = dir.path().join("settings.db");
         std::fs::copy(
@@ -4774,12 +8103,20 @@ mod tests {
         .await
         .unwrap();
         ferroan_db::close_sqlx_pool(&pool).await;
+        (sample, dir, path)
+    }
+
+    /// The region config for the environment tests, with `cap_lines` — the
+    /// `[ClientStack.LindenCaps]` section or nothing — spliced in ahead of
+    /// the store section.
+    fn environment_test_config(path: &std::path::Path, cap_lines: &str) -> RegionConfig {
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
              [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
+             {cap_lines}\
              [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
              ConnectionString=\"Data Source={};Version=3\"\n",
             path.display()
@@ -4791,20 +8128,41 @@ mod tests {
              ExternalHostName=127.0.0.1\n",
         )
         .unwrap();
-        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// The region process applies the document stored in a C#-written settings
+    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
+    #[tokio::test]
+    async fn sqlite_startup_applies_the_stored_region_environment() {
+        let (sample, _dir, path) = stored_environment_db().await;
+        let mut config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
         assert_eq!(
             config.object_store.as_ref().map(|store| store.kind),
             Some(ferroan_scene::ObjectStoreKind::Sqlite)
         );
         let _settings = load_stored_settings(&mut config).await.unwrap().unwrap();
         assert_eq!(config.handshake.water_height, 42.5);
-        let applied = load_stored_environment(&config).await.unwrap();
-        assert_eq!(applied.applied, sample["applied"].as_bool().unwrap());
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        // The asset client is absent in the test — no asset server URI — so
+        // the default resolves through the null-asset branch to a fresh
+        // environment, which is what the pin's 170 `??=` leaves.
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        let applied = module
+            .region_environment()
+            .expect("the sample cell applies");
+        assert_eq!(sample["applied"].as_bool(), Some(true));
         assert_eq!(
-            i64::from(applied.version),
+            i64::from(module.region_environment_version()),
             sample["version"].as_i64().unwrap()
         );
-        assert_ne!(applied.version, -1);
+        assert_ne!(module.region_environment_version(), -1);
         assert_eq!(
             i64::from(applied.day_length),
             sample["day_length"].as_i64().unwrap()
@@ -4814,7 +8172,6 @@ mod tests {
             sample["day_offset"].as_i64().unwrap()
         );
         assert_eq!(i64::from(applied.flags), sample["flags"].as_i64().unwrap());
-        assert!(!applied.windlight);
         let altitudes = sample["altitudes"].as_array().unwrap();
         for index in 0..3 {
             assert_eq!(
@@ -4823,9 +8180,75 @@ mod tests {
             );
         }
         config.object_store = None;
-        let absent = load_stored_environment(&config).await.unwrap();
-        assert!(!absent.applied);
-        assert_eq!(absent.version, -1);
+        let absent = load_environment_module(&config).await.unwrap();
+        assert!(absent.enabled());
+        assert!(absent.region_environment().is_none());
+        assert_eq!(absent.region_environment_version(), -1);
+    }
+
+    /// A missing SQLite file stores nothing, so the module runs fresh instead
+    /// of failing the start: the pool never creates the file
+    /// (`create_if_missing(false)`), and the console-forms harness deletes it
+    /// between its two runs — PR #767's CI failure, where the region exited
+    /// before `INITIALIZATION COMPLETE` while the settings, terrain and parcel
+    /// loads around it already treated the same missing file as empty. The
+    /// shape is the one an absent store takes: the module stays enabled, the
+    /// default resolves through the null-asset branch, and no stored row
+    /// applies. Every other open failure stays fatal — the test above holds
+    /// the file-present path.
+    #[tokio::test]
+    async fn a_missing_sqlite_file_leaves_the_environment_fresh() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-env-missing");
+        let path = dir.path().join("settings.db");
+        assert!(!path.exists());
+        let config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
+        assert_eq!(
+            config.object_store.as_ref().map(|store| store.kind),
+            Some(ferroan_scene::ObjectStoreKind::Sqlite)
+        );
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        assert!(module.region_environment().is_none());
+        assert_eq!(module.region_environment_version(), -1);
+    }
+
+    /// The cap gate (76-92): without the `[ClientStack.LindenCaps]` section
+    /// `Initialise` returns without a log line and the module stays
+    /// disabled, and a value other than `localhost` — the empty string the
+    /// absent key reads as included — logs that the module is disabled and
+    /// stays disabled. Both runs have the stored row in place, so the gate,
+    /// not the store, is what leaves the module without an environment.
+    #[tokio::test]
+    async fn the_cap_gate_leaves_the_stored_environment_unapplied() {
+        let (_sample, _dir, path) = stored_environment_db().await;
+        for cap_lines in [
+            "",
+            "[ClientStack.LindenCaps]\n",
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=someother\n",
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=\n",
+        ] {
+            let config = environment_test_config(&path, cap_lines);
+            let module = load_environment_module(&config).await.unwrap();
+            assert!(
+                !module.enabled(),
+                "cap lines {cap_lines:?}: the module stays disabled"
+            );
+            assert!(
+                module.region_environment().is_none(),
+                "cap lines {cap_lines:?}: the stored row does not load"
+            );
+            assert_eq!(module.region_environment_version(), -1);
+            assert!(
+                module.default_environment().is_none(),
+                "cap lines {cap_lines:?}: RegionLoaded never runs"
+            );
+        }
     }
 
     #[tokio::test]
@@ -5876,7 +9299,7 @@ mod tests {
         // The (260) write queue's receiver, kept so the routing test can read
         // the job the dispatch closure queued. No other test sends a write, so
         // every other harness's queue stays empty and never fills.
-        region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionInfoWriteJob>,
+        region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     }
     impl Drop for Harness {
         fn drop(&mut self) {
@@ -5950,6 +9373,52 @@ mod tests {
             scene: Option<Arc<TerrainFrame>>,
             god_account: bool,
         ) -> Self {
+            Self::with_scene_and_settings(
+                short_timeout,
+                fail_grid_user,
+                fail_arrival,
+                report_gate,
+                login_wait,
+                scene,
+                god_account,
+                String::new(),
+            )
+            .await
+        }
+
+        /// The Hypergrid arrival harness (Q756): the connector's load gate
+        /// open, the offline module selected against `offline_url`, and
+        /// whatever scene frame the arrival wiring reads its seat from.
+        async fn with_hg_arrival(scene: Option<Arc<TerrainFrame>>, offline_url: String) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                false,
+                format!(
+                    "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL={offline_url}\n"
+                ),
+            )
+            .await
+        }
+
+        /// [`Harness::with_scene`] with ini sections appended after the god
+        /// settings, for a test whose wiring reads keys the fixed ini does not
+        /// carry.
+        #[allow(clippy::too_many_arguments)]
+        async fn with_scene_and_settings(
+            short_timeout: bool,
+            fail_grid_user: bool,
+            fail_arrival: bool,
+            report_gate: Option<Arc<tokio::sync::Semaphore>>,
+            login_wait: Duration,
+            scene: Option<Arc<TerrainFrame>>,
+            god_account: bool,
+            extra_settings: String,
+        ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
             let presence_missing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6019,7 +9488,7 @@ mod tests {
                 String::new()
             };
             let config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}"
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{extra_settings}"
             )).unwrap();
             let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
@@ -6071,6 +9540,7 @@ mod tests {
                 hop,
                 state.staff_gate(),
                 region_writes,
+                caps.clone(),
             ));
             let tasks = vec![
                 mock.abort_handle(),
@@ -6212,6 +9682,58 @@ mod tests {
             body["child"] = json!(true);
             body["teleport_flags"] = json!("16");
             body["caps_path"] = json!(Uuid::from_u128(30).to_string());
+            let session_id = body["session_id"].as_str().unwrap().to_owned();
+            let agent_id = body["agent_id"].as_str().unwrap().to_owned();
+            self.sessions.lock().unwrap().insert(session_id.clone());
+            self.users.lock().unwrap().insert(session_id, agent_id);
+            self.online
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let started = self.started.count.load(Ordering::Acquire);
+            let response = reqwest::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap()
+                .post(format!(
+                    "{}/agent/{}/",
+                    self.base,
+                    body["agent_id"].as_str().unwrap()
+                ))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success(), "{}", response.status());
+            let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(value["success"], true, "{value}");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while self.started.count.load(Ordering::Acquire) == started {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            CircuitExpect {
+                agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
+                session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
+                region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+            }
+        }
+
+        /// The Hypergrid visitor (Q756): the fixture's login with the
+        /// `ViaHGLogin` bit added to the teleport word
+        /// (`Constants.cs` 152), the bit the connector's circuit test reads.
+        /// The arrival packets are the plain fixture's: both words are
+        /// nonzero, and the client's landing tests read the word, not the
+        /// bit (`crates/ferroan-client`'s `land_at_complete`).
+        async fn admit_hypergrid(&self) -> CircuitExpect {
+            let mut body: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/region-login/create-agent.request.json"
+            ))
+            .unwrap();
+            // The fixture's 4224 with `ViaHGLogin` (1 << 30) added.
+            body["teleport_flags"] = json!((4224u32 | (1 << 30)).to_string());
             let session_id = body["session_id"].as_str().unwrap().to_owned();
             let agent_id = body["agent_id"].as_str().unwrap().to_owned();
             self.sessions.lock().unwrap().insert(session_id.clone());
@@ -6868,6 +10390,80 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Acquire),
             1,
             "the second attach read the cached level"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q654 end to end over the region harness: a viewer logs into a region
+    /// whose `[Dwell]` module is on, whose handle is installed and whose
+    /// parcel covers the region at dwell 90, then asks local id 1 over UDP.
+    /// The `ParcelDwellReply` that reaches the wire carries the recipient's
+    /// own agent id, the echoed local id, the parcel's fake id — the installed
+    /// handle packed with the full cover's last cell — and the stored dwell,
+    /// the whole datagram-to-wire path `DwellModule.cs` 92-106 reaches through
+    /// `LLClientView.SendParcelDwellReply` (4437-4450). The fixture replay in
+    /// the frame test proves the fields against the pin; this proves the
+    /// region's own wiring posts them.
+    #[tokio::test]
+    async fn a_dwell_request_answers_the_seated_viewer_over_the_wire() {
+        use ferroan_protocol::Msg;
+        use ferroan_protocol::msgs::ParcelDwellReply;
+        let owner = Uuid::from_u128(7);
+        let handle = 281_474_976_776_192_u64;
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_dwell(owner, 90.0)),
+            )
+            .unwrap(),
+        );
+        frame.set_dwell_module(true).unwrap().wait().await.unwrap();
+        frame
+            .set_region_handle(handle)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut harness = Harness::with_god_account(Some(frame)).await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut request = ferroan_protocol::msgs::ParcelDwellRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.data.local_id = 1;
+        send(&socket, &request, 3).await;
+
+        // The arrival's own packets may still be in flight; collect until the
+        // reply shows up.
+        let reply = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ParcelDwellReply::ID {
+                    return packet.decode::<ParcelDwellReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the dwell reply arrives");
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert_eq!(reply.data.local_id, 1);
+        assert_eq!(reply.data.dwell, 90.0);
+        // The pin's own value, not the production packer restated: the
+        // `dwell-sent` case records the same full cover at dwell 90 and its
+        // `parcelId` is `00000100-0000-0100-fc00-0000fc000000`
+        // (`fixtures/dwell/observations.json`, and `reply.txt`'s
+        // `parcel_id` line) — an expectation built from `build_fake_parcel_id`
+        // would pass even if the walk or the packing were wrong.
+        assert_eq!(
+            reply.data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell with the installed handle"
         );
         harness.finish().await.unwrap();
     }
@@ -10258,5 +13854,431 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.hard_max_agents, 44);
         assert_eq!(packet.region_info2.hard_max_objects, 15_000);
+    }
+
+    /// Q624 self-review (check 4): the store's `bakedterrain` row reaches
+    /// `TerrainFrame` only through `load_terrain`'s `baked = loaded.baked` and
+    /// the `set_baked_terrain` install below it, and a frame test that calls
+    /// `set_baked_terrain` itself leaves that wiring green while a region runs
+    /// on the startup copy — the gap the sound-distance test below closes for
+    /// `[Sounds] MaxDistance`. This seeds a terrain row at 21 and a distinct
+    /// `bakedterrain` row at 100, drives `load_terrain` over the store and reads
+    /// the baseline back: dropping `baked = loaded.baked`, skipping the install,
+    /// or letting the startup copy clobber the stored row leaves 21.0 in place
+    /// and reddens this.
+    #[tokio::test]
+    async fn load_terrain_installs_the_stored_baked_row_as_the_frame_baseline() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-baked");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            config.object_store.is_some(),
+            "the store reached the config"
+        );
+
+        // A terrain row at 21 and a distinct `bakedterrain` row at 100 for this
+        // region: the store "had" a baked row, so `world_map` hands it back in
+        // `WorldMap.baked` and `load_terrain` installs it, while the frame
+        // thread's startup copy holds the terrain row's 21.
+        let map = ferroan_scene::Heightmap::from_cells(256, 256, vec![21.0; 256 * 256]);
+        let baked = ferroan_scene::Heightmap::from_cells(256, 256, vec![100.0; 256 * 256]);
+        {
+            let pool =
+                ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                    .await
+                    .unwrap();
+            ferroan_scene::store_terrain(&pool, config.id, &map)
+                .await
+                .unwrap();
+            ferroan_scene::store_baked_terrain(&pool, config.id, &baked)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let installed = frame
+            .baked_terrain()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the store's bakedterrain row reached the frame");
+        assert!(
+            installed.cells().iter().all(|cell| *cell == 100.0),
+            "the frame's baseline is the store's `bakedterrain` row (100.0), not the 21.0 terrain row the startup copy would hold: {:?}",
+            &installed.cells()[..4]
+        );
+    }
+
+    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle` reach the frame only
+    /// through `load_terrain`, and every frame test installs both by calling
+    /// `TerrainFrame::set_sound` itself, so dropping that call would leave the
+    /// suite green while the distance fell back to the 100 m default and the
+    /// handle to 0. This drives `load_terrain` over the seeded store and reads
+    /// both back out of one `TriggerSoundLimited`: the cut-off is the configured
+    /// 42.5 m and not 100, and the packet carries the configured handle.
+    /// `TriggerSoundLimited` reads no `SoundRadius`, so the stored part's 0 is
+    /// not in the way.
+    #[tokio::test]
+    async fn load_terrain_installs_the_sounds_distance_and_the_region_handle() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the ini reached the config"
+        );
+        let handle = config.handle();
+        assert_ne!(handle, 0, "Location gives a non-zero handle");
+        assert!(
+            config.object_store.is_some(),
+            "the store reached the config"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer inside the configured distance and one past it. `arrive` is
+        // what gives a posted pose the actor that makes it a root.
+        let agents = [
+            (Uuid::from_u128(0x710), at[0] + 20.0),
+            (Uuid::from_u128(0x711), at[0] + 45.0),
+        ];
+        let mut feeds = Vec::new();
+        for (agent, x) in agents {
+            let feed = frame.new_feed();
+            frame
+                .attach(
+                    agent,
+                    ferroan_scene::ViewerLink {
+                        feed: Arc::clone(&feed),
+                        seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                        look: Arc::new(ferroan_scene::AvatarLook {
+                            first_name: "Sound".to_owned(),
+                            last_name: "Resident".to_owned(),
+                            title: String::new(),
+                            visual_params: vec![1],
+                            texture: vec![4],
+                            height: 1.9,
+                            hover: 0.0,
+                        }),
+                        teleport_flags: 1 << 7,
+                        rights: ferroan_scene::DeleteRights::default(),
+                        viewer_god: false,
+                    },
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let pose = ferroan_scene::Presence {
+                position: [x, at[1], at[2]],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: 255.0,
+            };
+            frame
+                .post_login(agent, pose, Uuid::nil())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            frame
+                .arrive(agent, pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            feeds.push((agent, feed));
+        }
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x610),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served by the time it answers.
+        let placed = frame
+            .chat_positions(&agents.iter().map(|(agent, _)| *agent).collect::<Vec<_>>())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        for (agent, x) in agents {
+            let found = *placed
+                .get(&agent)
+                .unwrap_or_else(|| panic!("{agent}: not a logged-in presence"));
+            assert_eq!(found, [x, at[1], at[2]], "{agent}: the pose moved");
+        }
+
+        let mut heard = Vec::new();
+        for (agent, feed) in &feeds {
+            for packet in feed.take_avatar_packets(usize::MAX) {
+                if let ferroan_scene::AvatarPacket::TriggeredSound(sound) = packet {
+                    heard.push((*agent, sound));
+                }
+            }
+        }
+        assert_eq!(
+            heard.len(),
+            1,
+            "only the presence inside the configured 42.5 m is served, got {heard:?}"
+        );
+        let (served, packet) = &heard[0];
+        assert_eq!(*served, agents[0].0, "the farther presence was served");
+        assert_eq!(packet.sound_id, Uuid::from_u128(0x610));
+        assert_eq!(
+            packet.handle, handle,
+            "the frame carries RegionInfo.RegionHandle, not 0"
+        );
+        assert_eq!(packet.position, part.group_position);
+    }
+
+    /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
+    /// `OnSoundTrigger` with the circuit's agent id as the owner, the object and
+    /// the parent, and the packet's own three ids are never read. Nothing else
+    /// in the crate reaches that substitution: the frame tests call
+    /// `TerrainFrame::trigger_sound` directly with the ids they choose, and
+    /// `a_recorded_sound_trigger_packet_decodes_to_the_frame_post` stops at the
+    /// post. So an arm that read `sound_id` for all three, or that dropped the
+    /// substitution altogether, would leave the suite green. This drives
+    /// `SceneCall::SoundTrigger` through `scene_call` and reads the three ids
+    /// back out of the delivered packet.
+    #[tokio::test]
+    async fn a_viewer_sound_trigger_through_scene_call_carries_the_agents_three_ids() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x61d);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Trigger".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // `arrive` is what gives a posted pose the actor that makes it a root,
+        // and only a root is served.
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let sound = Uuid::from_u128(0x610);
+        let position = [130.0, 128.0, 25.0];
+        let handle = 0x202_0000_0007u64;
+        let gain = 0.75f32;
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::SoundTrigger {
+                sound_id: sound,
+                gain,
+                position,
+                handle,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        // A round trip through the frame thread, so the post above has been
+        // served by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::TriggeredSound(sound) => Some(sound),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heard.len(), 1, "the triggering agent hears its own sound");
+        let packet = &heard[0];
+        assert_eq!(packet.sound_id, sound);
+        assert_eq!(
+            packet.owner_id, agent,
+            "HandleSoundTrigger passes the agent for the owner"
+        );
+        assert_eq!(packet.object_id, agent, "and for the object");
+        assert_eq!(packet.parent_id, agent, "and for the parent");
+        assert_eq!(packet.handle, handle);
+        assert_eq!(packet.position, position);
+        assert_eq!(packet.gain, gain);
+    }
+
+    /// `RequestRegionInfo` (141, Q714) through `scene_call`: the arm routes to
+    /// the frame, and the frame answers with one `RegionInfo` packet to the
+    /// agent that asked.
+    ///
+    /// Three arms of this match are stubs that refuse, and they cover four
+    /// variants between them — `SetRegionInfo`, the two (260) terrain writes,
+    /// which share one arm through its `|` pattern, and
+    /// `refreshmapvisibility`. The login-scene closure intercepts all four
+    /// before the frame, so an arm written as another stub would leave the
+    /// suite green while every viewer's Region tab stayed empty. This drives
+    /// the call through `scene_call` and reads the packet back out of the
+    /// requester's own feed.
+    ///
+    /// The agent is nobody in particular: not the estate owner and not a
+    /// manager, and no gate is consulted on this route. That is the pin's
+    /// shape, not an oversight — `HandleRequestRegionInfo`
+    /// (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
+    /// `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920) reads
+    /// no permission, so every client that can ask can read the Region tab.
+    /// Q715's `getinfo` is the row that gates on `CanIssueEstateCommand`
+    /// (`LLClientView.cs` 11025), and a gate added here would make this test
+    /// red for the wrong reason.
+    #[tokio::test]
+    async fn a_region_info_request_through_scene_call_reaches_the_requester() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x714);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Region".to_owned(),
+                        last_name: "Info".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .set_region_info_model(ferroan_scene::RegionInfoModel {
+                sim_name: "Q714 Route".to_owned(),
+                region_type: "Basic".to_owned(),
+                ..Default::default()
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        scene_call(&frame, agent, SceneCall::RequestRegionInfo)
+            .reply()
+            .await
+            .unwrap();
+        // A round trip through the frame thread, so the post above has been
+        // served by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heard.len(), 1, "one RegionInfo to the viewer who asked");
+        assert_eq!(heard[0].agent_data.agent_id, agent);
+        assert_eq!(heard[0].region_info.sim_name, b"Q714 Route\0");
+        assert_eq!(heard[0].region_info2.product_name, b"Basic\0");
     }
 }

@@ -60,6 +60,19 @@
 //! parameter changes for both behaviour modes. The clamps, the per-axis times,
 //! and flag add and remove are the stored result. No body is stepped. The
 //! replay is P3.20a.
+//! P3.20b steps that controller from the region scene: `JoltScene.StepVehicles`
+//! runs ahead of the solve, `JoltPrim.StepVehicle`'s guards and its three
+//! branches decide what runs, and `StepVehicleInEngine` arms the step force
+//! provider the engine calls once per collision step and the last step
+//! disarms. The provider is `VehicleStepProvider.cs` 35-179 over a native view
+//! of the body, the controller and its snapshot live in the hub's entry while
+//! attached and in the prim's host while a destroyed body hands them back, and
+//! a vehicle the provider list's cap refuses gets the whole step now. The
+//! channel is the pin's own harness boat scenario
+//! (`fixtures/jolt-record/boat.txt`), which the replay matches bit for bit on
+//! linux-x64 and inside the row's 2 percent and 3 percent vehicle envelope
+//! everywhere; what the row does not port is in
+//! [docs/found/Q161.md](../../../docs/found/Q161.md).
 //! P3.27 records the twelve `jolt` command names, capacity text and metrics
 //! text from fixed counts. Process RSS and the process thread count are
 //! masked. `charframe` keeps a step window. P3.62 records the three terrain
@@ -103,6 +116,13 @@
 //! P3.43 replays two airborne drags through the core grab handler and its
 //! release bit for bit (`fixtures/jolt-record/grab.txt`): the release leaves
 //! the velocity alone and gravity acts again from the release step.
+//! P3.48 steps the rotation look-at from the same pose: the Second Life
+//! critically damped spring and the InWorldz Halcyon law over one body, the
+//! quaternion a request carries, refused when it is not finite or is shorter
+//! than the minimum length, and the cancellation that ends the spin. A
+//! strength under the 0.0445 minimum acts nothing and keeps the request, and a
+//! spin a script wrote is given back when the target is switched off. This is
+//! not a vehicle's steering.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -110,6 +130,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod angular_spring;
 mod avatar_status;
 mod body_flags;
 #[cfg(all(test, target_os = "linux"))]
@@ -239,7 +260,7 @@ pub use native::{
     JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind,
     PrimDynamics, PrimToggle, ProfilePrim, SceneBodyState, SceneCharacterState, SceneContactPhase,
     SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
-    ShapeId, ShapeStore,
+    ShapeId, ShapeStore, VehicleBranch, VehicleDrive, VehicleStatus,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

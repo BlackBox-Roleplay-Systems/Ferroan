@@ -175,8 +175,11 @@ pub fn hover(
     }
 }
 
-/// `SecondOrder`. The eigenvalues of Halcyon's 15 ms map, raised to the step ratio.
-fn second_order(kappa: f32, drag: f32, step: f32) -> (f32, f32) {
+/// `SecondOrder`. The eigenvalues of Halcyon's 15 ms map, raised to the step
+/// ratio. The rotation look-at takes the same pair over the same call
+/// (`StepRotLookHalcyon`, `BasicForcesStepProvider.cs` 331), so both laws run
+/// through this one function.
+pub(crate) fn second_order(kappa: f32, drag: f32, step: f32) -> (f32, f32) {
     let h0 = f64::from(STEP_SECONDS);
     let k = f64::from(kappa);
     let cc = f64::from(drag);
