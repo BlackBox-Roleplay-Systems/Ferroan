@@ -37301,6 +37301,10 @@ mod tests {
                 None
             ));
             compare_move_stage(&rows, s, "start_", &scene, bot, false);
+            // The navigation state the scenario records beside the move and
+            // the point, read as every other wander stage reads it: a recorded
+            // key no comparison reads is a key nothing checks.
+            compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
             compare_wander_point(&rows, s, "start_", &scene, bot, origin, zero, 0.0, true);
         }
 
