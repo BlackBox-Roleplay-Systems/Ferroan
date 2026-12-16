@@ -38,7 +38,7 @@ A people-search query is one split pass and one UTF-16 count per word: linear in
 
 A deterministic bounded fuzz (`tests/grid_estates_fuzz.rs`, Q578) drives the regions Null provider, the estate and Experience connectors over Robust and the two form constructors over seeded and edge-case inputs: every store and router operation runs under a wall-clock bound, and every answer is checked against the published `regions.fields`, `regions.row-bytes`, `regions.results`, `estate.list-rows`, `estate.text-bytes` and `http.query-bytes` figures. The pin's Experience store is MySQL only, so the fuzz's pool refuses every store call and `experience.list-rows` stays with the gated MySQL replay. It found no panic, hang or growth past a bound ([found record](../../docs/found/Q578.md)).
 
-Grid login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration, id lookups and name lookups, the Groups service reads and writes, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
+Grid login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration, lookups, region lists, flags, extra features and console commands, the Groups service reads and writes, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
 
 ### Avatars and appearance
 
@@ -132,8 +132,9 @@ stored, and `regions.field-types`, the PostgreSQL realm's field-type map.
 ### Grid service
 
 The grid service serves `POST /grid` over the regions store above:
-registration, deregistration, the three id lookups and the three name
-lookups. `register` and
+registration, deregistration, the three id lookups, the three name
+lookups, the region lists, the range box, the flags scalar and the extra
+features. `register` and
 `deregister` answer the indented `Result` document through `Util.DocToBytes`,
 and the `get_*` methods answer the compact `BuildXmlResponse` document, all
 200 `application/xml`. The dictionary constructor keeps the pin's failure
@@ -161,7 +162,7 @@ this section with the latter overwriting as the pin's
 the pin's `ServiceAuth.cs` 51-63 switch has no default arm and installs no
 authenticator for `""` as it does for `None`, while an empty boolean value
 does refuse, the pin's `GetBoolean` throwing on it. The region lists, the
-flags, the extra features and the console commands are later parts of P1.6.
+flags, the extra features and the console commands follow below.
 
 The three name lookups (`get_region_by_name`, `get_localregion_by_name` and
 `get_regions_by_name`, the middle one spelled without a separator between
@@ -202,6 +203,44 @@ gate's recording beside them, and `cargo xtask grid host-names-verify`
 regenerates it through the case list in `xtask/src/host_names.rs` and the
 reader in `tools/host-name-oracle` and compares it byte for byte, so the
 runtime it names and every answer are checked by a command.
+
+The eight list, flag and extra-feature methods — `get_region_range`,
+`get_default_regions`, `get_default_hypergrid_regions`,
+`get_fallback_regions`, `get_online_regions`, `get_hyperlinks`,
+`get_region_flags` and `get_grid_extra_features` — answer the same compact
+document. The range box snaps each coordinate toward zero to its 256 m cell
+and Ferroan bounds it past the pin with `grid.range-area` (1024 × 1024
+cells, the area computed in `i64`), refusing before the store is asked and
+reporting through `ferroan_diag`; an inverted or negative area passes as the
+pin's no-check does. The fallback and online lists sort by
+`RegionDataDistanceCompare` ahead of the filter — the pin's `List.Sort` is
+unstable and its tie order undefined, the recording avoids ties, and the
+port sorts stably — and the online list cuts at the pin's
+`ret.Count >= maxCount` comparison, which trips after the first row for a
+count at or below zero while the handler only calls it with a positive `MC`.
+The flags scalar answers -1 for an absent row, and a missing or
+unconvertible `flags` cell is the bare failure as the pin's exception is.
+`get_grid_extra_features` answers the pairs `SetExtraServiceURLs` builds,
+dead section name and trailing comma included (TB359, TB352). The six
+console commands — `deregister region id`, `show regions`, `show region
+name`, `show region at`, `show grid size` and `set region flags` — are
+registered on the remote console by `ferroan-robust` unless
+`[GridService] SuppressConsoleCommands` is true; the handlers and both
+display formats are in `grid/console.rs`, in the pin's registration order,
+and the replay compares the table's words against the registrations both
+service fixtures record from the pin's own run — the words, the module,
+the shared flag and the three help strings — rebuilding each help XML
+fragment from the recorded fields, because the oracle's console double
+captures no rendered XML (its `GetXml` answers an empty `<Commands>`
+element): the fragment shape is a transcription pinned by the test's
+independent rebuild beside the typed table, and the found record carries
+the gap. Where a pin handler throws, the
+exception escapes the dispatcher and the recording captures the pre-throw
+lines and the type name; the Ferroan closure logs and answers those lines
+([found record](../../docs/found/Q29e.md)). The grid info surface — the
+three REST routes and the root XML-RPC `get_grid_info` — is served by
+`ferroan-robust` and recorded in `fixtures/grid/gridinfo.json`; its row is
+the robust crate's README.
 
 ### Authorization and authentication
 
@@ -423,6 +462,6 @@ The library section walks the tree the way `LibraryService.GetAllFolders` (273�
 
 `to_osd_map` answers `LLFailedLoginResponse.InternalError` for a reply with no library root, and that is the pin and not a Ferroan shortcut (TB350): `inventoryLibRoot` (141) is the only one of the reply's twelve `ArrayList` fields the parameterless constructor (216–236) leaves uninitialized, and `FillOutInventoryData` fills it only inside the `libService != null && libService.LibraryRootFolder != null` guard (347–352), and `ToOSDMap`'s 675 then hands the null to `ArrayListToOSDArray`, whose `foreach` (737) throws into the catch at 726–731. The catch logs before it answers, and the port keeps the log: the arm emits `tracing::warn!` with the pin's `[CLIENT]: LoginResponse: Error creating LLSD Response:` prefix and the cause named — `the library root is null` — in place of `e.Message`, whose text is host- and runtime-local, the deviation TB347's null-skeleton arm in `response.rs` records for the same reason. The XML-RPC form has no such path, because 541 writes the field's null as a nil member and walks nothing. `to_hashtable`'s own catch (604–609) is the opposite: no reply `response::build` assembled can reach it, every statement in the method writes a field, casts a number or formats a text, and the two lists it adds are the instance's own, so the branch is not ported as dead code.
 
-`buddy.rs` is `ConvertFriendListItem` (777–794) and the `BuddyList` it fills (1162–1209). An entry is skipped when `TheirFlags` is `-1` (782–783) or when `Util.ParseUniversalUserIdentifier` (4333–4340) refuses the `Friend` (785–786); otherwise `BuddyID` is the parsed uuid's text (788), `BuddyRightsHave` is `TheirFlags` (789) and `BuddyRightsGiven` is `MyFlags` (790), the two rights the other way round from the field order. The `-1` test runs before the identifier test, so the `BuddyInfo` 784 builds is thrown away when the second refuses, and the order is the pin's. `AddNewBuddy`'s `Contains` test (1168) never fires, because `BuddyInfo` overrides neither `Equals` nor `GetHashCode` and `List<T>.Contains` compares references (TB349): duplicates are kept, and the recording's seven rows answer three entries with the duplicate pair twice. `response::build` is `LLLoginService.cs` 673–689 — the constructor call with its twenty-nine arguments, then `AgentAppearanceServiceURL` set after it at 685 rather than threaded through, as the comment at 684 says — with the friends fetch (656–662) behind `friends_list` and the `<USERNAME>` replacement (664–667) behind `welcome_message`, which is `String.Replace`'s one pass.
+`buddy.rs` is `ConvertFriendListItem` (777–794) and the `BuddyList` it fills (1162–1209). An entry is skipped when `TheirFlags` is `-1` (782–783) or when `Util.ParseUniversalUserIdentifier` (4333–4340) refuses the `Friend` (785–786); otherwise `BuddyID` is the parsed uuid's text (788), `BuddyRightsHave` is `TheirFlags` (789) and `BuddyRightsGiven` is `MyFlags` (790), the two rights the other way round from the field order. The `-1` test runs before the identifier test, so the `BuddyInfo` 784 builds is thrown away when the second refuses, and the order is the pin's. `AddNewBuddy`'s `Contains` test (1168) never fires, because `BuddyInfo` overrides neither `Equals` nor `GetHashCode` and `List<T>.Contains` compares references (TB384): duplicates are kept, and the recording's seven rows answer three entries with the duplicate pair twice. `response::build` is `LLLoginService.cs` 673–689 — the constructor call with its twenty-nine arguments, then `AgentAppearanceServiceURL` set after it at 685 rather than threaded through, as the comment at 684 says — with the friends fetch (656–662) behind `friends_list` and the `<USERNAME>` replacement (664–667) behind `welcome_message`, which is `String.Replace`'s one pass.
 
 The evidence is `fixtures/login/reply-keys-<case>.xml` and `.llsd` over twenty cases and `tests/login_keys.rs` (13 tests), which compares the XML-RPC form byte for byte and the LLSD form member for member with every map folded ordinally, because `XmlRpcResponseSerializer` writes members in ordinal key order and `ArrayListToOSDArray` walks a real `Hashtable` (740) whose enumeration the pin does not fix. The twenty are built so a wrong implementation cannot match: `bare` is the minimal key set — a library, the full buddy list and every conditional URL text empty — so the only conditional keys it carries are `buddy-list` and `classified_fee`, whose input is the default `"0"`; the nine single-key cases turn one on or off beside it, seven a URL the pin writes only when the text is not empty and the other two `currency` and the empty `classified_fee`; `all-urls` turns all ten on at once, which is what tells a first-conditional-only implementation from one that tests each; and the six structural cases are the buddy list's three outcomes — `buddies` the entries-present one, carrying two rows of its own whose upper and mixed-case hex spellings pin the canonical lower-case `BuddyID` (788) writes, an outcome the other nineteen cases' lower-case identifiers cannot show — the no-library reply whose LLSD form is the catch's `InternalError`, the null `SimAddress` the two serializers spell differently (a nil member at 517, an empty String at 624), the negative region coordinate both integer casts carry as bits and the three `String.Replace` shapes. `the_reply_reaches_the_wire_through_the_real_handlers` drives every case through `LLLoginHandlers`' two registered handlers and compares the XML-RPC bytes with the fixture, so the serializers are proved on the path a viewer's login takes. No new bound and no new `docs/LIMITS.md` row: every size these two modules read comes from a caller that already bounds it, and the lists are the reply's own. [docs/found/Q36f.md](../../docs/found/Q36f.md) records the two findings, the unreachable catch and the two `xmlrpc.rs` spellings this row's byte comparison exposed.

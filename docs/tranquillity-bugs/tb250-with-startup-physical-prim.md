@@ -1,0 +1,5 @@
+# TB250
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB250 | 3 Dec 2026, Q254 | Pin9 `41f18f983b`, `SceneObjectPart.cs` `UpdatePrimFlags` (4988–4998), `AddToPhysics` (5111–5119), `DoPhysicsPropertyUpdate` (2509, 2544–2547) | With `[Startup] physical_prim` on, a flag edit that asks for physics on a part with no actor (a phantom nonphysical one) calls `AddToPhysics(true)`, which calls `AddPhysicalPrim(1)`, then `DoPhysicsPropertyUpdate(true, isNew: true)`, which enters its block because `isNew` is set and calls `AddPhysicalPrim(1)` again. `m_physicalPrim` rises by two for one physical part, and stopping it later lowers it by one, so `ActivePrim` (stat id 12) drifts up. With the setting off the second call returns at 2499–2500. Seen by reading the pinned source while fixing the Q254 review; not exercised by an oracle. | No known viewer depends on it. The statistics floater shows the count. | Ferroan counts the parts with a physical actor, so such a part counts once. | Not filed. |

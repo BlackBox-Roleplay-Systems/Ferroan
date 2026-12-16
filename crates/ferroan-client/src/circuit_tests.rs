@@ -786,7 +786,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SitRequest { .. }
             | SceneCall::AgentSit
             | SceneCall::ObjectDuplicate { .. }
+            | SceneCall::ParcelBuy(_)
             | SceneCall::SetRegionInfo(_)
+            | SceneCall::SetTerrainTextures(_)
+            | SceneCall::SetTerrainHeights(_)
             | SceneCall::RefreshMapVisibility
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
@@ -4557,6 +4560,129 @@ async fn the_return_objects_packet_forwards_both_lists() {
     assert_eq!(calls.len(), 2, "the return mismatch posted nothing");
 }
 
+/// `HandleParcelBuyRequest` (LLClientView.cs 8958-8966) reads the packet's
+/// `Data` and `ParcelData` blocks and passes the circuit's own agent id; the
+/// five fields no input carries keep `LandBuyArgs`' initializers
+/// (EventManager.cs 1117-1130), `authenticated` among them (hardcoded false
+/// at 8965). A mismatched session drops at the generic check, as it does for
+/// every id-carrying packet. The three packet booleans take distinct values
+/// across the three packets — each one `true` exactly once — so a
+/// transposition of any pair in the arm's mapping fails a phase carrying the
+/// differing value.
+#[tokio::test]
+async fn the_parcel_buy_forwards_the_packet_fields() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut buy = ferroan_protocol::msgs::ParcelBuy::default();
+    buy.agent_data.agent_id = expect.agent_id;
+    buy.agent_data.session_id = expect.session_id;
+    buy.data.group_id = Uuid::from_u128(0xb11ce);
+    buy.data.is_group_owned = true;
+    buy.data.remove_contribution = false;
+    buy.data.local_id = 7;
+    buy.data.final_ = false;
+    buy.parcel_data.price = 500;
+    buy.parcel_data.area = 768;
+    let bytes = wire(&buy, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelBuy(args) => {
+                assert_eq!(args.agent_id, expect.agent_id);
+                assert_eq!(args.group_id, Uuid::from_u128(0xb11ce));
+                assert!(args.group_owned);
+                assert!(!args.remove_contribution);
+                assert_eq!(args.parcel_local_id, 7);
+                assert!(!args.final_);
+                assert_eq!(args.parcel_price, 500);
+                assert_eq!(args.parcel_area, 768);
+                assert!(!args.authenticated, "the handler hardcodes false");
+                assert_eq!(args.parcel_owner_id, Uuid::nil());
+                assert!(!args.land_validated, "the initializers carry");
+                assert!(!args.economy_validated);
+                assert_eq!(args.transaction_id, 0);
+                assert_eq!(args.amount_debited, 0);
+            }
+            other => panic!("expected a buy post, got {other:?}"),
+        }
+    }
+
+    // The complement passes: across the three packets each of the three
+    // booleans is `true` exactly once, so a transposition of any pair in
+    // the arm's mapping lands a value some phase disagrees with.
+    for (sequence, group_owned, remove_contribution, final_) in
+        [(2u32, false, true, false), (3, false, false, true)]
+    {
+        let mut buy = ferroan_protocol::msgs::ParcelBuy::default();
+        buy.agent_data.agent_id = expect.agent_id;
+        buy.agent_data.session_id = expect.session_id;
+        buy.data.group_id = Uuid::from_u128(0xb11ce);
+        buy.data.is_group_owned = group_owned;
+        buy.data.remove_contribution = remove_contribution;
+        buy.data.local_id = 8;
+        buy.data.final_ = final_;
+        buy.parcel_data.price = 500;
+        buy.parcel_data.area = 768;
+        let bytes = wire(&buy, sequence, &[]);
+        let packet = parse_packet(&bytes).unwrap();
+        state
+            .handle(&io, peer(), &expect, &packet, bytes.len())
+            .await
+            .unwrap();
+    }
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 3);
+        for (call, expected) in calls.iter().zip([
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ]) {
+            match call {
+                SceneCall::ParcelBuy(args) => {
+                    assert_eq!(args.group_owned, expected.0);
+                    assert_eq!(args.remove_contribution, expected.1);
+                    assert_eq!(args.final_, expected.2);
+                }
+                other => panic!("expected a buy post, got {other:?}"),
+            }
+        }
+    }
+
+    let mut foreign = ferroan_protocol::msgs::ParcelBuy::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.parcel_data.price = 1;
+    let bytes = wire(&foreign, 4, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 3, "the buy mismatch posted nothing");
+}
+
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
     let mut message = ferroan_protocol::msgs::AgentAnimation::default();
     message.agent_data.agent_id = expect.agent_id;
@@ -6347,6 +6473,111 @@ async fn the_health_packet_leaves_the_outbox_as_the_captured_packet() {
         (health + 1.0).to_bits()
     );
     assert_ne!(second.bytes, first.bytes);
+}
+
+/// Q621: the resent terrain handshake leaves the outbox with the bytes the
+/// login send writes.
+///
+/// `handshake.rs`'s `region_handshake_matches_the_csharp_capture_byte_for_byte`
+/// ties `HandshakeConfig::build` to `fixtures/circuit/region-handshake.bin`
+/// through `send_message`, and nothing else checked the other encoder the
+/// resend rides: `take_avatar_packets`'s arm, which encodes with
+/// `encode_payload` onto the task outbox. The template declares
+/// `RegionHandshake Low 148 Trusted Zerocoded` (`message_template.msg` 3101)
+/// and the pin's own header is reliable and zero-coded
+/// (`LLClientView.cs` 922-928), written with `SendUDPPacket` on the `Unknown`
+/// category (1049), so an arm that dropped the packet, left `reliable` off the
+/// way `Coarse` and `SimStats` do, carried `Coding::Plain`, or answered the
+/// capture's terrain instead of the packet it was handed fails here. The two
+/// packets carry different terrain, so an arm that encoded one message twice
+/// fails too.
+#[tokio::test]
+async fn the_terrain_handshake_leaves_the_outbox_with_the_login_bytes() {
+    use ferroan_protocol::Msg;
+
+    let capture = HANDSHAKE;
+    let packet = parse_packet(capture).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::msgs::RegionHandshake::ID,
+        "the capture is the packet this arm encodes"
+    );
+    assert!(packet.reliable(), "the pin's header is reliable");
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        ferroan_protocol::PacketFlags::ZEROCODED,
+        "the pin's header is zero-coded"
+    );
+
+    // The message the login send builds for the capture's own viewer, and one
+    // carrying terrain no login send can produce: the resend's whole point is
+    // that it reads the live settings (934-1010) while the config keeps the
+    // startup snapshot.
+    let config = captured_config();
+    let logged = config.build(true, false);
+    let mut written = logged.clone();
+    written.region_info.terrain_detail0 = Uuid::from_u128(0x6210);
+    written.region_info.terrain_start_height00 = 11.5;
+    written.region_info.terrain_height_range11 = 4000.0;
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::RegionHandshake(Box::new(logged)));
+        packets.push(crate::AvatarPacket::RegionHandshake(Box::new(written)));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::RegionHandshake::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both handshakes left the outbox");
+    for payload in &queued {
+        assert!(payload.reliable, "the pin's header is reliable");
+        assert!(
+            payload.coding == Coding::Zero,
+            "the template declares the message zerocoded"
+        );
+    }
+    // The first, framed the way `send_payload` frames it, is the captured C#
+    // datagram byte for byte: the same message the login send writes, by the
+    // other encoder. The outbox holds the raw body and the coding flag rather
+    // than a datagram, so the comparison goes through the circuit's own `wire`
+    // (this file has a differently typed test helper of the same name), the
+    // function that actually puts the packet on the socket. That covers the
+    // six-byte header as well as the body, so an arm that lost `reliable` or
+    // carried `Coding::Plain` fails here and not only on the flag assertions.
+    assert_eq!(
+        super::wire(queued[0], packet.sequence, true, false),
+        capture.to_vec(),
+        "the resent handshake on the wire is the captured datagram"
+    );
+    // The second carries the terrain it was handed, read back off the wire the
+    // way the viewer reads it.
+    let (_, id_len) = ferroan_protocol::MsgId::decode(&queued[1].bytes).unwrap();
+    let decoded =
+        ferroan_protocol::msgs::RegionHandshake::decode(&queued[1].bytes[id_len..]).unwrap();
+    assert_eq!(decoded.region_info.terrain_detail0, Uuid::from_u128(0x6210));
+    assert_eq!(decoded.region_info.terrain_start_height00, 11.5);
+    assert_eq!(decoded.region_info.terrain_height_range11, 4000.0);
+    assert_ne!(queued[1].bytes, queued[0].bytes);
 }
 
 /// Q647: the outbound `SendParcelOverlay` chunk leaves as a `ParcelOverlay`

@@ -312,11 +312,20 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// Region-info writes queued for the write worker and not taken yet
-/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
-/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
-/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// (`region.info-writes`, Q616). Every path that writes the stored
+/// `RegionSettings` queues here: the `DispatchRegionInfo` cap, the (260)
+/// `setregioninfo` method and the two (260) estate-terrain methods (Q621),
+/// one job per (260) packet whatever its parameter-block count. The pin's cap
+/// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Converted blocks one (260) terrain packet may put on the write queue
+/// (`region.terrain-blocks`, Q621). The pin's `foreach` over a packet's
+/// parameter blocks (`LLClientView.cs` 11059, 11077) fires one event per
+/// block and each handler saves and fans out (`EstateManagementModule.cs`
+/// 681-683, 710-712), with no bound on the count beyond the wire. Ferroan
+/// keeps the packet's prefix and cuts the rest, reporting here.
+pub const REGION_TERRAIN_BLOCKS: &str = "region.terrain-blocks";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
@@ -366,6 +375,13 @@ pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
 /// refuses past the rows one regions lookup can return, because a larger value
 /// cannot answer more rows than `regions.results` allows.
 pub const GRID_SEARCH_MAX: &str = "grid.search-max";
+
+/// The area of the snapped `get_region_range` box, in 256 m region cells. C#
+/// reads any four `Int32` world coordinates; Ferroan refuses a box spanning
+/// more than 1,048,576 cells (1024 x 1024, a 256 km x 256 km area), because
+/// the store answers at most `regions.results` rows from any box and no map or
+/// grid client asks for a world-sized one.
+pub const GRID_RANGE_AREA: &str = "grid.range-area";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
