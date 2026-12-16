@@ -744,6 +744,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
+    let mut remote_load_drive = None;
     let mut notecard_drive = None;
     let mut region_write_drive = None;
     if let Some(frame) = &terrain {
@@ -1013,6 +1014,44 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the give queue was already taken");
+            }
+        }
+        // The remote-load worker (Q452). An admitted start waits here for
+        // the asset service; the frame holds the sender and the worker is
+        // the queue's one receiver. A closed queue — no worker holds the
+        // receiver, a missing asset URI, or an inbox already taken — is not
+        // the bound: the start drops with its own log line instead, and the
+        // copied item stays in the destination's task inventory. Only a full
+        // queue reports `region.remote-load-jobs` (docs/LIMITS.md).
+        match frame.remote_load_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        // The region's scripts-disabled setting, read once
+                        // at the region's open as the region start reads it.
+                        let scripts_disabled = region_settings
+                            .as_deref()
+                            .is_some_and(|settings| settings.disable_scripts);
+                        remote_load_drive = Some(ferroan_region::remote_load_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                            config.script_engines.clone(),
+                            scripts_disabled,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: remote loads will not start; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the remote-load queue was already taken");
             }
         }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
@@ -1386,6 +1425,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // A remote-load start in flight dies here with its worker, as the
+        // rez worker's does: the copied item stays in the destination's
+        // task inventory.
+        if let Some(task) = remote_load_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // The notecard fetch worker goes with it (Q375): a fetch in flight is
         // abandoned the way the buy worker's is.
         if let Some(task) = notecard_drive.as_mut() {
@@ -1525,6 +1571,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
     if let Some(task) = region_write_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The remote-load worker goes with it: a start in flight is abandoned
+    // the way the rez worker's is, and the copied item stays.
+    if let Some(task) = remote_load_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
