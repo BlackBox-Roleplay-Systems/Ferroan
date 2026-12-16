@@ -40503,11 +40503,22 @@ mod tests {
     /// owner `...2a`, name "My Estate"; the write replaces the first two with
     /// values no seed holds, so a reply built from anything but the post-write
     /// model fails here.
+    ///
+    /// The (204) is unicast, and a second viewer is what proves it:
+    /// `SendEstateCovenantInformation` (`LLClientView.cs` 6679-6689) is an
+    /// instance method on the requester's own client view and `OutPacket`s to
+    /// that client, which `HandleEstateCovenantRequest` (1922-1924) reaches
+    /// through the `remote_client` it was handed. One attached feed cannot tell
+    /// that routing from a broadcast — a broadcast would still deliver exactly
+    /// one reply here — so the bystander's feed, empty of `EstateCovenantReply`
+    /// after each request, is the witness.
     #[test]
     fn a_covenant_write_moves_the_model_and_the_request_answers_it() {
         let frame = TerrainFrame::start_without_map().unwrap();
         let agent = Uuid::from_u128(724);
         let (_, feed, _) = attach(&frame, agent);
+        let bystander = Uuid::from_u128(725);
+        let (_, bystander_feed, _) = attach(&frame, bystander);
         let mut model = crate::region_info::RegionInfoModel::default();
         model.settings.covenant = Uuid::from_u128(0xd2);
         model.settings.covenant_datetime = 1_234_567;
@@ -40534,6 +40545,10 @@ mod tests {
         assert_eq!(seeded[0].data.covenant_timestamp, 1_234_567);
         assert_eq!(seeded[0].data.estate_owner_id, Uuid::from_u128(0x2a));
         assert_eq!(seeded[0].data.estate_name, b"My Estate\0");
+        assert!(
+            covenant_replies(&bystander_feed).is_empty(),
+            "the (204) is the requester's own, not a push to every viewer"
+        );
 
         // The write itself: the answer carries both fields, and the viewer's
         // feed stays empty of replies — viewers already in the region are not
@@ -40559,6 +40574,86 @@ mod tests {
         assert_eq!(written[0].data.covenant_timestamp, 1_700_000_123);
         assert_eq!(written[0].data.estate_owner_id, Uuid::from_u128(0x2a));
         assert_eq!(written[0].data.estate_name, b"My Estate\0");
+        assert!(
+            covenant_replies(&bystander_feed).is_empty(),
+            "the second request answers its own requester alone too"
+        );
+    }
+
+    /// The two covenant rows the fixture records that no other covenant test
+    /// reaches (Q724): `covenant260 write zero_id` and
+    /// `covenant260 write same_id` (`fixtures/region-write/cases.txt`), each
+    /// `saves=1`. The pin's `HandleChangeEstateCovenantRequest`
+    /// (`EstateManagementModule.cs` 787-796) assigns unconditionally: it has
+    /// no zero-id guard, unlike the terrain writes' `if (texture.IsZero())
+    /// return;` at 637-638, and it does not compare the incoming id against the
+    /// one the model already holds. So a nil id lands like any other, and a
+    /// write of the held id still re-stamps and saves. Every other covenant
+    /// write test here and in `crates/ferroan-region/src/region_info_write.rs`
+    /// writes a non-nil id that differs from the seed, which leaves a mutant
+    /// that added either guard green; the two cases below are what redden it.
+    ///
+    /// The oracle re-seeds before each write (`Program.cs` 1078-1092), so this
+    /// re-installs the model too: the seed is covenant `...d2` at stamp 1234567
+    /// in both, and each write replaces the id and the stamp together.
+    #[test]
+    fn a_covenant_write_lands_a_zero_id_and_re_stamps_the_id_it_holds() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(726);
+        let (_, feed, _) = attach(&frame, agent);
+        let seed_model = || {
+            let mut model = crate::region_info::RegionInfoModel::default();
+            model.settings.covenant = Uuid::from_u128(0xd2);
+            model.settings.covenant_datetime = 1_234_567;
+            model
+        };
+        let install = |model: crate::region_info::RegionInfoModel| {
+            frame
+                .set_region_info_model(model)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        install(seed_model());
+
+        // `zero_id`: a nil covenant over the seeded `...d2` lands.
+        let settings = frame
+            .write_covenant(Uuid::nil(), 1_700_000_101)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            settings.covenant,
+            Uuid::nil(),
+            "the pin's handler has no zero-id guard, so a nil id stores"
+        );
+        assert_eq!(settings.covenant_datetime, 1_700_000_101);
+        frame.estate_covenant_request(agent).unwrap();
+        let zeroed = wait_for_covenant_replies(&feed);
+        assert_eq!(zeroed.len(), 1, "one reply per request");
+        assert_eq!(zeroed[0].data.covenant_id, Uuid::nil());
+        assert_eq!(zeroed[0].data.covenant_timestamp, 1_700_000_101);
+
+        // `same_id`: re-seeded, the write of the id the model already holds
+        // still re-stamps. An early-out on a held id would leave the answer at
+        // the seed's 1234567.
+        install(seed_model());
+        let held = Uuid::from_u128(0xd2);
+        let settings = frame
+            .write_covenant(held, 1_700_000_102)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(settings.covenant, held, "the held id is written back");
+        assert_eq!(
+            settings.covenant_datetime, 1_700_000_102,
+            "the handler does not compare against the held id, so the stamp is taken again"
+        );
+        frame.estate_covenant_request(agent).unwrap();
+        let repeated = wait_for_covenant_replies(&feed);
+        assert_eq!(repeated.len(), 1, "one reply per request");
+        assert_eq!(repeated[0].data.covenant_id, held);
+        assert_eq!(repeated[0].data.covenant_timestamp, 1_700_000_102);
     }
 
     /// Poll `feed` until it holds a covenant reply, then return every reply it

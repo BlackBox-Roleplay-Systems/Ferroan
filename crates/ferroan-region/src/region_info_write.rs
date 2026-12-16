@@ -3023,6 +3023,130 @@ mod tests {
         drop(dir);
     }
 
+    /// Poll the stored row until a covenant write has stamped it `stamp`, and
+    /// answer the covenant that write left (Q724). Only `save_covenant_row`
+    /// moves that column, so a job that wrote nothing — or that wrote and
+    /// skipped its save — times out here instead of letting the test describe a
+    /// row the worker never finished.
+    async fn wait_covenant_row(connection: &str, stamp: i32) -> (Uuid, i32) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let SettingsSource::Row(Some(row)) =
+                    open_region_settings(connection, stored_region(), ObjectStoreKind::Sqlite)
+                        .await
+                        .unwrap()
+                    && row.covenant_datetime == stamp
+                {
+                    break (row.covenant, row.covenant_datetime);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker stored the covenant")
+    }
+
+    /// The two covenant rows the fixture records that no other covenant test
+    /// here reaches (Q724): `covenant260 write zero_id` and
+    /// `covenant260 write same_id` (`fixtures/region-write/cases.txt`), each
+    /// `saves=1` with `saved_covenant` equal to the id that was written. The
+    /// pin's `HandleChangeEstateCovenantRequest`
+    /// (`EstateManagementModule.cs` 787-796) assigns, saves and triggers
+    /// unconditionally: it carries no zero-id guard, unlike the terrain writes'
+    /// `if (texture.IsZero()) return;` at 637-638, and it never compares the
+    /// incoming id against the covenant the settings already hold. The test
+    /// above walks two non-nil ids that differ from the seed, so a mutant that
+    /// added either guard — a refusal of the nil id, or an early-out when the
+    /// held id equals the new one — would leave it green, and these three jobs
+    /// are what redden it.
+    ///
+    /// The oracle re-seeds before every row (`Program.cs` 1078-1092), so its
+    /// three write rows are three facts read independently; this walks one live
+    /// model in the fixture's order and reads each off the stored row, which is
+    /// the pin's `Save()` (795) landing every time. The first job's id differs
+    /// from the seed's, which makes the second — the same id the model now
+    /// holds — the `same_id` case, and the third writes zero over that non-nil
+    /// id, the `zero_id` case.
+    #[tokio::test]
+    async fn a_covenant_packet_stores_a_zero_id_and_re_stamps_a_repeat() {
+        let (dir, connection) = scratch_store("covenant-zero-and-same");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let viewer = Uuid::from_u128(132);
+        let feed = open_viewer(&frame, viewer).await;
+
+        // The seed the pin's own cases start from: a covenant and a stamp that
+        // no job below writes first, so each of the three is a change.
+        let mut model = ferroan_scene::RegionInfoModel::default();
+        model.settings.covenant = Uuid::from_u128(0x72400);
+        model.settings.covenant_datetime = 1_234_567;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        // `new_id`: the packet's id replaces the seed's.
+        let moved = Uuid::from_u128(0x72401);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![moved],
+            at: 1_700_000_100,
+        }))
+        .unwrap();
+        let (covenant, stamp) = wait_covenant_row(&connection, 1_700_000_100).await;
+        assert_eq!(covenant, moved, "the packet's id won the row");
+        assert_eq!(
+            stamp, 1_700_000_100,
+            "the stamp the region took for the packet"
+        );
+
+        // `same_id`: the id the model already holds, written again. The handler
+        // does not compare, so the row is saved a second time and carries the
+        // new stamp; an early-out would leave it at 1_700_000_100 and time out.
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![moved],
+            at: 1_700_000_101,
+        }))
+        .unwrap();
+        let (covenant, stamp) = wait_covenant_row(&connection, 1_700_000_101).await;
+        assert_eq!(covenant, moved, "the held id is what the row still holds");
+        assert_eq!(stamp, 1_700_000_101, "the repeat re-stamped and saved");
+
+        // `zero_id`: a nil covenant over that non-nil id. The handler has no
+        // zero guard, so the nil lands like any other id.
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![Uuid::nil()],
+            at: 1_700_000_102,
+        }))
+        .unwrap();
+        let (covenant, stamp) = wait_covenant_row(&connection, 1_700_000_102).await;
+        assert_eq!(covenant, Uuid::nil(), "a zero covenant stores");
+        assert_eq!(stamp, 1_700_000_102, "and it carries its own stamp");
+
+        // The (204) reply reads the model those writes left, so the stored row
+        // and the reply agree on both fields.
+        frame.estate_covenant_request(viewer).unwrap();
+        let reply = wait_for(|| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+        })
+        .await;
+        assert_eq!(reply.data.covenant_id, Uuid::nil());
+        assert_eq!(reply.data.covenant_timestamp, 1_700_000_102);
+        drop(dir);
+    }
+
     /// A covenant packet past [`COVENANT_BLOCKS_PER_PACKET`] is cut to the
     /// bound before it is queued and the cut reports (Q724, D257). The pin's
     /// `foreach` (11140-11144) fires one event per parameter block and each
