@@ -1065,6 +1065,90 @@ mod tests {
         );
     }
 
+    /// Q364's self-review, round fifteen: the debug channel's two delivery
+    /// forms disagree on the type by design, and the listen side's half had no
+    /// test. The pin rewrites object chat on `DEBUG_CHANNEL` to `DebugChannel`
+    /// before the viewers see it (`ChatModule.cs` 212) and tells the listen
+    /// manager that rewritten type, which puts it back:
+    /// `PhloxListenManager.DeliverChat` 493-498 takes `SpokenType ?? Say` when
+    /// the type arriving is `DebugChannel`, and `LSLSystemAPI.HostSimChat` 674
+    /// sets `SpokenType` to the type the script spoke before `Scene.SimChat`
+    /// runs, clearing it at 681. A debug-channel line is therefore range-limited
+    /// for a script by the range the type was **spoken** with, and carries no
+    /// range for a viewer. The two forms must not be made to agree: type 6 has
+    /// no cap on either side and the pin's own switch never sees it, so handing
+    /// the router the packet's type would both drop every debug listen and, had
+    /// the router's default arm been a range, let a debug chat reach a listener
+    /// at any distance.
+    #[tokio::test]
+    async fn a_debug_channel_line_is_spoken_range_for_a_listener_and_uncapped_for_its_owner() {
+        let source = Uuid::from_u128(0x9311);
+        let owner = Uuid::from_u128(0x9322);
+        let prim_at = [12.5, 40.0, 23.0];
+        let owner_at = [12.5, 240.0, 23.0]; // 200 m out: past every range
+        let near_prim = Uuid::from_u128(0x9331); // the debug channel, 5 m
+        let edge_prim = Uuid::from_u128(0x9332); // the debug channel, exactly 10 m
+        let far_prim = Uuid::from_u128(0x9333); // the debug channel, 200 m
+        let hub = RegionChat::new();
+        let mut owner_seat = hub.seat(owner, "Owner".to_owned());
+        let audience = hub.audience();
+        let here = places(&[
+            (source, prim_at),
+            (owner, owner_at),
+            (near_prim, [12.5, 45.0, 23.0]),
+            (edge_prim, [12.5, 50.0, 23.0]),
+            (far_prim, [12.5, 240.0, 23.0]),
+        ]);
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let near_item = Uuid::from_u128(0x9341);
+        let edge_item = Uuid::from_u128(0x9342);
+        let far_item = Uuid::from_u128(0x9343);
+        let channel = ferroan_scene::chat::DEBUG_CHANNEL;
+        assert!(router.add(near_item, near_prim, channel, "", Uuid::nil(), "") > 0);
+        assert!(router.add(edge_item, edge_prim, channel, "", Uuid::nil(), "") > 0);
+        assert!(router.add(far_item, far_prim, channel, "", Uuid::nil(), "") > 0);
+        let chat = ferroan_scene::chat::ScriptChat {
+            kind: ferroan_scripting::CHAT_WHISPER,
+            channel,
+            message: "debug whisper".to_owned(),
+            speaker: source,
+            name: "Prim".to_owned(),
+            position: prim_at,
+            owner,
+        };
+
+        // The viewer side: the owner is served 200 m out, because the packet
+        // carries type 6 and type 6 carries no range. The literal is the pin's
+        // own (`ChatTypeEnum.cs` 30-42: DebugChannel 6), not this crate's.
+        let packet = deliver_object_chat(&audience, &here, &mut router, &chat)
+            .expect("DEBUG_CHANNEL builds a viewer packet");
+        assert_eq!(packet.chat_data.chat_type, 6);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(
+            chat_of(&take(&mut owner_seat.rx)).len(),
+            1,
+            "the owner is served 200 m out"
+        );
+
+        // The listen side: the spoken type's range, not the channel's and not
+        // the packet's. A router handed type 6 instead of the whisper delivers
+        // nothing at all, and one handed no range at all delivers to the far
+        // prim too.
+        assert_eq!(
+            router.queue_len(near_item),
+            1,
+            "5 m hears the debug whisper"
+        );
+        assert_eq!(router.queue_len(edge_item), 0, "exactly 10 m does not");
+        assert_eq!(
+            router.queue_len(far_item),
+            0,
+            "200 m does not: the router is given the spoken type, not the packet's 6"
+        );
+    }
     /// Q364: the listens side. The spoken kind fixes the range — whisper 10,
     /// say 20, shout 100 metres — and the exact range is outside it, so a
     /// listener exactly at the range hears nothing while one just inside does.
