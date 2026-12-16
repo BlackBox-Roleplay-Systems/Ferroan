@@ -90,8 +90,8 @@ use crate::viewer_bakes::{
 use crate::world_map::{CircuitWorldMap, MapBlockRequestData, WorldMap};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
-    self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
-    UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
+    self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_DATAGRAM,
+    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
@@ -102,12 +102,13 @@ use ferroan_protocol::msgs::{
     MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction,
     ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams,
     ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelBuy, ParcelInfoRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
-    ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RezObject, SetAlwaysRun,
-    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, force_object_select, logout_reply, packet_ack, start_ping_check,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelBuy, ParcelDwellRequest,
+    ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -261,6 +262,19 @@ impl RootArrival {
         let _ = self.completed.send(());
     }
 }
+
+/// One `CompleteAgentMovement` packet whose circuit code matched, raised for
+/// the region's arrival listener.
+///
+/// The pin raises `OnCompleteMovementToRegion` for every
+/// `CompleteAgentMovement` whose `AgentData.CircuitCode` equals the view's
+/// (`LLClientView.cs` 9456–9463): no root-or-child guard and no dedup, so a
+/// view child's packet and a second root packet raise it too. The region's
+/// Hypergrid arrival listener (`hg_arrival.rs`) runs here; its fetch consumes
+/// the stored set, so a later firing finds the list empty exactly as the
+/// pin's does (`OfflineIMService.cs` 116–117).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovementComplete;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CircuitError {
@@ -458,6 +472,13 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelDwellRequest` (Q654). The parcel's local id — the one field
+    /// `HandleParcelDwellRequest` (`LLClientView.cs` 11006-11009) reads; the
+    /// packet's `ParcelID` is filled in on the sim and ignored. One post;
+    /// the frame answers the seated viewer with the `ParcelDwellReply` or
+    /// nothing. The general id check already covered the agent and the
+    /// session, and the pin's handler makes no second check.
+    ParcelDwellRequest { local_id: i32 },
     /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
     /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
     /// general id check already covered the agent and the session, and the
@@ -559,6 +580,15 @@ pub enum SceneCall {
     /// `EstateOwnerMessage` with the method `textureheights` (Q621), the same
     /// shape for 11077–11089.
     SetTerrainHeights(Vec<crate::estate_owner_message::TerrainHeightsMessage>),
+    /// `EstateOwnerMessage` with the method `setregionterrain` (Q622), the
+    /// nine arguments of `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720–723) converted at the circuit
+    /// (LLClientView.cs 11106–11114). One post, no answer, and a packet whose
+    /// length is not nine posts nothing (11098–11101). The region gates it,
+    /// clamps and writes the three water and limit fields, runs `SetWaterLevel`
+    /// when physics is on and the height changed (747–748) and fans `RegionInfo`
+    /// out to every client (753); the handshake is not sent on this path.
+    SetRegionTerrain(crate::estate_owner_message::RegionTerrainMessage),
     /// `EstateOwnerMessage` with the method `refreshmapvisibility`
     /// (LLClientView.cs 11290–11316), which reads no field of the packet
     /// beyond the method name. One post, no answer. The region gates it on
@@ -1538,6 +1568,11 @@ impl State {
                     message.parcel_data.data = data.to_vec();
                     encode_payload(&message)?
                 }
+                // `SendParcelDwellReply` (Q654): the frame's answer to the
+                // viewer's `ParcelDwellRequest`. The template leaves 219
+                // `Trusted Unencoded`, so `encode_payload`'s reliable, plain
+                // coding is the wire's, as the capture records.
+                AvatarPacket::ParcelDwellReply(packet) => encode_payload(packet)?,
                 // `SendParcelInfo` writes the reply through `OutPacket` on
                 // the land category (`LLClientView.cs` 3868), which is
                 // reliable, and the template marks packet 55 `Zerocoded`, so
@@ -1583,7 +1618,17 @@ impl State {
                     payload
                 }
             };
-            self.pending_task.push_back(payload);
+            // The pin writes the dwell reply on the land category
+            // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
+            // `LLClientView.cs` 4437-4450), so it joins the land bucket the
+            // arrival's land packets use; the other avatar packets ride the
+            // task outbox. `drain_land` gates the bucket on its own throttle
+            // and reliable window, as the pin's Land category does.
+            if matches!(packet, AvatarPacket::ParcelDwellReply(_)) {
+                self.pending_land.push_back(payload);
+            } else {
+                self.pending_task.push_back(payload);
+            }
         }
         Ok(())
     }
@@ -2397,6 +2442,40 @@ impl State {
             if let Ok(movement) = packet.decode::<CompleteAgentMovement>()
                 && movement.agent_data.circuit_code == expect.circuit_code
             {
+                // The pin's event fires for every matching packet, before the
+                // root-or-child dispatch below and with no dedup
+                // (`LLClientView.cs` 9456–9463), so the region's arrival
+                // listener sees a view child's packet and a second root packet
+                // exactly as it sees the first root's. A full or closed channel
+                // drops the event and the UDP loop moves on: a dropped firing
+                // costs nothing, because the region's wiring holds its fetch
+                // back while the forward delivers nothing
+                // (`ferroan-region`'s `hg_arrival.rs`), so no firing consumes
+                // the stored set, and once the fetch runs again the rows a
+                // dropped firing would have answered stay for a later arrival
+                // (`OfflineIMService.cs` 104–105, 116–117), and the first
+                // firing cannot be dropped because the channel starts empty.
+                // Only a full channel is the bound the
+                // `docs/limits/region.movement-listener.md` entry names, and
+                // only its drop carries the `region.movement-listener`
+                // readout: the channel's configured depth as the bound and one
+                // past it as the value, because `Sender::capacity` is the
+                // remaining capacity and reads 0 at the instant the full send
+                // failed. A closed channel's listener is gone rather than
+                // full, its drop is not a bound hit, and nothing is reported.
+                if let Some(listener) = self.arrival.movement.as_ref()
+                    && let Err(mpsc::error::TrySendError::Full(_)) =
+                        listener.try_send(MovementComplete)
+                {
+                    let configured = listener.max_capacity() as u64;
+                    ferroan_diag::drop_bound(
+                        REGION_MOVEMENT_LISTENER,
+                        Kind::Hard,
+                        configured,
+                        configured + 1,
+                        "movement",
+                    );
+                }
                 let view = self.return_slot.as_ref().is_some_and(|slot| slot.is_view());
                 let child = self
                     .return_slot
@@ -2544,6 +2623,21 @@ impl State {
                     SceneCall::ParcelSetOtherCleanTime {
                         local_id: request.parcel_data.local_id,
                         seconds: request.parcel_data.other_clean_time,
+                    },
+                );
+            }
+        } else if packet.id == ParcelDwellRequest::ID {
+            // `HandleParcelDwellRequest` (LLClientView.cs 11006-11009) reads
+            // only `Data.LocalID`; the packet's `ParcelID` is "filled in on
+            // sim" and ignored. The handler-table flag is the template's
+            // NeedValidateIDs ids, which `valid_packet_ids` above already
+            // ran; the pin's handler adds no second check, so this arm adds
+            // none either.
+            if let Ok(request) = packet.decode::<ParcelDwellRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelDwellRequest {
+                        local_id: request.data.local_id,
                     },
                 );
             }
@@ -3134,8 +3228,9 @@ impl State {
             // job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
-            // `texturecommit` (11092–11094) is Q623 and `setregionterrain`
-            // (11095+) is Q622; `getinfo` and the access cases are later rows.
+            // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
+            // blocks; `texturecommit` (11092–11094) is Q623, and `getinfo` and
+            // the access cases are later rows.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
                 if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
@@ -3154,6 +3249,13 @@ impl State {
                     && !heights.is_empty()
                 {
                     self.post_scene(expect.agent_id, SceneCall::SetTerrainHeights(heights));
+                }
+                // Q622: `setregionterrain` (11095–11125) reads exactly nine
+                // parameter blocks and fires one event with all nine converted
+                // arguments, so one packet posts one call or nothing at all —
+                // there is no per-block walk and no converted prefix here.
+                if let Some(terrain) = crate::estate_owner_message::set_region_terrain(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionTerrain(terrain));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -6033,6 +6135,7 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelDwellRequest { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelSelectObjects { .. }
@@ -6053,6 +6156,7 @@ mod tests {
                 | SceneCall::SetRegionInfo(_)
                 | SceneCall::SetTerrainTextures(_)
                 | SceneCall::SetTerrainHeights(_)
+                | SceneCall::SetRegionTerrain(_)
                 | SceneCall::RefreshMapVisibility
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),

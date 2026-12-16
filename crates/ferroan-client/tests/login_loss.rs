@@ -107,6 +107,7 @@ async fn login_through_loss(target: MsgId) {
         teleport: None,
         source_hop: None,
         return_slot: None,
+        movement: None,
         updates: None,
         bake: None,
     };
@@ -312,6 +313,7 @@ async fn login_through_burst(mode: Burst, budget: Duration) -> Vec<Observed> {
         teleport: None,
         source_hop: None,
         return_slot: None,
+        movement: None,
         updates: None,
         bake: None,
     };
