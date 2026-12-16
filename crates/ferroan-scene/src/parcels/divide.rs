@@ -865,14 +865,18 @@ mod tests {
     /// emptiness guard is no contract (docs/found/Q649.md measures both).
     /// The pin stores nothing for the class — the empty walk leaves area 0 and
     /// the `Area <= 0` guard at 1288-1289 refuses the empty bitmap — so the
-    /// pre-check's refusal is the same observable, and the elapsed bound is
-    /// what tells the two apart: two seconds against the fixed refusal's O(1)
-    /// and the walk-only codegen's tens of seconds in debug. Removing the
-    /// pre-check reddens the elapsed assertion in debug; the release codegen
-    /// masks that mutant — its hoisted emptiness guard makes the mutant's walk
-    /// cost µs there too — so two outcome assertions carry the release
-    /// profile: `(0, 0, 257, 4)`, east one metre past the edge, refuses where
-    /// a port that clipped only the walk to the region would divide it, its
+    /// pre-check's refusal is the same observable. The dropped pre-check's
+    /// witness is the diag-counter test beside this one, not a clock: the
+    /// walk path reports nothing — `land_at` is a pure lookup and the one
+    /// `refuse` site is the pre-check — so removing the pre-check leaves the
+    /// `parcel.divide-walk` counter unmoved, deterministically in every
+    /// profile. The wall-clock bound this test carried until the ninth merge
+    /// round's self-review measured the gate host's scheduler rather than the
+    /// code, and the release codegen masked the mutant anyway — its hoisted
+    /// emptiness guard makes the mutant's walk cost µs there too. Two outcome
+    /// assertions carry the clip-only mutant in every profile: `(0, 0, 257, 4)`,
+    /// east one metre past the edge, refuses where a port that clipped only the
+    /// walk to the region would divide it, its
     /// `selection_cells` accepting east one cell over, and the pin refuses it
     /// because the point at 256 throws (1031-1038); `(0, 0, 300, 4)` is the
     /// non-degenerate member of the class, an inner range that runs with the
@@ -898,15 +902,9 @@ mod tests {
             (0, 0, 300, 4),
             (0, 0, 257, 4),
         ] {
-            let started = std::time::Instant::now();
             assert!(
                 divide(&map, OWNER, &OPEN, selection).is_none(),
                 "{selection:?} stores nothing, as the pin does"
-            );
-            let elapsed = started.elapsed();
-            assert!(
-                elapsed < std::time::Duration::from_secs(2),
-                "{selection:?} refused in {elapsed:?} — the walk ran unbounded"
             );
         }
         assert_eq!(map.parcels().len(), 1, "nothing was stored");
@@ -930,8 +928,10 @@ mod tests {
     /// `parcel.divide-walk` counter by one and an admissible divide moves it
     /// by none. That is what kills a dropped report — the outcome assertions
     /// cannot, because the walk-only bound and the pre-check answer `None` for
-    /// every input of the class. The configured and observed numbers reach the
-    /// log ring, which has no reader, so they are documentation no test can
+    /// every input of the class. The same counter is the dropped pre-check's
+    /// witness: the walk path reports nothing, so a mutant that walks instead
+    /// leaves it unmoved in every profile. The configured and observed numbers
+    /// reach the log ring, which has no reader, so they are documentation no test can
     /// hold; the LIMITS row's `physics.prim-finite` records the same boundary.
     /// The lock keeps the delta exact: every test that fires the id holds it
     /// while it does.
