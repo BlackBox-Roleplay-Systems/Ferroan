@@ -18,12 +18,14 @@
 //!
 //! Ferroan patches that pinned tree (D167, Q418; Q481 added the two `ll*`
 //! files; Q476 added the list-entry type sniff and the strict UUID parse's
-//! dash check; Q247 added the state import setter). The engine is built from
-//! a copy, `slua-patched`, never from the pristine `slua-src` the sources
-//! fingerprint checks. The copy takes the five unified diffs
+//! dash check, Q548 the `bot*` declarations; Q247 added the state import
+//! setter). The engine is built from a copy, `slua-patched`, never from the
+//! pristine `slua-src` the sources fingerprint checks. The copy takes the
+//! five unified diffs
 //! [`PATCH_DIFFS`] lists, each applied strictly (every context and removed
 //! line must match at the hunk's own line, with no fuzz), and the declaration
-//! files among [`PATCH_FILES`], appended to `builtins.txt`.
+//! files among [`PATCH_FILES`], `ossl-builtins.txt` holding the generated
+//! `os*`, `iw*` and `bot*` names, appended to `builtins.txt`.
 //! The patch fingerprint is SHA-256 over all seven in the same
 //! path-and-bytes form, in the order [`PATCH_FILES`] lists them. Either
 //! fingerprint not matching stops the build. The build also writes
@@ -75,10 +77,10 @@ const PATCH_DIFFS: &[&str] = &[
 ];
 
 /// SHA-256 of [`PATCH_FILES`]. Changing any file changes this.
-const PATCH_FINGERPRINT: &str = "a4a0c2a236c865ec112d5696f106df2c396fc59483186ae2ed263fd852481fdd";
+const PATCH_FINGERPRINT: &str = "3f96e453192b93249dc8dc5840cf8e78e1c21878c27e58fedaa3129f28812dd0";
 
-/// The most parameters one OSSL or `iw*` form may declare. Keep equal to
-/// `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
+/// The most parameters one OSSL, `iw*` or `bot*` form may declare. Keep equal
+/// to `FERROAN_OSSL_MAX_PARAMS` in `src/executor.cpp`.
 const OSSL_MAX_PARAMS: usize = 12;
 
 const TARGETS: &[&str] = &[
@@ -644,6 +646,8 @@ fn write_ossl_forms(manifest: &Path, out: &Path) -> Result<(), Fail> {
             "ossl"
         } else if name.starts_with("iw") {
             "iw"
+        } else if name.starts_with("bot") {
+            "bot"
         } else {
             return Err(bad());
         };
