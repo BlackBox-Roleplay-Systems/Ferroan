@@ -22018,8 +22018,15 @@ impl Scene {
             DynamicTextureBody::Data => {
                 // 236-239: a missing part answers the zero. The part is
                 // resolved again inside `DataReceived`, as the pin resolves
-                // it twice (236, 475).
-                if self.objects.local_id_of_uuid(req.prim).is_none() {
+                // it twice (236, 475). Both resolutions walk
+                // `local_of_uuid`, the runtime-aware sibling of the
+                // admitted-only `local_id_of_uuid`: the pin's
+                // `GetSceneObjectPart` answers any part in the graph
+                // (`SceneGraph.cs` 1316-1336, `m_scenePartsByID`
+                // populated at insertion 506-508), so a prim rezzed this
+                // session — whose uuid exists only in `runtime.parts` —
+                // takes the request as an admitted part does.
+                if self.objects.local_of_uuid(req.prim).is_none() {
                     return DynamicTextureAnswer::Id {
                         asset: Uuid::nil(),
                         chat: None,
@@ -22196,8 +22203,10 @@ impl Scene {
         // 471-473: `iac == null` answers the zero. The store is built with
         // the frame, so the cache the pin asks the scene for is always
         // here.
-        // 475: the part.
-        let Some(local_id) = self.objects.local_id_of_uuid(updater.prim) else {
+        // 475: the part, through the same runtime-aware resolver the
+        // request's 236-239 check used — the pin's `GetSceneObjectPart`
+        // answers any part in the graph, rezzed this session included.
+        let Some(local_id) = self.objects.local_of_uuid(updater.prim) else {
             // 477-484: the null-part arm dereferences `part.ParentGroup`
             // and throws — unreachable from the vector path, which resolved
             // the part before it registered. Ferroan answers the zero the
@@ -22227,9 +22236,14 @@ impl Scene {
             crate::dynamic_texture::build_asset(part.owner_id, &updater.url, data, updater.disp);
         // 534: `iac.Cache(asset)`.
         self.dynamic_assets.cache(asset.clone());
-        // 536: `UpdatePart` — the face write and the dirty gate. A hidden
-        // or gone part writes nothing; the asset stays cached and the id
-        // still answers, as the pin's cache-then-write order leaves it.
+        // 536: `UpdatePart` — the face write and the dirty gate. The pin
+        // checks the part at 475 before it builds or caches anything, so a
+        // part gone by now already answered the zero above and nothing was
+        // cached; the cache-then-write order (534 before 536) shows here
+        // only for the write's own refusal arm — the part hidden between
+        // the 475 resolution and this call, which the frame's single thread
+        // cannot produce — and there the asset stays cached and the id
+        // still answers, as the pin's order leaves it.
         let written = self
             .objects
             .apply_dynamic_texture(local_id, asset.id, updater.face);
@@ -62946,6 +62960,161 @@ mod tests {
         assert!(
             sounds_in(&beyond_feed).is_empty(),
             "101 m is outside the stored 100 m too"
+        );
+    }
+
+    /// The pin resolves the request's part through `GetSceneObjectPart`
+    /// (`DynamicTextureModule.cs` 236, 475), which answers any part in the
+    /// graph: `m_scenePartsByID` is populated at insertion
+    /// (`SceneGraph.cs` 506-508) and read at 1316-1336, deleted groups
+    /// excepted. A prim rezzed this session — whose uuid exists only in
+    /// `runtime.parts`, the admitted `by_uuid` map being written at admit
+    /// alone — therefore takes a dynamic-texture request exactly as an
+    /// admitted part does, and the frame's two resolution points (the
+    /// 236-239 check in `dynamic_texture_add` and the `DataReceived`
+    /// re-resolution at 475) walk the runtime-aware `local_of_uuid`, the
+    /// sibling the sit and sound paths already use.
+    ///
+    /// The production rez is the sound test's, and the request drives the
+    /// public entry — the same `Request::DynamicTexture` the frame thread
+    /// serves — with the recording's all-sides vector request: empty
+    /// extras, blend off, alpha 255, `DISP_TEMP | DISP_EXPIRE` (3), face
+    /// `ALL_SIDES`. The mutation this kills: either resolution point
+    /// reading the admitted-only `local_id_of_uuid` answers the zero the
+    /// pin's null arm answers, and the first assertion fails.
+    #[test]
+    fn a_rezzed_prim_takes_a_dynamic_texture_request() {
+        use crate::dynamic_texture::{
+            ALL_SIDES, DynamicTextureAnswer, DynamicTextureBody, DynamicTextureRequest,
+        };
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(0x817);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+
+        // The production rez: the worker's completion call, with the item
+        // and its asset as the worker's read would hand them. A copyable
+        // item stays and the answer is false.
+        let mut stored = blank_part();
+        stored.uuid = Uuid::from_u128(0x717);
+        stored.name = "Rez Box".into();
+        stored.owner_id = owner;
+        stored.owner_mask = PERM_ALL_AND_EXPORT;
+        stored.base_mask = PERM_ALL_AND_EXPORT;
+        stored.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        stored.shape.pcode = 9;
+        stored.shape.scale = [0.5; 3];
+        let asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored],
+        })
+        .into_bytes();
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                RezFromInventory {
+                    item: RezItem {
+                        id: Uuid::from_u128(0x517),
+                        asset_id: Uuid::from_u128(0x518),
+                        folder: Uuid::from_u128(0x519),
+                        owner,
+                        name: "Rez Box".into(),
+                        description: "from the inventory".into(),
+                        current_permissions: PERM_ALL_AND_EXPORT,
+                        base_permissions: PERM_ALL_AND_EXPORT,
+                        next_permissions: PERM_MOVE | PERM_TRANSFER,
+                        everyone_permissions: 0,
+                        group_permissions: 0,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                    },
+                    asset: RezAsset::Data(asset),
+                    ray_start: [128.0, 128.0, 40.0],
+                    ray_end: [128.0, 128.0, 25.0],
+                    ray_target: Uuid::nil(),
+                    ray_end_is_intersection: false,
+                    rez_selected: false,
+                    group: Uuid::nil(),
+                    propagate: true,
+                    bypass: false,
+                    region_name: "Fixture".into(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+
+        let local_id = frame.objects.runtime_ids()[0];
+        let prim = frame
+            .objects
+            .view(local_id)
+            .expect("the runtime part")
+            .part
+            .uuid;
+        assert!(
+            frame.objects.local_id_of_uuid(prim).is_none(),
+            "the admitted index misses the rezzed uuid"
+        );
+
+        // The recording's all-sides vector request.
+        let request = DynamicTextureRequest {
+            prim,
+            content_type: "vector".to_owned(),
+            body: DynamicTextureBody::Data,
+            extra_params: String::new(),
+            blend: false,
+            alpha: 255,
+            disp: 3,
+            face: ALL_SIDES,
+        };
+        let answer = frame
+            .dynamic_texture(request)
+            .expect("the request")
+            .blocking_wait()
+            .expect("the answer");
+        let (asset_id, chat) = match answer {
+            DynamicTextureAnswer::Id { asset, chat } => (asset, chat),
+            other => panic!("the request answered {other:?}"),
+        };
+        assert!(chat.is_none(), "the data path wrote a chat");
+        assert_ne!(
+            asset_id,
+            Uuid::nil(),
+            "the request on a rezzed prim answered the zero"
+        );
+        assert_eq!(asset_id.get_version_num(), 4, "the id is not version 4");
+
+        // The asset is cached and the face write landed on the runtime part.
+        assert!(
+            frame.dynamic_assets().get(asset_id).is_some(),
+            "the rendered asset never reached the cache"
+        );
+        let part = frame.objects.view(local_id).expect("the runtime part").part;
+        let entry = crate::prim_appearance::parsed_entry(&part.shape.texture);
+        assert_eq!(
+            entry
+                .default_view()
+                .map(|face| face.texture_id)
+                .unwrap_or(Uuid::nil()),
+            asset_id,
+            "the face write never landed on the rezzed part"
         );
     }
 
