@@ -8,7 +8,9 @@
 // 0 to 5 and InWorldz's 10001 and 10002 — shouts
 // `LSL Runtime Error: llSetVehicleType(<type>) is not valid.` through
 // `LSLError` (277, `ScriptShoutError`) and returns; the null host returns
-// inside the try (2565); and otherwise the call runs
+// inside the try (2566), and the guard's own first condition is the group
+// test (2559), so a call whose part is gone never reaches it; and otherwise
+// the call runs
 // `RootPart.SetVehicleType(type)` (SceneObjectPart.cs 3874-3897), which drops
 // the part's `SOPVehicle`, builds a fresh one for any type but `TYPE_NONE`,
 // runs `ProcessTypeChange` over it and hands the code to `PhysActor` when the

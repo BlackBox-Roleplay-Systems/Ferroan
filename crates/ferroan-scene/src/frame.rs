@@ -17549,7 +17549,9 @@ impl Scene {
 
     /// `llSetVehicleType` (Q472): the guard, then the store the type's row
     /// builds. A part with no group or a hidden one answers the pin's null
-    /// host with nothing run (2558 and 2565). A type outside 0 to 5 and
+    /// host with nothing run, and never reaches the guard: the guard's own
+    /// first condition is the group test (2559) and the try block returns at
+    /// 2566. A type outside 0 to 5 and
     /// InWorldz's 10001 and 10002 (`VehicleTypeValid`, 2550) shouts
     /// `llSetVehicleType(<type>) is not valid.` and stores nothing. `TYPE_NONE`
     /// nulls the store and returns, as `SetVehicleType` does at 3876 and
@@ -17595,16 +17597,20 @@ impl Scene {
     }
 
     /// `llSetVehicleFloatParam` (Q472): the guard, then the store. The guard
-    /// (2575-2581) runs before the null-host test and refuses a value that is
-    /// not a number or a code that is neither a float parameter nor a vector
-    /// one — a vector parameter also takes one float for all three of its axes,
-    /// the comment at 2573 — with `llSetVehicleFloatParam(<param>, <value>) is
-    /// not valid.`, the value in .NET's en-US general spelling
-    /// (`float.ToString()`, which [`crate::xml::format_f32`] gives and writes
-    /// an infinity as U+221E). A part that is not a vehicle stores nothing
-    /// (3927-3928) and reaches no actor. Otherwise `ProcessFloatVehicleParam`
-    /// clamps and stores (SOPVehicle.cs 96-238) and the worker takes the same
-    /// pair.
+    /// (2575-2580) carries the group-present test as its first condition, so it
+    /// refuses a call whose group is present and not deleted and whose value is
+    /// not a number or whose code is neither a float parameter nor a vector one
+    /// — a vector parameter also takes one float for all three of its axes, the
+    /// comment at 2573 — with `llSetVehicleFloatParam(<param>, <value>) is not
+    /// valid.`, the value in .NET's en-US general spelling (`float.ToString()`,
+    /// which [`crate::xml::format_f32`] gives and writes an infinity as
+    /// U+221E). A call whose part is gone therefore never reaches the guard and
+    /// answers the pin's null host silently, which is what the handler's owner
+    /// lookup and describe give and what the pin's own try block gives at 2583;
+    /// `a_gone_part_answers_the_null_host_on_all_seven` holds that order on both
+    /// surfaces. A part that is not a vehicle stores nothing (3927-3928) and
+    /// reaches no actor. Otherwise `ProcessFloatVehicleParam` clamps and stores
+    /// (SOPVehicle.cs 96-238) and the worker takes the same pair.
     fn scene_set_vehicle_float_param(
         &mut self,
         call: &SceneCall,
@@ -17646,13 +17652,15 @@ impl Scene {
     }
 
     /// `llSetVehicleVectorParam` (Q472): the guard, then the store. The guard
-    /// (2591-2598) refuses a component that is not a number or a code that is
-    /// not a vector parameter, with `llSetVehicleVectorParam(<param>, <value>)
-    /// is not valid.` and the value in OpenMetaverse's `<x, y, z>`, each
-    /// component in .NET's en-US general spelling. The store is this row's
-    /// motor direction, per-axis timescales and wind efficiencies
-    /// (`SOPVehicle.cs` 241-305); a part that is not a vehicle stores nothing
-    /// (3940-3941) and reaches no actor.
+    /// (2591-2596) carries the group-present test as its first condition, as
+    /// the float's does, and refuses a component that is not a number or a code
+    /// that is not a vector parameter, with `llSetVehicleVectorParam(<param>,
+    /// <value>) is not valid.` and the value in OpenMetaverse's `<x, y, z>`,
+    /// each component in .NET's en-US general spelling. A call whose part is
+    /// gone answers the pin's null host silently at 2599 instead, and never
+    /// reaches the guard. The store is this row's motor direction, per-axis
+    /// timescales and wind efficiencies (`SOPVehicle.cs` 241-305); a part that
+    /// is not a vehicle stores nothing (3940-3941) and reaches no actor.
     fn scene_set_vehicle_vector_param(
         &mut self,
         call: &SceneCall,
@@ -17694,11 +17702,15 @@ impl Scene {
     }
 
     /// `llSetVehicleRotationParam` (Q472): the null host first and the guard
-    /// after it — the order this row's other two parameter calls reverse
-    /// (2607-2612) — then the store. A component that is not a number or a code
-    /// that is not the reference frame, 44 (`VehicleRotationParamValid`, 2555),
-    /// refuses with `llSetVehicleRotationParam(<param>, <value>) is not valid.`
-    /// and the rotation in OpenMetaverse's `<x, y, z, w>`. What is stored is
+    /// after it (2607, then 2608-2612), then the store. That is the reverse of
+    /// the order the row's other two parameter calls are written in, and it is
+    /// not an observable difference: the float and vector guards carry the same
+    /// group-present test as their first condition, so all three answer a gone
+    /// part silently and shout only for a call the scene holds. A component
+    /// that is not a number or a code that is not the reference frame, 44
+    /// (`VehicleRotationParamValid`, 2555), refuses with
+    /// `llSetVehicleRotationParam(<param>, <value>) is not valid.` and the
+    /// rotation in OpenMetaverse's `<x, y, z, w>`. What is stored is
     /// [`Self::normalized_rot`] of the argument (2613), and the worker takes
     /// that same normalized rotation, as 3958's `rotation` parameter is.
     fn scene_set_vehicle_rotation_param(

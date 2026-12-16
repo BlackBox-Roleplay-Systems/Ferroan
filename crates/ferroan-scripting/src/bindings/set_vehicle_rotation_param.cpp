@@ -6,10 +6,15 @@
 // `llSetVehicleRotationParam(int param, Quaternion rot)` (LSLSystemAPI.cs
 // 2605-2614 at Pin10 7dbaf74dd6), and its order is the one of the row's other
 // two parameter calls reversed: the null-host test comes first (2607) and the
-// guard after it (2608-2612), so a part with no group answers silently where
-// the float and vector bodies shout, and the guard refuses a component that is
-// not a number or a code that is not `VehicleRotationParamValid` (2555: the
-// reference frame, 44, alone) with `LSL Runtime Error:
+// guard after it (2608-2612). The reversal is not an observable difference:
+// the float and vector guards carry the same group-present test as their first
+// condition (2575-2576 and 2591-2592), so all three bodies answer a part with
+// no group silently and shout only for a call the scene holds, and
+// `a_gone_part_answers_the_null_host_on_all_seven` in
+// crates/ferroan-scene/src/frame/tests/vehicle_replay.rs holds that on both
+// surfaces. The guard here refuses a component that is not a number or a code
+// that is not `VehicleRotationParamValid` (2555: the reference frame, 44,
+// alone) with `LSL Runtime Error:
 // llSetVehicleRotationParam(<param>, <value>) is not valid.` through
 // `LSLError` (277), the rotation's text OpenMetaverse's `<x, y, z, w>`. The
 // body carries no `PhySleep` the other three do (2569, 2586, 2602), and what
