@@ -2779,6 +2779,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelPropertiesUpdate { local_id, args } => {
             queued(frame.parcel_properties_update(agent, local_id, args))
         }
+        SceneCall::ParcelBuy(args) => queued(frame.parcel_buy(args)),
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
