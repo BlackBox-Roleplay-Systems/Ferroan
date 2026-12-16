@@ -4076,6 +4076,20 @@ static class NpcOracle
                 MovementNavState(run, world, bot, "arrived_");
                 run.Flag("hold_wait_in_future", Environment.TickCount64
                     < (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil"));
+                // The bot stands back at the seat the create gave it before the
+                // re-wander, as the Rust stage does. The re-wander draws into
+                // the same box the point the bot is standing on came from, and
+                // inside the real move door's 0.5 m window the synchronous
+                // first update (`ScenePresence.cs` 3303-3305 at 0.5) ends the
+                // stored move on the spot; this double is a pure recorder and
+                // keeps the argument, so the recording answers the count and
+                // not the ending (docs/found/Q635.md). Left in place the two
+                // sides would disagree on an unrelated draw about one run in
+                // 500. The seat is 88 m off the box's nearest corner, and
+                // neither the draw (1345-1347 reads the origin and the
+                // distances, never the bot) nor anything recorded below reads
+                // the position, so the recording is unchanged.
+                botSp.AbsolutePosition = ScenarioPosition;
                 // The wait's float form. The script binding boxes the LSL
                 // variant's own data (`LSLSystemAPI.cs` 19094) and
                 // `BotOptionTypesOk` (19070-19075) admits an Integer or a

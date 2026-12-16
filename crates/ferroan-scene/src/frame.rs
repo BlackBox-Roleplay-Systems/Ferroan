@@ -37371,6 +37371,26 @@ mod tests {
             compare_wander_point(
                 &rows, s, "start_", &scene, bot, origin, distances, 0.0, false,
             );
+            // The seat the create gave the bot, which the stage below puts it
+            // back on before the re-wander. The re-wander draws into the same
+            // box the point the bot is standing on came from, and a second
+            // draw inside the move door's close-enough window would end the
+            // stored move on Ferroan's synchronous first update
+            // (`ScenePresence.cs` 3304, `HandleMoveToTargetUpdate(0.5f)`)
+            // where the doubled presence keeps the module's argument —
+            // `ScenePresence.cs` is not compiled here (D193), so the fixture
+            // records the count and not the ending. Left in place the stage
+            // fails on that unrelated draw about one run in 500, which
+            // docs/found/Q635.md measures. The seat is the oracle's
+            // `ScenarioPosition`, and the assertion is the geometry that makes
+            // the stage deterministic rather than the distance being assumed.
+            let seat = pose_of(&scene, bot);
+            let off_x = (seat[0] - origin[0]).abs() - distances[0];
+            let off_y = (seat[1] - origin[1]).abs() - distances[1];
+            assert!(
+                off_x > MOVE_TO_TOLERANCE || off_y > MOVE_TO_TOLERANCE,
+                "{s}: the seat stands off the wander box by {off_x} / {off_y}"
+            );
             // The drawn point, read back as the oracle reads its record's.
             let drawn = nav_record(&scene, bot)
                 .expect("the record")
@@ -37387,6 +37407,9 @@ mod tests {
                 scene_now_ms() < held.nav_wait_until,
                 "{s}: the hold's deadline is not in the future"
             );
+            // Back onto the seat the arrival left, as the oracle's scenario
+            // does, so the re-wander's draw cannot reach the move's window.
+            set_pose(&mut scene, bot, seat);
             // The wait's float form, recorded from its own input: the binding
             // boxes either an integer or a float (`LSLSystemAPI.cs`
             // 19070–19075, 19094) and `Convert.ToSingle` (1332–1333) reads both
