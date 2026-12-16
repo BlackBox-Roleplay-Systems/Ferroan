@@ -687,6 +687,72 @@ pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
     map
 }
 
+/// One parcel covering a 256 m region at a `LandData.Dwell`, exported the
+/// way [`test_parcel_cover`] is: the Q654 dwell wire replay (ferroan-client's
+/// circuit test) compiles this crate as a dependency and builds its frame
+/// with it, so `cfg(test)` would hide the constructor. This is a test fixture
+/// builder, not a region input: the live parcel map comes from the parcel
+/// store at startup, and no viewer edit moves `Dwell`.
+#[doc(hidden)]
+pub fn test_parcel_dwell(owner: Uuid, dwell: f32) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let mut parcel = Parcel::estate_land(owner, 1);
+    parcel.local_id = 1;
+    parcel.area = 256 * 256;
+    parcel.simwide_area = parcel.area;
+    parcel.dwell = dwell;
+    map.parcels.push(parcel);
+    Arc::make_mut(&mut map.cells).fill(1);
+    map.set_estate(Some(owner), Vec::new(), false);
+    map
+}
+
+/// One parcel of the Q654 dwell replay: its local id, its `LandData.Dwell`
+/// and the cell rectangles its bitmap marks, in cell coordinates
+/// (inclusive `(x0, y0, x1, y1)` pairs over the 4 m grid).
+#[cfg(test)]
+pub struct DwellCase {
+    /// The parcel's `LocalID`, which the map's cell grid stores.
+    pub local_id: i32,
+    /// The parcel's `LandData.Dwell`, sent in the reply as the packet's
+    /// float.
+    pub dwell: f32,
+    /// The marked cells, as inclusive cell-coordinate rectangles.
+    pub rects: Vec<(i32, i32, i32, i32)>,
+}
+
+/// The Q654 dwell replay's region map: the fixture's case parcels over a
+/// 256 m region, each marking its rectangles and carrying its dwell.
+/// `cfg(test)` like [`test_parcel_bands`]: the replay lives in this crate's
+/// frame tests, and a fixture builder that writes into `map.cells` stays out
+/// of the production library.
+#[cfg(test)]
+pub fn test_dwell_map(parcels: &[DwellCase]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    for case in parcels {
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = case.local_id;
+        parcel.dwell = case.dwell;
+        map.parcels.push(parcel);
+        let width = map.width as i32;
+        let cells = Arc::make_mut(&mut map.cells);
+        for &(x0, y0, x1, y1) in &case.rects {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let index = (y * width + x) as usize;
+                    cells[index] = case.local_id as u32;
+                }
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
 /// One band of parcels for [`test_parcel_bands`]: the integer-metre X range a
 /// parcel covers across every Y, and the `LandData` values its row carries.
 ///
