@@ -129,8 +129,11 @@ const MAX_SAVE_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
 /// 262,144 `assets/` members in one saved OAR. The same figure as
 /// `oar.save-members` and `oar.members`: the gathered ids become members, so
 /// the asset bound is the member bound, and an archive Ferroan writes is one
-/// Ferroan's own reader accepts.
-const MAX_SAVE_ASSET_MEMBERS: u64 = 262_144;
+/// Ferroan's own reader accepts. The gatherer enforces the figure as ids are
+/// admitted (`save_assets.rs`), and [`check_plan`] counts the gathered ids
+/// again over the caller's whole plan, which a multi-region save may merge
+/// from more than one gather.
+pub(super) const MAX_SAVE_ASSET_MEMBERS: u64 = 262_144;
 /// 4 GiB in one saved OAR, every member body and the control file added
 /// together. The pin caps nothing: `TarArchiveWriter` declares each member's
 /// size and `ArchiveWriteRequest.Save` writes every body it is given, while
@@ -142,7 +145,7 @@ const MAX_SAVE_ASSET_MEMBERS: u64 = 262_144;
 /// pin's on any failure after the first header.
 const MAX_SAVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-const OAR_ROUTE: &str = "oar";
+pub(super) const OAR_ROUTE: &str = "oar";
 
 /// One region the save writes: what `ArchiveWriteRequest` reads from a `Scene`.
 #[derive(Clone, Debug)]
@@ -883,21 +886,15 @@ where
 /// The member count, the gathered asset count and every member path, before a
 /// header is written.
 fn check_plan(plan: &[SaveMember], assets: &[(Uuid, i8)]) -> Result<(), SaveError> {
-    let count = plan.len() as u64;
-    if count > MAX_SAVE_MEMBERS {
-        ferroan_diag::refuse(
-            OAR_SAVE_MEMBERS,
-            Kind::Hard,
-            MAX_SAVE_MEMBERS,
-            count,
-            OAR_ROUTE,
-        );
-        return Err(SaveError::Members { observed: count });
-    }
-    // `oar.save-asset-members`, charged over the gathered ids rather than over
-    // the plan's `assets/` entries: the two are equal whenever every gathered
-    // id is planned, and the gathered count is the one the gatherer holds in
-    // memory before any path exists.
+    // `oar.save-asset-members` first: the plan carries the control file plus
+    // every gathered id's `assets/` member, so a gathered count over the cap
+    // carries the plan over its own too, and the gathered figure is the
+    // specific cause the readout names. The gatherer enforces the same cap as
+    // ids are admitted (`save_assets.rs`), so one gather answers at most the
+    // cap; this gate is the second one, for a caller that merges more than
+    // one gather's ids — the pin's `ArchiveWriteRequest.Save` gathers every
+    // region into one shared dictionary (176–181, 250–290) — and it runs
+    // before the first header is written, so a refused save writes nothing.
     let asset_count = assets.len() as u64;
     if asset_count > MAX_SAVE_ASSET_MEMBERS {
         ferroan_diag::refuse(
@@ -910,6 +907,17 @@ fn check_plan(plan: &[SaveMember], assets: &[(Uuid, i8)]) -> Result<(), SaveErro
         return Err(SaveError::AssetMembers {
             observed: asset_count,
         });
+    }
+    let count = plan.len() as u64;
+    if count > MAX_SAVE_MEMBERS {
+        ferroan_diag::refuse(
+            OAR_SAVE_MEMBERS,
+            Kind::Hard,
+            MAX_SAVE_MEMBERS,
+            count,
+            OAR_ROUTE,
+        );
+        return Err(SaveError::Members { observed: count });
     }
     for member in plan {
         let len = member.path.len() as u64;
@@ -2650,6 +2658,42 @@ mod tests {
             "{error}"
         );
         assert!(ferroan_diag::metrics().contains("oar.save-asset-members"));
+    }
+
+    /// The gathered-asset cap reports before the member cap when a plan is
+    /// over both: the plan carries the control file plus every gathered id's
+    /// member, so the gathered figure is the specific cause and the readout
+    /// names it. The gatherer's own admission gate keeps one gather at or
+    /// under the cap; a caller that merges more than one gather's ids — the
+    /// pin gathers every region into one shared dictionary
+    /// (`ArchiveWriteRequest.cs` 176–181, 250–290) — reaches this gate.
+    #[test]
+    fn the_asset_cap_reports_before_the_member_cap_when_both_are_over() {
+        let mut scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
+        scene.parcels = (1..=MAX_SAVE_MEMBERS as u128 - 2)
+            .map(Uuid::from_u128)
+            .collect();
+        let assets: Vec<(Uuid, i8)> = (0..=MAX_SAVE_ASSET_MEMBERS)
+            .map(|index| {
+                (
+                    Uuid::from_u128(u128::from(index) + 1),
+                    crate::oar::save_assets::TEXTURE,
+                )
+            })
+            .collect();
+        let mut group = ScenesGroup::new();
+        group.add_scene(&scene);
+        group.calc_scene_locations();
+        let plan = member_plan(&group, false, &assets).unwrap();
+        let error = check_plan(&plan, &assets).unwrap_err();
+        assert!(
+            matches!(error, SaveError::AssetMembers { observed } if observed == MAX_SAVE_ASSET_MEMBERS + 1),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains(OAR_SAVE_ASSET_MEMBERS),
+            "{error}"
+        );
     }
 
     /// `oar.save-bytes`, the bound `oar.save-member-bytes` waits for. A 4 GiB

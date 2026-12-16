@@ -75,9 +75,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use uuid::Uuid;
 
+use ferroan_diag::{Kind, OAR_SAVE_ASSET_MEMBERS, refuse};
+
 use crate::objects::{ObjectGroup, ObjectPart};
 use crate::prim_appearance::{number_of_sides, parsed_entry};
 use crate::xml;
+
+use super::save::{MAX_SAVE_ASSET_MEMBERS, OAR_ROUTE};
 
 /// `AssetType.Texture` (UuidGatherer.cs 400, and the extension table's
 /// `_texture.jp2`).
@@ -554,13 +558,48 @@ impl UuidGatherer {
         self.index.contains_key(&id)
     }
 
-    /// `GatheredUuids[uuid] = type`.
-    fn record(&mut self, id: Uuid, type_code: i8) {
+    /// The `oar.save-asset-members` budget: the ids the gatherer holds across
+    /// the sets that hold them. An id can sit in two sets at once — the
+    /// embedded scans mark it uncertain and queue it — so the sum overcounts,
+    /// and the cap it is checked against is a capacity rather than a count of
+    /// members; `check_plan` counts the members themselves.
+    fn held_ids(&self) -> usize {
+        self.index.len() + self.queued.len() + self.failed.len() + self.uncertain.len()
+    }
+
+    /// Whether the gatherer already holds the id outside the gathered list.
+    fn held_elsewhere(&self, id: &Uuid) -> bool {
+        self.queued.contains(id) || self.failed.contains(id) || self.uncertain.contains(id)
+    }
+
+    /// `GatheredUuids[uuid] = type`, under the `oar.save-asset-members` gate:
+    /// a new id enters the list only while the gatherer holds fewer than the
+    /// cap's worth of ids, so the ids one asset's bytes name cannot grow it
+    /// without bound. An id the gatherer already holds elsewhere is counted
+    /// against the cap and the pin's assignment happens for it regardless; a
+    /// refused new id reports through `ferroan_diag` and is dropped, and the
+    /// pin caps nothing (`GatheredUuids` is a `Dictionary` with no ceiling,
+    /// 233).
+    fn record(&mut self, id: Uuid, type_code: i8) -> bool {
         match self.index.get(&id).copied() {
-            Some(at) => self.gathered[at].1 = type_code,
+            Some(at) => {
+                self.gathered[at].1 = type_code;
+                true
+            }
             None => {
+                if !self.held_elsewhere(&id) && self.held_ids() >= MAX_SAVE_ASSET_MEMBERS as usize {
+                    refuse(
+                        OAR_SAVE_ASSET_MEMBERS,
+                        Kind::Hard,
+                        MAX_SAVE_ASSET_MEMBERS,
+                        self.held_ids() as u64,
+                        OAR_ROUTE,
+                    );
+                    return false;
+                }
                 self.index.insert(id, self.gathered.len());
                 self.gathered.push((id, type_code));
+                true
             }
         }
     }
@@ -603,8 +642,7 @@ impl UuidGatherer {
         if self.queued.contains(&id) {
             return false;
         }
-        self.record(id, type_code);
-        true
+        self.record(id, type_code)
     }
 
     /// `AddForInspection(uuid)` (325–350): queue the id for inspection.
@@ -624,9 +662,58 @@ impl UuidGatherer {
         if self.queued.contains(&id) {
             return false;
         }
+        // The `oar.save-asset-members` gate: a new id is queued while the
+        // gatherer holds fewer than the cap's worth. An id the embedded
+        // scans' uncertain mark already holds is counted against the cap, so
+        // the mark reads as the admission it is and this does not report a
+        // second refusal for it.
+        if !self.uncertain.contains(&id) && self.held_ids() >= MAX_SAVE_ASSET_MEMBERS as usize {
+            refuse(
+                OAR_SAVE_ASSET_MEMBERS,
+                Kind::Hard,
+                MAX_SAVE_ASSET_MEMBERS,
+                self.held_ids() as u64,
+                OAR_ROUTE,
+            );
+            return false;
+        }
         self.queue.push_back(id);
         self.queued.insert(id);
         true
+    }
+
+    /// The embedded scans' mark and queue call (804–805), under the
+    /// `oar.save-asset-members` gate. The pin marks the parsed id uncertain
+    /// before it queues it, and the mark is what makes a rediscovered failed
+    /// id count as a possible non-asset rather than an error, so an id the
+    /// gatherer already holds keeps both calls. A gathered id's mark reads
+    /// nowhere — `note_failed` sees the uncertain set only for a failed id,
+    /// and no path fails one that is gathered — and its queue call the pin's
+    /// own checks answer with nothing, so the scan skips both rather than let
+    /// a walk over already-gathered ids grow the mark set without bound. A
+    /// `ToSkip` id is one of the pin's fixed literals and its mark is bounded
+    /// the same way. A new id passes the cap check here, and the queue call
+    /// reads the mark it just made as its own admission, so one refusal
+    /// reports once and leaves nothing behind.
+    fn mark_uncertain_and_queue(&mut self, id: Uuid) {
+        if self.index.contains_key(&id) {
+            return;
+        }
+        if !self.skip.contains(&id)
+            && !self.held_elsewhere(&id)
+            && self.held_ids() >= MAX_SAVE_ASSET_MEMBERS as usize
+        {
+            refuse(
+                OAR_SAVE_ASSET_MEMBERS,
+                Kind::Hard,
+                MAX_SAVE_ASSET_MEMBERS,
+                self.held_ids() as u64,
+                OAR_ROUTE,
+            );
+            return;
+        }
+        self.uncertain.insert(id);
+        self.add_for_inspection(id);
     }
 
     /// `AddForInspection(uuid, type)` (644–687): collect the uuids which
@@ -975,8 +1062,7 @@ impl UuidGatherer {
             {
                 Some(id) => {
                     if !id.is_nil() {
-                        self.uncertain.insert(id);
-                        self.add_for_inspection(id);
+                        self.mark_uncertain_and_queue(id);
                     }
                     index += 37;
                 }
@@ -1012,8 +1098,7 @@ impl UuidGatherer {
             match ferroan_llsd::parse_uuid_str(&window) {
                 Some(id) => {
                     if !id.is_nil() {
-                        self.uncertain.insert(id);
-                        self.add_for_inspection(id);
+                        self.mark_uncertain_and_queue(id);
                     }
                     index += 37;
                 }
@@ -1952,5 +2037,49 @@ mod tests {
         );
         assert!(gatherer.complete());
         assert_eq!(gatherer.error_count(), 0);
+    }
+
+    /// The `oar.save-asset-members` gate in the gatherer itself: the cap
+    /// bounds the ids the asset bytes name, admitted at the sets that hold
+    /// them, so a region whose objects reach enough assets cannot grow the
+    /// gatherer without bound while `check_plan` counts the members
+    /// afterwards. The pin caps nothing (`GatheredUuids` is a `Dictionary`
+    /// with no ceiling, `UuidGatherer.cs` 233), so this is Ferroan's bound:
+    /// a refusal reports through `ferroan_diag` and the gatherer goes on with
+    /// what it holds.
+    #[test]
+    fn the_gatherer_refuses_ids_past_the_asset_member_cap() {
+        let mut gatherer = UuidGatherer::new();
+        for index in 0..MAX_SAVE_ASSET_MEMBERS {
+            assert!(
+                gatherer.add_gathered(Uuid::from_u128(u128::from(index) + 1), TEXTURE),
+                "id {index} was refused before the cap"
+            );
+        }
+        let over = Uuid::from_u128(u128::from(MAX_SAVE_ASSET_MEMBERS) + 1);
+        let before = crate::parcels::limit_hits(OAR_SAVE_ASSET_MEMBERS, "refuse");
+
+        // The gathered list and the queue refuse the id past the cap, and
+        // the gatherer keeps what it holds.
+        assert!(!gatherer.add_gathered(over, TEXTURE));
+        assert!(!gatherer.add_for_inspection(over));
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.gathered().len(), MAX_SAVE_ASSET_MEMBERS as usize);
+
+        // The embedded scans' walk refuses the same id at the window its
+        // 790–815 loop examines — the id eight units in, under the `-` at
+        // the walk's first hit — and leaves nothing behind.
+        let mut data = vec![b'x'; 60];
+        let text = over.hyphenated().to_string();
+        data[8..8 + text.len()].copy_from_slice(text.as_bytes());
+        gatherer.record_embedded_asset_data(&data);
+        assert!(!gatherer.uncertain.contains(&over));
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.gathered().len(), MAX_SAVE_ASSET_MEMBERS as usize);
+
+        // Three refusals above, one report each, and a parallel test of
+        // another gate may add to the count, so the range starts at three.
+        let reports = crate::parcels::limit_hits(OAR_SAVE_ASSET_MEMBERS, "refuse") - before;
+        assert!(reports >= 3, "{reports} reports for three refusals");
     }
 }
