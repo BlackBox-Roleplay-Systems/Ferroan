@@ -514,6 +514,40 @@ impl HgArrival {
             );
             return ArrivalOutcome::FetchHeld;
         }
+        self.fetch_and_forward(agent_id, seat.child, teleport_flags)
+            .await
+    }
+
+    /// 175–178 with live inputs: the fetch, the transfer module carrying the
+    /// visitor's seat, and the core's forward loop, in the pin's order.
+    ///
+    /// [`FORWARD_DELIVERS`] gates this from [`HgArrival::on_movement_complete`],
+    /// so while it is false no production firing reaches it and
+    /// `the_wired_fetch_forwards_the_stored_set` is the only thing that runs
+    /// it; the row that installs the delivery flips the constant and the
+    /// production path comes back to this method. It is extracted rather than
+    /// left inline so that the composition is not unreachable production code
+    /// with no coverage while the gate is closed.
+    ///
+    /// The gates are the caller's: this runs behind `reaches_fetch`, so both
+    /// handles are present and the two bindings that say so again are
+    /// unreachable. `child` is the frame's seat flag for the agent, the one part
+    /// of the seat the transfer module reads. The fetch is this path's
+    /// destructive half — the service deletes the rows inside the `GET` it
+    /// answers (`OfflineIMService.cs` 116–117) — which is the reason the gate
+    /// above it exists.
+    pub(crate) async fn fetch_and_forward(
+        &self,
+        agent_id: Uuid,
+        child: bool,
+        teleport_flags: u32,
+    ) -> ArrivalOutcome {
+        let circuit = ArrivalCircuit {
+            agent_id,
+            teleport_flags,
+        };
+        let offline_im = self.offline.is_some();
+        let messaging = self.transfer.is_some();
         // 175: `GetMessages`. The service deletes the rows inside the call,
         // after it has read them (`OfflineIMService.cs` 107–117), so a fetch
         // that fails on the way back — a refused status, a transport error, a
@@ -547,7 +581,7 @@ impl HgArrival {
             message_key: handle.message_key.clone(),
             scenes: vec![vec![SceneAgent {
                 agent: agent_id,
-                child: seat.child,
+                child,
                 deleted: false,
             }]],
             ..MessageTransfer::default()
@@ -593,6 +627,7 @@ impl HgArrival {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instant_message::Delivery;
     use ferroan_http::{build_xml_response, post_form};
     use ferroan_scene::Presence;
     use ferroan_services::offlineim::OfflineImHttp;
@@ -1148,12 +1183,90 @@ mod tests {
         world.stop().await;
     }
 
+    /// The composition the hold-back gates, driven through the wiring's own
+    /// method against the real service: 175–178 end to end, which no production
+    /// firing reaches while `FORWARD_DELIVERS` is false. This is the test that
+    /// keeps that composition from being unreachable production code with no
+    /// coverage — a reversed or dropped forward, a transfer module that does not
+    /// carry the visitor's seat, or a fetch that stopped decoding the store's
+    /// documents fails here — and it asserts the row's close: both stored
+    /// documents forwarded in the list's order, each one reported delivered to
+    /// the root the visitor is seated in, and the service's delete-on-read
+    /// leaving no row behind.
+    #[tokio::test]
+    async fn the_wired_fetch_forwards_the_stored_set() {
+        let mut world = world().await;
+        seed(&world, uuid(VISITOR), 0xF1, "first").await;
+        seed(&world, uuid(VISITOR), 0xF2, "second").await;
+        let outcome = wiring(&world)
+            .fetch_and_forward(uuid(VISITOR), false, crate::hg_groups::VIA_HG_LOGIN)
+            .await;
+        let ArrivalOutcome::Fetched(report) = outcome else {
+            panic!("the composition did not forward: {outcome:?}");
+        };
+        assert!(report.fetched);
+        assert_eq!(report.forwarded.len(), 2);
+        assert_eq!(
+            report
+                .forwarded
+                .iter()
+                .map(|row| row.message.from_agent_id)
+                .collect::<Vec<Uuid>>(),
+            vec![uuid(0xF1), uuid(0xF2)]
+        );
+        assert_eq!(
+            report
+                .forwarded
+                .iter()
+                .map(|row| row.message.message.as_str())
+                .collect::<Vec<&str>>(),
+            ["first", "second"]
+        );
+        for row in &report.forwarded {
+            let send = row.send.as_ref().expect("no cap refused a stored message");
+            assert_eq!(send.result, Some(true));
+            assert_eq!(send.delivery, Delivery::Root);
+        }
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
+        world.stop().await;
+    }
+
+    /// The same composition with the visitor demoted: the transfer module
+    /// carries the seat's child flag and the forward answers `Delivery::Child`,
+    /// the routing `fixtures/instant-message`'s `child-only` case records at the
+    /// pin and which the hold-back keeps off the production path. The rows drain
+    /// here too, so this is also the composition's delete on a child seat.
+    #[tokio::test]
+    async fn the_wired_fetch_forwards_to_a_child_seat() {
+        let mut world = world().await;
+        seed(&world, uuid(VISITOR), 0xF1, "first").await;
+        let outcome = wiring(&world)
+            .fetch_and_forward(uuid(VISITOR), true, crate::hg_groups::VIA_HG_LOGIN)
+            .await;
+        let ArrivalOutcome::Fetched(report) = outcome else {
+            panic!("the composition did not forward: {outcome:?}");
+        };
+        assert_eq!(report.forwarded.len(), 1);
+        assert_eq!(
+            report.forwarded[0]
+                .send
+                .as_ref()
+                .expect("the send")
+                .delivery,
+            Delivery::Child
+        );
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
+        world.stop().await;
+    }
+
     /// A demoted seat holds the fetch back the same way: the hold-back is the
     /// forward's and not the seat's, and the frame's child flag is read on the
     /// way to it. The routing that flag decides is the transfer core's own
     /// (`Delivery::Child`, `instant_message.rs` 348–355), which
     /// `fixtures/instant-message`'s `child-only` case records at the pin; this
-    /// path cannot reach it while `FORWARD_DELIVERS` is false.
+    /// path cannot reach it while `FORWARD_DELIVERS` is false, and
+    /// `the_wired_fetch_forwards_to_a_child_seat` runs it through the method
+    /// the gate calls.
     #[tokio::test]
     async fn a_child_seat_holds_the_fetch_back_too() {
         let mut world = world().await;
