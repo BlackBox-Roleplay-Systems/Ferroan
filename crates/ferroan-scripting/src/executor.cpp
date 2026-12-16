@@ -2274,6 +2274,77 @@ void render_uuid_text(const char *uuid, char *out) {
         static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
 }
 
+// Q452's canonicalisation mirror, for the one text the trampoline has to
+// spell from the frame's answer: `llRemoteLoadScriptPin`'s not-found shout
+// carries the pin's `destId.ToString()` — the dashed lowercase form — of
+// the target the pin parsed, and a target the script wrote in the compact
+// 32-hex spelling parses there too (UUID.TryParse accepts it, as
+// docs/found/Q33c.md and Q33e.md measured). The acceptance is the one
+// `omv_uuid` (crates/ferroan-scene/src/objects.rs) models: ASCII spaces
+// trimmed from both ends, then a 32-digit hex simple form or the 8-4-4-4-12
+// dashed form, hex digits either case — and the rendering is
+// `render_uuid_text`'s, byte for byte. The frame answers the not-found code
+// only after its own parse of the same text succeeded, so this mirror and
+// the frame agree on every input that reaches it; a disagreement is a bug
+// in the mirror, and the trampoline answers the raw text rather than kill
+// the script over one. The caller's buffer is 37 bytes; the rendering
+// always writes 36 characters plus the NUL, so it always fits.
+bool canonical_uuid_text(const char *text, size_t len, char *out) {
+    while (len > 0 && text[0] == ' ') {
+        text += 1;
+        len -= 1;
+    }
+    while (len > 0 && text[len - 1] == ' ') {
+        len -= 1;
+    }
+    // The 32 hex digits' positions in the trimmed text: the simple form's
+    // own indices, or the dashed form's with the four hyphens skipped.
+    size_t positions[32];
+    if (len == 32) {
+        for (size_t i = 0; i < 32; i++) {
+            positions[i] = i;
+        }
+    } else if (len == 36) {
+        static const int kDashAt[4] = {8, 13, 18, 23};
+        for (int d = 0; d < 4; d++) {
+            if (text[kDashAt[d]] != '-') {
+                return false;
+            }
+        }
+        size_t hex = 0;
+        for (size_t i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                continue;
+            }
+            positions[hex] = i;
+            hex += 1;
+        }
+    } else {
+        return false;
+    }
+    uint8_t nibbles[32];
+    for (size_t i = 0; i < 32; i++) {
+        const unsigned char c = static_cast<unsigned char>(text[positions[i]]);
+        int digit;
+        if (c >= '0' && c <= '9') {
+            digit = c - '0';
+        } else if (c >= 'a' && c <= 'f') {
+            digit = c - 'a' + 10;
+        } else if (c >= 'A' && c <= 'F') {
+            digit = c - 'A' + 10;
+        } else {
+            return false;
+        }
+        nibbles[i] = static_cast<uint8_t>(digit);
+    }
+    char bytes[16];
+    for (size_t i = 0; i < 16; i++) {
+        bytes[i] = static_cast<char>((nibbles[2 * i] << 4) | nibbles[2 * i + 1]);
+    }
+    render_uuid_text(bytes, out);
+    return true;
+}
+
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
 // reader answers the key argument's text, in the form the pin's boundary
@@ -9580,6 +9651,7 @@ int ran_code(int event) {
     // Q375: the lane's own dataserver events report this code too — the
     // code having been 0, unreported, until the row.
     case Luau::LSLEvent::Dataserver: return FERROAN_RAN_DATASERVER;
+    case Luau::LSLEvent::Email: return FERROAN_RAN_EMAIL;
     default: return 0;
     }
 }
@@ -10374,6 +10446,15 @@ void register_start_timer(lua_State *L, const char *table) {
 // `simulator_data` module), the first production body on the seam. The
 // other two still fault until the service wiring arrives, the same seam the
 // pin's shim bodies sit behind.
+//
+// `llGetNextEmail` is the fourth of them and the second with a production
+// body (Q273a), and it is not a stand-in: the engine declares it
+// (`builtins.txt` 158,
+// `void llGetNextEmail( string address, string subject )`) and the pin's shim
+// routes it through `RunAsync` (`SyscallShim.cs` 2345-2357), so it is the real
+// call, registered in the `ll` and `llcompat` tables like the others. Its body
+// is registered per session under the item whose script parked, because the
+// door it reaches is built from that session's host facts.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -10421,6 +10502,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
     register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
+    register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
+    register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -10543,6 +10626,15 @@ struct HeadEvent {
     const uint8_t *ctrl_agent = nullptr; // 16 bytes
     int32_t ctrl_held = 0;
     int32_t ctrl_change = 0;
+    // The `email` event's packed mail (Q273a): four [u32 little-endian
+    // length][bytes] runs in the event's own order — time, sender, subject,
+    // message — then one i32 little-endian `numLeft`. The Rust side packs it
+    // (`crate::service`), bounds the four texts at EMAIL_POST_BYTES and
+    // reports script.email-post-bytes before the post; the runs are validated
+    // here once, at the boundary, so the pusher below reads a buffer it knows
+    // fits. The pointer stays valid for the call only, as the others do.
+    const uint8_t *email = nullptr;
+    size_t email_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -10654,6 +10746,71 @@ void push_control_args(lua_State *handler, void *ctx) {
     luaSL_pushuuidbytes(handler, head->ctrl_agent);
     luaSL_pushnativeinteger(handler, head->ctrl_held);
     luaSL_pushnativeinteger(handler, head->ctrl_change);
+}
+
+// The `email` event's packed mail (Q273a): four [u32 little-endian
+// length][bytes] runs in the event's own order, then one i32 little-endian
+// `numLeft`. The four texts together are bounded at
+// FERROAN_EXECUTOR_EMAIL_POST_BYTES on the Rust side, so the buffer carries at
+// most that plus the four length headers and the integer.
+constexpr size_t kEmailWireOverhead = 20;
+
+// Reads a little-endian uint32 at `at`. The caller has checked the bytes.
+uint32_t email_wire_u32(const uint8_t *buffer, size_t at) {
+    return static_cast<uint32_t>(buffer[at]) |
+           (static_cast<uint32_t>(buffer[at + 1]) << 8) |
+           (static_cast<uint32_t>(buffer[at + 2]) << 16) |
+           (static_cast<uint32_t>(buffer[at + 3]) << 24);
+}
+
+// Whether `buffer` of `length` bytes is exactly the shape `push_email_args`
+// reads: four length-prefixed runs whose lengths leave room for the fourth's
+// own bytes and for the trailing integer, and nothing after it. Checked once at
+// the boundary, so the pusher walks a buffer that fits.
+bool email_wire_fits(const uint8_t *buffer, size_t length) {
+    if (buffer == nullptr || length > FERROAN_EXECUTOR_EMAIL_POST_BYTES + kEmailWireOverhead) {
+        return false;
+    }
+    size_t at = 0;
+    for (size_t run = 0; run < 4; run++) {
+        if (length - at < 4) {
+            return false;
+        }
+        uint32_t span = email_wire_u32(buffer, at);
+        if (span > FERROAN_EXECUTOR_EMAIL_POST_BYTES) {
+            return false;
+        }
+        at += 4;
+        if (length - at < span) {
+            return false;
+        }
+        at += span;
+    }
+    return length - at == 4;
+}
+
+// The `email()` handler's five arguments (string time, string address, string
+// subject, string msg, integer num_left), pushed from the packed mail the head
+// carries (Q273a). The order and the types are the pin's: `LSLSystemAPI.cs`
+// 15462-15469 builds `new object[] { email.time, email.sender, email.subject,
+// email.message, email.numLeft }`, and the engine's event table declares the
+// handler `email( string time, string address, string subject, string msg,
+// integer num_left )` (`builtins.txt` 1631). The four texts are pushed on as
+// the queue holds them — the pin's null-coalescing at 15476-15477 belongs to
+// the offer to the other engines, not to this post — and the integer pushes as
+// a native integer, as the remote_data pusher does for its own.
+void push_email_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    const uint8_t *buffer = head->email;
+    size_t at = 0;
+    for (int run = 0; run < 4; run++) {
+        uint32_t span = email_wire_u32(buffer, at);
+        at += 4;
+        lua_pushlstring(handler, reinterpret_cast<const char *>(buffer + at), span);
+        at += span;
+    }
+    int32_t num_left = static_cast<int32_t>(email_wire_u32(buffer, at));
+    luaSL_pushnativeinteger(handler, num_left);
 }
 
 // Why a drive stopped.
@@ -10783,10 +10940,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // (Q272), whose event index names one of the nine — or the
                 // fetch answer's DATASERVER (Q375), the query key and the
                 // answer's text the region's notecard fan-out posted — or
-                // the part's CHANGED (Q507) or the viewer's CONTROL
-                // (Q475). A timer
-                // request recorded during this drive already removed a TIMER
-                // — SetTimer's RemovePendingTimerEvent
+                // the part's CHANGED (Q507), the viewer's CONTROL (Q475) or
+                // the prim's EMAIL (Q273a), the mail one script took off the
+                // queue every script of the prim shares. A timer request
+                // recorded during this drive already removed a TIMER —
+                // SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
                 // is in flight, before this delivery point — and a state
                 // without the handler drops it, as the pin's delivery does
@@ -10799,7 +10957,7 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     return 0;
                 }
                 // The kind's bit and event in one switch: a kind outside the
-                // seven carries no bit, and the check below drops it there as
+                // eight carries no bit, and the check below drops it there as
                 // a state without the handler does — the entry's whitelist
                 // refuses such a head before the drive, so this is the second
                 // line, not the first.
@@ -10826,6 +10984,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     kind_event = head.event;
                     break;
                 case FERROAN_HEAD_DATASERVER:
+                    // The fetch answer the region's notecard fan-out posted
+                    // (Q375): the query key and the answer's text ride the
+                    // head, as the dispatch below reads them.
                     bit = Luau::LSLEventBit::Dataserver;
                     kind_event = Luau::LSLEvent::Dataserver;
                     break;
@@ -10836,6 +10997,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 case FERROAN_HEAD_CONTROL:
                     bit = Luau::LSLEventBit::Control;
                     kind_event = Luau::LSLEvent::Control;
+                    break;
+                case FERROAN_HEAD_EMAIL:
+                    // The prim's mail (Q273a): the packed runs the boundary
+                    // validated above ride the head, as `push_email_args`
+                    // below reads them. The entry's whitelist refused every
+                    // other kind before the drive, so this is the last head
+                    // the switch can take.
+                    bit = Luau::LSLEventBit::Email;
+                    kind_event = Luau::LSLEvent::Email;
                     break;
                 default:
                     break;
@@ -10942,6 +11112,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_listen_args, &head);
         } else if (event == Luau::LSLEvent::RemoteData) {
             result = script->callEventHandler(event, push_remote_data_args, &head);
+        } else if (event == Luau::LSLEvent::Email) {
+            // The prim's email event (Q273a): the mail one script took off the
+            // queue every script of the prim shares, posted by
+            // `PostObjectEvent` to each of them. The five arguments come out of
+            // the packed buffer the head carries, which stays valid for the
+            // call.
+            result = script->callEventHandler(event, push_email_args, &head);
         } else if (event >= Luau::LSLEvent::TouchStart && event <= Luau::LSLEvent::CollisionEnd) {
             // The touch and collision events (Q272): the handler reads the
             // one count argument the pin posts with them.
@@ -11951,6 +12128,83 @@ void host_shout(lua_State *L, const std::string &detail) {
         record, cap_chat_bytes("Script error: " + strict_utf8_text(detail.data(), detail.size())));
 }
 
+// The pin's llSay (LSLSystemAPI.cs 1539-1545) through this environment's
+// chat path, for the trampoline-spoken say a frame answer decides: the text
+// is capped as CapChatBytes caps it (1024 UTF-8 bytes, a split multibyte
+// character dropped whole — the same cut `host_shout` runs), converted the
+// way the say and print records convert it (Q590), and spoken on the channel
+// the caller names. The sinks take it exactly as `speak_debug_channel` takes
+// a shout: a default-script run captures it as its one say, a region session
+// appends it to the drive's outbox in order under llSay's own guards and
+// caps, a context-less run drops it. The script keeps running either way, as
+// the pin's does — the pin's ChatSleep after the say is the trampoline's
+// sleep write, not this helper's.
+void host_say(lua_State *L, int32_t channel, const std::string &text) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<HostRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    std::string capped = cap_chat_bytes(strict_utf8_text(text.data(), text.size()));
+    switch (record->chat_sink) {
+    case ChatSink::FirstSay: {
+        auto *say = static_cast<SayRecord *>(record);
+        // The guards ll_say runs: one say per run, none after a bad one,
+        // none off the owning thread.
+        if (say->have || say->bad) {
+            return;
+        }
+        if (std::this_thread::get_id() != say->owner) {
+            say->off_thread = true;
+            say->bad = true;
+            return;
+        }
+        say->channel = channel;
+        say->message = capped;
+        say->have = true;
+        return;
+    }
+    case ChatSink::Outbox: {
+        auto *start = static_cast<StartRecord *>(record);
+        // The guards and caps ll_start_say runs, the say counting as the
+        // one say it is.
+        if (start->bad || start->truncated) {
+            return;
+        }
+        if (std::this_thread::get_id() != start->owner) {
+            start->off_thread = true;
+            start->bad = true;
+            return;
+        }
+        if (start->count >= FERROAN_EXECUTOR_START_SAYS) {
+            start->truncated = true;
+            start->trunc_says = true;
+            start->trunc_observed = static_cast<size_t>(start->count) + 1;
+            return;
+        }
+        if (start->bytes + capped.size() > FERROAN_EXECUTOR_START_SAY_BYTES) {
+            start->truncated = true;
+            start->trunc_bytes = true;
+            start->trunc_observed = start->bytes + capped.size();
+            return;
+        }
+        size_t at = start->packed.size();
+        start->packed.resize(at + 8 + capped.size());
+        put_i32(start->packed.data() + at, channel);
+        put_u32(start->packed.data() + at + 4, static_cast<uint32_t>(capped.size()));
+        memcpy(start->packed.data() + at + 8, capped.data(), capped.size());
+        start->count += 1;
+        start->bytes += capped.size();
+        return;
+    }
+    case ChatSink::None:
+        break;
+    }
+}
+
 // The pin's YEngineError (LSLSystemAPI.cs 15212-15219) through the same
 // path: "command: message" with no "Script error: " prefix, cut to 1023
 // UTF-16 code units (`cap_yengine_error`), spoken on DEBUG_CHANNEL. The one
@@ -12605,6 +12859,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_ctrl_agent,
                                                 int32_t head_ctrl_held,
                                                 int32_t head_ctrl_change,
+                                                const uint8_t *head_email, size_t head_email_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -12682,10 +12937,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.ctrl_agent = head_ctrl_agent;
     head.ctrl_held = head_ctrl_held;
     head.ctrl_change = head_ctrl_change;
+    head.email = head_email;
+    head.email_len = head_email_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
-        head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL) {
+        head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
+        head_kind != FERROAN_HEAD_EMAIL) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -12724,6 +12982,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // mask integer, which needs no check.
     if (head_kind == FERROAN_HEAD_CONTROL && head_ctrl_agent == nullptr) {
         write_cstr(err, err_cap, "posted control event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_EMAIL && !email_wire_fits(head_email, head_email_len)) {
+        write_cstr(err, err_cap, "posted email event is not valid");
         return 1;
     }
     *lane_parked = 0;

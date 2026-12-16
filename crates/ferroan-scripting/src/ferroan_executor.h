@@ -114,11 +114,30 @@ extern "C" {
  * reports it under script.dataserver-post-bytes. */
 #define FERROAN_EXECUTOR_POST_DATASERVER_BYTES 1048576
 
+/* The bytes a posted email event's four texts may carry together (Q273a):
+ * the time, the sender, the subject and the message. Ferroan's own bound —
+ * the pin's llGetNextEmail passes all four uncapped (LSLSystemAPI.cs
+ * 15461-15470) and the queue it reads came from InsertEmail, which the pin
+ * bounds only by a count (EmailModule.cs 292-314). The number is the send
+ * path's own budget four times over: SendEmail refuses subject plus body past
+ * m_MaxEmailSize (EmailModule.cs 418-422), whose shipped default is 4,096, and
+ * this bound counts UTF-8 bytes where the module counts UTF-16 code units, so a
+ * mail at the default carries at most about 12,288 bytes of the two and the
+ * sender and the time fit the rest. The Rust side refuses a longer mail before
+ * the post and reports it under script.email-post-bytes, and a mail past it is
+ * dropped rather than cut. This count is the four texts alone: the packed
+ * head_email buffer carries twenty bytes more — four u32 lengths and one i32 —
+ * and region_continue allows exactly that many over the cap and refuses a
+ * buffer longer than that. Keep this equal to EMAIL_POST_BYTES in
+ * src/service.rs, and the twenty to kEmailWireOverhead in src/executor.cpp. */
+#define FERROAN_EXECUTOR_EMAIL_POST_BYTES 16384
+
 /* The posted event kinds a drive is handed (the head of the session's
  * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
- * Q375; the object-event kind, Q272; the changed and control kinds,
- * Q432d — the frame posts a part's changed mask to its scripts and the
- * viewer's control flags to the scripts holding the controls). */
+ * Q375; the object-event kind, Q272; the changed and control kinds, Q432d
+ * (the frame posts a part's changed mask to its scripts and the viewer's
+ * control flags to the scripts holding the controls), and the email kind,
+ * Q273a). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
@@ -135,14 +154,20 @@ extern "C" {
  * query key in head_ds_key and the answer's text in head_ds_data. Code 5 —
  * Q272's object-event kind took 4 first, so this row's moved off it. */
 #define FERROAN_HEAD_DATASERVER 5
+/* The email event the service lane's first production body posts (Q273a):
+ * the mail one script took off the prim's queue, posted to every script of
+ * that prim. Its five arguments ride the packed head_email buffer below.
+ * Code 6 — Q375's dataserver kind took 5 by the time this merge landed. */
+#define FERROAN_HEAD_EMAIL 6
 /* The changed and control kinds (Q432d, for Q507's and Q475's rows): the
  * changed kind carries the part's changed mask in head_change, the control
  * kind the agent's key in head_ctrl_agent and the two flag words in
- * head_ctrl_held and head_ctrl_change. Codes 6 and 7 — main's Q272
- * object-event and Q375 dataserver kinds took 4 and 5 first, so the 15
- * December merge chase renumbered this row's two off them. */
-#define FERROAN_HEAD_CHANGED 6
-#define FERROAN_HEAD_CONTROL 7
+ * head_ctrl_held and head_ctrl_change. Codes 7 and 8 — main's Q272
+ * object-event, Q375 dataserver and Q273a email kinds took 4, 5 and 6
+ * first, so the chase renumbered this row's two twice: off 4 and 5 on 15
+ * December, and off the 6 the email kind took on the chase onto Q273a. */
+#define FERROAN_HEAD_CHANGED 7
+#define FERROAN_HEAD_CONTROL 8
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -159,9 +184,11 @@ extern "C" {
  * 9 TOUCH_END, 10 COLLISION_START, 11 COLLISION, 12 COLLISION_END,
  * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END,
  * 16 DATASERVER (Q375; the lane's own dataserver events report it too, the
- * code having been 0 — unreported — until the row), and 17 CONTROL (Q432d;
- * code 8 was Q272's TOUCH by the time the row arrived, so the chase
- * renumbered CONTROL off it). The minimum event delay's post entry
+ * code having been 0 — unreported — until the row, and 8 having been Q272's
+ * TOUCH by the time this merge landed), 17 EMAIL (Q273a), and 18 CONTROL
+ * (Q432d; code 8 was Q272's TOUCH by the time the row arrived and 17 the
+ * email kind's by the time of this merge, so the chase renumbered CONTROL
+ * off both). The minimum event delay's post entry
  * (P4.10) takes the TOUCH_START and CHANGED codes as its two posted
  * stimulus kinds, and the drive report's handler starts name their events
  * with the same codes, so the Rust side never reads the engine's own event
@@ -185,7 +212,8 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION 14
 #define FERROAN_RAN_LAND_COLLISION_END 15
 #define FERROAN_RAN_DATASERVER 16
-#define FERROAN_RAN_CONTROL 17
+#define FERROAN_RAN_EMAIL 17
+#define FERROAN_RAN_CONTROL 18
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -359,9 +387,10 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _CHANGED or _CONTROL (Q432d); a listen head carries
- * its four arguments (head_channel, the name bytes, the 16-byte key, the
- * message bytes), each pointer valid for the call and its length at most
+ * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _CHANGED or _CONTROL
+ * (Q432d) or _EMAIL (Q273a); a listen head carries its four arguments
+ * (head_channel, the name bytes, the 16-byte key, the message bytes), each
+ * pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
@@ -379,8 +408,16 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the 16 bytes, valid for the call) and the two flag words the pin's
  * SendControlsToScripts posts (head_ctrl_held, head_ctrl_change,
  * ScenePresence.cs 6679-6740 at Pin10); a control head whose agent is null
- * is refused — the agent's length is the type, not a parameter.
- *head_outcome reports what the drive
+ * is refused — the agent's length is the type, not a parameter. An email
+ * head (Q273a) carries the mail's four texts as one packed buffer,
+ * head_email of head_email_len bytes: four [u32 little-endian length]
+ * [bytes] runs in the event's own order — time, sender, subject, message —
+ * the same shape the lane's request wire uses, so the pusher unpacks one
+ * buffer instead of taking four more pointers. The four texts together are
+ * at most FERROAN_EXECUTOR_EMAIL_POST_BYTES; the packed buffer is that plus
+ * twenty bytes for the four lengths and the trailing integer, and the call
+ * refuses a buffer longer than that.
+ * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
  * observations. Returns 0 when the drive ran,
@@ -411,6 +448,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_ctrl_agent,
                                      int32_t head_ctrl_held,
                                      int32_t head_ctrl_change,
+                                     const uint8_t *head_email, size_t head_email_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,

@@ -835,6 +835,7 @@ dependencies = [
  "iana-time-zone",
  "indexmap",
  "md-5",
+ "reqwest",
  "serde_json",
  "sha1",
  "sha2",

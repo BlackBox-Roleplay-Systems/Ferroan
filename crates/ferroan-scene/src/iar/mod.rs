@@ -67,6 +67,12 @@
 //! the nodes back through the inventory service. The console command's
 //! wiring is the later row.
 //!
+//! [`save_iar_command`] and [`save_iar`] are the other half of the module, the
+//! `save iar` write of Q684 (row P5.68). That row owns the folder walk, the
+//! item member and its XML, the control file and the `userprofiles/` member
+//! the pin leaves commented out; P5.68a (Q685) owns the filters and the
+//! `assets/` members, and `save.rs` names which option each side reads.
+//!
 //! Q682 places folders and items and stores no asset body: the `assets/`
 //! members run through the order checks and the path analysis, and the
 //! object-asset creator rewrite is Q686. The tar bounds are the `iar.*` rows
@@ -86,16 +92,30 @@ mod load;
 mod ospa;
 mod path;
 mod push;
+mod save;
+mod save_console;
 mod source;
 
 #[cfg(test)]
 mod replay;
+#[cfg(test)]
+mod save_crosscheck;
+#[cfg(test)]
+mod save_replay;
 #[cfg(test)]
 mod testrig;
 
 pub use console::{DEFAULT_LOAD_PATH, LoadIarCommand, LoadIarParse, USAGE, parse_load_iar};
 pub use push::{
     FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets, item_event,
+};
+pub use save::{
+    IarSaveError, IarSaveFailure, IarSaveReport, IarSavedMember, MemberKind, SaveOutcome, save_iar,
+    save_iar_command, save_iar_to_file,
+};
+pub use save_console::{
+    DEFAULT_SAVE_PATH, HOME_WARNING, IarSaveOptions, SAVE_IAR_USAGE, SaveIarCommand, SaveIarParse,
+    parse_save_iar,
 };
 pub use source::{
     FetchError, FetchReply, IarFetch, MAX_FETCH_BYTES, MAX_LOCAL_FILE_BYTES, SourceError,
@@ -291,14 +311,36 @@ pub trait IarInventory {
     /// `GetRootFolder`: the first folder named "My Inventory" among the
     /// user's parentless folders, else the first of them.
     fn get_root_folder(&mut self, user: Uuid) -> Option<IarFolder>;
-    /// `GetFolderContent`: the folder's child folders in storage order. The
-    /// load reads no items through it.
-    fn get_folder_content(&mut self, owner: Uuid, folder: Uuid) -> Vec<IarFolder>;
+    /// `GetFolderContent`: the folder's child folders and items, each in storage
+    /// order. The load reads no items through it; the save walk does.
+    fn get_folder_content(&mut self, owner: Uuid, folder: Uuid) -> IarContent;
     /// `AddFolder`: false when the id exists or a second system folder of the
     /// type would sit under the root, with the pin's warnings.
     fn add_folder(&mut self, folder: &IarFolder, notices: &mut Vec<Notice>) -> bool;
     /// `AddItem`: what `StoreItem` answers.
     fn add_item(&mut self, item: &IarItem, notices: &mut Vec<Notice>) -> bool;
+}
+
+/// One folder's contents as the save walk reads them: `InventoryCollection`'s
+/// two lists, the folders in storage order and then the items in storage order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IarContent {
+    pub folders: Vec<IarFolder>,
+    pub items: Vec<IarItem>,
+}
+
+/// The inventory service the save reads through, as `IInventoryService` answers
+/// the write request. It is the load's service plus the two calls only the save
+/// makes, so the path analysis runs over either unchanged and the walk reads one
+/// folder's contents once.
+pub trait IarSaveInventory: IarInventory {
+    /// `GetFolderItems`: the folder's items in storage order, the call
+    /// `FindItemsByPath` makes at one path component.
+    fn get_folder_items(&mut self, owner: Uuid, folder: Uuid) -> Vec<IarItem>;
+    /// `IUserAccountService.GetUserAccount(UUID.Zero, id)`, which both
+    /// `OspResolver.MakeOspa` and the `--home` creator tail call. `None` is the
+    /// pin's null account, and the pin's two callers answer it differently.
+    fn get_account(&mut self, id: Uuid) -> Option<IarUser>;
 }
 
 /// The account and authentication services the command's user lookup runs
@@ -544,7 +586,13 @@ fn handler_prefix(
         "[INVENTORY ARCHIVER]: Loading archive {0} to inventory path {1} for {2} {3}",
         command.load_path, command.inv_path, command.first, command.last
     )));
-    let Some(user) = get_user_info(&command, accounts, notices) else {
+    let Some(user) = get_user_info(
+        &command.first,
+        &command.last,
+        &command.password,
+        accounts,
+        notices,
+    ) else {
         // The console command calls the path overload of `DearchiveInventory`
         // (341–388), which has no else branch: a failed `GetUserInfo` leaves no
         // line of its own. The "User … not found" line belongs to the Stream
@@ -621,21 +669,25 @@ fn run_command_load(
 }
 
 /// `GetUserInfo`: the account the name resolves to, once the password checks.
-fn get_user_info(
-    command: &LoadIarCommand,
+/// Both console commands run it, so the three texts arrive as the typed strings
+/// rather than as either command's record.
+pub(super) fn get_user_info(
+    first: &str,
+    last: &str,
+    password: &str,
     accounts: &mut impl IarAccounts,
     notices: &mut Vec<Notice>,
 ) -> Option<IarUser> {
-    let Some(account) = accounts.get_user_by_name(&command.first, &command.last) else {
+    let Some(account) = accounts.get_user_by_name(first, last) else {
         notices.push(Notice::error(format!(
             "[INVENTORY ARCHIVER]: Failed to find user info for {0} {1}",
-            command.first, command.last
+            first, last
         )));
         return None;
     };
     // The command presents the MD5 of the password; `Authenticate` answers a
     // token, and the empty string is the wrong password.
-    let encpass = md5_hex(&command.password);
+    let encpass = md5_hex(password);
     match accounts.authenticate(account.id, &encpass) {
         Err(message) => {
             notices.push(Notice::error(format!(
@@ -646,7 +698,7 @@ fn get_user_info(
         Ok(token) if token.is_empty() => {
             notices.push(Notice::error(format!(
                 "[INVENTORY ARCHIVER]: Password for user {0} {1} incorrect.  Please try again.",
-                command.first, command.last
+                first, last
             )));
             None
         }

@@ -1,0 +1,5 @@
+# TB348
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB348 | 7 Dec 2026, Q241 | Pin10 `7dbaf74dd6`, `WorldCommModule.cs` `TryEnqueueMessage` (733–735) | When a listener's host part is missing from the scene, `GetSceneObjectPart(li.HostID)` answers null and the method `return`s, ending the whole channel delivery: listeners after it in the channel list are skipped although their own filters would match. Skipping only that listener looks like the intent, as Phlox's `DeliverChat` does (`PhloxListenManager.cs` 544–553 `continue`s). A stale listener — a host prim removed before its listens were — or a non-part host therefore cuts delivery to the rest of the channel. Seen by reading the pinned source while porting P4.7; not exercised by an oracle. | Nothing known. YEngine is not the shipped engine (the ini selects Phlox), and Phlox's loop continues correctly. | Ferroan ports Phlox: a listener whose host the source does not know skips that listener, and the delivery carries on for the rest. | Not filed. |

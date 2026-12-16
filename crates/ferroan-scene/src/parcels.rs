@@ -41,6 +41,7 @@
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 pub mod buy;
+pub mod cap_body;
 pub mod edit;
 pub mod info;
 pub mod oar;
@@ -51,7 +52,7 @@ pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
-pub(crate) use properties::{LivePrim, prim_counts};
+pub(crate) use properties::{LivePrim, forced_select_ids, prim_counts, select_over};
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
 use std::collections::HashMap;

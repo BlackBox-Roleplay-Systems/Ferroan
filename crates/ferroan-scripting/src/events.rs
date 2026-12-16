@@ -579,8 +579,9 @@ pub const POST_DATASERVER_BYTES: usize = 1024 * 1024;
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
-/// (Q375), a `changed` event with a part's mask or a `control` event with
-/// the agent's key and flags (Q432d).
+/// (Q375), a `changed` event with a part's mask, a `control` event with the
+/// agent's key and flags (Q432d), or an `email` event with the mail's five
+/// (Q273a).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -615,18 +616,24 @@ pub enum SessionPost {
     /// scripts holding the controls permission (`SendControlsToScripts`,
     /// `ScenePresence.cs` 6679-6740).
     Control(ControlPost),
+    /// An `email` event, with the five values its `email()` handler reads
+    /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
+    /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
+    /// detect array is the empty one the pin passes
+    /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
+    Email(crate::service::ServiceMail),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
-    /// the asker's own `dataserver` copy, a `changed` event and a `control`
-    /// event ordinary ones — the pin keeps past the depth limit only `ON_REZ`,
-    /// `STATE_ENTRY`, `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
-    /// `PhloxExecutionScheduler.cs` 1996-1997) — and a `dataserver` copy
-    /// marked as another script's answer the other-answer kind the half-depth
-    /// pre-check drops (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// the asker's own `dataserver` copy, a `changed` event, a `control` event
+    /// and an `email` event ordinary ones — the pin keeps past the depth limit
+    /// only `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1996-1997) — and a
+    /// `dataserver` copy marked as another script's answer the other-answer
+    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs` 1787,
+    /// 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
@@ -634,7 +641,8 @@ impl SessionPost {
             | Self::RemoteData(_)
             | Self::Object(_)
             | Self::Changed(_)
-            | Self::Control(_) => Posted::Ordinary,
+            | Self::Control(_)
+            | Self::Email(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -662,6 +670,8 @@ enum PostPayload {
     Changed(i32),
     /// A `control` event's key and flags (Q475).
     Control(ControlPost),
+    /// An `email` event's five values (Q273a).
+    Email(crate::service::ServiceMail),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -682,6 +692,8 @@ pub enum PostRef<'a> {
     Changed(&'a i32),
     /// A `control` event, with its key and flags (Q475).
     Control(&'a ControlPost),
+    /// An `email` event, with its five values (Q273a).
+    Email(&'a crate::service::ServiceMail),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -693,15 +705,17 @@ pub enum PostRef<'a> {
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
 /// `Object` kind's holds the event's detect records (Q272), a `Dataserver`
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
-/// kind's its mask and a `Control` kind's its key and flags (Q432d).
+/// kind's its mask, a `Control` kind's its key and flags (Q432d) and an
+/// `Email` kind's the mail's five (Q273a).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
 /// `remote_data` event waits in the same way (Q443), the queue a touch or
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
-/// pause (Q375), and — since Q432d — the queue a `changed` or `control` event
-/// waits in. Delivery takes the front, as that queue runs.
+/// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
+/// and the queue an `email` event waits in (Q273a). Delivery takes the front,
+/// as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -737,6 +751,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
             Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
             Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
+            Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             None => None,
         }
     }
@@ -755,6 +770,7 @@ impl PostedQueue {
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
             SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
             SessionPost::Control(control) => Some(PostPayload::Control(control)),
+            SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
         };
         self.payloads.push_back(payload);
         true
@@ -772,6 +788,7 @@ impl PostedQueue {
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
             Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
             Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
+            Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
         }
     }
 
@@ -817,9 +834,9 @@ impl PostedQueue {
     /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
     /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
-    /// `DATASERVER`), `CHANGED` for a changed event and `CONTROL` for a
-    /// control event (Q432d), as the harness's `QueueText` spells the event
-    /// types.
+    /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
+    /// event (Q432d) and `EMAIL` for an email event (Q273a), as the harness's
+    /// `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -829,6 +846,7 @@ impl PostedQueue {
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
             Some(PostPayload::Changed(_)) => "CHANGED",
             Some(PostPayload::Control(_)) => "CONTROL",
+            Some(PostPayload::Email(_)) => "EMAIL",
         })
     }
 }
@@ -1753,6 +1771,7 @@ mod tests {
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -1924,6 +1943,7 @@ mod tests {
                                 value: LaneAnswer::String(b"First User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else if key.ends_with(b"b270") {
                             body_second.run();
@@ -1931,6 +1951,7 @@ mod tests {
                                 value: LaneAnswer::String(b"Second User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else {
                             Err(LaneFault {
@@ -2113,6 +2134,7 @@ mod tests {
                                 key,
                                 data: name.as_bytes().to_vec(),
                             }),
+                            email: None,
                         })
                     }),
                 },
