@@ -21616,6 +21616,89 @@ mod tests {
         })
     }
 
+    /// The wake the recording never reaches: a script force set on a body that
+    /// fell asleep. The pin wakes it (`JoltPrim.cs` 1736-1737: "The engine
+    /// calls a provider only for an awake body; AddForce wakes a sleeping one,
+    /// and so does this"), and the engine calls a provider only for a body
+    /// active at the start of the step (`JoltPhysicsBackend.StepProviders.cs`
+    /// 207 — the bridge's `IsActive` gate in `run_step_providers`), so a walk
+    /// that dropped its `activate_body` would leave the force dead on a
+    /// sleeping body. The fixture cannot tell that: its bodies are awake on
+    /// every beat but the recreate's two trailing ones, which carry no
+    /// provider (`providers 0`, `armed -1`). This lets a placed dynamic body
+    /// fall asleep on the ground as the rest recording's box does, sets a
+    /// local force, and reads the wake off the live body: active again, the
+    /// listener firing, and the provider's impulse in the velocity. Removing
+    /// the walk's `activate_body` leaves the body asleep and unmoved — red
+    /// here, where every recorded beat stays green.
+    #[test]
+    fn the_script_force_wakes_a_body_that_fell_asleep() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+            // The warm-up step the harness runs before Setup.
+            scene.advance(1, heartbeat, 6)?;
+            let prim = ScenePrim {
+                local: 5152,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [128.0, 128.0, 26.25],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 5152,
+                friction: 0.6,
+                restitution: 0.0,
+            };
+            assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+            // Let the body fall, land and fall asleep: the rest recording's
+            // box sleeps at heartbeat 42, so the bound is generous.
+            let mut slept = None;
+            for beat in 0..120 {
+                scene.advance(1, heartbeat, 6)?;
+                let states = scene.read_prims()?;
+                assert_eq!(states.len(), 1, "the placed box left the scene");
+                if !states[0].2 {
+                    slept = Some(beat);
+                    break;
+                }
+            }
+            assert!(slept.is_some(), "the box never fell asleep");
+            // A local force on the sleeping body: the walk attaches the
+            // provider, arms it and wakes the body (1736-1737).
+            let before = listener_fires(scene);
+            assert!(scene.set_script_force(5152, [25.0, 0.0, 0.0], true));
+            scene.advance(1, heartbeat, 6)?;
+            let states = scene.read_prims()?;
+            assert_eq!(states.len(), 1, "the placed box left the scene");
+            let (state, active) = (states[0].1, states[0].2);
+            assert!(
+                active,
+                "the wake did not run: the body is still asleep (slept at beat {slept:?})"
+            );
+            assert!(
+                listener_fires(scene) > before,
+                "the listener did not fire after the wake"
+            );
+            assert!(
+                state.velocity[0] > 0.0,
+                "the provider's impulse did not reach the body: vx was {}",
+                state.velocity[0]
+            );
+            Ok(())
+        });
+    }
+
     /// The fallback the recording never reaches. A backend that refuses the
     /// provider attach — here the `physics.step-providers` cap full — takes the
     /// pin's 1740-1745 path: the body-frame vector turned by the part's live
