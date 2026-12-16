@@ -1,13 +1,15 @@
 # Map tile oracle
 
-Records the pre-encode map tile bitmap the pinned C# generator answers, for P5.57 (Q672). It builds a real `Scene` through `SceneHelpers`, sets that scene's heightmap and region settings, stores each case's terrain textures through the scene's asset service, reads the five colour keys and `TextureOnMapTile` from an ini the way the region does, and calls `MapImageModule.CreateMapTile`. What it writes per case is the SHA-256 of the bitmap in logical RGBA row major from the top left, and the SHA-256 of the heightmap it was drawn from.
+Records the pre-encode map tile bitmap the pinned C# generator answers, for P5.57 (Q672) and its prim pass, P5.57a (Q673). It builds a real `Scene` through `SceneHelpers`, sets that scene's heightmap and region settings, stores each case's terrain textures through the scene's asset service, reads the five colour keys and `TextureOnMapTile` from an ini the way the region does, and calls `MapImageModule.CreateMapTile`. The terrain cases write, per case, the SHA-256 of the bitmap in logical RGBA row major from the top left and the SHA-256 of the heightmap it was drawn from. The prim cases write their bitmaps' pixels as base64 into `prims.txt` instead of a digest, because the two rasterizers' antialiasing is not bit-identical and the comparison is [section 5 item 1](../../docs/plans/PHASE5-REGION-FEATURES.md)'s tolerance of 2 per channel; each prim case builds its own scene and adds its parts through the pinned scene types, and the line carries the read-back of each part after the scene holds it.
 
 ```
 cargo xtask maptile generate
 cargo xtask maptile verify
 ```
 
-The bitmap is digested a pixel at a time through `SKBitmap.GetPixel`, so the figure does not depend on the colour type Skia chose; the run records the colour type and alpha type it saw on the fixture's `layout` line, and refuses a bitmap whose rows are not packed. Each case asserts the scene holds no entities before it renders, because `CreateMapTile` draws prims whenever it does (`MapImageModule.cs` 130–132) and that pass is P5.57a, Q673.
+The bitmap is digested a pixel at a time through `SKBitmap.GetPixel`, so the figure does not depend on the colour type Skia chose; the run records the colour type and alpha type it saw on the fixture's `layout` line, and refuses a bitmap whose rows are not packed. Each terrain case asserts its scene holds no entities before it renders, because `CreateMapTile` draws prims whenever it does (`MapImageModule.cs` 130–132) and a case that reached the pass would not be evidence for the terrain rows; the prim cases are that pass's recording and each renders in a scene of its own.
+
+Every run also re-runs the rotation sweep the prim pass's transcription rests on: 200,000 fixed-seed draws compare the shipped `UtopiaSkye.OpenMetaverse` 1.2.9 `Vector3 * Quaternion` operator with the exact form `crates/ferroan-modules/src/prim_pass.rs` reproduces — the operator's own products and association — and any bit mismatch fails the run. The verdict and 64 of the operator's own answers go to `fixtures/maptile/rotprobe.txt` and its digest, and the Rust test compares `rotate` against those samples bit for bit.
 
 `fixtures/maptile/textures.txt` is an **input**, read in both modes, so a fixture cannot be regenerated against bytes the run invented. Each line's SHA-256 is checked before the run stores the bytes.
 
