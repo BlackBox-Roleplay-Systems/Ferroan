@@ -36,5 +36,9 @@ pub use image::{Decoded, ImageError, decode, from_url};
 pub use params::{DrawParams, ParamError, parse};
 pub use text_size::{TextFont, load_text_font, string_size};
 // The measurement threshold the advance rule flips at, named so the recording's
-// `beyond` test reads the rule off the constant the code runs on.
+// `beyond` test reads the rule off the constant the code runs on. The re-export
+// is gated to the test build because the recording is its only reader: outside
+// `text_size` nothing names the constant in a non-test build, and an ungated
+// re-export is an unused import there, which `-D warnings` refuses.
+#[cfg(test)]
 pub(crate) use text_size::HINTED_MAX_SIZE;
