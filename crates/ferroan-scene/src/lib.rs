@@ -88,6 +88,7 @@ pub mod animation;
 pub mod avatars;
 mod bits;
 pub mod bot;
+pub mod bot_persistence;
 pub mod buy;
 mod cast_ray;
 pub mod client_flags;
