@@ -51493,8 +51493,16 @@ mod tests {
         let prepared = frame.objects.take_prepared();
         age_box(&frame, target, 40);
         age_box(&frame, second, 41);
-        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The frame index is read first and the hit count after it, so the two
+        // windows the bound below compares close in the same order. Read the
+        // other way round a due pass landing between the two reads reports
+        // inside `hits - before` while its frame is already behind
+        // `frames_before`, and one report outruns the frame window on a loaded
+        // host; read this way round, every refusal counted after the hit read
+        // lands on a frame the index window still holds, and the sweep reports
+        // at most once per frame because of the break.
         let frames_before = frames(&frame);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
         // The due passes retry and report; none admits a job, the reports
         // stay at one per frame at most — the break — and the refusal lands
         // at the reservation, before any group is snapshotted: the prepared
