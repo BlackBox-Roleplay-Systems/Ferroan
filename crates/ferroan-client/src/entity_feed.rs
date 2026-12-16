@@ -220,6 +220,25 @@ pub enum AvatarPacket {
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
     /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
     TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendAttachedSoundGainChange` (`LLClientView.cs` 3341–3348): `OutPacket`
+    /// on the task category, like the trigger above. The generated packet class
+    /// sets `Header.Reliable` and leaves `Zerocoded` clear, and the template
+    /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
+    /// not zero-coded.
+    AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
+}
+
+/// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348): the part's UUID and the clamped gain into `DataBlock`, in the
+/// order the template carries them. The method touches no header field, so the
+/// generated packet's own defaults are the wire's.
+pub fn attached_sound_gain_change(
+    change: &ferroan_scene::avatars::AttachedSoundGainChange,
+) -> ferroan_protocol::msgs::AttachedSoundGainChange {
+    let mut packet = ferroan_protocol::msgs::AttachedSoundGainChange::default();
+    packet.data_block.object_id = change.object_id;
+    packet.data_block.gain = change.gain;
+    packet
 }
 
 /// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
@@ -437,6 +456,17 @@ pub trait EntityUpdates: Send + Sync {
     /// gate leaves this `None`.
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         None
+    }
+    /// At most `max` of the terrain `LayerData` patches the frame's terrain
+    /// check produced for this viewer since the last take, oldest first. The
+    /// pin's legacy `SendToClients` (`TerrainModule.cs` 1126-1165) sends one
+    /// patch per tainted patch to every client at once; a feed that never
+    /// reaches the terrain gate leaves this empty. The circuit asks for the
+    /// room the land bucket's reliable window leaves and the rest wait in the
+    /// feed, bounded by `region.terrain-patches`, as
+    /// [`Self::take_avatar_packets`] does for the avatar queue.
+    fn take_terrain_patches(&self, _max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        Vec::new()
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {
