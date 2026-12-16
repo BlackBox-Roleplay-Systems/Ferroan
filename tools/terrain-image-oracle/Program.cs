@@ -229,31 +229,42 @@ Oracle.Outcome jpegSaveAtBase = Oracle.Save(jpeg, ladderMap);
 lines.Append("save JPEG ladder at base ").Append(jpegSaveAtBase.Described()).Append('\n');
 
 // The same save with the palette asset the pin's code names present, so the
-// pinned path runs instead of throwing. The working directory is put back, so
-// nothing after this reads a different one.
+// pinned path runs instead of throwing. The working directory is put back and
+// the directory itself removed in a `finally`, so nothing after this reads a
+// different one and no run leaves one behind: `CreateTempSubdirectory` does not
+// clean up after itself, this task runs in CI and on hosts that stay up, and a
+// throw out of the reflective `PaletteFacts` below would otherwise leave the
+// process working directory inside the directory it is about to delete.
 string originalCwd = Directory.GetCurrentDirectory();
 // A directory of its own, so a run beside another on this host cannot collide
 // and so the recorded working directory stays out of the fixture.
-string stripeDir = Directory.CreateTempSubdirectory("ferroan-terrain-image").FullName;
-File.WriteAllBytes(Path.Combine(stripeDir, "defaultstripe.png"), stripeBody);
-Directory.SetCurrentDirectory(stripeDir);
-Oracle.Outcome stripeSave = Oracle.Save(jpeg, ladderMap);
-lines.Append("save JPEG with stripe ").Append(stripeSave.Described()).Append('\n');
-if (stripeSave.Bytes is not null)
+DirectoryInfo stripeDir = Directory.CreateTempSubdirectory("ferroan-terrain-image");
+try
 {
-    lines.Append("save JPEG with stripe head ").Append(Oracle.Hex(stripeSave.Bytes, 16)).Append('\n');
-    lines.Append("save JPEG with stripe decoded ").Append(Oracle.DecodeFacts(stripeSave.Bytes)).Append('\n');
-    // What "quality 90" (JPEG.cs 79) costs in the body: every quantisation
-    // table the encoder wrote, in the order it wrote them. The comparison with
-    // Ferroan's own table is exact, so a different quality cannot pass it.
-    lines.Append("save JPEG with stripe quant tables ").Append(Oracle.QuantTables(stripeSave.Bytes)).Append('\n');
+    File.WriteAllBytes(Path.Combine(stripeDir.FullName, "defaultstripe.png"), stripeBody);
+    Directory.SetCurrentDirectory(stripeDir.FullName);
+    Oracle.Outcome stripeSave = Oracle.Save(jpeg, ladderMap);
+    lines.Append("save JPEG with stripe ").Append(stripeSave.Described()).Append('\n');
+    if (stripeSave.Bytes is not null)
+    {
+        lines.Append("save JPEG with stripe head ").Append(Oracle.Hex(stripeSave.Bytes, 16)).Append('\n');
+        lines.Append("save JPEG with stripe decoded ").Append(Oracle.DecodeFacts(stripeSave.Bytes)).Append('\n');
+        // What "quality 90" (JPEG.cs 79) costs in the body: every quantisation
+        // table the encoder wrote, in the order it wrote them. The comparison with
+        // Ferroan's own table is exact, so a different quality cannot pass it.
+        lines.Append("save JPEG with stripe quant tables ").Append(Oracle.QuantTables(stripeSave.Bytes)).Append('\n');
+    }
+    // The bitmap that save encoded, before the lossy encoder touched it.
+    // `CreateBitmapFromMap` is `private static`, so it is reached by name through
+    // the assembly the way `TIFF` is above. Its pixels are recorded as a digest and
+    // eight cells rather than all 256, the shape the channel digests above use.
+    lines.Append("palette bitmap ").Append(Oracle.PaletteFacts(ladderMap)).Append('\n');
 }
-// The bitmap that save encoded, before the lossy encoder touched it.
-// `CreateBitmapFromMap` is `private static`, so it is reached by name through
-// the assembly the way `TIFF` is above. Its pixels are recorded as a digest and
-// eight cells rather than all 256, the shape the channel digests above use.
-lines.Append("palette bitmap ").Append(Oracle.PaletteFacts(ladderMap)).Append('\n');
-Directory.SetCurrentDirectory(originalCwd);
+finally
+{
+    Directory.SetCurrentDirectory(originalCwd);
+    stripeDir.Delete(recursive: true);
+}
 
 // ---------------------------------------------------------------------------
 // The loads. A real TIFF body, and the bytes the pin's own TIFF saver wrote.
