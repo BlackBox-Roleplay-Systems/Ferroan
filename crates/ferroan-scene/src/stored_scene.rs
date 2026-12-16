@@ -1304,6 +1304,9 @@ pub(crate) struct SoundTarget {
     pub sound_radius: f64,
     /// `SceneObjectGroup.IsAttachment`.
     pub attachment: bool,
+    /// `SceneObjectPart.SoundQueueing` (`SceneObjectPart.cs` 278), which
+    /// `LoopSound` 335–336 and 357–358 reads to set the `QUEUE` flag bit.
+    pub sound_queueing: bool,
 }
 
 /// A live linkset's root and the rest of it, children in link order. Owned
@@ -1722,6 +1725,20 @@ pub(crate) enum ScriptFieldEdit {
     Particles { blob: Vec<u8> },
     /// `PartSetSitFlags`: the two property bits and the stored mask.
     SitFlags { flags: i32 },
+    /// `SoundModule.LoopSound` (`SoundModule.cs` 338–342, 360–364): the part's
+    /// `Sound`, `SoundGain` and `SoundFlags`, and its `SoundRadius` when the
+    /// pin wrote `MaxDistance` back over a zero. `radius` is `None` when the
+    /// part's radius was not zero and the pin left it standing.
+    ///
+    /// The gain arrives already as the `double` the pin stores — `LoopSound`
+    /// clamps nothing — and the flags are the word [`crate::sound`] built from
+    /// the pin's own enum.
+    Sound {
+        sound: Uuid,
+        gain: f64,
+        flags: u8,
+        radius: Option<f64>,
+    },
 }
 
 /// What one script field write did: the `ScheduleFullUpdate` counts as CRC
@@ -3479,6 +3496,7 @@ impl StoredScene {
             position: absolute_position(&part, &root),
             sound_radius: part.sound_radius,
             attachment: facts.attachment,
+            sound_queueing: part.sound_queueing,
         })
     }
 
@@ -5007,6 +5025,31 @@ impl StoredScene {
                 part.sit_flags_stored =
                     flags & (Self::SIT_FLAG_NO_COLLIDE | Self::SIT_FLAG_NO_DAMAGE);
                 (0, false)
+            }
+            ScriptFieldEdit::Sound {
+                sound,
+                gain,
+                flags,
+                radius,
+            } => {
+                part.sound = *sound;
+                part.sound_gain = *gain;
+                part.sound_flags = *flags;
+                if let Some(radius) = radius {
+                    part.sound_radius = *radius;
+                }
+                // `LoopSound` 344–345 and 366–367 calls
+                // `ScheduleFullUpdate` and then `SendFullUpdateToAllClients`,
+                // and each increments `PseudoCRC` on its own way past the null
+                // group (`SceneObjectPart.cs` 3404 and 3581). A part this
+                // method reached has a group — `view` and the hidden check
+                // above already answered — so both increments land and the
+                // count is two. `ScheduleFullUpdate`'s zero-client early return
+                // at 3405–3406 sits after its increment, so the count does not
+                // depend on who is logged in; its null-group guard at
+                // 3401–3402 sits before one, and this method never reaches a
+                // part whose group is gone.
+                (2, false)
             }
         };
         let root = self.root_local(local_id).unwrap_or(local_id);
