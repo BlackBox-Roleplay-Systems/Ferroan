@@ -2219,6 +2219,77 @@ void render_uuid_text(const char *uuid, char *out) {
         static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
 }
 
+// Q452's canonicalisation mirror, for the one text the trampoline has to
+// spell from the frame's answer: `llRemoteLoadScriptPin`'s not-found shout
+// carries the pin's `destId.ToString()` — the dashed lowercase form — of
+// the target the pin parsed, and a target the script wrote in the compact
+// 32-hex spelling parses there too (UUID.TryParse accepts it, as
+// docs/found/Q33c.md and Q33e.md measured). The acceptance is the one
+// `omv_uuid` (crates/ferroan-scene/src/objects.rs) models: ASCII spaces
+// trimmed from both ends, then a 32-digit hex simple form or the 8-4-4-4-12
+// dashed form, hex digits either case — and the rendering is
+// `render_uuid_text`'s, byte for byte. The frame answers the not-found code
+// only after its own parse of the same text succeeded, so this mirror and
+// the frame agree on every input that reaches it; a disagreement is a bug
+// in the mirror, and the trampoline answers the raw text rather than kill
+// the script over one. The caller's buffer is 37 bytes; the rendering
+// always writes 36 characters plus the NUL, so it always fits.
+bool canonical_uuid_text(const char *text, size_t len, char *out) {
+    while (len > 0 && text[0] == ' ') {
+        text += 1;
+        len -= 1;
+    }
+    while (len > 0 && text[len - 1] == ' ') {
+        len -= 1;
+    }
+    // The 32 hex digits' positions in the trimmed text: the simple form's
+    // own indices, or the dashed form's with the four hyphens skipped.
+    size_t positions[32];
+    if (len == 32) {
+        for (size_t i = 0; i < 32; i++) {
+            positions[i] = i;
+        }
+    } else if (len == 36) {
+        static const int kDashAt[4] = {8, 13, 18, 23};
+        for (int d = 0; d < 4; d++) {
+            if (text[kDashAt[d]] != '-') {
+                return false;
+            }
+        }
+        size_t hex = 0;
+        for (size_t i = 0; i < 36; i++) {
+            if (i == 8 || i == 13 || i == 18 || i == 23) {
+                continue;
+            }
+            positions[hex] = i;
+            hex += 1;
+        }
+    } else {
+        return false;
+    }
+    uint8_t nibbles[32];
+    for (size_t i = 0; i < 32; i++) {
+        const unsigned char c = static_cast<unsigned char>(text[positions[i]]);
+        int digit;
+        if (c >= '0' && c <= '9') {
+            digit = c - '0';
+        } else if (c >= 'a' && c <= 'f') {
+            digit = c - 'a' + 10;
+        } else if (c >= 'A' && c <= 'F') {
+            digit = c - 'A' + 10;
+        } else {
+            return false;
+        }
+        nibbles[i] = static_cast<uint8_t>(digit);
+    }
+    char bytes[16];
+    for (size_t i = 0; i < 16; i++) {
+        bytes[i] = static_cast<char>((nibbles[2 * i] << 4) | nibbles[2 * i + 1]);
+    }
+    render_uuid_text(bytes, out);
+    return true;
+}
+
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
 // reader answers the key argument's text, in the form the pin's boundary
@@ -11954,6 +12025,83 @@ void host_shout(lua_State *L, const std::string &detail) {
     // cap cuts the same bytes at the same place.
     speak_debug_channel(
         record, cap_chat_bytes("Script error: " + strict_utf8_text(detail.data(), detail.size())));
+}
+
+// The pin's llSay (LSLSystemAPI.cs 1539-1545) through this environment's
+// chat path, for the trampoline-spoken say a frame answer decides: the text
+// is capped as CapChatBytes caps it (1024 UTF-8 bytes, a split multibyte
+// character dropped whole — the same cut `host_shout` runs), converted the
+// way the say and print records convert it (Q590), and spoken on the channel
+// the caller names. The sinks take it exactly as `speak_debug_channel` takes
+// a shout: a default-script run captures it as its one say, a region session
+// appends it to the drive's outbox in order under llSay's own guards and
+// caps, a context-less run drops it. The script keeps running either way, as
+// the pin's does — the pin's ChatSleep after the say is the trampoline's
+// sleep write, not this helper's.
+void host_say(lua_State *L, int32_t channel, const std::string &text) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return;
+    }
+    auto *record = static_cast<HostRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return;
+    }
+    std::string capped = cap_chat_bytes(strict_utf8_text(text.data(), text.size()));
+    switch (record->chat_sink) {
+    case ChatSink::FirstSay: {
+        auto *say = static_cast<SayRecord *>(record);
+        // The guards ll_say runs: one say per run, none after a bad one,
+        // none off the owning thread.
+        if (say->have || say->bad) {
+            return;
+        }
+        if (std::this_thread::get_id() != say->owner) {
+            say->off_thread = true;
+            say->bad = true;
+            return;
+        }
+        say->channel = channel;
+        say->message = capped;
+        say->have = true;
+        return;
+    }
+    case ChatSink::Outbox: {
+        auto *start = static_cast<StartRecord *>(record);
+        // The guards and caps ll_start_say runs, the say counting as the
+        // one say it is.
+        if (start->bad || start->truncated) {
+            return;
+        }
+        if (std::this_thread::get_id() != start->owner) {
+            start->off_thread = true;
+            start->bad = true;
+            return;
+        }
+        if (start->count >= FERROAN_EXECUTOR_START_SAYS) {
+            start->truncated = true;
+            start->trunc_says = true;
+            start->trunc_observed = static_cast<size_t>(start->count) + 1;
+            return;
+        }
+        if (start->bytes + capped.size() > FERROAN_EXECUTOR_START_SAY_BYTES) {
+            start->truncated = true;
+            start->trunc_bytes = true;
+            start->trunc_observed = start->bytes + capped.size();
+            return;
+        }
+        size_t at = start->packed.size();
+        start->packed.resize(at + 8 + capped.size());
+        put_i32(start->packed.data() + at, channel);
+        put_u32(start->packed.data() + at + 4, static_cast<uint32_t>(capped.size()));
+        memcpy(start->packed.data() + at + 8, capped.data(), capped.size());
+        start->count += 1;
+        start->bytes += capped.size();
+        return;
+    }
+    case ChatSink::None:
+        break;
+    }
 }
 
 // The pin's YEngineError (LSLSystemAPI.cs 15212-15219) through the same
