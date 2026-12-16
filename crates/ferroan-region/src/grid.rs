@@ -757,7 +757,10 @@ impl GridClient {
 /// makes (1722, 1742), in the pin's order, with the pin's three refusals
 /// (1728, 1738, 1749). A transport failure is [`HomeOutcome::Failed`]: C#
 /// lets the connector's exception kill the script and sends no packet, so
-/// the circuit drops the command without one either.
+/// the circuit drops the command without one either. The failed read is
+/// logged at `warn` naming the agent and the read, the way the lane
+/// simulator's region-by-name catch below logs its own, so an outage leaves
+/// a server-log line even though the command carries no packet.
 pub struct GridHomeSource {
     grid_user: GridUserClient,
     grid: GridClient,
@@ -779,7 +782,13 @@ impl HomeSource for GridHomeSource {
                 Ok(Some(info)) => info,
                 // `uinfo == null` (1723-1729).
                 Ok(None) => return HomeOutcome::NoUser,
-                Err(_) => return HomeOutcome::Failed,
+                Err(error) => {
+                    // The connector's exception surfaces where the script
+                    // engine logs it in C#, so name the agent and the read
+                    // here too; the outcome still carries no packet.
+                    tracing::warn!(agent = %agent, "grid user home read failed: {error}");
+                    return HomeOutcome::Failed;
+                }
             };
             // `uinfo.HomeRegionID.IsZero()` (1732-1739): the pin's own
             // missing-object sentence, kept verbatim by the circuit.
@@ -794,7 +803,14 @@ impl HomeSource for GridHomeSource {
                 // `regionInfo == null` (1742-1750).
                 Ok(Some(handle)) => handle,
                 Ok(None) => return HomeOutcome::NoRegion,
-                Err(_) => return HomeOutcome::Failed,
+                Err(error) => {
+                    tracing::warn!(
+                        agent = %agent,
+                        region = %info.region_id,
+                        "grid region-handle read failed: {error}"
+                    );
+                    return HomeOutcome::Failed;
+                }
             };
             HomeOutcome::Found(HomeInfo {
                 handle,
@@ -2792,10 +2808,39 @@ mod tests {
         serving.abort();
     }
 
+    /// A `MakeWriter` collecting everything the subscriber formats, as
+    /// `terrain_save`'s capture does, so the failed home read's line is an
+    /// observed fact rather than a timing claim.
+    #[derive(Clone)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
     /// The pin's three `TeleportHome` refusals and its found answer, mapped
     /// from the two connector reads (1722-1753): a null user, a zero home
     /// region, a missing home region, the packed handle, and a failed read —
-    /// the case where C#'s exception kills the script and sends no packet.
+    /// the case where C#'s exception kills the script and sends no packet,
+    /// and the one the home read logs.
     #[tokio::test]
     async fn grid_home_source_maps_the_pins_three_refusals() {
         use std::sync::{Arc, Mutex};
@@ -2834,6 +2879,15 @@ mod tests {
                 endpoint: format!("{base}/grid"),
             },
         };
+        // This thread's default subscriber, set before the reads run: the
+        // current-thread runtime polls `home` here, so the failed read's
+        // warn! reaches this capture. A thread-local install rather than a
+        // global one, so it stays out of the binary's other tests.
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let capture = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(capture);
         let agent = Uuid::from_u128(11);
         let home_id = Uuid::from_u128(3);
         let user_row = |region: Uuid| {
@@ -2888,9 +2942,45 @@ mod tests {
         );
 
         // A failed read: C# lets the exception kill the script and sends no
-        // packet, so this is the outcome the circuit drops on.
+        // packet, so this is the outcome the circuit drops on. The read's
+        // error is logged the way the pin's connector exception surfaces
+        // where the script engine logs it, so an operator-triggered home
+        // teleport that cannot reach the grid leaves this line naming the
+        // agent and the read even though the command carries no packet.
         bodies.lock().unwrap().push("error".to_owned());
         assert_eq!(source.home(agent).await, HomeOutcome::Failed);
+        let logged = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            logged.contains("grid user home read failed"),
+            "the failed GridUser home read is logged; captured:\n{logged}"
+        );
+        assert!(
+            logged.contains(&agent.to_string()),
+            "the log line names the agent; captured:\n{logged}"
+        );
+
+        // The second read's transport failure logs its own line: the home
+        // user resolves, the region-handle read does not.
+        bodies.lock().unwrap().push(user_row(home_id));
+        bodies.lock().unwrap().push("error".to_owned());
+        assert_eq!(source.home(agent).await, HomeOutcome::Failed);
+        let logged = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            logged.contains("grid region-handle read failed"),
+            "the failed region-handle read is logged; captured:\n{logged}"
+        );
 
         serving.abort();
     }
