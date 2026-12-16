@@ -11,18 +11,21 @@ using OpenSim.Data;
 
 const int MaxPayload = 1024 * 1024;
 
-// The service and memberships modes drive the real connector handler over a
-// loopback HTTP server; the store modes below drive one IGroupsData call per
-// process.
+// The service, memberships and notices modes drive the real connector handler
+// over a loopback HTTP server; the store modes below drive one IGroupsData
+// call per process.
 if (args.Length == 5 && args[1] is "generate" or "verify"
     && ushort.TryParse(args[3], out var servicePort) && servicePort != 0
-    && args[0] is "service" or "memberships")
+    && args[0] is "service" or "memberships" or "notices")
 {
     try
     {
-        return args[0] == "service"
-            ? GroupsServiceCases.Run(args[1], args[2], servicePort, args[4])
-            : GroupsServiceCases.RunMemberships(args[1], args[2], servicePort, args[4]);
+        return args[0] switch
+        {
+            "service" => GroupsServiceCases.Run(args[1], args[2], servicePort, args[4]),
+            "memberships" => GroupsServiceCases.RunMemberships(args[1], args[2], servicePort, args[4]),
+            _ => ChangeNoticeCases.Run(args[1], args[2], servicePort, args[4]),
+        };
     }
     catch (Exception error)
     {
@@ -41,6 +44,7 @@ if (args.Length != 1 || !IsOperation(args[0]))
     Console.Error.WriteLine("usage: GroupsOracle <operation> (one JSON object on stdin, one JSON object on stdout)");
     Console.Error.WriteLine("       GroupsOracle service generate|verify <pin> <port> <fixture>");
     Console.Error.WriteLine("       GroupsOracle memberships generate|verify <pin> <port> <directory>");
+    Console.Error.WriteLine("       GroupsOracle notices generate|verify <pin> <port> <fixture>");
     return 2;
 }
 
