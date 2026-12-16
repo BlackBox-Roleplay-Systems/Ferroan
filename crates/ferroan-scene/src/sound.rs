@@ -89,6 +89,56 @@ pub struct TriggerSoundLimited {
     pub max: [f32; 3],
 }
 
+/// `ISoundModule.LoopSound`'s arguments (`SoundModule.cs` 323–324, and the
+/// part overload at 348–349, which takes the part instead of the id and reads
+/// the same four).
+///
+/// `volume` is a `double` and `LoopSound` writes it straight onto
+/// `SceneObjectPart.SoundGain` (339, 361), also a `double`
+/// (`SceneObjectPart.cs` 268), with **no clamp** — the clamp is `SendSound`'s
+/// (380, 407) and `AdjustSoundGain`'s (`SceneObjectPart.cs` 2211–2214), and
+/// neither runs on this path. A volume past 1 or a NaN is stored as given.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoopSound {
+    pub object_id: Uuid,
+    pub sound_id: Uuid,
+    pub volume: f64,
+    pub is_master: bool,
+    pub is_slave: bool,
+}
+
+/// `ISoundModule.SendSound`'s arguments (`SoundModule.cs` 370–372, and the
+/// part overload at 400–402).
+///
+/// The pin's seventh parameter, `byte flags`, is never read by either overload:
+/// the word that reaches `PlayAttachedSound` is built at 389–395 from
+/// `isMaster` and `useMaster` alone, so this carries no field for it.
+/// `triggered` chooses `TriggerSound` (385–386) or `PlayAttachedSound`
+/// (387–397).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SendSound {
+    pub object_id: Uuid,
+    pub sound_id: Uuid,
+    pub volume: f64,
+    pub triggered: bool,
+    pub use_master: bool,
+    pub is_master: bool,
+}
+
+/// The gain change `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs`
+/// 2209–2220) sends: `volume`, clamped by its own two `if`s at 2211–2214, to
+/// every root client through `SendAttachedSoundGainChange`
+/// (`LLClientView.cs` 3341–3348).
+///
+/// `object_id` is the part's own UUID, which is what 2218 passes; the method
+/// writes no field on the part, so a gain change leaves `SoundGain` standing
+/// at whatever `LoopSound` or a restore left there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GainChange {
+    pub object_id: Uuid,
+    pub volume: f64,
+}
+
 /// `Vector3.DistanceSquared` (`Vector3.cs` 723-729): the three differences in
 /// `float`, then `x * x + y * y + z * z`, which C# groups left to right.
 pub(crate) fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -172,6 +222,163 @@ pub(crate) fn beyond_squared(squared: f32, radius_squared: f32) -> bool {
 /// `double` and the limit a `float`, which C# promotes.
 pub(crate) fn beyond_max(dis: f64, max_distance: f32) -> bool {
     dis > f64::from(max_distance)
+}
+
+/// `SoundModule.SoundFlags` (`SoundModule.cs` 46–56), the four bits
+/// `LoopSound` and `SendSound` write. The pin's enum also carries
+/// `SYNC_PENDING` (8), `STOP` (32) and `SYNC_MASK` (14, the three sync bits
+/// OR-ed); `fixtures/sound/geometry.json` `sound_flags` records all eight from
+/// the pin, and `crate::sound`'s own test checks the four this row does not
+/// write against the document, so a fixture that changed cannot pass unnoticed
+/// under code that never reads them. `STOP` is `StopSound`'s, which is
+/// P5.73a (Q613).
+pub(crate) const FLAG_LOOP: u8 = 1;
+pub(crate) const FLAG_SYNC_MASTER: u8 = 2;
+pub(crate) const FLAG_SYNC_SLAVE: u8 = 4;
+pub(crate) const FLAG_QUEUE: u8 = 16;
+
+/// `LoopSound` 329–336, and its part overload at 351–358: `byte iflags = 1;`
+/// — the loop bit is set unconditionally, before any test — then `SYNC_MASTER`
+/// for `isMaster` (330–331), `SYNC_SLAVE` for `isSlave` (333–334) and `QUEUE`
+/// when the part queues (335–336). The pin's own comment sits above the slave
+/// test ("TODO check viewer seems to accept both"), so both bits can stand at
+/// once and this sets both when they do.
+///
+/// The queue bit reads the part's stored `SoundQueueing`, not an argument:
+/// `SceneObjectPart.SoundQueueing` (`SceneObjectPart.cs` 278), which the object
+/// XML carries (`SceneObjectSerializer.cs` 534, 897–900, 1817) and
+/// `SetSoundQueueing` (456–460) writes. Nothing in Ferroan writes it yet, so
+/// every part answers false until P5.73a lands.
+pub(crate) fn loop_sound_flags(is_master: bool, is_slave: bool, queueing: bool) -> u8 {
+    let mut flags = FLAG_LOOP;
+    if is_master {
+        flags |= FLAG_SYNC_MASTER;
+    }
+    if is_slave {
+        flags |= FLAG_SYNC_SLAVE;
+    }
+    if queueing {
+        flags |= FLAG_QUEUE;
+    }
+    flags
+}
+
+/// `SendSound` 389–395, and its part overload at 416–422: `byte bflags = 0;`,
+/// then `isMaster` sets `SYNC_MASTER` (391–392) and `useMaster` sets
+/// `SYNC_SLAVE` (394–395).
+///
+/// The pin's two parameter names are crossed on this one line: the argument
+/// called `useMaster` writes the *slave* bit, under the same "TODO check viewer
+/// seems to accept both" comment `LoopSound` carries. This port keeps the
+/// crossing, because the word is what reaches the viewer.
+///
+/// `SendSound`'s own `byte flags` parameter (371, 401) is never read by either
+/// overload — the word is built here from the two booleans alone — so the
+/// request carries no field for it.
+pub(crate) fn send_sound_flags(is_master: bool, use_master: bool) -> u8 {
+    let mut flags = 0;
+    if is_master {
+        flags |= FLAG_SYNC_MASTER;
+    }
+    if use_master {
+        flags |= FLAG_SYNC_SLAVE;
+    }
+    flags
+}
+
+/// `Utils.Clamp`, as `SendSound` 380 and 407 call it:
+/// `volume = Utils.Clamp(volume, 0, 1);`.
+///
+/// The symbol is **`OpenMetaverse.Utils.Clamp(double, double, double)`**, from
+/// the `using OpenMetaverse;` at `SoundModule.cs` 30 and the
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 package `Directory.Build.props`
+/// references — not `OpenSim.Framework.Util.Clamp<T>` at `Util.cs` 644–653,
+/// which the same name almost suggests and which orders with `CompareTo`. The
+/// two disagree on a NaN: `Util.Clamp` answers `min` because .NET orders NaN
+/// below every value, while the package the pin actually calls answers `max`.
+/// `fixtures/sound/geometry.json` `volume_clamp` records both answers for every
+/// case, so the resolution is measured and not argued.
+///
+/// The transcription is the rule the recorded answers fit, and the fixture is
+/// its proof at the two limits `SendSound` passes; the package's own body is
+/// not in the pin's sources — it arrives inside the
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 assembly — so no mechanism is
+/// claimed below, only the answers. Two of them are not what a reading of
+/// "clamp" suggests:
+///
+/// * the minimum test is `<=`, not `<`, so a negative zero at a minimum of
+///   zero answers **positive** zero. The fixture records that pair: `-0`
+///   answers `0000000000000000` where the framework's control keeps
+///   `8000000000000000`. A sign normalisation would answer the same at this
+///   minimum and could differ at another, and none is asserted here —
+///   `SendSound` passes only 0 and 1, and both limits are covered;
+/// * a NaN answers **`max`** (`3ff0000000000000`), which is not what the
+///   three comparisons alone suggest: a body that tested each limit and fell
+///   through would hand the NaN back. `OpenSim.Framework.Util.Clamp` orders
+///   with `CompareTo`, which puts a NaN below every value, and answers `min`
+///   for the same input — the two clamps parting on exactly this case.
+pub(crate) fn utils_clamp(value: f64, min: f64, max: f64) -> f64 {
+    if value <= min {
+        min
+    } else if value.is_nan() || value > max {
+        max
+    } else {
+        value
+    }
+}
+
+/// `SendSound` 380 and 407 at the two limits the pin passes. The clamped
+/// `volume` is what reaches `TriggerSound` (386, 413) and
+/// `PlayAttachedSound` (396, 423), and so the packet's gain.
+pub(crate) fn clamp_volume(volume: f64) -> f64 {
+    utils_clamp(volume, 0.0, 1.0)
+}
+
+/// `SceneObjectPart.AdjustSoundGain` 2211–2214, the gain change's own clamp:
+/// `if (volume > 1) volume = 1; if (volume < 0) volume = 0;`.
+///
+/// This is **not** `Utils.Clamp`, and the difference is observable. A NaN
+/// fails both of the pin's tests and stays a NaN, so
+/// `SendAttachedSoundGainChange` (3341–3348) carries `(float)volume` = NaN to
+/// every root client; the same NaN through `SendSound`'s clamp answers 1.
+/// `fixtures/sound/geometry.json` `volume_clamp` records the `Utils.Clamp`
+/// half of that pair from the pin; the two `if`s are read from
+/// `SceneObjectPart.cs`, which the oracle cannot reach without a `Scene`
+/// (docs/found/Q612.md).
+// The two tests are kept as the pin writes them rather than as `clamp`, which
+// would hand a `-0.0` gain back as `+0.0` where the pin's `< 0` lets it stand
+// and `SendAttachedSoundGainChange` carries the sign to every root client.
+#[allow(clippy::manual_clamp)]
+pub(crate) fn adjust_gain_clamp(volume: f64) -> f64 {
+    // The pin's two assignments in its order (2211–2212, then 2213–2214).
+    let mut gain = volume;
+    if gain > 1.0 {
+        gain = 1.0;
+    }
+    if gain < 0.0 {
+        gain = 0.0;
+    }
+    gain
+}
+
+/// `LoopSound` 341–342, and its part overload at 363–364:
+/// `if (m_host.SoundRadius == 0) m_host.SoundRadius = MaxDistance;`.
+///
+/// Two differences from [`trigger_radius`], both from the pin's types. Nothing
+/// narrows here — `SoundRadius` is a `double` (`SceneObjectPart.cs` 270) and
+/// `MaxDistance` a `float`, so C# widens the limit into the field — and no
+/// square is taken, because a loop sound has no distance test. A `SoundRadius`
+/// that is not a number is not zero, so the pin leaves it and so does this.
+///
+/// The answer is `Some` only on the zero path, where the pin writes the limit
+/// back; `None` leaves the part's own radius standing, which is what the caller
+/// already holds.
+pub(crate) fn loop_sound_radius(part_radius: f64, max_distance: f32) -> Option<f64> {
+    if part_radius == 0.0 {
+        Some(f64::from(max_distance))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -463,5 +670,430 @@ mod tests {
         // C#'s `>` against a NaN radius is false, so every presence is served.
         assert!(!beyond_squared(10_000.0, f32::NAN));
         assert!(!beyond_squared(f32::NAN, 10_000.0));
+    }
+
+    // ---------------------------------------------------------------------
+    // Q612 — P5.73, Loop sound and gain change
+    // ---------------------------------------------------------------------
+
+    /// The fixture's 64-bit pattern, the `double` counterpart of [`bits`]. The
+    /// clamps answer values a decimal would round — a NaN keeps its payload and
+    /// a subnormal keeps its exponent — so the pattern is the answer.
+    fn bits64(value: &serde_json::Value) -> u64 {
+        u64::from_str_radix(value.as_str().expect("hex bits"), 16).expect("hex bits")
+    }
+
+    /// The sign bit of a `double` pattern.
+    const SIGN_BIT: u64 = 0x8000_0000_0000_0000;
+
+    /// `SoundModule.SoundFlags` (`SoundModule.cs` 46–56), read off the
+    /// document the oracle writes from the pin's own enum.
+    ///
+    /// The four this row writes are checked against the constants; the other
+    /// four are checked against literals here, so a regeneration from a pin
+    /// whose enum moved cannot pass unnoticed under code that never reads them.
+    #[test]
+    fn the_sound_flag_constants_are_the_pinned_ones() {
+        let document = recorded();
+        let flags = &document["sound_flags"];
+        assert_eq!(
+            flags["underlying_type"].as_str().expect("string"),
+            "Byte",
+            "the pin's enum is a byte"
+        );
+        for (constant, name) in [
+            (FLAG_LOOP, "loop"),
+            (FLAG_SYNC_MASTER, "sync_master"),
+            (FLAG_SYNC_SLAVE, "sync_slave"),
+            (FLAG_QUEUE, "queue"),
+        ] {
+            assert_eq!(
+                u64::from(constant),
+                flags[name]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("the fixture has no {name}")),
+                "{name}: the constant is not the pin's"
+            );
+        }
+        for (name, expected) in [
+            ("none", 0u64),
+            ("sync_pending", 8),
+            ("stop", 32),
+            // `SYNC_MASK = SYNC_MASTER | SYNC_SLAVE | SYNC_PENDING`
+            // (`SoundModule.cs` 55): 2 | 4 | 8. It is not the two sync bits
+            // this row writes, and a port that reached for it as "the sync
+            // mask" would drop `SYNC_PENDING` and land on 6.
+            ("sync_mask", 14),
+        ] {
+            assert_eq!(
+                flags[name]
+                    .as_u64()
+                    .unwrap_or_else(|| panic!("the fixture has no {name}")),
+                expected,
+                "{name}: the recorded value moved"
+            );
+        }
+    }
+
+    /// `LoopSound` 329–336: `byte iflags = 1;` stands before any test, and the
+    /// master, slave and queue bits are each their own condition. The pin's
+    /// comment at 332 ("TODO check viewer seems to accept both") sits above the
+    /// slave test, so the master and slave bits are independent and both can
+    /// stand.
+    #[test]
+    fn loop_sound_flags_set_the_loop_bit_before_any_test() {
+        // The queue bit reads the part's stored `SoundQueueing`, not an
+        // argument, so every combination of the three is reachable.
+        assert_eq!(loop_sound_flags(false, false, false), FLAG_LOOP);
+        assert_eq!(
+            loop_sound_flags(true, false, false),
+            FLAG_LOOP | FLAG_SYNC_MASTER
+        );
+        assert_eq!(
+            loop_sound_flags(false, true, false),
+            FLAG_LOOP | FLAG_SYNC_SLAVE
+        );
+        assert_eq!(
+            loop_sound_flags(true, true, false),
+            FLAG_LOOP | FLAG_SYNC_MASTER | FLAG_SYNC_SLAVE
+        );
+        assert_eq!(loop_sound_flags(false, false, true), FLAG_LOOP | FLAG_QUEUE);
+        assert_eq!(
+            loop_sound_flags(true, true, true),
+            FLAG_LOOP | FLAG_SYNC_MASTER | FLAG_SYNC_SLAVE | FLAG_QUEUE
+        );
+        // The word never carries `SYNC_PENDING` (8) or `STOP` (32): neither is
+        // in `LoopSound`'s three steps.
+        let word = loop_sound_flags(true, true, true);
+        assert_eq!(word & 0b1010_1000, 0, "no pending or stop bit");
+        // And the queue bit is 16, not 8: a port that read `SYNC_PENDING`'s
+        // value here would land on 9 and fail the first assertion above.
+        assert_ne!(FLAG_QUEUE, 8);
+    }
+
+    /// `SendSound` 389–395: `byte bflags = 0;`, `isMaster` sets `SYNC_MASTER`
+    /// and `useMaster` sets `SYNC_SLAVE`. The pin's two parameter names are
+    /// crossed on that one line, and this keeps the crossing because the word
+    /// is what reaches the viewer.
+    #[test]
+    fn send_sound_flags_cross_the_pins_two_names() {
+        assert_eq!(send_sound_flags(false, false), 0);
+        assert_eq!(send_sound_flags(true, false), FLAG_SYNC_MASTER);
+        // The crossed pair: `useMaster` alone writes the *slave* bit. A port
+        // that read the names literally would answer `SYNC_MASTER` here.
+        assert_eq!(send_sound_flags(false, true), FLAG_SYNC_SLAVE);
+        assert_ne!(send_sound_flags(false, true), FLAG_SYNC_MASTER);
+        assert_eq!(
+            send_sound_flags(true, true),
+            FLAG_SYNC_MASTER | FLAG_SYNC_SLAVE
+        );
+        // Unlike `loop_sound_flags`, this word starts at zero: no loop bit.
+        assert_eq!(send_sound_flags(false, false) & FLAG_LOOP, 0);
+    }
+
+    /// `SendSound` 380 and 407 against the pin's own `Utils.Clamp`, and against
+    /// `OpenSim.Framework.Util.Clamp<T>` — the symbol the call site's spelling
+    /// almost suggests and which is **not** what it calls.
+    ///
+    /// Every recorded case must match the package's answer, and every case
+    /// where the two clamps disagree must *not* match the other one, so a port
+    /// that resolved `Utils` to `Util` lands red on those cases rather than
+    /// passing on a document that happened to agree.
+    ///
+    /// The disagreeing set itself is asserted, not just its non-emptiness:
+    /// the patterns below are the fixture's own for the negative zero and the
+    /// NaN, and a regeneration in which the two clamps parted on any other
+    /// set — or on one case fewer — would otherwise leave the count green
+    /// over documents that name the two.
+    #[test]
+    fn send_sounds_clamp_is_the_pinned_utils_clamp_and_not_the_framework_one() {
+        let document = recorded();
+        let section = &document["volume_clamp"];
+        assert_eq!(
+            section["limits"].as_str().expect("string"),
+            "0, 1",
+            "the limits `SendSound` passes"
+        );
+        let cases = section["cases"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture has no volume_clamp cases"));
+        assert!(!cases.is_empty(), "the recorded cases are empty");
+
+        let mut seen = 0;
+        let mut differed = 0;
+        let mut differing_bits: Vec<&str> = Vec::new();
+        for case in cases {
+            let name = case["value"].as_str().unwrap_or("?");
+            let value = number(case.get("value").expect("value"), name);
+            let recorded = bits64(&case["value_bits"]);
+            if value.is_nan() {
+                // .NET's `double.NaN` carries the sign bit and Rust's does
+                // not, and a NaN's decimal names no particular pattern, so
+                // the sign is the one bit this check cannot hold. The payload
+                // below it must still be the pin's.
+                assert_eq!(
+                    value.to_bits() & !SIGN_BIT,
+                    recorded & !SIGN_BIT,
+                    "{name}: the input's payload and its pattern disagree"
+                );
+            } else {
+                assert_eq!(
+                    value.to_bits(),
+                    recorded,
+                    "{name}: the input's decimal and its pattern disagree"
+                );
+            }
+
+            let pinned = utils_clamp(value, 0.0, 1.0);
+            assert_eq!(
+                pinned.to_bits(),
+                bits64(&case["utils_bits"]),
+                "{name}: Utils.Clamp({value}, 0, 1) is not the pin's"
+            );
+            assert_eq!(
+                number(&case["utils"], name).to_bits(),
+                bits64(&case["utils_bits"]),
+                "{name}: the recorded decimal is not the recorded pattern"
+            );
+
+            // The control: what `Util.Clamp<double>` answers.
+            let control = bits64(&case["util_bits"]);
+            assert_eq!(
+                number(&case["util"], name).to_bits(),
+                control,
+                "{name}: the control's decimal is not its pattern"
+            );
+            if control != bits64(&case["utils_bits"]) {
+                differed += 1;
+                differing_bits.push(
+                    case["value_bits"]
+                        .as_str()
+                        .unwrap_or_else(|| panic!("{name}: the case carries no value_bits")),
+                );
+                assert_ne!(
+                    pinned.to_bits(),
+                    control,
+                    "{name}: the port matches the clamp `SendSound` does not call"
+                );
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 20, "every recorded case was read");
+        assert_eq!(
+            u64::try_from(differed).expect("count"),
+            section["differ"].as_u64().expect("number"),
+            "the recorded count of cases that tell the two clamps apart"
+        );
+        assert!(
+            differed > 0,
+            "the two clamps agree everywhere, so the control proves nothing"
+        );
+        // The two patterns are the fixture's own for the `-0` and `NaN`
+        // inputs — `fixtures/sound/geometry.json` `volume_clamp`, generated at
+        // the pin and re-derived by `cargo xtask sound verify` — and they are
+        // the two cases F1, the crate's entry and the oracle's comment name.
+        differing_bits.sort_unstable();
+        assert_eq!(
+            differing_bits,
+            vec!["8000000000000000", "fff8000000000000"],
+            "the cases that tell the two clamps apart are not the two the prose names"
+        );
+    }
+
+    /// The NaN case on its own, because it is the one a reader of
+    /// `Utils.Clamp(volume, 0, 1)` is most likely to get wrong in either
+    /// direction: the package answers `max` and the framework's `Util` answers
+    /// `min`, and Rust's own `f64::clamp` answers a third thing again.
+    #[test]
+    fn a_nan_volume_clamps_to_the_limit_and_a_negative_zero_to_positive_zero() {
+        assert_eq!(clamp_volume(f64::NAN), 1.0);
+        assert_eq!(clamp_volume(f64::INFINITY), 1.0);
+        assert_eq!(clamp_volume(f64::NEG_INFINITY), 0.0);
+        // `-0.0 <= 0.0` holds, so the pin answers `min`, which is positive
+        // zero. `f64::clamp` would hand the negative zero back.
+        assert_eq!(clamp_volume(-0.0), 0.0);
+        assert!(!clamp_volume(-0.0).is_sign_negative());
+        assert_eq!(clamp_volume(-2.0), 0.0);
+        assert_eq!(clamp_volume(2.0), 1.0);
+        assert_eq!(clamp_volume(0.5), 0.5);
+        // Rust's own clamp answers NaN for the NaN, which is neither of the
+        // pin's two answers; the difference is why this is not `f64::clamp`.
+        assert!(f64::NAN.clamp(0.0, 1.0).is_nan());
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` 2211–2214, the gain change's own
+    /// clamp: the two `if`s, which leave a NaN standing where `SendSound`'s
+    /// clamp answers 1.
+    #[test]
+    fn the_gain_clamp_is_the_pins_two_tests_and_keeps_a_nan() {
+        assert_eq!(adjust_gain_clamp(0.5), 0.5);
+        assert_eq!(adjust_gain_clamp(2.0), 1.0);
+        assert_eq!(adjust_gain_clamp(-2.0), 0.0);
+        assert_eq!(adjust_gain_clamp(f64::INFINITY), 1.0);
+        assert_eq!(adjust_gain_clamp(f64::NEG_INFINITY), 0.0);
+        // The divergence: a NaN fails both of the pin's tests and stands.
+        assert!(adjust_gain_clamp(f64::NAN).is_nan());
+        assert_ne!(
+            adjust_gain_clamp(f64::NAN).to_bits(),
+            clamp_volume(f64::NAN).to_bits()
+        );
+        // A negative zero stands too: neither test holds for it. The two
+        // answers are compared as patterns, because `-0.0 == 0.0` and a value
+        // comparison cannot see the difference between the two clamps.
+        assert!(adjust_gain_clamp(-0.0).is_sign_negative());
+        assert_eq!(adjust_gain_clamp(-0.0).to_bits(), SIGN_BIT);
+        assert_eq!(clamp_volume(-0.0), 0.0);
+        assert_ne!(
+            adjust_gain_clamp(-0.0).to_bits(),
+            clamp_volume(-0.0).to_bits()
+        );
+    }
+
+    /// `LoopSound` 341–342: a zero `SoundRadius` becomes `MaxDistance` and is
+    /// written back; anything else stands, and a radius that is not a number is
+    /// not zero. Unlike [`trigger_radius`] nothing narrows — the field is a
+    /// `double` and the limit a `float`, so C# widens it.
+    #[test]
+    fn a_zero_loop_radius_becomes_the_widened_max_distance() {
+        assert_eq!(loop_sound_radius(0.0, 100.0), Some(100.0));
+        // C# `== 0` is true for -0.0, so the pin writes the limit back.
+        assert_eq!(loop_sound_radius(-0.0, 100.0), Some(100.0));
+        // A radius that is not a number is not zero, so it stands.
+        assert_eq!(loop_sound_radius(f64::NAN, 100.0), None);
+        assert_eq!(loop_sound_radius(12.5, 100.0), None);
+        // The widening: 42.5f is exact, and a limit the `double` cannot hold
+        // exactly still arrives as the `float`'s value widened, not as a
+        // `double` the reader picked.
+        assert_eq!(loop_sound_radius(0.0, 42.5), Some(f64::from(42.5f32)));
+        assert_eq!(
+            loop_sound_radius(0.0, 0.1),
+            Some(f64::from(0.1f32)),
+            "the float's own value, widened"
+        );
+        assert_ne!(loop_sound_radius(0.0, 0.1), Some(0.1f64));
+    }
+
+    /// The private attachment range [docs/found/Q612.md](../../../docs/found/Q612.md)
+    /// F9 records, read back from the fixture the sound oracle writes:
+    /// `HUDCenter2` through `HUDBottomRight`, and the point the attachment
+    /// full-update test marks a part with (4, `RightShoulder`) outside it. The
+    /// oracle throws unless the range is non-empty, and this test is what makes
+    /// the recorded range load-bearing: a package that moved the endpoints or
+    /// added members under the claim turns it red, as `cargo xtask sound
+    /// verify` re-runs the C# and requires the same bytes. Q613's private-
+    /// attachment rule ports against this section.
+    #[test]
+    fn the_private_attachment_range_is_recorded_and_the_sound_point_is_outside() {
+        let document = recorded();
+        let section = &document["attachment_points"];
+        assert_eq!(
+            section["underlying_type"].as_str().expect("string"),
+            "Byte",
+            "the enum the pin's AttachmentPoint getter reads"
+        );
+        let points = section["points"]
+            .as_object()
+            .unwrap_or_else(|| panic!("the fixture has no attachment_points points"));
+        let from = section["private_from"].as_u64().expect("private_from");
+        let to = section["private_to"].as_u64().expect("private_to");
+        assert!(from <= to, "the recorded private range is empty");
+        assert_eq!(
+            (from, to),
+            (31, 38),
+            "F9 records HUDCenter2..HUDBottomRight as 31..38"
+        );
+        let shoulder = points["RightShoulder"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the enum carries no RightShoulder"));
+        assert_eq!(shoulder, 4, "the F9 frame test marks with point 4");
+        assert!(
+            shoulder < from || shoulder > to,
+            "the F9 frame test's point is private, so the pin's fan-out half would not apply"
+        );
+        assert_eq!(
+            points.len(),
+            58,
+            "the enum is recorded whole: every name at the pin's package"
+        );
+    }
+
+    /// The overload list and binding [docs/found/Q612.md](../../../docs/found/Q612.md)
+    /// F1's resolution claim rests on, read back from the same fixture: the
+    /// assembly that carries `Utils`, its three `Clamp` overloads, the pin's
+    /// own `volume` parameter type reflected off the built `SoundModule` at
+    /// both `SendSound` overloads, and the runtime type 380's own argument
+    /// spellings bind to. The oracle throws unless the list is three long,
+    /// both volume parameters are `Double` and the probe binds `Double`; this
+    /// test ties the recorded assembly, argument type and binding to the
+    /// claim, so a regeneration from a changed package cannot pass unnoticed
+    /// under a document that never reads them.
+    #[test]
+    fn the_utils_clamp_overload_list_is_the_pins_package_and_the_double_binds() {
+        let document = recorded();
+        let section = &document["utils_clamp_overloads"];
+        let assembly = section["assembly"].as_str().expect("string");
+        assert!(
+            assembly.starts_with("OpenMetaverse.Types, Version=1.2.0.0"),
+            "F1 records the assembly the pin's build resolves: {assembly}"
+        );
+        let overloads = section["overloads"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture has no utils_clamp_overloads overloads"));
+        assert_eq!(overloads.len(), 3, "F1 recorded three Clamp overloads");
+        let mut signatures: Vec<String> = overloads
+            .iter()
+            .map(|entry| {
+                let parameters = entry["parameters"]
+                    .as_array()
+                    .expect("parameters")
+                    .iter()
+                    .map(|name| name.as_str().expect("type name").to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let returns = entry["returns"].as_str().expect("return");
+                format!("{parameters}->{returns}")
+            })
+            .collect();
+        signatures.sort();
+        assert_eq!(
+            signatures,
+            [
+                "Double,Double,Double->Double",
+                "Int32,Int32,Int32->Int32",
+                "Single,Single,Single->Single",
+            ],
+            "the three overloads F1 recorded"
+        );
+        assert_eq!(
+            section["probe_returns"].as_str().expect("string"),
+            "Double",
+            "380's spellings bind the Double overload"
+        );
+        assert_eq!(
+            number(
+                section.get("probe_value").expect("probe_value"),
+                "probe_value"
+            ),
+            0.5,
+            "the probe's answer is the input, inside the limits"
+        );
+        // 380's and 407's own argument, reflected off the pin's built module:
+        // both `SendSound` overloads clamp a `double volume`, so the probe's
+        // spellings are the pin's and not this oracle's choice.
+        let volumes = section["send_sound_volume_parameters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture has no send_sound_volume_parameters"));
+        assert_eq!(
+            volumes.len(),
+            2,
+            "380 and 407 are the two call sites F1 names"
+        );
+        for entry in volumes {
+            assert_eq!(
+                entry.as_str().expect("string"),
+                "Double",
+                "the pin's SendSound volume is a double at both call sites"
+            );
+        }
     }
 }
