@@ -200,6 +200,40 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
+/// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
+/// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
+/// the parcel's active rows, so a configured 0 and a negative value both refuse
+/// every bot, unlike the NPC cap's `> 0` test. `region.bot-persistent-per-owner`
+/// and `region.bot-persistent-per-region` are the other two of the three; the
+/// capacity test reports whichever it reaches first, in the pin's order.
+pub const BOT_PERSISTENT_PER_PARCEL: &str = "region.bot-persistent-per-parcel";
+/// Active persistent bots one owner may hold in one region (Q632).
+/// `[BotPersistence] MaxPerOwner`, default 15 (`BotPersistenceManager.cs` 138),
+/// counted over the owner's active rows in this region (616-626). Same
+/// `>=` test and no unlimited gate as `region.bot-persistent-per-parcel`.
+pub const BOT_PERSISTENT_PER_OWNER: &str = "region.bot-persistent-per-owner";
+/// Active persistent bots one region may hold (Q632). `[BotPersistence]
+/// MaxPerRegion`, default 50 (`BotPersistenceManager.cs` 139), counted over the
+/// region's active rows (606-613). The pin tests it first, so a store at both
+/// this cap and the owner's answers `REGION_CAP`; the same `>=` test and no
+/// unlimited gate as the other two.
+pub const BOT_PERSISTENT_PER_REGION: &str = "region.bot-persistent-per-region";
+/// Bytes one stored bot appearance may carry (Q632). The pin reads no cap:
+/// `SetPersistent` packs the presence's appearance and writes the result
+/// (`BotPersistenceManager.cs` 294-310, 353-354) whatever its size. 1 MiB is
+/// the class `region.npc-appearance-bytes` puts on an NPC create, and the bound
+/// is charged before any byte is bound into the insert, under the route
+/// `bot.set-persistent`.
+pub const BOT_APPEARANCE_BYTES: &str = "region.bot-appearance-bytes";
+/// Bytes each of a stored bot's two names may carry (Q632). The pin reads no
+/// cap: `SetPersistent` writes `sp.Firstname ?? "Bot"` and
+/// `sp.Lastname ?? "Resident"` (`BotPersistenceManager.cs` 344-345) whatever
+/// their length. 255 is the class the pin writes these strings in, and the same
+/// number `region.npc-name-bytes` and `region.bot-outfit-name-bytes` use.
+/// Charged before either name is bound into the insert, under the route
+/// `bot.set-persistent`.
+pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at
