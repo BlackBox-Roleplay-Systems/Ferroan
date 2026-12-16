@@ -3254,4 +3254,480 @@ mod tests {
         let method = client.get(&url).send().await.unwrap();
         assert_eq!(method.status(), reqwest::StatusCode::NOT_FOUND);
     }
+
+    // ---- Q717 (P5.13g): the region-settings reopen ----
+    //
+    // The row closes on a viewer region-info write and the same store
+    // reopened, in both directions, with the viewer seeing the same region
+    // flags. The pin's side of the flags is the `flags` group of
+    // fixtures/region-write/cases.txt: the pin's own
+    // `EstateManagementModule.HandleRegionInfoRequest`
+    // (EstateManagementModule.cs 1894-1920) through a capturing client, the
+    // args `LLClientView.SendRegionInfoToEstateMenu` (6635-6677) writes into
+    // the `RegionInfo` packet — the block `SendRegionInfoPacketToAll`
+    // (2202-2210) fans out on every write. The store's side is the
+    // regionstore oracle's own writer and loader (`settings-store`,
+    // `settings-read`), the pin's `SQLiteSimulationData` on the row these
+    // tests leave or read. The gate is the writer round trip's:
+    // `FERROAN_REGIONSTORE=1` with `FERROAN_REGIONSTORE_ORACLE` set; without
+    // it both tests skip, as every oracle-backed test does.
+
+    /// The regionstore oracle's settings decoy region — the Q225 writer's own
+    /// test region, which `settings-store` fills and `settings-read` loads
+    /// back through the pin's loader.
+    const REOPEN_DECOY_REGION: u128 = 0x7e45_0000_0000_4000_8000_0000_0000_0225;
+
+    /// The oracle gate: the DLL path when the runner set it, `None` with the
+    /// skip line when it did not.
+    fn reopen_gate() -> Option<String> {
+        if std::env::var("FERROAN_REGIONSTORE").ok().as_deref() != Some("1") {
+            eprintln!("regionwrite reopen skipped");
+            return None;
+        }
+        Some(std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap())
+    }
+
+    /// One regionstore oracle settings command and its parsed dump: the pin's
+    /// own loaded object, the channel the writer's round trip reads.
+    fn reopen_dump(
+        dll: &str,
+        command: &str,
+        db: &str,
+        region: &str,
+        pin: &str,
+    ) -> serde_json::Value {
+        let output = std::process::Command::new("dotnet")
+            .arg(dll)
+            .args([command, db, region, pin])
+            .env("MSBUILDDISABLENODEREUSE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let dump: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            dump["pin"].as_str(),
+            Some(pin),
+            "{command} ran at another pin"
+        );
+        assert_eq!(
+            dump["region"].as_str(),
+            Some(region),
+            "{command} read another region"
+        );
+        dump
+    }
+
+    /// One `flags` line of `fixtures/region-write/cases.txt`, parsed into its
+    /// fields. The file is digest-pinned and re-run by
+    /// `cargo xtask region-write verify`, and the reopen gate now pins it
+    /// itself before the proofs run, so what these compares carry is the
+    /// pin's own sender's recorded answer, not a transcription of it. A token
+    /// without `=` between the arrow and the line's end is refused rather
+    /// than dropped: the pin's `Capture` writes free text (`simName=…`) into
+    /// the line, and a recorded value carrying a space would split into
+    /// tokens a silent parse loses, truncating the field instead of failing
+    /// on it.
+    fn flags_row(name: &str) -> Vec<(String, String)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/region-write/cases.txt");
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("the fixture: {error}"));
+        let prefix = format!("flags {name} -> ");
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("the fixture carries no `flags {name}` line"));
+        line[prefix.len()..]
+            .split(' ')
+            .map(|part| {
+                part.split_once('=')
+                    .unwrap_or_else(|| panic!("the flags {name} line carries a token without `=` — {part:?}: a recorded value with a space in it would split into tokens this parse silently loses, so the line is refused rather than truncated"))
+            })
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+
+    fn flags_number(row: &[(String, String)], key: &str) -> String {
+        row.iter()
+            .find(|(name, _)| name == key)
+            .unwrap_or_else(|| panic!("the flags row carries no {key}"))
+            .1
+            .clone()
+    }
+
+    /// The stored row the startup path reads, which the production mapping
+    /// (`region_info_model_for` over `RegionInfoModel::new`) builds its model
+    /// from.
+    async fn reopen_row(connection: &str, region: Uuid) -> ferroan_scene::RegionSettings {
+        let source = open_region_settings(connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        let SettingsSource::Row(Some(row)) = source else {
+            panic!("the reopened store has no row");
+        };
+        *row
+    }
+
+    /// One open viewer attached to a frame, the arrangement the row-less
+    /// write test reads the fan-out through.
+    async fn attach_open_viewer(
+        frame: &TerrainFrame,
+        viewer: Uuid,
+        first: &str,
+        last: &str,
+    ) -> Arc<ferroan_scene::terse::ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: first.to_owned(),
+                last_name: last.to_owned(),
+                title: String::new(),
+                visual_params: vec![1, 2, 3],
+                texture: vec![4, 5],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(viewer, link).unwrap().wait().await.unwrap();
+        feed
+    }
+
+    /// The one `RegionInfo` packet a feed's queue holds.
+    fn take_one_region_info(
+        feed: &ferroan_scene::terse::ViewerFeed,
+    ) -> ferroan_protocol::msgs::RegionInfo {
+        let queued: Vec<ferroan_protocol::msgs::RegionInfo> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued.len(), 1, "the fan-out queued one packet");
+        queued.into_iter().next().unwrap()
+    }
+
+    /// A fresh region over `connection`: the startup path again — the stored
+    /// row, the model over it through the production mapping
+    /// (`crate::settings::region_info_model_for`, the call the binary's own
+    /// startup runs), installed before a viewer attaches — and the fan-out
+    /// that viewer receives. This is what "the viewer sees" means after a
+    /// reopen: the same `send_region_info_to_all` the write worker runs, over
+    /// a model the reopened store built.
+    ///
+    /// The config is the test mod's own, built identically at both install
+    /// sites, and no estate row — the case a region without one starts from.
+    /// The fixture comparisons cover the fields the store moves (the flags
+    /// word, the access level, the agent limit, the bonus, the water and
+    /// terrain numbers and the estate fields); the config's own texts are not
+    /// among them, and Q616a's binary test reads the mapping's name and
+    /// capacity arguments off the region config.
+    async fn reopen_fanout(
+        connection: &str,
+        region: Uuid,
+        viewer: Uuid,
+    ) -> ferroan_protocol::msgs::RegionInfo {
+        let frame = present_frame(Uuid::from_u128(AGENT)).await;
+        let row = reopen_row(connection, region).await;
+        let config = test_config(Uuid::from_u128(AGENT));
+        let model = crate::settings::region_info_model_for(&config, Some(&row), None);
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let feed = attach_open_viewer(&frame, viewer, "Re", "Open").await;
+        frame
+            .send_region_info_to_all()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        take_one_region_info(&feed)
+    }
+
+    /// Q717, the first direction: a viewer region-info write through the real
+    /// cap, the store it leaves, and the same store reopened. The pin's own
+    /// loader reads the row the write left and sees the write's ten values; a
+    /// fresh region over the same store rebuilds the model from that row and
+    /// its fan-out carries the block the write's own fan-out carried, field
+    /// for field; and the pin's `flags cap_write_alt` line — its
+    /// `HandleRegionInfoRequest` run over the same values — is that block.
+    ///
+    /// The write is the fixture's `cap full` map's ten keys with the agent
+    /// limit at 55, off the fresh default's 40, so a save that dropped the
+    /// key reddens the dump and packet compares instead of matching the
+    /// default row a dropped write leaves behind; the flags line is measured
+    /// from the same values. A save that dropped a key, a model rebuild that
+    /// lost one, or a flags port that read the wrong field fails one of the
+    /// three compares.
+    #[tokio::test]
+    async fn regionwrite_reopen_viewer_write_pin_reads_the_same_flags() {
+        let Some(dll) = reopen_gate() else {
+            return;
+        };
+        // The runner's proof reads this: a skipped test is green, and only
+        // this line says the sequence ran.
+        println!("regionwrite reopen: the viewer write ran");
+        let pin = ferroan_db::TRANQUILLITY_REVISION;
+        let (dir, connection) = scratch_store("reopen-a");
+        let db = ferroan_db::sqlite_filename(&connection)
+            .unwrap()
+            .display()
+            .to_string();
+        let region = stored_region();
+        let id = region.as_hyphenated().to_string();
+        let rig = rig(Some(ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        }))
+        .await;
+
+        // The startup install, in the production order: the row — SQLite
+        // initialises the missing one — then the model over it through the
+        // production mapping, `region_info_model_for`, the binary's own
+        // startup call.
+        let row = reopen_row(&connection, region).await;
+        let config = test_config(Uuid::from_u128(AGENT));
+        let model = crate::settings::region_info_model_for(&config, Some(&row), None);
+        rig.frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let viewer = Uuid::from_u128(82);
+        let feed = attach_open_viewer(&rig.frame, viewer, "Write", "One").await;
+
+        // The viewer write: the `cap full` map's ten keys in the source's
+        // order (EstateManagementModule.cs 580-627), the agent limit at 55 —
+        // off the fresh default's 40, so a save that dropped it reddens the
+        // dump and packet compares below.
+        let map = map_of(&[
+            ("block_terraform", Llsd::Boolean(true)),
+            ("block_fly", Llsd::Boolean(true)),
+            ("allow_damage", Llsd::Boolean(true)),
+            ("allow_land_resell", Llsd::Boolean(false)),
+            ("agent_limit", Llsd::Integer(55)),
+            ("prim_bonus", Llsd::Real(1.5)),
+            ("sim_access", Llsd::Integer(20)),
+            ("restrict_pushobject", Llsd::Boolean(true)),
+            ("allow_parcel_changes", Llsd::Boolean(true)),
+            ("block_parcel_search", Llsd::Boolean(true)),
+        ]);
+        let answer = rig
+            .caps
+            .handle(exchange("POST", to_xml(&Llsd::Map(map))))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK);
+
+        // The write's own fan-out: the packet the open viewer holds.
+        let before = take_one_region_info(&feed);
+
+        // The pin reopens the same store: its own loader reads the row the
+        // write left, and sees the write (the `cap full` map's ten keys with
+        // the agent limit at 55).
+        let dump = reopen_dump(&dll, "settings-read", &db, &id, pin);
+        assert_eq!(dump["block_terraform"].as_bool(), Some(true));
+        assert_eq!(dump["block_fly"].as_bool(), Some(true));
+        assert_eq!(dump["allow_damage"].as_bool(), Some(true));
+        assert_eq!(dump["allow_land_resell"].as_bool(), Some(false));
+        assert_eq!(dump["restrict_pushing"].as_bool(), Some(true));
+        assert_eq!(dump["allow_land_join_divide"].as_bool(), Some(true));
+        assert_eq!(dump["block_show_in_search"].as_bool(), Some(true));
+        assert_eq!(dump["agent_limit"].as_i64(), Some(55));
+        assert_eq!(dump["object_bonus"].as_f64(), Some(1.5));
+        assert_eq!(dump["maturity"].as_i64(), Some(1));
+        // The columns the write does not move stay as the default row holds
+        // them: the pin reads the water and the fresh flags back unchanged.
+        assert_eq!(dump["water_height"].as_f64(), Some(20.0));
+        assert_eq!(dump["sandbox"].as_bool(), Some(false));
+        assert_eq!(dump["casino"].as_bool(), Some(false));
+        assert_eq!(dump["god_block_search"].as_bool(), Some(false));
+
+        // The reopen: a fresh region over the same store, the startup path
+        // again, and the fan-out a viewer of it receives.
+        let after = reopen_fanout(&connection, region, viewer).await;
+
+        // The viewer sees the same region flags: the reopened packet is the
+        // write's own packet, field for field.
+        assert_eq!(before, after, "the reopened region sends a different block");
+
+        // And the pin's block for those values is that block: the
+        // `flags cap_write_alt` line, its `HandleRegionInfoRequest` run over
+        // the same ten fields on the pin's scene.
+        let flags = flags_row("cap_write_alt");
+        let region_flags: u32 = flags_number(&flags, "regionFlags").parse().unwrap();
+        let sim_access: u8 = flags_number(&flags, "simAccess").parse().unwrap();
+        // Both agent fields read `maxAgents`: the pin casts `args.maxAgents`
+        // into the block's `MaxAgents` (LLClientView.cs 6643) and into
+        // `RegionInfo2`'s `MaxAgents32` (6662); `AgentCapacity` lands in
+        // `HardMaxAgents` (6660), which the region config's own test reads
+        // (`the_region_info_model_takes_the_config_s_own_capacities`).
+        let max_agents: u8 = flags_number(&flags, "maxAgents").parse().unwrap();
+        let max_agents32: u32 = flags_number(&flags, "maxAgents").parse().unwrap();
+        let object_bonus: f32 = flags_number(&flags, "objectBonusFactor").parse().unwrap();
+        let water_height: f32 = flags_number(&flags, "waterHeight").parse().unwrap();
+        let terrain_raise: f32 = flags_number(&flags, "terrainRaiseLimit").parse().unwrap();
+        let terrain_lower: f32 = flags_number(&flags, "terrainLowerLimit").parse().unwrap();
+        // The estate fields the block carries, from the fresh estate settings
+        // both sides start from (EstateSettings.cs 45-242).
+        let estate_id: u32 = flags_number(&flags, "estateID").parse().unwrap();
+        let parent_estate_id: u32 = flags_number(&flags, "parentEstateID").parse().unwrap();
+        let price_per_meter: i32 = flags_number(&flags, "pricePerMeter").parse().unwrap();
+        let redirect_x: i32 = flags_number(&flags, "redirectGridX").parse().unwrap();
+        let redirect_y: i32 = flags_number(&flags, "redirectGridY").parse().unwrap();
+        let billable: f32 = flags_number(&flags, "billableFactor").parse().unwrap();
+        assert_eq!(
+            after.region_info.region_flags, region_flags,
+            "the flags word"
+        );
+        assert_eq!(after.region_info.sim_access, sim_access);
+        assert_eq!(after.region_info.max_agents, max_agents);
+        assert_eq!(after.region_info2.max_agents32, max_agents32);
+        assert_eq!(after.region_info.object_bonus_factor, object_bonus);
+        assert_eq!(after.region_info.water_height, water_height);
+        assert_eq!(after.region_info.terrain_raise_limit, terrain_raise);
+        assert_eq!(after.region_info.terrain_lower_limit, terrain_lower);
+        assert_eq!(after.region_info.estate_id, estate_id);
+        assert_eq!(after.region_info.parent_estate_id, parent_estate_id);
+        assert_eq!(after.region_info.price_per_meter, price_per_meter);
+        assert_eq!(after.region_info.redirect_grid_x, redirect_x);
+        assert_eq!(after.region_info.redirect_grid_y, redirect_y);
+        assert_eq!(after.region_info.billable_factor, billable);
+        drop(dir);
+    }
+
+    /// Q717, the reverse direction: the pin writes its own settings decoy
+    /// through its own `StoreRegionSettings`, Ferroan reopens the same store,
+    /// and a viewer of the reopened region sees the decoy's block — the
+    /// fields the pin's loader reads back and the pin's `flags reopen_decoy`
+    /// line carries for them. The decoy is every settable field off the fresh
+    /// defaults (the Q225 writer's own), maturity 18 mapping to access level
+    /// 0, so a row Ferroan's reader or model misread fails here.
+    #[tokio::test]
+    async fn regionwrite_reopen_pin_written_row_viewer_sees_the_same_flags() {
+        let Some(dll) = reopen_gate() else {
+            return;
+        };
+        println!("regionwrite reopen: the pin-written row ran");
+        let pin = ferroan_db::TRANQUILLITY_REVISION;
+        let (dir, connection) = scratch_store("reopen-b");
+        let db = ferroan_db::sqlite_filename(&connection)
+            .unwrap()
+            .display()
+            .to_string();
+        let region = Uuid::from_u128(REOPEN_DECOY_REGION);
+        let id = region.as_hyphenated().to_string();
+
+        // The pin stores its decoy, then reads the row back through its own
+        // loader: the dump is the object a viewer's region holds.
+        let _stored = reopen_dump(&dll, "settings-store", &db, &id, pin);
+        let dump = reopen_dump(&dll, "settings-read", &db, &id, pin);
+
+        // Ferroan's reader sees the same row: every field the packet carries.
+        let row = reopen_row(&connection, region).await;
+        assert_eq!(
+            row.block_terraform,
+            dump["block_terraform"].as_bool().unwrap()
+        );
+        assert_eq!(row.block_fly, dump["block_fly"].as_bool().unwrap());
+        assert_eq!(row.allow_damage, dump["allow_damage"].as_bool().unwrap());
+        assert_eq!(
+            row.restrict_pushing,
+            dump["restrict_pushing"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.allow_land_resell,
+            dump["allow_land_resell"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.allow_land_join_divide,
+            dump["allow_land_join_divide"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.block_show_in_search,
+            dump["block_show_in_search"].as_bool().unwrap()
+        );
+        assert_eq!(row.sandbox, dump["sandbox"].as_bool().unwrap());
+        assert_eq!(row.casino, dump["casino"].as_bool().unwrap());
+        assert_eq!(
+            row.god_block_search,
+            dump["god_block_search"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.disable_scripts,
+            dump["disable_scripts"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.disable_collisions,
+            dump["disable_collisions"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.disable_physics,
+            dump["disable_physics"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.agent_limit,
+            dump["agent_limit"].as_i64().unwrap() as i32
+        );
+        assert_eq!(row.object_bonus, dump["object_bonus"].as_f64().unwrap());
+        assert_eq!(row.maturity, dump["maturity"].as_i64().unwrap() as i32);
+        assert_eq!(row.water_height, dump["water_height"].as_f64().unwrap());
+        assert_eq!(
+            row.terrain_raise_limit,
+            dump["terrain_raise_limit"].as_f64().unwrap()
+        );
+        assert_eq!(
+            row.terrain_lower_limit,
+            dump["terrain_lower_limit"].as_f64().unwrap()
+        );
+        // The decoy survived its setters and the round trip (the Q225
+        // oracle's own assertion), so these are the decoy's numbers and not
+        // clamped or defaulted ones.
+        assert_eq!(row.agent_limit, 23);
+        assert_eq!(row.maturity, 18);
+        assert_eq!(row.water_height, 52.5);
+
+        // The viewer of the reopened region sees the decoy's block.
+        let packet = reopen_fanout(&connection, region, Uuid::from_u128(83)).await;
+        let flags = flags_row("reopen_decoy");
+        let region_flags: u32 = flags_number(&flags, "regionFlags").parse().unwrap();
+        let sim_access: u8 = flags_number(&flags, "simAccess").parse().unwrap();
+        let max_agents: u8 = flags_number(&flags, "maxAgents").parse().unwrap();
+        let object_bonus: f32 = flags_number(&flags, "objectBonusFactor").parse().unwrap();
+        let water_height: f32 = flags_number(&flags, "waterHeight").parse().unwrap();
+        let terrain_raise: f32 = flags_number(&flags, "terrainRaiseLimit").parse().unwrap();
+        let terrain_lower: f32 = flags_number(&flags, "terrainLowerLimit").parse().unwrap();
+        let estate_id: u32 = flags_number(&flags, "estateID").parse().unwrap();
+        let parent_estate_id: u32 = flags_number(&flags, "parentEstateID").parse().unwrap();
+        assert_eq!(
+            packet.region_info.region_flags, region_flags,
+            "the flags word"
+        );
+        assert_eq!(
+            packet.region_info.sim_access, sim_access,
+            "maturity 18 is access level 0"
+        );
+        assert_eq!(packet.region_info.max_agents, max_agents);
+        assert_eq!(packet.region_info.object_bonus_factor, object_bonus);
+        assert_eq!(packet.region_info.water_height, water_height);
+        assert_eq!(packet.region_info.terrain_raise_limit, terrain_raise);
+        assert_eq!(packet.region_info.terrain_lower_limit, terrain_lower);
+        assert_eq!(packet.region_info.estate_id, estate_id);
+        assert_eq!(packet.region_info.parent_estate_id, parent_estate_id);
+        drop(dir);
+    }
 }
