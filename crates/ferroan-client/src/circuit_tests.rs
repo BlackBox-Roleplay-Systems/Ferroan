@@ -771,6 +771,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectBuy { .. }
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
+            | SceneCall::ParcelDwellRequest { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
             | SceneCall::ParcelSelectObjects { .. }
@@ -791,7 +792,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionInfo(_)
             | SceneCall::SetTerrainTextures(_)
             | SceneCall::SetTerrainHeights(_)
+            | SceneCall::SetRegionTerrain(_)
             | SceneCall::RefreshMapVisibility
+            | SceneCall::RequestRegionInfo
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -4161,6 +4164,274 @@ async fn the_link_packets_forward_to_the_scene_with_their_blocks() {
     }
 }
 
+/// Q654's dwell request: the local id forwards, and the packet's `ParcelID`
+/// — "filled in on sim" (message_template.msg 4937-4950) — is ignored, as
+/// `HandleParcelDwellRequest` (LLClientView.cs 11006-11009) reads only
+/// `Data.LocalID`. A mismatched session drops the packet at the generic
+/// check: the template's AgentData carries both ids, so the pin's handler
+/// table `true` flag (`NeedValidateIDs`, LLUDPServer.cs 1327-1330) and
+/// Ferroan's `valid_packet_ids` cover it, and the pin's handler makes no
+/// second check, so this arm makes none either.
+#[tokio::test]
+async fn the_dwell_request_forwards_its_local_id() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let dwell_packet = |sequence: u32, agent: Uuid, session: Uuid, local_id: i32| {
+        let mut request = ferroan_protocol::msgs::ParcelDwellRequest::default();
+        request.agent_data.agent_id = agent;
+        request.agent_data.session_id = session;
+        // The viewer writes some parcel id; the pin ignores it, so the arm
+        // ignores it and the post carries no id.
+        request.data.parcel_id = Uuid::from_u128(0xbeef);
+        request.data.local_id = local_id;
+        wire(&request, sequence, &[])
+    };
+
+    // The matching request: the local id forwards.
+    let bytes = dwell_packet(1, expect.agent_id, expect.session_id, 7);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelDwellRequest { local_id } => assert_eq!(*local_id, 7),
+            other => panic!("expected a dwell post, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops at the generic check: nothing posts.
+    let bytes = dwell_packet(2, expect.agent_id, Uuid::from_u128(99), 7);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+    }
+}
+
+/// The frame's dwell packets reach the circuit as client packets, the way
+/// the money feed carries the module's answers.
+struct DwellFeed {
+    inner: Arc<ferroan_scene::terse::ViewerFeed>,
+}
+
+impl crate::EntityUpdates for DwellFeed {
+    fn has_updates(&self) -> bool {
+        self.inner.has_avatar_terse()
+    }
+
+    fn take_updates(&self, batch: &mut crate::TaskBatch) {
+        for block in self.inner.take_terse(batch.budget()) {
+            batch.push_terse(&block);
+        }
+    }
+
+    fn take_avatar_packets(&self, max: usize) -> Vec<AvatarPacket> {
+        self.inner
+            .take_avatar_packets(max)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::ParcelDwellReply(reply) => {
+                    Some(AvatarPacket::ParcelDwellReply(reply))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn take_land_pass(&self) -> bool {
+        self.inner.take_land_pass()
+    }
+}
+
+/// Q654: the dwell reply through the real circuit, against the pin's capture
+/// in `fixtures/dwell` (the dwell oracle records it from the pinned
+/// `DefaultDwellModule` and `LLClientView.SendParcelDwellReply`): a viewer
+/// asks local id 1 of a region whose `[Dwell]` module is on, and the circuit
+/// answers with the `ParcelDwellReply` the frame built from the parcel's
+/// stored dwell and fake id. The datagram matches the capture's number,
+/// reliable and zerocoded bits and decoded body; the capture re-encodes byte
+/// for byte through Ferroan's writer; the `.sha256` covers the fixture's text
+/// and bytes. The reply rides the land bucket, the pin's
+/// `ThrottleOutPacketType.Land` (LLClientView.cs 4437-4450): the test
+/// observes it waiting on `pending_land` with the task outbox empty, before
+/// the drain lets it out.
+#[tokio::test]
+async fn the_dwell_reply_matches_the_captured_datagram() {
+    use ferroan_scene::{AvatarLook, TerrainFrame, ViewerLink};
+    use sha2::{Digest, Sha256};
+
+    let reply_bin = include_bytes!("../../../fixtures/dwell/reply.bin");
+    let reply_txt = include_str!("../../../fixtures/dwell/reply.txt");
+    let reply_sha = include_str!("../../../fixtures/dwell/reply.sha256");
+
+    // The ids the capture was taken with: the circuit's session is
+    // `Uuid::from_u128(2)`, the captured agent the one below — digits that
+    // repeat, so the capture's bytes, its text spelling and this `Uuid`
+    // cannot disagree about byte order (the money captures' `0x1111…`
+    // agent, for the same reason) — and the region handle the land
+    // fixture's (`0x0001000000010000`, world location 256, 256 —
+    // `RegionConfig::handle`). The parcel covers the region, so its fake id
+    // packs the last cell (252, 252) with that handle, and its dwell is the
+    // captured 90.
+    let agent = Uuid::from_u128(0x6666_6666_6666_6666_6666_6666_6666_6666);
+    let handle = 281_474_976_776_192_u64;
+    let expect = identity(agent);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    let frame = Arc::new(
+        TerrainFrame::start_region(
+            None,
+            Some(ferroan_scene::parcels::test_parcel_dwell(
+                Uuid::from_u128(7),
+                90.0,
+            )),
+        )
+        .unwrap(),
+    );
+    frame.set_dwell_module(true).unwrap().wait().await.unwrap();
+    frame
+        .set_region_handle(handle)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let feed = frame.new_feed();
+    let wake = feed.wake();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(true.into()),
+        circuit_open: Arc::new(true.into()),
+        look: Arc::new(AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            visual_params: vec![],
+            texture: vec![],
+            height: 1.9,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: ferroan_scene::DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame
+        .attach(expect.agent_id, link)
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    state.feed = Some(EntityFeed {
+        updates: Arc::new(DwellFeed {
+            inner: Arc::clone(&feed),
+        }),
+        wake,
+    });
+    let routed = Arc::clone(&frame);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        let result: crate::circuit::SceneResult = match call {
+            SceneCall::ParcelDwellRequest { local_id } => {
+                routed.parcel_dwell_request(agent, local_id).unwrap();
+                Ok(SceneReply::Applied)
+            }
+            other => panic!("unexpected scene call {other:?}"),
+        };
+        result.into()
+    }));
+
+    let mut request = ferroan_protocol::msgs::ParcelDwellRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.data.local_id = 1;
+    handle_packet(&mut state, &io, &expect, &wire(&request, 3, &[])).await;
+
+    // The frame answers on its own thread; the circuit's next `maintain`
+    // pass queues the reply through `take_avatar_packets`, which runs after
+    // `drain_land` in the same pass, so the payload waits in its bucket
+    // until the next pass's drain. Observe the routing there: the reply must
+    // sit on the land bucket, and the task outbox — which every other avatar
+    // packet rides, Q647's `ParcelOverlay` deviation included — must stay
+    // empty. Nothing else queues for this viewer: the feed holds only the
+    // reply, and the initial land pass stays withheld. A misrouted reply
+    // drains from the task bucket inside the same pass, so a reply already
+    // on the socket ends the wait too — the bucket assertions then name the
+    // routing as the failure instead of the deadline.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        state.maintain(&io).await.unwrap();
+        if !state.pending_land.is_empty()
+            || !state.pending_task.is_empty()
+            || io.sent.lock().unwrap().iter().any(|bytes| {
+                parse_packet(bytes).map(|packet| packet.id)
+                    == Ok(ferroan_protocol::msgs::ParcelDwellReply::ID)
+            })
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the frame did not answer the dwell request"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        state.pending_land.len(),
+        1,
+        "the reply waits on the land bucket"
+    );
+    assert!(
+        state.pending_task.is_empty(),
+        "the dwell reply must not ride the task outbox"
+    );
+
+    state.advance_throttle(Duration::from_secs(5));
+    release_throttled(&mut state, &io).await;
+    let reply = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|bytes| {
+            parse_packet(bytes).map(|packet| packet.id)
+                == Ok(ferroan_protocol::msgs::ParcelDwellReply::ID)
+        })
+        .cloned()
+        .expect("the dwell reply left the socket");
+    same_body(&reply, reply_bin, "dwell reply");
+    reencodes::<ferroan_protocol::msgs::ParcelDwellReply>(reply_bin, "dwell reply");
+    let mut hasher = Sha256::new();
+    hasher.update(reply_txt);
+    hasher.update(&reply_bin[..]);
+    assert_eq!(
+        reply_sha.trim(),
+        format!("{:x}", hasher.finalize()),
+        "the digest does not cover the text and bytes"
+    );
+}
+
 /// Q647's two parcel packets: the update forwards every field the pin's
 /// handler reads (LLClientView.cs 10908-10930), the clean time forwards its
 /// one field, a mismatched session drops the packet at the generic check
@@ -5254,6 +5525,90 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
+}
+
+/// `RequestRegionInfo` (141, Q714) posts the call and carries nothing else.
+///
+/// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts the packet
+/// to reach `AgentData` and then invokes `OnRegionInfoRequest` with the client
+/// alone, so no field of the packet reaches the region and the post is empty.
+/// The template gives this message an `AgentData` block holding both ids, so
+/// `NeedValidateIDs` is true and `LLUDPServer.cs` 1327-1331 drops a packet
+/// whose ids are not this circuit's before the handler runs; the two rows below
+/// are those two halves, agent alone and session alone, and a handler that
+/// read the packet's own ids instead of the circuit's would post on the first
+/// of them.
+#[tokio::test]
+async fn request_region_info_posts_the_call_and_drops_a_mismatch() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::RequestRegionInfo::default();
+
+    // Neither id matches: dropped before the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 1, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The agent matches and the session does not: still dropped.
+    message.agent_data.agent_id = expect.agent_id;
+    let bytes = wire(&message, 2, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a packet whose ids are not this circuit's never reaches the handler"
+    );
+
+    // Both match: the call posts, and it carries no field of the packet.
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 3, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1, "one post for one request");
+    // The post names the circuit's agent, which is also what the reply is
+    // addressed to: `post_scene` carries `expect.agent_id`, never an id read
+    // from the packet.
+    assert_eq!(seen[0].0, expect.agent_id, "the requesting circuit's agent");
+    assert!(matches!(seen[0].1, SceneCall::RequestRegionInfo));
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose

@@ -392,6 +392,74 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             uint64_t *url_dropped);
 
 /*
+ * One fresh region start of an LSL script that carries an imported state
+ * (P4.13a, Q247). Everything the entry does is ferroan_executor_region_open's
+ * — the compile, the image, the drive and its readouts, the bridge and the
+ * say record — except what happens between loadDefaultState and the drive,
+ * and what the start posts.
+ *
+ * The document was read on the Rust side; the globals it places arrive as
+ * the blob ferroan_executor_run_snapshot_script parses, `state` is the state
+ * index the script's own name table resolved the document's state name to,
+ * and `running` is the document's Running flag. The entry parses the blob,
+ * places its globals, and moves the script into the imported state with the
+ * engine's importState: both state registers move together, the handler set
+ * follows the state, and nothing is left pending, so the import posts no
+ * state_entry — *queued_state_entry is always 0. The region-start changed
+ * posts only when `running` is set and the imported state handles changed,
+ * so *queued_changed is that conjunction, and `run == 0` or `running == 0`
+ * leaves the script unrun with its session kept, as region_open's `run == 0`
+ * does for a parcel-paused start.
+ *
+ * *current_state is the engine's state register after the drive, *imported
+ * is 0 when the engine refused the import — the host-bug net, the index
+ * having come from the same name table the plan resolved it against — and
+ * *parse_fault reports how the blob parse failed: 1 malformed, 2 the
+ * element budget crossed with *parse_observed the charge it would have
+ * taken, 3 the depth bound crossed with *parse_observed the depth it nested
+ * to. The Rust side maps 2 and 3 to its own limit readouts, and every parse
+ * failure to the fresh default start the pin's reader answers a failed read
+ * with (XMRInstCtor.cs 376-440).
+ *
+ * The minimum event delay observations (P4.10) are ferroan_executor_region_open's:
+ * *min_delay_ms is the floor the script's `llMinEventDelay` calls left on
+ * the session, in milliseconds; *start_count arrives as the length of the
+ * *start_events and *start_floors arrays and leaves as how many of the
+ * drive's handler starts were written into it; *state_changed is 1 when a
+ * handler this drive committed a state change. A start that ran nothing —
+ * `run == 0` or the document's Running flag clear — leaves them at their
+ * zeros, as region_open's paused start does.
+ *
+ * The blob's caps are FERROAN_EXECUTOR_SNAPSHOT_BYTES at the byte bound, as
+ * in ferroan_executor_run_snapshot_script; the source is not read when len
+ * is above FERROAN_EXECUTOR_CHUNK_BYTES. Every other output, the say record,
+ * the bridge and the dropped-post counter behave exactly as they do in
+ * ferroan_executor_region_open.
+ */
+FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size_t len,
+                                                     const uint8_t *blob, size_t blob_len,
+                                                     int state, int running, int32_t change,
+                                                     int run, float sim_fps, float time_dilation,
+                                                     uint8_t *says, size_t says_cap,
+                                                     size_t *says_len, int *truncated,
+                                                     int *trunc_says, int *trunc_bytes,
+                                                     size_t *trunc_observed,
+                                                     int *queued_state_entry, int *queued_changed,
+                                                     int *ran_state_entry, int *ran_changed,
+                                                     float *sleep, int *finished, int *killed,
+                                                     int *min_delay_ms, int *start_count,
+                                                     int *start_events, int *start_floors,
+                                                     int *state_changed,
+                                                     int *timer_requested, double *timer_seconds,
+                                                     int *ran_count, int *ran_kinds,
+                                                     int *compile_refused, int *lane_parked,
+                                                     int *current_state, int *imported,
+                                                     int *parse_fault, size_t *parse_observed,
+                                                     char *err, size_t err_cap,
+                                                     const FerroanUrlBridge *bridge,
+                                                     uint64_t *url_dropped);
+
+/*
  * One more drive of a kept region start: clears the sleep the scheduler
  * served, resumes any handler in flight, commits a pending state change, runs
  * the pending state bits and the posted changed, and delivers the posted head
@@ -522,6 +590,18 @@ void ferroan_executor_region_close(FerroanRegion *region);
  * every region entry; a null pointer answers 0.
  */
 uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *region);
+
+/*
+ * Whether a kept region start has a handler in flight (Q494): 1 when the
+ * engine holds a handler active — a sleep's park, a slice's preemption, a
+ * lane call — and 0 when the next drive reaches its delivery point. The
+ * scheduler reads it between drives so the detect-array publication keys
+ * off the drive it is about to run: a resume drive delivers no head, and
+ * the pin's `RunningEvent` (`RuntimeState.cs` 468) still carries the parked
+ * event's records across the park. The script thread is the caller, as it
+ * is of every region entry; a null pointer answers 0.
+ */
+int ferroan_executor_region_handler_active(const FerroanRegion *region);
 
 /* Longest OSSL gate denial text, in bytes. Keep this equal to
  * OSSL_DENIAL_BYTES in src/executor.rs. */
