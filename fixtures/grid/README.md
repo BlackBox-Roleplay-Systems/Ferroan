@@ -31,13 +31,17 @@ and the Rust provider against one database and compares them in both directions.
 
 `service.json` and `service-mysql.json` are the recorded `POST /grid` replies of
 the pinned `GridService` and `GridServerPostHandler` on a loopback server over
-the Null provider and over MySQL, at the same pin. `cargo xtask grid
+the Null provider and over MySQL, at the same pin, beside a `uri` step per
+recorded `RegionURI` form: the parse the pin's parser gives it, field by field,
+because over the wire a name the parser refuses and one it accepts with no
+matching row answer the same document. `cargo xtask grid
 service-generate` writes them and `cargo xtask grid service-verify` compares a
 repeat run byte for byte, then replays both through the Rust handler: the seed
 rows through the store the service holds, the POST bodies through its router,
-and the status, the content type and the reply bytes against the recording. The
-fixture carries the realm and the behavior keys the run used, so the replay
-builds the same settings the pin ran with. Where the two providers disagree — a
+and the status, the content type and the reply bytes against the recording, and
+it parses each recorded `NAME` form with the Rust `RegionURI` and compares every
+field. The fixture carries the realm and the behavior keys the run used, so the
+replay builds the same settings the pin ran with. Where the two providers disagree — a
 malformed flags cell the Null provider keeps and MySQL refuses, a row without an
 endpoint, a scoped read, and a take of a zero-scope row under another scope,
 which Null refuses and MySQL registers because its overlap search carries the
@@ -47,5 +51,57 @@ fails the other file. Every registration carries the zero scope, the scope the
 seed rows are stored under, so the reservation, authenticate, `NoMove` and
 `LockedOut` refusals are recorded on both; the one non-zero-scope registration
 is the disagreement above.
+Both files also carry the region lists, the flags and the extra features as
+`post` steps, and the six console commands as `console` steps: each records
+the `Output` lines the pin wrote and, where the pin's handler threw, the
+exception's type name beside the lines written before the throw, because the
+pin's dispatcher carries no catch around a handler
+([found record](../../docs/found/Q29e.md)). The console walk ends with three
+steps the named-bits steps cannot carry: the bare number 66560 — whose 65536
+bit no `RegionFlags` member defines — is OR-ed onto the row's accumulated
+value by `ParseFlags`, and the recording's row answers 66676, rendered on
+every console path: the `Set region ... to ...` format and the display list's
+Flags row on both runs, and the summary table's Flags column on the MySQL
+run, where the Null run's `show regions` throws (D242) — the summary even
+sets the whole number beside a named row in the same view. The pin's
+`[Flags]` `ToString()` drops every member name for a value any undefined bit
+touches, and the replay compares all three lines byte for byte.
+Both files also carry the six registrations themselves as `consoleCommands`,
+in registration order: the words, the module, the shared flag and the three
+help strings the pin's `AddCommand` calls carry (`GridService.cs` 92–135). The
+replay compares the build's command table against them entry by entry,
+rebuilding each help XML fragment from the recorded fields the way
+`CommandConsole.ProcessTreeLevel` renders it, so the words, the modules and
+the help text come from the capture rather than from a copy of the table.
 `null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
 `crates/ferroan-services/tests/grid_service.rs` are the replay.
+
+`gridinfo.json` is the grid info connector's surface at the same pin: the
+three REST routes on both methods and seven root XML-RPC calls — the found
+call, the unknown-method fault, the empty body, the non-XML-RPC body, the
+blank method name, the gzipped call and a non-gzip body under a gzip header —
+exchanged over raw sockets, so the status, the wire headers and the reply
+bytes are what the pin's server sent: a .NET client re-renders the content
+type with a space the server never emits. The 200 XML-RPC replies are
+canonicalized to ordinal key order, because the live member order changes
+every process, and the `normalized` flag says which a step carries. The
+surface reads config only, so both provider runs write the same bytes and
+either run's generation writes the file.
+`the_grid_info_surface_matches_the_pin` in
+`crates/ferroan-robust/tests/grid_info.rs` is the replay.
+
+`host-names.txt` is the host gate's recording: 457 `HOST` rows of
+`Uri.CheckHostName` on .NET 10.0.15, each the probe's label, the name as
+hex-encoded UTF-8, the answer and the name's UTF-16 length, under `RUNTIME`,
+`ENUM` and `ROWS` header lines. `the_accept_set_is_the_pins` in
+`crates/ferroan-services/src/grid/host_name.rs` reads it and compares the port
+against every row, which is how the accept and refuse sets, the enum values and
+the absence of a `Basic` answer are checked rather than asserted.
+`cargo xtask grid host-names-verify` regenerates the file through the committed
+case list in `xtask/src/host_names.rs` and the reader in
+[tools/host-name-oracle](../../tools/host-name-oracle/README.md) and compares
+it byte for byte, so the runtime it names, its row count and every answer are
+checked by a command ([D202](../../docs/DECISIONS.md)); `host-names-generate`
+rewrites it on the runtime at hand, and
+[docs/found/Q29d.md](../../docs/found/Q29d.md) records the encoding and the row
+format.

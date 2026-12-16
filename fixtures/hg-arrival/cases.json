@@ -1,0 +1,236 @@
+[
+  {
+    "id": "open-one",
+    "comment": "Every gate open (167-173) and a one-message set (175): the fetch runs, consumes the rows and forwards the one message (176-178).",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "open-two",
+    "comment": "Two messages: the pin forwards each one in the list's order (177-178). A reversed or dropped send changes this line.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" },
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 19, "offline": 1, "message": "beta" }
+      ]
+    }
+  },
+  {
+    "id": "open-three",
+    "comment": "Three messages: every one is forwarded, not only the first (177-178).",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" },
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 19, "offline": 1, "message": "beta" },
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "gamma" }
+      ]
+    }
+  },
+  {
+    "id": "npc",
+    "comment": "169: sp.PresenceType != PresenceType.Npc. An NPC arrival forwards nothing and the fetch does not run, so the stored set stays.",
+    "scene_agent": true,
+    "npc": true,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "no-scene-agent",
+    "comment": "167: client.SceneAgent is not a ScenePresence. Nothing is forwarded and nothing is fetched.",
+    "scene_agent": false,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "null-circuit",
+    "comment": "171-172: GetAgentCircuitData answers null. Nothing is forwarded and nothing is fetched.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": null,
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "no-bit",
+    "comment": "172: the teleport flags word is Default (0). No ViaHGLogin bit, nothing forwarded.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 0 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "via-login-only",
+    "comment": "172: ViaLogin (1 << 7, Constants.cs 128) without ViaHGLogin. A plain grid login forwards nothing.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 128 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "other-bit",
+    "comment": "172: a bit below ViaHGLogin alone (1 << 29). The test is the bit, not a nonzero word.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 536870912 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "bit-and-via-login",
+    "comment": "172: ViaHGLogin with ViaLogin set beside it. The handler reads the bit only, so this arrives.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741952 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "all-bits",
+    "comment": "172: every bit set. The test is the mask, not an equality with the bit alone.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 4294967295 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "no-offline-im",
+    "comment": "173: m_OfflineIM is null. Nothing is forwarded and the fetch does not run.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": false,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "no-messaging",
+    "comment": "173: m_Messaging is null. Nothing is forwarded and the fetch does not run.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": false,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  },
+  {
+    "id": "open-null-list",
+    "comment": "175-176: the fetch ran and answered null, the interface's null answer. Nothing is forwarded; the stock services answer an empty list and never null.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": null
+  },
+  {
+    "id": "open-empty-list",
+    "comment": "175-176: the fetch ran and answered the empty list, which is what the pin's service answers for a principal with no rows (OfflineIMService.cs 104-105). Nothing is forwarded.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": { "messages": [] }
+  },
+  {
+    "id": "closed-with-set",
+    "comment": "A closed gate over a stored set: the fetch does not run (the pin's if at 172-173 wraps the call at 175), so the delete at OfflineIMService.cs 116-117 does not run and the set stays for a later arrival.",
+    "scene_agent": true,
+    "npc": true,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 0, "offline": 1, "message": "alpha" },
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "dialog": 19, "offline": 1, "message": "beta" }
+      ]
+    }
+  },
+  {
+    "id": "foreign-recipient",
+    "comment": "The handler forwards the whole fetched set and never reads a message's recipient: the fetch is by the circuit's agent id (175) and the loop sends each one (177-178). A filter on toAgentID would drop this message.",
+    "scene_agent": true,
+    "npc": false,
+    "circuit": { "agent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "teleport_flags": 1073741824 },
+    "offline_im": true,
+    "messaging": true,
+    "answer": {
+      "messages": [
+        { "from": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "to": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "dialog": 0, "offline": 1, "message": "alpha" }
+      ]
+    }
+  }
+]

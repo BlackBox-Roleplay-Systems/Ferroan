@@ -12,10 +12,28 @@ paths that send nothing (the all-zero price `SendPayPrice` skips, the missing
 part, the missing scene, the child and deleted presences, the deleted group,
 the disabled module), the module's configuration verdicts (the same Nini reads
 the Rust `[Economy]` resolver reproduces, including the exceptions the pin
-throws on bad values), and the packet identities and id validation the UDP
-gate enforces. Every datagram is decoded back through the pin's own
+throws on bad values), the `economy` key `GridInfo.cs` 507 reads for
+`SceneGridInfo` measured over the pin's own Nini and `Util` at eleven
+cases (Q709's review fix), and the packet identities and id validation the
+UDP gate enforces. Every datagram is decoded back through the pin's own
 `Packet.BuildPacket` and its fields are checked before it is recorded, so the
 capture cannot drift from the module.
+
+For Q709 it also writes `currency.txt`: the four handlers `AddRegion`
+registers, driven directly over a `methodCall` body the pin's own
+`XmlRpcRequestDeserializer` read and each reply serialized by the pin's
+`XmlRpcResponseSerializer` the way `BaseHttpServer.HandleXmlRpcRequests`
+(1406–1417) does; `RegionLoaded` driven over a scene shell;
+`Util.AppendEndSlash` measured on the pin's own; and, for Q709's second
+self-review, the blank-URI guard's `string.IsNullOrWhiteSpace` (184),
+per-unit `char.IsWhiteSpace` and `AppendEndSlash` verdicts measured on the
+pin's own for the characters that decide the guard — the full White_Space
+set, the mixed candidate and the ones that could divide the runtimes (NUL,
+the separators U+001C-U+001F, U+180E and U+200B) — in `currency.txt`'s
+`blank_uri_guard` lines, candidates and results spelled as UTF-16 code
+units in hex. See
+[fixtures/money/README.md](../../fixtures/money/README.md) for what the file
+holds and why the member lines, not the raw bytes, are what a run reproduces.
 
 The reference root for the build must hold a **full** `OpenSim-Tranquillity`
 clone at the pin: the pin's `Directory.Build.props` injects
@@ -42,20 +60,46 @@ The run is reproducible: two runs over the same pin write identical bytes.
 The harness primes each throttle bucket's first-drip skip (`TokenBucket.cs`
 184 holds the first drip for 1000 clock seconds) and subscribes the
 queue-empty no-ops `LLClientView`'s real constructor would have; the packet
-classes, serializers and send path are the pin's own. The module's XmlRpc and
-HTTP handlers compile but are not driven: these rows are the registered
-surface — the module name, the `[Economy]` reads, the two wire answers, the
-charge properties and the pay price reply. The pay price captures fire the
-view's own `HandleRequestPayPrice` (the handler-table entry at 8649) against
+classes, serializers and send path are the pin's own.
+
+The pay price captures fire the view's own
+`HandleRequestPayPrice` (the handler-table entry at 8649) against
 a seeded scene shell — the presence map and the parts-by-full-id map
 `GetSceneObjectPart(UUID)` reads — because `requestPayPrice` reads the scene;
 the subscription the shell reproduces is the one `OnNewClient` makes at 302
 for an enabled module, and a disabled module's `AddRegion` guard leaves both
 the subscription and `m_scenes` unwired, which is what its silence verdict
-records. The findings are recorded in
-[docs/found/Q614.md](../../docs/found/Q614.md) and
-[docs/found/Q615.md](../../docs/found/Q615.md); Q708's are
-[docs/found/Q708.md](../../docs/found/Q708.md).
+records.
+
+Q614's row is the registered surface — the module name, the `[Economy]` reads,
+the two wire answers and the charge properties — and drove none of the
+module's XmlRpc handlers. Q709 drives the four of them and `RegionLoaded`.
+Two parts of `SampleMoneyModule` stay asserted rather than driven, because
+they need a running server: `AddRegion` (130–171) reaches
+`MainServer.Instance.DefaultServer` and the scene's event manager, and
+`processPHP` (192–195) is the one-line delegation to `HandleXmlRpcRequests`.
+The oracle asserts their exact lines with `Require`, so a pin move that changes
+one stops the run instead of silently re-recording, and the dispatch
+`processPHP` delegates to is reproduced in
+`crates/ferroan-region/src/currency.rs` and compared against the replies
+below. The gzip branch inside `HandleXmlRpcRequests` (1295–1299) gets the same
+treatment, for the same reason: the oracle can never drive it, because it sits
+in the dispatch that needs a running server, so its two lines — the exact
+`gzip` comparison on both header names and the `GZipStream` the comparison
+wraps — are `Require`d here as well, and `currency_endpoints.rs` measures the
+header variants on Ferroan's side of the branch.
+
+The features module `RegionLoaded` asks the scene for is a recording double of
+`SimulatorFeaturesModule`'s three extra-feature methods (254–300), which the
+oracle asserts are still those lines; the real module lives in
+`OpenSim.Region.ClientStack.LindenCaps`, which this oracle does not reference.
+The decision recorded is the pin's — the double only stores what the pin's
+module tells it to store.
+
+A reply's raw bytes are not reproducible on their own: .NET enumerates a
+`Hashtable` in an order that moves between processes, so `currency.txt` sorts
+every `<struct>`'s `<member>` blocks into ordinal order and asserts the byte
+count is unchanged. The datagram captures are unaffected.
 
 Q708 extends the recording with the upload cap's money path: every variant
 block carries `apply_upload_charge` (the shipped module's `ApplyUploadCharge`
@@ -95,3 +139,8 @@ Build from the canonical path of the reference checkout. A root whose
 compilation: the pin's transitive project references drop out of the
 reference set (CS0234, "OpenSim.Framework does not exist"), after the pin's
 chain has built. `readlink -f` the checkout and pass that root.
+
+The findings are recorded in
+[docs/found/Q614.md](../../docs/found/Q614.md),
+[docs/found/Q615.md](../../docs/found/Q615.md), [docs/found/Q708.md](../../docs/found/Q708.md) and
+[docs/found/Q709.md](../../docs/found/Q709.md).

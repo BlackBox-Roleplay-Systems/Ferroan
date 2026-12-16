@@ -72,19 +72,21 @@
 //! The block is built then, from the live values on the [`AvatarBoard`], as
 //! C# reads the presence when it writes the packet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 
+use ferroan_diag::{Kind, REGION_TERRAIN_PATCHES, refuse};
 use uuid::Uuid;
 
 use crate::avatars::{AvatarPacket, AvatarPackets};
+use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket, KILL,
-    QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
+    ANIMATIONS, CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket,
+    KILL, MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
@@ -404,28 +406,34 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
     out
 }
 
-/// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7170), without the size
-/// byte and the empty texture entry. The root writes `AbsolutePosition`. A
-/// child writes `OffsetPosition`. `attachment_point` is
+/// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7169), without the size
+/// byte and the empty texture entry. The root writes `RelativePosition`, which
+/// is `AttachedPos` for a worn group and `AbsolutePosition` otherwise; a child
+/// writes `OffsetPosition` (`SceneObjectPart.cs` 973–989). `attachment_point` is
 /// `ParentGroup.AttachmentPoint`, the root's shape state, written for every
 /// part of the linkset. The position follows `IsAttachment`
-/// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331;
-/// `SceneObjectPart.RelativePosition`, 973–989). A rezzed or restored group
-/// never sets that flag, so every root writes its group position until a
-/// live attachment exists. `IsAttachmentCheckFull` is the physics test and
-/// does not choose this position. A tree keeps its species in `Shape.State`
-/// and still writes `AbsolutePosition`.
-pub fn prim_block(part: &crate::ObjectPart, attachment_point: u8) -> [u8; PRIM_TERSE_LEN] {
+/// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331), which is a different fact
+/// from that byte: `IsAttachmentCheckFull` is the physics test and does not
+/// choose this position, and a tree keeps its species in `Shape.State` while
+/// still writing `AbsolutePosition` (Q571a).
+pub fn prim_block(
+    part: &crate::ObjectPart,
+    attachment_point: u8,
+    is_attachment: bool,
+) -> [u8; PRIM_TERSE_LEN] {
     let mut out = [0u8; PRIM_TERSE_LEN];
     out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
     if attachment_point != 0 {
         out[4] = attachment_point.rotate_right(4);
     }
     // Byte 4 is the root state, including a tree's species. It is not the
-    // position selector: `IsAttachment` is false for every group this scene
-    // builds, so a root writes `AbsolutePosition`.
+    // position selector: `RelativePosition` reads the group's `IsAttachment`,
+    // so a worn root writes `AttachedPos` and every other root writes
+    // `AbsolutePosition`, whatever the state byte holds (Q571a).
     let position = if part.parent_id != 0 {
         part.offset
+    } else if is_attachment {
+        part.attached_pos
     } else {
         part.group_position
     };
@@ -517,7 +525,23 @@ pub struct ViewerFeed {
     /// minimap update is replaced (`AvatarPackets::push`). The circuit takes
     /// the newest onto its wind slot.
     wind: Mutex<Option<WindPacket>>,
+    /// The terrain patch `LayerData` packets this viewer's terrain checks
+    /// produced (Q624). Unlike wind, every patch rides: the pin writes each
+    /// tainted patch out the moment the check finds it, and dropping one here
+    /// would leave the viewer without that patch until it taints again. Past
+    /// [`MAX_TERRAIN_PATCHES`] the newest is refused and reported
+    /// (`region.terrain-patches`), as `AvatarPackets::push` does.
+    terrain_patches: Mutex<VecDeque<TerrainLayer>>,
 }
+
+/// The bound on one viewer's waiting terrain patches: a 256 m region holds
+/// 256 16 m patches, so sixteen whole-map repaints' worth of taints wait
+/// before a viewer that stops acknowledging costs a refused push and a
+/// readout — the count [docs/limits/region.terrain-patches.md](../../../docs/limits/region.terrain-patches.md) states for
+/// `region.terrain-patches`, this same constant. The circuit moves them onto
+/// its land bucket every drain pass, so a live viewer never comes near the
+/// bound.
+pub const MAX_TERRAIN_PATCHES: usize = 4096;
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
 /// so the first cache-on pass still sends full updates and then clears it.
@@ -624,6 +648,7 @@ impl ViewerFeed {
             needs_full: Mutex::new(NeedsFull::default()),
             time_dilation,
             wind: Mutex::new(None),
+            terrain_patches: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -813,7 +838,13 @@ impl ViewerFeed {
         let mut child_drops = Vec::new();
         // The queue stays unlocked for the walk. Bounds were cached at admission.
         for group in objects.cull_groups() {
-            if group.attachment {
+            // `CheckGroupsInView`'s skip, `LLClientView.cs` 5887
+            // (`grp.IsDeleted || grp.IsAttachment || grp.HiddenForCrossing`).
+            // `CullGroup.attachment` carries that shape half from admission and
+            // stops there, so the group flag is read here and added to it rather
+            // than replacing it: a worn group is never culled out of view
+            // whatever its state byte holds (Q571a).
+            if group.attachment || objects.is_attachment(group.root_local_id) {
                 continue;
             }
             let was = current.contains(&group.root_local_id);
@@ -933,6 +964,51 @@ impl ViewerFeed {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
+    }
+
+    /// One terrain patch `LayerData` for this viewer, queued by the frame's
+    /// terrain check (Q624): the pin's `SendToClients` legacy branch writes
+    /// `SendLayerData([px, py])` to every client the moment it finds the
+    /// patch tainted (`TerrainModule.cs` 1153-1161), and the circuit carries
+    /// each one out on its land bucket. Past [`MAX_TERRAIN_PATCHES`] waiting,
+    /// the newest patch is refused and reported (`region.terrain-patches`),
+    /// the bound [`AvatarPackets::push`] takes for the avatar queue.
+    pub fn push_terrain_patch(&self, layer: TerrainLayer) {
+        let mut patches = self
+            .terrain_patches
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if patches.len() >= MAX_TERRAIN_PATCHES {
+            refuse(
+                REGION_TERRAIN_PATCHES,
+                Kind::Hard,
+                MAX_TERRAIN_PATCHES as u64,
+                (MAX_TERRAIN_PATCHES + 1) as u64,
+                "terrain-patches",
+            );
+            return;
+        }
+        patches.push_back(layer);
+        drop(patches);
+        self.wake.notify_one();
+    }
+
+    /// At most `max` waiting terrain patches, oldest first. A later call is
+    /// empty until the frame's next check produces more. The circuit asks for
+    /// a bounded number per pass — the room the land bucket's reliable window
+    /// leaves — and what it does not take stays here, where
+    /// [`MAX_TERRAIN_PATCHES`] bounds the queue and `region.terrain-patches`
+    /// reports the refusal, the shape [`Self::take_avatar_packets`] gives the
+    /// avatar queue.
+    pub fn take_terrain_patches(&self, max: usize) -> Vec<TerrainLayer> {
+        let mut patches = self
+            .terrain_patches
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        // The oldest `max`, the clamp `AvatarPackets::take` makes: a `drain`
+        // past the queue's own length is a panic, not an empty answer.
+        let count = max.min(patches.len());
+        patches.drain(..count).collect()
     }
 
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
@@ -1070,6 +1146,34 @@ impl ViewerFeed {
         let queued = self
             .queue()
             .enqueue(priority, local_id, FULL_UPDATE_WITH_ANIM);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleUpdate(PrimUpdateFlags.Animations)` for a part whose group is
+    /// no attachment (Q477): the animations bit alone. `SendEntityUpdate`
+    /// masks a word with no full-update bit to None (`LLClientView.cs`
+    /// 5239-5244), so no entity update rides it — only the dequeue
+    /// reservation and the `ObjectAnimation` packet, whose send the root's
+    /// mesh-flags entry and the viewer's support gate (5196-5203,
+    /// 5698-5700).
+    pub fn offer_animation(&self, priority: u8, local_id: u32) {
+        let queued = self.queue().enqueue(priority, local_id, ANIMATIONS);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleUpdate(PrimUpdateFlags.MaterialOvr | PrimUpdateFlags.FullUpdate)`
+    /// (Q505): a full prim update that also sends the part's material overrides,
+    /// the separate datagram `needMaterials` writes after the full block. The
+    /// `MATERIAL_OVR` bit is what `classify` reads to set `material_override`,
+    /// and `FULL_UPDATE` alone strips it, so the word carries both.
+    pub fn offer_material(&self, priority: u8, local_id: u32) {
+        let queued = self
+            .queue()
+            .enqueue(priority, local_id, FULL_UPDATE | MATERIAL_OVR);
         if queued {
             self.wake.notify_one();
         }
@@ -1236,7 +1340,14 @@ impl ViewerFeed {
                 // An animation rides on the full update. A terse-only word does not.
                 if classified.field == Some(FieldPacket::Terse) && !classified.animations {
                     let point = self.objects.attachment_point(queued.local_id);
-                    return Some(ViewerUpdate::PrimTerse(prim_block(&view.part, point)));
+                    // `RelativePosition`'s selector, read for the group the part
+                    // belongs to: a worn root writes `AttachedPos` (Q571a).
+                    let is_attachment = self.objects.is_attachment(queued.local_id);
+                    return Some(ViewerUpdate::PrimTerse(prim_block(
+                        &view.part,
+                        point,
+                        is_attachment,
+                    )));
                 }
                 // The charge is the dequeue (`LLClientView.cs` 5196–5203). The
                 // root check only decides whether the packet is emitted.
@@ -1381,8 +1492,13 @@ fn cull_dequeued(
     let Some(span) = objects.group_span(queued.local_id) else {
         return false;
     };
-    // In view, or an attachment, before the bounds test.
-    if span.attachment || view.contains(&span.root_local_id) {
+    // In view, or an attachment, before the bounds test. The attachment half is
+    // `IsAttachmentCheckFull()` (816–820): the admission shape test or the group
+    // flag the attach writer sets (Q571a).
+    if span.attachment
+        || objects.is_attachment(span.root_local_id)
+        || view.contains(&span.root_local_id)
+    {
         return false;
     }
     if needs.contains(span.root_local_id) {
@@ -1413,7 +1529,7 @@ mod tests {
         part.shape.state = 0;
         part.group_position = [128.0, 130.0, 22.25];
         part.rotation = [0.0, 0.0, 0.0, 1.0];
-        let block = prim_block(&part, 0);
+        let block = prim_block(&part, 0, false);
         assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 7);
         assert_eq!(block[4], 0);
         assert_eq!(block[5], 0);
@@ -1443,7 +1559,7 @@ mod tests {
         part.shape.state = 3;
         part.group_position = [10.0, 20.0, 30.0];
         part.attached_pos = [0.0, 0.0, 0.0];
-        let block = prim_block(&part, part.shape.state);
+        let block = prim_block(&part, part.shape.state, false);
         assert_eq!(block[4], 0x30);
         assert_eq!(
             [
@@ -1491,7 +1607,13 @@ mod tests {
         let root_id = scene.groups[0].parts[0].local_id;
         let child_id = scene.groups[0].parts[1].local_id;
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
-        let point = 0x12u8.rotate_right(4);
+        // The pin's nibble swap written out as the byte it produces, not as the
+        // swap recomputed: `LLClientView.cs` 7181–7182 takes
+        // `attachPoint = 0xff & ParentGroup.AttachmentPoint` and writes
+        // `(byte)(attachPoint << 4 | attachPoint >> 4)`, so the root's state
+        // `0x12` comes out `0x21`. `a_tree_writes_its_species_and_its_group_position`
+        // above does the same with state 3 and `0x30`. (Q571a)
+        let point = 0x21u8;
         feed.offer_terse(1, child_id);
         let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
             panic!("child terse missing");
@@ -1518,6 +1640,258 @@ mod tests {
             ],
             [7.0, 8.0, 9.0]
         );
+    }
+
+    /// The same group with `IsAttachment` set. `RelativePosition`
+    /// (`SceneObjectPart.cs` 973–989) reads `ParentGroup.IsAttachment`, not the
+    /// state byte, so the worn root writes `AttachedPos` while byte 4 keeps the
+    /// point. The test above pins the false side of the same selector, and a
+    /// wrong implementation that keeps selecting on the state byte passes it and
+    /// fails here (Q571a).
+    #[test]
+    fn a_worn_root_writes_its_attached_position() {
+        use uuid::Uuid;
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0x12;
+        root.attached_pos = [1.0, 2.0, 3.0];
+        root.group_position = [7.0, 8.0, 9.0];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        // The group-side half of the writer the attach path drives (P2.13c). An
+        // admitted group has no runtime part, so the registry carries the fact
+        // and the stored part keeps its own `AttachedPos`.
+        scene.set_attachment(root_id, 0x12);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        // `0x21`, the byte `LLClientView.cs` 7182's nibble swap produces from
+        // the point `0x12` seated above, and not `0x12.rotate_right(4)`
+        // recomputed with the operation `prim_block` is being checked against.
+        // (Q571a)
+        assert_eq!(block[4], 0x21, "byte 4 is still the point");
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [1.0, 2.0, 3.0],
+            "a worn root writes AttachedPos, not the group position"
+        );
+    }
+
+    /// The same worn root seated at a point over a zero stored byte — the
+    /// shape the review's third finding names. The admitted half is immutable,
+    /// so `set_attachment` wrote the registry only, and before the registry
+    /// read byte 4 was built from the stored 0: "worn, at point 0" while
+    /// `IsAttachment` was set. The pin cannot reach that state, because
+    /// `AttachmentPoint`'s setter writes `Shape.State` on the mutable part it
+    /// seats (`SceneObjectGroup.cs` 453–457), so the block follows the seat:
+    /// byte 4 is `0x40`, the nibble swap `LLClientView.cs` 7182–7183 produces
+    /// from 4. The test above pre-sets the stored byte to the seated point
+    /// and cannot see the difference; this one cannot pre-set it and does.
+    /// (Q571a)
+    #[test]
+    fn a_worn_root_over_a_zero_stored_byte_writes_its_registry_point() {
+        use uuid::Uuid;
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        root.attached_pos = [1.0, 2.0, 3.0];
+        root.group_position = [7.0, 8.0, 9.0];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        // The group-side half of the writer the attach path drives (P2.13c).
+        // The registry carries the fact and the point; the stored part keeps
+        // its zero byte.
+        scene.set_attachment(root_id, 4);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert_eq!(
+            block[4], 0x40,
+            "byte 4 is the registry point 4 swapped, not the stored 0"
+        );
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [1.0, 2.0, 3.0],
+            "a worn root writes AttachedPos, not the group position"
+        );
+    }
+
+    /// `CheckGroupsInView`'s skip, `LLClientView.cs` 5887
+    /// (`grp.IsDeleted || grp.IsAttachment || grp.HiddenForCrossing`): a worn
+    /// group is neither added to `GroupsInView` nor killed, whatever the range
+    /// covers. Both groups are inside a 64 m range here, so the same scene
+    /// tracks both before the mark and only the unworn one after it: the skip is
+    /// the flag, not the position, and a wrong implementation that drops the
+    /// registry read tracks both throughout (Q571a).
+    #[test]
+    fn a_worn_group_is_not_tracked_as_in_view() {
+        use uuid::Uuid;
+
+        let group = |uuid: u128, position: [f32; 3]| {
+            let mut part = crate::xml::blank_part();
+            part.uuid = Uuid::from_u128(uuid);
+            part.group_position = position;
+            part.shape.pcode = 9;
+            part.shape.scale = [1.0, 1.0, 1.0];
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        };
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![
+                group(2, [150.0, 128.0, 25.0]),
+                group(1, [132.0, 128.0, 25.0]),
+            ]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let worn = scene.groups[0].parts[0].local_id;
+        let kept = scene.groups[1].parts[0].local_id;
+        let objects = Arc::new(scene);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&objects));
+        feed.configure_culling(crate::culling::settings(true, false, 5000.0, 32.0));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([128.0, 128.0, 25.0], 16.0);
+        let looker = crate::prioritizer::PriorityViewer {
+            agent_id: Uuid::from_u128(7),
+            position: Some([128.0, 128.0, 25.0]),
+            sitting_on: None,
+        };
+        // `in_view_roots` sorts, and `admit` hands the ids out in group order,
+        // so the expected list is sorted here too rather than in admission order.
+        let mut both = vec![kept, worn];
+        both.sort_unstable();
+        feed.check_groups_in_view(&looker, 0, 16.0);
+        assert_eq!(
+            feed.in_view_roots(),
+            both,
+            "unmarked: both groups are inside the range"
+        );
+        objects.set_attachment(worn, 4);
+        feed.check_groups_in_view(&looker, 0, 16.0);
+        assert_eq!(
+            feed.in_view_roots(),
+            vec![kept],
+            "worn: skipped, and no kill either"
+        );
+        assert_ne!(kept, worn);
+    }
+
+    /// `cull_dequeued`'s attachment term, driven through the real dequeue. A
+    /// group outside the viewer's range, not in view and not owing a full
+    /// update is dropped from the pass, so deleting
+    /// `objects.is_attachment(span.root_local_id)` drops a seated group's queued
+    /// update and this test goes red. The rule is the one `CheckGroupsInView`
+    /// applies at `LLClientView.cs` 5887 (Q571a).
+    #[test]
+    fn a_worn_group_outside_the_range_keeps_its_queued_update() {
+        use crate::entity_queue::FULL_UPDATE;
+        use uuid::Uuid;
+
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(1);
+        // 272 m from the viewer, against a 64 m range.
+        part.group_position = [400.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let mut next = 10u32;
+        let objects = Arc::new(crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        ));
+        let root_id = objects.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&objects));
+        feed.configure_culling(crate::culling::settings(true, false, 5000.0, 32.0));
+        feed.set_viewer(Uuid::from_u128(7));
+        feed.publish_pose([128.0, 128.0, 25.0], 16.0);
+
+        feed.begin_update_pass();
+        assert!(feed.queue().enqueue(4, root_id, FULL_UPDATE));
+        assert!(
+            feed.take_update().is_none(),
+            "outside the range, not in view: dropped"
+        );
+
+        // The same group, seated. Nothing else about the scene changes, and the
+        // span's own shape term is still false: `blank_part` carries no
+        // primitive state, so only the registry can answer.
+        objects.set_attachment(root_id, 4);
+        feed.begin_update_pass();
+        assert!(feed.queue().enqueue(4, root_id, FULL_UPDATE));
+        let Some(update) = feed.take_update() else {
+            panic!("a worn group's queued update survives the distance test");
+        };
+        assert!(matches!(update, ViewerUpdate::Full { .. }));
     }
 
     #[tokio::test]
@@ -1889,6 +2263,42 @@ mod tests {
         assert_eq!(look_at([0.0005, 0.0, 1.0]), [0.0; 3]);
     }
 
+    /// The five packings `tools/lookat-oracle`'s packing section runs through
+    /// the pinned library's own `Vector3.ClampedToShortsBytes` (50 cases, 0
+    /// FAIL), read back as the six bytes this port writes. The constants are
+    /// the probe's printed output and not a computation over this file, so a
+    /// port that scaled, clamped or rounded differently fails here instead of
+    /// agreeing with itself. Each case moves one thing the port decides: the
+    /// factor and the zero point, the unwritten vector, the scale, the
+    /// below-zero step and the floor. The scaled case reads through the scale,
+    /// which runs before the packing: (30, 0, 128) at 64 packs as (15, 0, 64),
+    /// so its x answers 40447 — the truncation of (15 + 64) / 64 times 32767.5
+    /// — and not 48127, which is 30 packed unscaled. The first case is the
+    /// field a stored spin offers, which
+    /// `frame::tests::lookat_replay::the_offered_update_blocks_carry_the_stored_spin`
+    /// reads off the block itself.
+    #[test]
+    fn clamped_shorts_takes_the_pins_packing_at_its_branches() {
+        let cases: &[([f32; 3], f32, [u16; 3])] = &[
+            ([0.0, 0.0, 2.0], 64.0, [32767, 32767, 33791]),
+            ([0.0, 0.0, 0.0], 64.0, [32767, 32767, 32767]),
+            ([30.0, 0.0, 128.0], 64.0, [40447, 32767, 65535]),
+            ([0.0, 0.0, -2.0], 64.0, [32767, 32767, 31743]),
+            ([0.0, 0.0, -70.0], 64.0, [32767, 32767, 0]),
+        ];
+        for (value, range, expected) in cases {
+            let mut out = [0u8; 6];
+            clamped_shorts(*value, *range, &mut out);
+            for (index, chunk) in out.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(
+                    u16::from_le_bytes(*chunk),
+                    expected[index],
+                    "the packing of {value:?} at the {range} range is not the pin's"
+                );
+            }
+        }
+    }
+
     /// A feed the circuit does not drain refuses the packet past its bound
     /// and reports `region.avatar-packets`. A kill still drops its id's
     /// waiting terse update.
@@ -1910,6 +2320,38 @@ mod tests {
         let taken = feed.take_avatar_packets(usize::MAX);
         assert_eq!(taken.len(), crate::avatars::MAX_AVATAR_PACKETS);
         assert_eq!(taken.last(), Some(&AvatarPacket::Kill(vec![4195])));
+    }
+
+    /// A feed the circuit does not drain refuses the newest terrain patch
+    /// past its bound and reports `region.terrain-patches`, the bound the
+    /// `docs/limits/region.terrain-patches.md` row documents. The literals again, as the avatar
+    /// queue's test uses them: the fill and the readout must carry the
+    /// documented bound, not whatever `MAX_TERRAIN_PATCHES` has drifted to.
+    /// The waiting patches stay, oldest first.
+    #[test]
+    fn an_undrained_feed_refuses_terrain_patches_past_its_bound_and_reports_it() {
+        let feed = ViewerFeed::new(AvatarBoard::default());
+        let layer = TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        };
+        for _ in 0..4096 {
+            feed.push_terrain_patch(layer.clone());
+        }
+        feed.push_terrain_patch(layer);
+        assert!(ferroan_diag::metrics().contains("region.terrain-patches"));
+        let taken = feed.take_terrain_patches(usize::MAX);
+        assert_eq!(taken.len(), 4096, "the waiting patches stay");
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "the queue drains"
+        );
+        let readout = ferroan_diag::render();
+        assert!(
+            readout
+                .contains("limit region.terrain-patches hard refuse configured=4096 observed=4097"),
+            "the readout carries the documented limit\n{readout}"
+        );
     }
 
     #[test]

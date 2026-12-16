@@ -36,6 +36,9 @@
 //   OsGroupsRole.cs, OsGroupsRolemembership.cs, OsGroupsPrincipal.cs,
 //   OsGroupsInvite.cs and OsGroupsNotice.cs, for the DTO shapes and the
 //   column sets of the eight os_groups_Store tables
+//   Source/OpenSim.Framework/Util.cs (ParseUniversalUserIdentifier 4333-4340),
+//   for the Hypergrid identifier's head `is_banned`, `find_invitation` and
+//   `same_invitee` read
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The MPL-2.0 parts remain available under MPL-2.0 as part of Ferroan's
 // MIT-licensed work.
@@ -53,6 +56,7 @@
 //! declared fields, in table order, because that is the order
 //! `SQLiteGenericTableHandler.CheckColumnNames` fills `Data` in.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use uuid::Uuid;
@@ -330,6 +334,12 @@ pub struct NoticeData {
 /// same semantics as `ferroan_scene::omv_uuid`, which this crate cannot
 /// reach; probed against the pin's `UtopiaSkye.OpenMetaverse` 1.2.9 on
 /// .NET 10 over fifteen spellings, all answering alike.
+///
+/// This is **not** the acceptance of OpenMetaverse's `UUID(string)`
+/// constructor, the other of the two ways OpenMetaverse turns a text into an
+/// id: see [`omv_uuid_ctor`]. The constructor reads a leading id out of a
+/// longer text and ignores the rest, so the two disagree on every text that
+/// carries a valid id followed by something else.
 pub fn omv_uuid(text: &str) -> Uuid {
     omv_uuid_parsed(text).unwrap_or_else(Uuid::nil)
 }
@@ -341,13 +351,152 @@ pub fn omv_uuid(text: &str) -> Uuid {
 /// caller has to tell a failure apart from an id that parsed to the zero UUID,
 /// which is one the pin accepts and stores. [`omv_uuid`] cannot: both come back
 /// nil. The PostgreSQL inventory store is the first caller that needs the
-/// difference, and the rule stays here so the two cannot drift.
+/// difference, and the rule stays in [`parse_uuid_strict`] so the two cannot
+/// drift.
 pub fn omv_uuid_parsed(text: &str) -> Option<Uuid> {
+    parse_uuid_strict(text).ok()
+}
+
+/// `UUID.TryParse`'s acceptance as a `Result`, and the one place that acceptance
+/// is written: [`omv_uuid`] and [`omv_uuid_parsed`] both answer with it, and a
+/// text one answers as nil this refuses. The store reads its id columns with
+/// [`omv_uuid`], and so does [`super::rules::owner_role_of`], which mirrors
+/// `GroupRules.OwnerRoleOf` (`GroupRules.cs` 153-158) and its `UUID.TryParse`
+/// call at 155; neither names this function, so the `Result` form is what a
+/// caller that must tell a refusal apart from a nil id takes.
+pub fn parse_uuid_strict(text: &str) -> Result<Uuid, ()> {
     let text = text.trim_matches(' ');
-    if matches!(text.len(), 32 | 36) {
-        return Uuid::parse_str(text).ok();
+    if matches!(text.len(), 32 | 36)
+        && let Ok(id) = Uuid::parse_str(text)
+    {
+        return Ok(id);
     }
-    None
+    Err(())
+}
+
+/// OpenMetaverse's `UUID(string)` constructor, the acceptance every id in a
+/// request and every id a record conversion reads out of a stored column gets:
+/// `GroupsServiceRobustConnector.cs` 309, 400, 454, 541, 588, 621, 684, 870
+/// and 880 build the nine reads' ids with it, and `GroupsService.cs` 346, 789,
+/// 800, 803, 1172, 1175, 1179 and 1209 build `SelectedRoleID`, `FounderID`,
+/// `InsigniaID`, `OwnerRoleID` and `AttachmentItemID` with it. A text it
+/// refuses throws, and the connector's `Dispatch` catches that and answers the
+/// failure document. `GroupsExtendedData.cs` 148, 156, 164 and 176 build
+/// PUTGROUP's record ids with `UUID.Parse`, and the pin's own assembly answers
+/// `Parse` with this same acceptance: probed on the pin's
+/// `UtopiaSkye.OpenMetaverse.Types` 1.2.9 (`lib/net10.0`) under runtime
+/// 10.0.15 over thirty-eight spellings, `Parse`, `TryParse` and the
+/// constructor side by side, `Parse` answered as the constructor does on
+/// every one and `TryParse` as the strict one does (`docs/found/Q33e.md`
+/// carries the run).
+///
+/// The constructor skips any number of leading U+0020 spaces, then reads the
+/// first 36 characters as a dashed id or the first 32 as compact hex and
+/// **ignores whatever follows**; [`omv_uuid`] requires the whole text to be
+/// exactly one of those two lengths. So the constructor's acceptance is the
+/// `TryParse` one widened on the right, and the two are probed apart because
+/// they are not the same rule.
+///
+/// Probed on the pin's `UtopiaSkye.OpenMetaverse.Types` 1.2.9 (`lib/net10.0`)
+/// under .NET 10.0.114 over 78 spellings, both entry points side by side, and
+/// this function answers as the constructor does on every one. The cases below
+/// are all in that probe:
+///
+/// - Constructed, where `TryParse` answers nil: a dashed or a compact id with
+///   any tail at all — `…00000000000ax`, `…00000000000a\n`, `…\r\n`, `…\t`,
+///   `…\0`, `…zzzz`, `…00000000000a;http://grid/;Name` (the Hypergrid UUI
+///   form), `…00000000000a00000000-0000-4000-8000-00000000000a`, and the
+///   compact `0000000000004000800000000000000a` likewise.
+/// - Refused by both, because neither branch can start: a leading tab,
+///   newline, CR, VT, FF, NBSP, EM SPACE or IDEOGRAPHIC SPACE; braces;
+///   parentheses; `urn:uuid:`; a leading `+`; a text of fewer than 32
+///   characters; a dashed text of 33 to 35 characters; a non-hex digit inside
+///   the first 32; and a dash inside the first 32 at any position other than
+///   8, 13, 18 and 23.
+/// - Accepted by both: the dashed and the compact spelling, either case, and
+///   ASCII space padding on either side.
+///
+/// The unit error is the pin's own shape and not an oversight: the C# side is a
+/// `throw` carrying nothing, and every caller turns it into its own refusal —
+/// the groups HTTP read maps it to that read's error, and the grid range read
+/// in `crates/ferroan-region` drops it and refuses the row. Q645 re-exported
+/// this from the groups module for that caller, so the signature is the one it
+/// had inside the crate.
+#[allow(clippy::result_unit_err)]
+pub fn omv_uuid_ctor(text: &str) -> Result<Uuid, ()> {
+    // Only U+0020 is skipped: a leading tab, newline or any other space throws
+    // in the probe, so this is not `trim_start` and not `char::is_whitespace`.
+    let text = text.trim_start_matches(' ');
+    let bytes = text.as_bytes();
+    if dashed_prefix(bytes) {
+        // `dashed_prefix` proved bytes 0..36 are ASCII, so the slice is one.
+        let head = std::str::from_utf8(&bytes[..36]).map_err(|_| ())?;
+        return Uuid::parse_str(head).map_err(|_| ());
+    }
+    if bytes.len() >= 32 && bytes[..32].iter().all(u8::is_ascii_hexdigit) {
+        let head = std::str::from_utf8(&bytes[..32]).map_err(|_| ())?;
+        return Uuid::parse_str(head).map_err(|_| ());
+    }
+    Err(())
+}
+
+/// Whether the first 36 bytes are the dashed spelling: a dash at 8, 13, 18 and
+/// 23 and a hex digit everywhere else among them. A dash anywhere else, or a
+/// non-hex digit anywhere among the 36, fails, which is what makes the
+/// constructor's dashed branch and its compact branch disjoint: the dashed id
+/// has dashes in its first 32 bytes, so no text can take both.
+fn dashed_prefix(bytes: &[u8]) -> bool {
+    bytes.len() >= 36
+        && bytes
+            .iter()
+            .take(36)
+            .enumerate()
+            .all(|(index, byte)| match index {
+                8 | 13 | 18 | 23 => *byte == b'-',
+                _ => byte.is_ascii_hexdigit(),
+            })
+}
+
+/// `UInt64.TryParse` and `UInt64.Parse` of a stored `Powers` text, which is
+/// what `GroupRules.PowersOf` (`GroupRules.cs` 171) and `GroupsService`
+/// (330, 419, 425, 716, 1089 and 1112) call. Both service paths read the
+/// same column through this one function, so they cannot answer a spelling
+/// differently.
+///
+/// The rule is [`crate::dotnet::parse_u64`]'s. Round 8 of the review
+/// replaced Rust's `trim()` with it: probed on .NET 10.0.15 under the
+/// invariant and the en-US culture, the twenty-eight spellings the round-2
+/// probe ran and the round-8 edge matrix all agree — a leading `+` is
+/// accepted, a zero with any number of leading `-` zeros is accepted as 0, a
+/// negative non-zero magnitude overflows, the six whitespace characters trim
+/// on either side and a trailing NUL trims after them, while an empty or
+/// blank text, `8.0`, `0x8`, `1_000`, `1,000`, `1e3`, `+ 8`, `- 0`, a
+/// fullwidth digit, every whitespace character outside the six, `"\08"`,
+/// `"8\0 "` and a NUL followed by whitespace all fail
+/// (`docs/found/Q33d.md` records the runs).
+pub fn parse_u64(text: &str) -> Result<u64, ()> {
+    crate::dotnet::parse_u64(text).ok_or(())
+}
+
+/// `Util.ParseUniversalUserIdentifier(string, out UUID)` (`Util.cs`
+/// 4333-4340), the two-argument form the write paths call: a text of fewer
+/// than 36 characters fails, a text of exactly 36 is [`parse_uuid_strict`]'s
+/// whole, and a longer one is that same parse of its first 36 characters —
+/// the Hypergrid `uuid;home-url;name` form's head. The length is the C#
+/// `string.Length`, the UTF-16 code unit count, and the head is decoded back
+/// with replacement: a cut through a surrogate pair answers text no hex parse
+/// accepts, as the pin's lone-surrogate head answers nil.
+pub fn parse_universal_uuid(text: &str) -> Result<Uuid, ()> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() < 36 {
+        return Err(());
+    }
+    let head = if units.len() == 36 {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(String::from_utf16_lossy(&units[..36]))
+    };
+    parse_uuid_strict(&head)
 }
 
 /// `SQLiteGroupsData.EscapeLike` (215): `\` doubles, and `%` and `_` take a

@@ -227,6 +227,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(falling.contains("box seam step 2 "));
     assert!(manifest.lines().any(|line| line == "body-flags"));
     assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "grab"));
     assert!(manifest.lines().any(|line| line == "hover-ground"));
     assert!(manifest.lines().any(|line| line == "hover-ground-east"));
     assert!(manifest.lines().any(|line| line == "hull-cells"));
@@ -656,6 +657,36 @@ fn drop_recording_keeps_the_pinned_structure() {
         cylroot_sibling.iter().all(|id| id == "7610"),
         "the sibling ray did not name the untouched child: {cylroot_sibling:?}"
     );
+    assert!(manifest.lines().any(|line| line == "complexity"));
+    let complexity = std::fs::read_to_string(root.join("complexity.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!complexity.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&complexity, "format "), "1");
+    assert_eq!(value(&complexity, "scenario "), "complexity");
+    assert_eq!(value(&complexity, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&complexity, "terrain "), "41C80000");
+    // The clamp the setting read carries: a negative limit arrives as the
+    // default 0 with the warning, and the default arrives with none.
+    assert!(complexity.contains("config default raw - value 0 warns 0\n"));
+    assert!(complexity.contains("config set raw 256 value 256 warns 0\n"));
+    assert!(complexity.contains("config negative raw -3 value 0 warns 1\n"));
+    let cx_lines = |prefix: &str| {
+        complexity
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Twelve module cases, eleven framework cases, the eight heard details
+    // and the nine alert lines the cumulative re-reads hold; seven counts
+    // at no limit, and one object total seen from the root and its child.
+    assert_eq!(cx_lines("case "), 12);
+    assert_eq!(cx_lines("fcase "), 11);
+    assert_eq!(cx_lines("heard "), 8);
+    assert_eq!(cx_lines("alert "), 9);
+    assert_eq!(cx_lines("count "), 7);
+    assert_eq!(cx_lines("object "), 1);
+    assert_eq!(cx_lines("object-child "), 1);
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
@@ -1252,6 +1283,56 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&targets, "phases "), "20");
     assert!(targets.contains("phase hover 40000000 tau 3F000000 repel 0 water 41F00000 steps 2\n"));
     assert_eq!(value(&targets, "samples "), "121");
+    // The grab recording: two airborne drags through core's own grab handler.
+    let grab = std::fs::read_to_string(root.join("grab.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!grab.contains(banned), "{banned}");
+    }
+    assert!(grab.len() < 131_072);
+    assert_eq!(value(&grab, "format "), "1");
+    assert_eq!(value(&grab, "channel "), "harness");
+    assert_eq!(value(&grab, "scenario "), "grab");
+    assert_eq!(value(&grab, "baseline "), "det-886e0886-linux-x64");
+    // The row's own citations: the Grabbed setter and core's grab handlers.
+    assert!(grab.contains("source JoltPrim.cs 1827-1858\n"));
+    assert!(grab.contains("source SceneObjectGroup.cs 4816-4874\n"));
+    assert!(grab.contains("source SceneObjectGroup.cs 5010-5041\n"));
+    assert!(grab.contains("source Scene.PacketHandlers.cs 400-430\n"));
+    assert_eq!(value(&grab, "heartbeat "), "3DBA2E8C");
+    assert_eq!(value(&grab, "collision_steps "), "6");
+    assert_eq!(value(&grab, "script_gravity "), "3F800000");
+    assert!(grab.contains("terrain not_off_grid\n"));
+    assert!(grab.contains("vehicle not_used\n"));
+    assert!(grab.contains("native stepped\n"));
+    assert_eq!(value(&grab, "runs "), "2");
+    let grab_count = |exact: &str| grab.lines().filter(|line| *line == exact).count();
+    let grab_prefix = |prefix: &str| grab.lines().filter(|line| line.starts_with(prefix)).count();
+    assert_eq!(grab_prefix("run "), 2);
+    // Both runs: six falling steps, twenty-two dragged, the release, ten coast.
+    assert_eq!(grab_count("phase fall steps 6"), 2);
+    assert_eq!(grab_count("phase drag steps 22"), 2);
+    assert_eq!(grab_count("phase release steps 1"), 2);
+    assert_eq!(grab_count("phase coast steps 10"), 2);
+    assert_eq!(grab_prefix("beat "), 78);
+    assert_eq!(grab_prefix("sample "), 78);
+    assert_eq!(grab_prefix("anchor "), 2);
+    assert_eq!(grab_count("updates 61"), 2);
+    // The eleven beats from the release on carry the run's full update count.
+    assert_eq!(
+        grab.lines()
+            .filter(|line| line.starts_with("beat ") && line.ends_with("updates 61"))
+            .count(),
+        22
+    );
+    // StartGrab's one Grabbed set per run, on the first dragged beat; the
+    // twenty-two dragged samples of each run carry the live plan's grab flag.
+    assert_eq!(
+        grab.lines()
+            .filter(|line| line.starts_with("beat ") && line.ends_with("grab 1"))
+            .count(),
+        2
+    );
+    assert_eq!(grab_count("grab 1"), 44);
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");
@@ -1556,6 +1637,75 @@ fn drop_recording_keeps_the_pinned_structure() {
         .split_whitespace()
         .collect();
     assert_eq!(torque.len(), 3);
+
+    // The P3.51 shape-type channel: PRIM_PHYSICS_SHAPE_TYPE through the scene
+    // setter in a real group (ShapeTypeOracle.cs). The recording's shape is
+    // fixed: two parts, one lone re-cook, two welded re-cooks, one child
+    // removal and re-add, one link, three answered camera rounds.
+    assert!(manifest.lines().any(|line| line == "shape-type"));
+    let shape = std::fs::read_to_string(root.join("shape-type.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!shape.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&shape, "format "), "1");
+    assert_eq!(value(&shape, "scenario "), "shape-type");
+    assert_eq!(value(&shape, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&shape, "terrain "), "41C80000");
+    assert_eq!(value(&shape, "rate_hz "), "11");
+    assert_eq!(value(&shape, "physics_rate_hz "), "0");
+    assert_eq!(value(&shape, "heartbeats "), "12");
+    assert_eq!(
+        value(&shape, "heartbeat ").trim(),
+        format!("{:08X}", ((1.0 / 11.0) as f32).to_bits()),
+        "the pin's heartbeat, 1/11 s"
+    );
+    // The C# lines each delivery follows, at the pin.
+    assert!(shape.contains(
+        "source setter SceneObjectPart.cs 1857-1866 1929-1976 2335-2367 5039-5157 5166-5182\n"
+    ));
+    assert!(shape.contains(
+        "source prim JoltPrim.cs 246-277 369-370 410-425 497-511 962-985 986-1020 1223-1241 1346-1352 1784-1819 2044-2056 2070-2131 2240-2257\n"
+    ));
+    assert!(shape.contains("source scene JoltScene.cs 215-217 1134-1183 2681-2741 2752-2811\n"));
+    assert!(shape.contains("source enum ExtraPhysicsData.cs 30-38\n"));
+    let count = |prefix: &str| {
+        shape
+            .lines()
+            .filter(|line| line.starts_with(prefix))
+            .count()
+    };
+    // Two parts placed, one each of the Setup cook facts, the link, the three
+    // re-cooks, the child's removal and re-add, and the three rounds with
+    // their two rays and replies each.
+    assert_eq!(count("shape "), 2);
+    assert_eq!(count("mass "), 2);
+    assert_eq!(count("link "), 1);
+    assert_eq!(count("recok "), 3);
+    assert_eq!(count("none "), 1);
+    assert_eq!(count("gone "), 1);
+    assert_eq!(count("readded "), 1);
+    assert_eq!(count("round "), 3);
+    assert_eq!(count("ray "), 6);
+    assert_eq!(count("reply "), 6);
+    // The lone re-cook keeps its body; the two welded ones do not, and the
+    // child's re-add is a new body.
+    assert!(shape.contains("recok 1 7601 from 2 to 0 linked 0 same_body 1 "));
+    assert!(shape.contains("recok 8 7601 from 0 to 2 linked 1 same_body 0 "));
+    assert!(shape.contains("recok 10 7601 from 2 to 0 linked 1 same_body 0 "));
+    assert!(shape.contains("gone 4 7602 in_scene 0"));
+    assert!(shape.contains("readded 6 7602 7601 new_body 1 "));
+    // The gone ray misses: the terrain stays out of the camera filter, so the
+    // reply is the all-zero miss the camera-cast recording answers with.
+    assert!(shape.contains("reply gone hit 0 pos 00000000 00000000 00000000 id 0 "));
+    // The state lines at the settled beats: nine of the twelve, every part
+    // the scene holds at its beat, none at the mid-drain beats 4, 8 and 10.
+    // The counts are ten lines — beat 2 records the lone pair and the linked
+    // pair, the deferral as numbers.
+    assert_eq!(count("state "), 19);
+    assert_eq!(count("counts "), 10);
+    assert!(!shape.contains("state 4 "));
+    assert!(!shape.contains("state 8 "));
+    assert!(!shape.contains("state 10 "));
 }
 
 fn read(dir: &Path, name: &str) -> String {

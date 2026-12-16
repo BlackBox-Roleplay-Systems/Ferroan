@@ -57,8 +57,23 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>
+    <!-- Q531's engine strings come from the pin's own Jolt module: the ossl-info set
+         builds a JoltScene and a fresh JoltPhysicsBackend and mirrors JoltScene.cs
+         599-600 through the base's protected setters. Initialise never runs, so no
+         native loads, and AddPrimShape answers PhysicsActor.Null inertly while the
+         backend is null (JoltScene.cs 1257-1262). -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt/OpenSim.Region.PhysicsModules.Jolt.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
     <Reference Include="C5">
       <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/C5.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <!-- The XML-RPC types the module's signatures carry (Nwc.XmlRpc), the assembly
+         the sibling xmlrpc oracle references the same way; the module itself flows
+         in through OpenSim.Tests.Common's reference to CoreModules. -->
+    <Reference Include="xmlrpc">
+      <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll</HintPath>
       <Private>true</Private>
     </Reference>
   </ItemGroup>

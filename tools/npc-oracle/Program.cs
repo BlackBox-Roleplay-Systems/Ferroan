@@ -12,12 +12,33 @@
 // exception `Initialise` threw, for each variant. The cap-gate variants then run
 // the pinned `CreateNPC` and record whether the cap test at 162-166 refused it,
 // which is what makes the row's "a configured 0 is unlimited, and so is a
-// negative value" evidence rather than a reading of five lines. A create it
-// admits is not ported: the move, sit and chat paths are P5.41 to P5.44.
+// negative value" evidence rather than a reading of five lines.
+//
+// Q628 (P5.41) adds the second fixture, create.txt: the pinned
+// `CreateNPC` (151-244), `SetNPCAppearance` (121-149) and `DeleteNPC`
+// (417-449) run whole over the Q628 doubles in Stubs.cs, and each scenario
+// records what the module decided and what the doubled world was left with —
+// the seat and its identity, owner, group title and appearance, the circuit,
+// the arrival's two `CompleteMovement` facts, the attachments and factory calls
+// in order, the collision refusal and the delete's cleanup. Every recorded
+// value is deterministic or relational: the drawn agent ids, circuit codes and
+// born instants are inputs the scenarios do not control, so the fixture
+// records that they are nonzero, distinct or matching, never their values.
+//
+// Q629 (P5.42) adds the third fixture, move-sit-stand.txt: the pinned
+// `MoveToTarget` (246-266), `Sit` (329-340) and `Stand` (364-375) run over
+// the same doubles, and each scenario records the module's answer, the move's
+// refusal on a seated or ground-sitting presence, and the arguments handed
+// the presence — the position and the three flags each on its own line, the
+// sit's own-record avatar, agent id, part id and zero offset. `ScenePresence.cs`
+// is not compiled here (D193, D13): the sit the presence would perform, the
+// packets it would send and the pose it would compute are the scene tests'
+// and the cited lines', not this fixture's.
 //
 // It writes fixtures/npc/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
 
+using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -28,11 +49,21 @@ using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.OptionalModules.World.NPC;
+using OpenSim.Region.PhysicsModules.SharedBase;
+using OpenSim.Services.Interfaces;
 
 static class NpcOracle
 {
     const string ConfigFile = "config.txt";
     const string DigestFile = "digest.txt";
+    const string CreateFile = "create.txt";
+    const string CreateDigestFile = "create-digest.txt";
+    const string MoveSitStandFile = "move-sit-stand.txt";
+    const string MoveSitStandDigestFile = "move-sit-stand-digest.txt";
+    const string SessionFile = "session.txt";
+    const string SessionDigestFile = "session-digest.txt";
+    const string NavigationFile = "navigation.txt";
+    const string NavigationDigestFile = "navigation-digest.txt";
 
     static int Main(string[] args)
     {
@@ -66,24 +97,59 @@ static class NpcOracle
 
     static void Generate(string directory, string revision)
     {
-        string text = Render(revision);
+        string config = Render(revision);
+        string create = RenderCreate(revision);
+        string moveSitStand = RenderMoveSitStand(revision);
+        string session = RenderSession(revision);
+        string navigation = RenderNavigation(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, text);
+        WriteAll(scratch, config, create, moveSitStand, session, navigation);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
-        Console.WriteLine("generate: " + Variants().Count + " NPC configuration variants");
+        Console.WriteLine(
+            "generate: " + Variants().Count + " NPC configuration variants, "
+            + CreateScenarios().Count + " create and delete scenarios, "
+            + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
+            + SessionScenarios().Count + " bot session scenarios and "
+            + NavigationScenarios().Count + " navigation and follow scenarios");
     }
 
     static void Verify(string directory, string revision)
     {
-        string expected = ReadAll(directory);
-        string actual = Render(revision);
+        Compare(directory, ConfigFile, DigestFile, ReadAll(directory), Render(revision));
+        Compare(directory, CreateFile, CreateDigestFile, ReadCreate(directory), RenderCreate(revision));
+        Compare(
+            directory,
+            MoveSitStandFile,
+            MoveSitStandDigestFile,
+            ReadMoveSitStand(directory),
+            RenderMoveSitStand(revision));
+        Compare(directory, SessionFile, SessionDigestFile, ReadSession(directory), RenderSession(revision));
+        Compare(
+            directory,
+            NavigationFile,
+            NavigationDigestFile,
+            ReadNavigation(directory),
+            RenderNavigation(revision));
+        Console.WriteLine(
+            "verify: " + Variants().Count + " NPC configuration variants, "
+            + CreateScenarios().Count + " create and delete scenarios, "
+            + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
+            + SessionScenarios().Count + " bot session scenarios and "
+            + NavigationScenarios().Count + " navigation and follow scenarios match the pin");
+    }
+
+    /// <summary>
+    /// One fixture file against what this run recorded: the committed bytes,
+    /// then the digest, naming the first differing line so a drift is findable.
+    /// </summary>
+    static void Compare(string directory, string file, string digestFile, string expected, string actual)
+    {
         if (expected != actual)
         {
-            // Name the first differing line so a drift is findable.
             string[] left = expected.Split('\n');
             string[] right = actual.Split('\n');
             for (int index = 0; index < Math.Min(left.Length, right.Length); index++)
@@ -91,21 +157,34 @@ static class NpcOracle
                 if (left[index] != right[index])
                 {
                     throw new InvalidOperationException(
-                        $"{ConfigFile} line {index + 1} differs\ncommitted: {left[index]}\nrecorded:  {right[index]}");
+                        $"{file} line {index + 1} differs\ncommitted: {left[index]}\nrecorded:  {right[index]}");
                 }
             }
-            throw new InvalidOperationException($"{ConfigFile} length differs");
+            throw new InvalidOperationException($"{file} length differs");
         }
-        string digest = File.ReadAllText(Path.Combine(directory, DigestFile));
+        string digest = File.ReadAllText(Path.Combine(directory, digestFile));
         if (digest != Sha256Line(actual))
-            throw new InvalidOperationException($"{DigestFile} does not match {ConfigFile}");
-        Console.WriteLine("verify: " + Variants().Count + " NPC configuration variants match the pin");
+            throw new InvalidOperationException($"{digestFile} does not match {file}");
     }
 
-    static void WriteAll(string directory, string text)
+    static void WriteAll(
+        string directory,
+        string config,
+        string create,
+        string moveSitStand,
+        string session,
+        string navigation)
     {
-        File.WriteAllText(Path.Combine(directory, ConfigFile), text);
-        File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(text));
+        File.WriteAllText(Path.Combine(directory, ConfigFile), config);
+        File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
+        File.WriteAllText(Path.Combine(directory, CreateFile), create);
+        File.WriteAllText(Path.Combine(directory, CreateDigestFile), Sha256Line(create));
+        File.WriteAllText(Path.Combine(directory, MoveSitStandFile), moveSitStand);
+        File.WriteAllText(Path.Combine(directory, MoveSitStandDigestFile), Sha256Line(moveSitStand));
+        File.WriteAllText(Path.Combine(directory, SessionFile), session);
+        File.WriteAllText(Path.Combine(directory, SessionDigestFile), Sha256Line(session));
+        File.WriteAllText(Path.Combine(directory, NavigationFile), navigation);
+        File.WriteAllText(Path.Combine(directory, NavigationDigestFile), Sha256Line(navigation));
     }
 
     static string Sha256Line(string text)
@@ -119,10 +198,44 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, ConfigFile));
     }
 
+    static string ReadCreate(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, CreateFile));
+    }
+
+    static string ReadMoveSitStand(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, MoveSitStandFile));
+    }
+
+    static string ReadSession(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, SessionFile));
+    }
+
+    static string ReadNavigation(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, NavigationFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
-        foreach (string name in new[] { ConfigFile, DigestFile })
+        foreach (
+            string name in new[]
+            {
+                ConfigFile,
+                DigestFile,
+                CreateFile,
+                CreateDigestFile,
+                MoveSitStandFile,
+                MoveSitStandDigestFile,
+                SessionFile,
+                SessionDigestFile,
+                NavigationFile,
+                NavigationDigestFile,
+            }
+        )
         {
             string from = Path.Combine(scratch, name);
             string to = Path.Combine(directory, name);
@@ -174,6 +287,860 @@ static class NpcOracle
         text.Append("section <the pin's RegionServerDefaults.ini, embedded>\n");
         AppendOutcome(text, Run(shipped, null));
         return text.ToString();
+    }
+
+    /// <summary>
+    /// The Q628 fixture text: the stack, the doubled world, the sender, and one
+    /// block per scenario. Every block records what the pinned module decided
+    /// and what the doubled world was left with; the drawn ids, circuit codes
+    /// and born instants are recorded as relations (nonzero, distinct,
+    /// matching, below the bound), never as values, so the bytes are stable.
+    /// </summary>
+    static string RenderCreate(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        // The scenarios initialise the module through Nini like config.txt's,
+        // so the stack line names it too.
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog\n");
+        text.Append("sender NPCModule.CreateNPC NPCModule.SetNPCAppearance NPCModule.DeleteNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in CreateScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The Q629 fixture text: the stack, the doubled world, the sender, and one
+    /// block per scenario. Each block records what the pinned module decided
+    /// and the arguments it handed the doubled presence — the move's position
+    /// and its three flags each on its own line, so a swapped pair cannot
+    /// match, and the sit's avatar, agent id, part id and zero offset. The
+    /// drawn ids are recorded as relations, never as values, so the bytes are
+    /// stable. `ScenePresence.cs` is not compiled here (D193, D13): the sit
+    /// the presence would perform, the packets it would send and the pose it
+    /// would compute are the scene tests' and the cited lines', not this
+    /// fixture's.
+    /// </summary>
+    static string RenderMoveSitStand(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        // The scenarios initialise the module through Nini like the other two
+        // fixtures, so the stack line names it too.
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance\n");
+        text.Append("sender NPCModule.MoveToTarget NPCModule.Sit NPCModule.Stand\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in MoveSitStandScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    /// <summary>One scenario's recorded verdicts, one `key value` line each.</summary>
+    sealed class CreateRun
+    {
+        public List<string> Lines { get; } = new();
+
+        public void Set(string key, string value) => Lines.Add(key + " " + value);
+
+        public void Flag(string key, bool value) => Lines.Add(key + (value ? " true" : " false"));
+
+        public void Num(string key, int value) => Lines.Add(key + " " + value);
+
+        /// <summary>A long recorded whole — the option cast's past-int32
+        /// answers included, which the (int) truncation hid.</summary>
+        public void Long(string key, long value) => Lines.Add(key + " " + value);
+    }
+
+    static readonly Vector3 ScenarioPosition = new(128, 128, 25);
+
+    /// <summary>The module as the shipped region registers it: the bare
+    /// `[NPC]` section, enabled at the field-initial cap of 40 (Q627's
+    /// `bare` variant).</summary>
+    static NPCModule ShippedModule()
+    {
+        var module = new NPCModule();
+        module.Initialise(new IniConfigSource(new StringReader("[NPC]\n")));
+        return module;
+    }
+
+    /// <summary>A doubled scene with the avatar factory registered — which
+    /// `SetNPCAppearance` (145-146) dereferences without a null check — and,
+    /// when asked, a recording attachments module (`scene.AttachmentsModule`,
+    /// read directly at 132 and 142).</summary>
+    static Scene ScenarioScene(CallLog log, bool attachments)
+    {
+        var scene = new Scene();
+        if (attachments)
+            scene.AttachmentsModule = new RecordingAttachmentsModule(log);
+        scene.RegisterModuleInterface<IAvatarFactoryModule>(new RecordingAvatarFactoryModule(log));
+        return scene;
+    }
+
+    /// <summary>Runs one probe with the logger capturing, and returns a
+    /// snapshot of the module's lines: the next probe clears the shared list,
+    /// and a scenario that probes twice reads the first probe's lines after
+    /// the second ran.</summary>
+    static IReadOnlyList<string> Probe(Action action)
+    {
+        LoggerProvider.Clear();
+        LoggerProvider.Capture = true;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            LoggerProvider.Capture = false;
+        }
+        return LoggerProvider.Messages().ToArray();
+    }
+
+    static NPCAvatar StandinViewer(Scene scene, UUID agentId, out AvatarAppearance appearance)
+    {
+        // A viewer stand-in: the circuit a login registers and the User-type
+        // presence `AddNewAgent` (3382-3479) seats from it.
+        var client = new NPCAvatar("Viewer", "Standin", agentId, ScenarioPosition, UUID.Random(), false, scene);
+        client.CircuitCode = (uint)Random.Shared.Next(0, int.MaxValue);
+        appearance = new AvatarAppearance();
+        scene.AuthenticateHandler.AddNewCircuit(new AgentCircuitData
+        {
+            circuitcode = client.CircuitCode,
+            AgentID = agentId,
+            firstname = "Viewer",
+            lastname = "Standin",
+            ServiceURLs = new Dictionary<string, object>(),
+            Appearance = appearance,
+        });
+        scene.AddNewAgent(client, PresenceType.User);
+        return client;
+    }
+
+    /// <summary>
+    /// The Q628 scenarios. Each runs the pinned module's real create,
+    /// appearance-change and delete over the doubled world and records what it
+    /// decided; the ids, circuit codes and born instants are drawn per run, so
+    /// every recorded value is deterministic or relational.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> CreateScenarios() => new()
+    {
+        // The chosen-id create (158-244): the id comes back, the seat holds
+        // the owner, the sense flag, the born instant and the active group,
+        // the group title is stored after the arrival, the appearance is the
+        // copy `AddNewAgent`'s circuit data carries (204-212, Scene.cs 3436),
+        // and the arrival ran with `ground` false (234).
+        ("create-chosen", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var owner = UUID.Random();
+            var groupId = UUID.Random();
+            var input = new AvatarAppearance();
+            UUID returned = UUID.Zero;
+            Probe(() => returned = module.CreateNPC(
+                "Probe", "Npc", ScenarioPosition, agentId, owner, "- NPC -", groupId, true,
+                scene, input));
+            AppendCreateVerdicts(run, scene, log, agentId, returned, owner, groupId, input, chosen: true);
+        }),
+
+        // The zero-id overload (151-156): the module draws the id (NPCAvatar.cs
+        // 80) and the delegation's empty title and zero group are what the seat
+        // stores.
+        ("create-random", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var owner = UUID.Random();
+            var input = new AvatarAppearance();
+            UUID returned = UUID.Zero;
+            Probe(() => returned = module.CreateNPC(
+                "Probe", "Npc", ScenarioPosition, owner, true, scene, input));
+            AppendCreateVerdicts(run, scene, log, returned, returned, owner, UUID.Zero, input, chosen: false);
+        }),
+
+        // Two chosen creates: both ids come back, both seat, two circuits.
+        ("create-two-chosen", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var first = UUID.Random();
+            var second = UUID.Random();
+            UUID returnedFirst = UUID.Zero;
+            UUID returnedSecond = UUID.Zero;
+            Probe(() =>
+            {
+                returnedFirst = module.CreateNPC(
+                    "First", "Npc", ScenarioPosition, first, UUID.Random(), "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+                returnedSecond = module.CreateNPC(
+                    "Second", "Npc", ScenarioPosition, second, UUID.Random(), "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+            });
+            run.Flag("first_returned", returnedFirst == first);
+            run.Flag("second_returned", returnedSecond == second);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("both_seated",
+                scene.GetScenePresence(first) != null && scene.GetScenePresence(second) != null);
+            run.Flag("both_npc_roots",
+                scene.GetScenePresence(first)?.IsNPC == true
+                && !scene.GetScenePresence(first).IsChildAgent
+                && scene.GetScenePresence(second)?.IsNPC == true
+                && !scene.GetScenePresence(second).IsChildAgent);
+        }),
+
+        // Two zero-id creates: the drawn ids differ (the pin's comment at
+        // 168-170 says a drawn id never collides).
+        ("create-two-random", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            UUID first = UUID.Zero;
+            UUID second = UUID.Zero;
+            Probe(() =>
+            {
+                first = module.CreateNPC(
+                    "First", "Npc", ScenarioPosition, UUID.Random(), true, scene, new AvatarAppearance());
+                second = module.CreateNPC(
+                    "Second", "Npc", ScenarioPosition, UUID.Random(), true, scene, new AvatarAppearance());
+            });
+            run.Flag("ids_differ", first != second);
+            run.Flag("both_nonzero", first != UUID.Zero && second != UUID.Zero);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("both_seated",
+                scene.GetScenePresence(first) != null && scene.GetScenePresence(second) != null);
+        }),
+
+        // The collision refusal (171-176): a presence holds the chosen id, so
+        // the second create logs the refusal and returns zero, the first seat
+        // is untouched, no second circuit registers, and the first record is
+        // still the module's to delete.
+        ("create-collision", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var firstOwner = UUID.Random();
+            UUID returnedFirst = UUID.Zero;
+            UUID returnedSecond = UUID.Zero;
+            IReadOnlyList<string> messages = Probe(() =>
+            {
+                returnedFirst = module.CreateNPC(
+                    "First", "Npc", ScenarioPosition, agentId, firstOwner, "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+                returnedSecond = module.CreateNPC(
+                    "Second", "Npc", ScenarioPosition, agentId, UUID.Random(), "- OTHER -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+            });
+            var sp = scene.GetScenePresence(agentId);
+            // The circuit count is read before the delete below runs: the
+            // delete's cleanup removes the one circuit the first create
+            // registered, and the verdict is about what the refusal left.
+            int circuitsAfterCreates = scene.AuthenticateHandler.Circuits;
+            run.Flag("first_returned", returnedFirst == agentId);
+            run.Flag("second_returned_zero", returnedSecond == UUID.Zero);
+            run.Flag("refusal_logged", messages.Any(m => m.Contains("refusing to create NPC")));
+            run.Flag("refusal_names_first", messages.Any(m => m.Contains("First Npc")));
+            run.Num("circuits", circuitsAfterCreates);
+            run.Flag("seated_untouched",
+                sp != null && sp.Grouptitle == "- NPC -" && sp.ControllingClient.OwnerID == firstOwner);
+            bool deleted = false;
+            Probe(() => deleted = module.DeleteNPC(agentId, scene));
+            run.Flag("first_still_deletable", deleted);
+        }),
+
+        // The collision check reads every presence (171), so a plain seated
+        // presence — a viewer stand-in, not the module's — refuses the create
+        // too, and the refusal names it.
+        ("create-collision-viewer", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            int circuitsBefore = scene.AuthenticateHandler.Circuits;
+            UUID returned = UUID.Zero;
+            IReadOnlyList<string> messages = Probe(() => returned = module.CreateNPC(
+                "Cloner", "Npc", ScenarioPosition, viewerId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            var sp = scene.GetScenePresence(viewerId);
+            run.Flag("returned_zero", returned == UUID.Zero);
+            run.Flag("refusal_logged", messages.Any(m => m.Contains("refusing to create NPC")));
+            run.Flag("refusal_names_viewer", messages.Any(m => m.Contains("Viewer Standin")));
+            run.Num("circuits_before", circuitsBefore);
+            run.Num("circuits_after", scene.AuthenticateHandler.Circuits);
+            run.Flag("viewer_survives", sp != null);
+            run.Flag("viewer_not_npc", sp != null && !sp.IsNPC);
+        }),
+
+        // `SetNPCAppearance` (121-149) with both modules present: the delete
+        // runs with `silent` false (132-133), the look is replaced by the copy
+        // (137-139), the rez follows (142-143), `SendAppearance` carries the
+        // NPC's id (145-146), and the name, title and owner beside the
+        // appearance stay.
+        ("set-appearance-full", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var owner = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Looks", "Npc", ScenarioPosition, agentId, owner, "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            var sp = scene.GetScenePresence(agentId);
+            AvatarAppearance before = sp.Appearance;
+            var next = new AvatarAppearance();
+            log.Reset();
+            var factory = (RecordingAvatarFactoryModule)scene.RequestModuleInterface<IAvatarFactoryModule>();
+            bool changed = false;
+            Probe(() => changed = module.SetNPCAppearance(agentId, next, scene));
+            run.Flag("changed", changed);
+            run.Set("call_order", log.Order);
+            run.Flag("appearance_replaced", !ReferenceEquals(sp.Appearance, before));
+            run.Flag("copy_flag", sp.Appearance.CopiedVisualParams);
+            run.Flag("copy_source_is_input", ReferenceEquals(sp.Appearance.Source, next));
+            run.Flag("name_kept", sp.Name == "Looks Npc");
+            run.Flag("grouptitle_kept", sp.Grouptitle == "- NPC -");
+            run.Flag("owner_kept", sp.ControllingClient.OwnerID == owner);
+            run.Num("send_appearance_calls", factory.Sent.Count);
+            run.Flag("send_appearance_id_matches", factory.Sent.Count == 1 && factory.Sent[0] == agentId);
+        }),
+
+        // With no attachments module the change still completes: the two gated
+        // calls (132-133, 142-143) do not run and only the send remains.
+        ("set-appearance-no-attachments", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Looks", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            var sp = scene.GetScenePresence(agentId);
+            AvatarAppearance before = sp.Appearance;
+            log.Reset();
+            bool changed = false;
+            Probe(() => changed = module.SetNPCAppearance(agentId, new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Set("call_order", log.Order);
+            run.Num("delete_calls", log.CountOf("delete-silent-false"));
+            run.Num("rez_calls", log.CountOf("rez"));
+            run.Num("send_appearance_calls", log.CountOf("send-appearance"));
+            run.Flag("appearance_replaced", !ReferenceEquals(sp.Appearance, before));
+        }),
+
+        // The three refusals (123-129): a presence the module does not know, a
+        // child presence, and a missing one. None runs a module-interface call.
+        ("set-appearance-not-npc", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            var client = StandinViewer(scene, viewerId, out AvatarAppearance standin);
+            // Promoted to root, so the child test (124) passes and the module's
+            // dictionary (127-129) is what refuses.
+            scene.GetScenePresence(viewerId).CompleteMovement(client, false);
+            bool changed = true;
+            Probe(() => changed = module.SetNPCAppearance(viewerId, new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Num("call_count", log.Calls.Count);
+            run.Flag("appearance_untouched",
+                ReferenceEquals(scene.GetScenePresence(viewerId).Appearance, standin));
+        }),
+
+        ("set-appearance-child", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            bool changed = true;
+            Probe(() => changed = module.SetNPCAppearance(viewerId, new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Num("call_count", log.Calls.Count);
+        }),
+
+        ("set-appearance-missing", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            bool changed = true;
+            Probe(() => changed = module.SetNPCAppearance(UUID.Random(), new AvatarAppearance(), scene));
+            run.Flag("changed", changed);
+            run.Num("call_count", log.Calls.Count);
+        }),
+
+        // `DeleteNPC` (417-449): the close runs `CloseAgent(agentID, false)`
+        // (435) — `RemoveClient` (Scene.cs 4009-4129): the root's attachments
+        // derez (4083) and the kill of the local id on every client
+        // (4085-4091) — and the record goes after (436-439), the removal
+        // logged (440-441).
+        ("delete-full", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            var observer = new KillObserver();
+            scene.KillObservers.Add(observer);
+            Probe(() => module.CreateNPC(
+                "Gone", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            uint localId = scene.GetScenePresence(agentId).LocalId;
+            log.Reset();
+            bool deleted = false;
+            IReadOnlyList<string> messages = Probe(() => deleted = module.DeleteNPC(agentId, scene));
+            run.Flag("deleted", deleted);
+            run.Flag("presence_gone", scene.GetScenePresence(agentId) == null);
+            run.Flag("circuit_gone", scene.AuthenticateHandler.GetAgentCircuitData(agentId) == null);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("client_gone", !scene.Clients.ContainsKey(agentId));
+            run.Num("kill_calls", observer.Killed.Count);
+            run.Flag("kill_id_matches_seat",
+                observer.Killed.Count == 1 && observer.Killed[0].Count == 1 && observer.Killed[0][0] == localId);
+            run.Flag("kill_id_nonzero",
+                observer.Killed.Count == 1 && observer.Killed[0][0] != 0);
+            run.Set("call_order", log.Order);
+            run.Flag("removed_logged", messages.Any(m => m.Contains("Removed NPC")));
+        }),
+
+        // An id the module does not know (421-431): false, nothing closed,
+        // nothing logged.
+        ("delete-unknown", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            bool deleted = true;
+            IReadOnlyList<string> messages = Probe(() => deleted = module.DeleteNPC(UUID.Random(), scene));
+            run.Flag("deleted", deleted);
+            run.Flag("removed_logged", messages.Any(m => m.Contains("Removed NPC")));
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Num("presence_count", scene.Presences.Count);
+        }),
+
+        // The second delete finds the record gone (421-431) and answers false.
+        ("delete-twice", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Twice", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            bool first = false;
+            bool second = true;
+            Probe(() =>
+            {
+                first = module.DeleteNPC(agentId, scene);
+                second = module.DeleteNPC(agentId, scene);
+            });
+            run.Flag("first_deleted", first);
+            run.Flag("second_deleted", second);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+            run.Flag("presence_gone", scene.GetScenePresence(agentId) == null);
+        }),
+
+        // The collision check reads the presences, so after the delete freed
+        // the id a create with the same id is admitted again.
+        ("delete-recreate", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: false);
+            var module = ShippedModule();
+            var agentId = UUID.Random();
+            Probe(() => module.CreateNPC(
+                "Again", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance()));
+            bool deleted = false;
+            UUID recreated = UUID.Zero;
+            Probe(() =>
+            {
+                deleted = module.DeleteNPC(agentId, scene);
+                recreated = module.CreateNPC(
+                    "Again", "Npc", ScenarioPosition, agentId, UUID.Random(), "- NPC -", UUID.Random(),
+                    true, scene, new AvatarAppearance());
+            });
+            var sp = scene.GetScenePresence(agentId);
+            run.Flag("first_deleted", deleted);
+            run.Flag("recreated_returned", recreated == agentId);
+            run.Flag("recreated_seated", sp != null);
+            run.Flag("recreated_npc_root", sp != null && sp.IsNPC && !sp.IsChildAgent);
+            run.Num("circuits", scene.AuthenticateHandler.Circuits);
+        }),
+
+        // A presence the module does not know is not the module's to close:
+        // the record check comes first, so the viewer stand-in survives with
+        // its circuit and no kill runs.
+        ("delete-non-npc-presence", run =>
+        {
+            var log = new CallLog();
+            var scene = ScenarioScene(log, attachments: true);
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            var client = StandinViewer(scene, viewerId, out _);
+            scene.GetScenePresence(viewerId).CompleteMovement(client, false);
+            var observer = new KillObserver();
+            scene.KillObservers.Add(observer);
+            bool deleted = true;
+            Probe(() => deleted = module.DeleteNPC(viewerId, scene));
+            run.Flag("deleted", deleted);
+            run.Flag("presence_survives", scene.GetScenePresence(viewerId) != null);
+            run.Flag("circuit_survives", scene.AuthenticateHandler.GetAgentCircuitData(viewerId) != null);
+            run.Num("kill_calls", observer.Killed.Count);
+        }),
+    };
+
+    /// <summary>The position the move scenarios pass: every component is
+    /// exactly representable as an f32, so the recorded bytes are stable and
+    /// the Rust comparison reads the same value back.</summary>
+    static readonly Vector3 MoveTargetPosition = new(150.25f, 120.5f, 30.75f);
+
+    /// <summary>The presence the pinned create seated, or a named failure.
+    /// `CreateNPC` refuses without seating at the cap (162-166), on an id that
+    /// already has a presence (170-176) or when the avatar constructor throws
+    /// (188-192), and a scenario that reads the seat back dereferences it. The
+    /// check names the scenario the way `Compare` names a differing line, so a
+    /// pin change that stops the seating fails as a named line rather than a
+    /// null dereference carrying no fixture line and no digest.</summary>
+    static ScenePresence SeatedPresence(Scene scene, UUID agentId, string scenario)
+    {
+        ScenePresence sp = scene.GetScenePresence(agentId);
+        if (sp == null)
+        {
+            throw new InvalidOperationException(
+                $"{scenario}: the scene holds no presence for {agentId}; "
+                + "the pinned create did not seat it");
+        }
+        return sp;
+    }
+
+    /// <summary>A doubled scene with the shipped module and one created NPC:
+    /// the world the move, sit and stand scenarios drive. The module is the
+    /// Q627 `bare` section; the create is the chosen-id overload, so the
+    /// scenario knows the agent id, and the presence is the seat
+    /// `AddNewAgent` gave it.</summary>
+    static (NPCModule Module, Scene Scene, UUID AgentId, ScenePresence Presence) MoveSitScene()
+    {
+        var scene = new Scene();
+        var module = ShippedModule();
+        var agentId = UUID.Random();
+        module.CreateNPC(
+            "Walker",
+            "Npc",
+            ScenarioPosition,
+            agentId,
+            UUID.Random(),
+            "- NPC -",
+            UUID.Random(),
+            true,
+            scene,
+            new AvatarAppearance());
+        return (module, scene, agentId, SeatedPresence(scene, agentId, "MoveSitScene"));
+    }
+
+    /// <summary>
+    /// The Q629 scenarios. Each runs the pinned module's real move, sit or
+    /// stand over the doubled world and records what it decided and the
+    /// arguments it handed the presence: the module's two checks and its
+    /// seated/ground-sitting refusal (`NPCModule.cs` 251, 254, 256-257), the zero
+    /// offset the sit passes (338), and the answers (266, 340, 375). The
+    /// flags are recorded each on its own line and the two mixed cases give
+    /// every flag a value different from its neighbours, so a swapped pair,
+    /// a dropped call or a wrong record cannot match.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> MoveSitStandScenarios() => new()
+    {
+        // MoveToTarget (246-266) on a standing NPC: both checks pass and the
+        // refusal does not fire, so the presence move runs with all four
+        // arguments passed through (264).
+        ("move-flags-true", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        ("move-flags-false", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, false, false, false);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        // The two mixed cases: with all-true and all-false alone every flag
+        // carries the same value, so a swapped pair would still match; here
+        // noFly differs from landAtTarget and running, in both directions.
+        ("move-flags-mixed", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, false, true);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        ("move-flags-mixed-2", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, false, true, false);
+            AppendMoveVerdicts(run, returned, sp);
+        }),
+
+        // The refusal (256-257): a seated NPC and a ground-sitting NPC each
+        // answer false before the move call, and so does one holding both
+        // flags. The test is `IsSatOnObject || SitGround`; each single-flag
+        // case tells the two flags apart, and the both-flag case tells the
+        // disjunction from a conjunction.
+        ("move-seated", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            sp.IsSatOnObject = true;
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        ("move-ground", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            sp.SitGround = true;
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        ("move-seated-ground", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            sp.IsSatOnObject = true;
+            sp.SitGround = true;
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        // The record test (251) comes first: a viewer presence the module does
+        // not know answers false, and the viewer's presence is never moved.
+        ("move-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            var sp = SeatedPresence(scene, viewerId, "move-viewer");
+            bool returned = module.MoveToTarget(viewerId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+            run.Flag("viewer_not_npc", !sp.IsNPC);
+        }),
+
+        // The presence test (254): a record whose presence is gone answers
+        // false and nothing is moved — the module reads the presence through
+        // `TryGetScenePresence`, not through its own dictionary.
+        ("move-record-without-presence", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            scene.Presences.Remove(agentId);
+            bool returned = module.MoveToTarget(agentId, scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+            run.Num("move_calls", sp.MoveToTargetCalls);
+        }),
+
+        // Neither test (251, 254): an unknown id answers false. A port that
+        // skipped the presence test would dereference nothing and answer the
+        // same here — the case above is the one that tells the tests apart.
+        ("move-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.MoveToTarget(UUID.Random(), scene, MoveTargetPosition, true, true, true);
+            run.Flag("returned", returned);
+        }),
+
+        // Sit (329-340): both checks pass, and the module hands the presence
+        // its own record's avatar (338 — the second NPC's, not the first's),
+        // the agent id, the part id and `Vector3.Zero`, the zero offset the
+        // row names. The module answers true whatever the presence does with
+        // the request (340).
+        ("sit-npc", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var firstId = UUID.Random();
+            var secondId = UUID.Random();
+            var partId = UUID.Random();
+            module.CreateNPC(
+                "First", "Npc", ScenarioPosition, firstId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance());
+            module.CreateNPC(
+                "Second", "Npc", ScenarioPosition, secondId, UUID.Random(), "- NPC -", UUID.Random(),
+                true, scene, new AvatarAppearance());
+            var sp = SeatedPresence(scene, secondId, "sit-npc");
+            var firstClient = SeatedPresence(scene, firstId, "sit-npc").ControllingClient;
+            bool returned = module.Sit(secondId, partId, scene);
+            run.Flag("returned", returned);
+            run.Num("sit_calls", sp.SitCalls);
+            run.Flag("avatar_is_record", ReferenceEquals(sp.LastSitAvatar, sp.ControllingClient));
+            run.Flag("avatar_not_first", !ReferenceEquals(sp.LastSitAvatar, firstClient));
+            run.Flag("agent_matches", sp.LastSitAgentId == secondId);
+            run.Flag("part_matches", sp.LastSitPartId == partId);
+            run.Flag("offset_zero", sp.LastSitOffset == Vector3.Zero);
+            run.Set("offset_x", sp.LastSitOffset.X.ToString(CultureInfo.InvariantCulture));
+            run.Set("offset_y", sp.LastSitOffset.Y.ToString(CultureInfo.InvariantCulture));
+            run.Set("offset_z", sp.LastSitOffset.Z.ToString(CultureInfo.InvariantCulture));
+        }),
+
+        // The record test (333): a viewer presence the module does not know
+        // answers false and the sit never runs.
+        ("sit-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            var sp = SeatedPresence(scene, viewerId, "sit-viewer");
+            bool returned = module.Sit(viewerId, UUID.Random(), scene);
+            run.Flag("returned", returned);
+            run.Num("sit_calls", sp.SitCalls);
+        }),
+
+        // Neither test: an unknown id answers false.
+        ("sit-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Sit(UUID.Random(), UUID.Random(), scene);
+            run.Flag("returned", returned);
+        }),
+
+        // Stand (364-375): both checks pass and the presence stands (373);
+        // the module answers true. The sit state the pinned
+        // `ScenePresence.StandUp` (3334-3436) clears is the scene test's —
+        // `ScenePresence.cs` is not compiled here.
+        ("stand-npc", run =>
+        {
+            var (module, scene, agentId, sp) = MoveSitScene();
+            bool returned = module.Stand(agentId, scene);
+            run.Flag("returned", returned);
+            run.Num("stand_calls", sp.StandUpCalls);
+        }),
+
+        ("stand-viewer", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            var viewerId = UUID.Random();
+            StandinViewer(scene, viewerId, out _);
+            var sp = SeatedPresence(scene, viewerId, "stand-viewer");
+            bool returned = module.Stand(viewerId, scene);
+            run.Flag("returned", returned);
+            run.Num("stand_calls", sp.StandUpCalls);
+        }),
+
+        ("stand-unknown", run =>
+        {
+            var scene = new Scene();
+            var module = ShippedModule();
+            bool returned = module.Stand(UUID.Random(), scene);
+            run.Flag("returned", returned);
+        }),
+    };
+
+    /// <summary>The verdicts an admitted move records: the answer, the call
+    /// count, the position and each flag on its own line.</summary>
+    static void AppendMoveVerdicts(CreateRun run, bool returned, ScenePresence sp)
+    {
+        run.Flag("returned", returned);
+        run.Num("move_calls", sp.MoveToTargetCalls);
+        run.Flag("move_pos_matches", sp.LastMoveTarget == MoveTargetPosition);
+        run.Set("move_pos_x", sp.LastMoveTarget.X.ToString(CultureInfo.InvariantCulture));
+        run.Set("move_pos_y", sp.LastMoveTarget.Y.ToString(CultureInfo.InvariantCulture));
+        run.Set("move_pos_z", sp.LastMoveTarget.Z.ToString(CultureInfo.InvariantCulture));
+        run.Flag("no_fly", sp.LastMoveNoFly);
+        run.Flag("land_at_target", sp.LastMoveLandAtTarget);
+        run.Flag("running", sp.LastMoveRunning);
+    }
+
+    /// <summary>
+    /// The verdicts every admitted create records, chosen id or drawn: the
+    /// seat and its identity, the stored owner, group and appearance, the
+    /// circuit's shape, and the arrival's two facts.
+    /// </summary>
+    static void AppendCreateVerdicts(
+        CreateRun run,
+        Scene scene,
+        CallLog log,
+        UUID checkedId,
+        UUID returned,
+        UUID owner,
+        UUID groupId,
+        AvatarAppearance input,
+        bool chosen)
+    {
+        var sp = scene.GetScenePresence(checkedId);
+        if (chosen)
+            run.Flag("returned_matches_chosen", returned == checkedId);
+        else
+            run.Flag("returned_nonzero", returned != UUID.Zero);
+        run.Num("circuits", scene.AuthenticateHandler.Circuits);
+        run.Flag("seated", sp != null);
+        run.Flag("presence_type_npc", sp != null && sp.IsNPC);
+        run.Flag("root_after_create", sp != null && !sp.IsChildAgent);
+        run.Flag("owner_stored", sp != null && sp.ControllingClient.OwnerID == owner);
+        run.Flag("sense_as_agent", sp != null && sp.ControllingClient.SenseAsAgent);
+        run.Flag("born_nonempty", sp != null && !string.IsNullOrEmpty(sp.ControllingClient.Born));
+        if (chosen)
+            run.Flag("active_group_matches", sp != null && sp.ControllingClient.ActiveGroupId == groupId);
+        else
+            run.Flag("active_group_zero", sp != null && sp.ControllingClient.ActiveGroupId == UUID.Zero);
+        if (chosen)
+            run.Set("grouptitle", sp?.Grouptitle ?? "<null>");
+        else
+            run.Flag("grouptitle_empty", sp != null && sp.Grouptitle == "");
+        run.Flag("name_matches", sp != null && sp.Name == "Probe Npc");
+        run.Flag("appearance_copy", sp != null && sp.Appearance != null && !ReferenceEquals(sp.Appearance, input));
+        run.Flag("appearance_copy_flag", sp != null && sp.Appearance != null && sp.Appearance.CopiedVisualParams);
+        run.Flag("appearance_source_is_input", sp != null && sp.Appearance != null && ReferenceEquals(sp.Appearance.Source, input));
+        run.Num("movement_calls", sp?.MovementCalls ?? 0);
+        run.Flag("movement_ground_false", sp != null && !sp.LastMovementGround);
+        run.Num("attachments_rez_calls", log.CountOf("rez"));
+        run.Flag("local_id_nonzero", sp != null && sp.LocalId != 0);
+        AgentCircuitData acd = scene.AuthenticateHandler.GetAgentCircuitData(checkedId);
+        run.Flag("circuit_matches_acd",
+            acd != null && sp != null && sp.ControllingClient.CircuitCode == acd.circuitcode);
+        run.Flag("circuit_below_int_max", acd != null && acd.circuitcode < int.MaxValue);
+        run.Num("send_appearance_calls", log.CountOf("send-appearance"));
     }
 
     /// <summary>
@@ -397,8 +1364,8 @@ static class NpcOracle
                 // The cap test is CreateNPC's first statement (162-166), so a
                 // refusal returns before the circuit is registered (227). The
                 // registered-circuit count is the discriminator: the returned id
-                // cannot be one, because the stub avatar draws none and the real
-                // constructor draws a random id the pin never repeats.
+                // cannot be one, because the zero-id constructor draws a random
+                // id the pin never repeats (NPCAvatar.cs 80).
                 var scene = new Scene { RootNPCCount = count };
                 LoggerProvider.Clear();
                 LoggerProvider.Capture = true;
@@ -441,6 +1408,2330 @@ static class NpcOracle
         using Stream stream = assembly.GetManifestResourceStream(name);
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
+    }
+
+    // --- Q631 (P5.45): the bot session --------------------------------------
+
+    /// <summary>
+    /// One scenario's world: the doubled region, the pinned NPC module the bot
+    /// manager drives, the pinned bot manager itself and the persistence stub
+    /// its `RegionLoaded` built. `Close` stops the navigation poll timer the
+    /// pinned `Initialise` starts (191-195) and clears the console static, so
+    /// one scenario leaves nothing behind for the next.
+    /// </summary>
+    sealed class BotWorld
+    {
+        public CallLog Log;
+        public Scene Scene;
+        public NPCModule Npc;
+        public BotManager Bots;
+        public BotPersistenceManager Persistence;
+        public StubConsole Console;
+
+        public void Close()
+        {
+            Bots?.Close();
+            MainConsole.Instance = null;
+        }
+    }
+
+    /// <summary>
+    /// The bot manager as the shipped region registers it: the bare `[NPC]`
+    /// section, the same test `NPCModule.Initialise` takes (184-189), then
+    /// `AddRegion` and `RegionLoaded`, which is what sets `m_npcModule` and
+    /// builds the persistence manager. `registerModule: false` leaves the scene
+    /// with no `INPCModule`, the state `RegionLoaded` turns the manager off in
+    /// (209-215). The console static is set because `RegisterConsoleCommands`
+    /// (1821-1834) dereferences it, as the pin's startup has.
+    /// </summary>
+    static BotWorld NewBotWorld(bool registerModule = true, bool attachments = true)
+    {
+        var world = new BotWorld();
+        world.Log = new CallLog();
+        world.Console = new StubConsole();
+        MainConsole.Instance = world.Console;
+        world.Scene = ScenarioScene(world.Log, attachments);
+        world.Npc = ShippedModule();
+        if (registerModule)
+            world.Scene.RegisterModuleInterface<INPCModule>(world.Npc);
+        world.Bots = new BotManager();
+        Probe(() =>
+        {
+            world.Bots.Initialise(new IniConfigSource(new StringReader("[NPC]\n")));
+            world.Bots.AddRegion(world.Scene);
+            world.Bots.RegionLoaded(world.Scene);
+        });
+        world.Persistence = (BotPersistenceManager)PrivateField(world.Bots, "m_persistence");
+        return world;
+    }
+
+    /// <summary>
+    /// A non-public instance field of the pinned module, read the way the Q627
+    /// recording reads the private cap field: the name is the pin's, and a field
+    /// that moved or was renamed stops the run rather than answering null.
+    /// </summary>
+    static object PrivateField(object target, string name)
+    {
+        FieldInfo field = target.GetType().GetField(
+            name, BindingFlags.Instance | BindingFlags.NonPublic);
+        if (field is null)
+            throw new InvalidOperationException(
+                $"the pin's {name} field moved or was renamed");
+        return field.GetValue(target);
+    }
+
+    /// <summary>
+    /// The `BotData` the pinned session holds for one bot, or null. `BotData` is
+    /// internal to the pin's assembly, so the map is read through the
+    /// non-generic interface.
+    /// </summary>
+    static object BotDataOf(BotManager manager, UUID botId)
+    {
+        if (PrivateField(manager, "m_bots") is not System.Collections.IDictionary map)
+            throw new InvalidOperationException("the pin's bot map moved or was renamed");
+        return map.Contains(botId) ? map[botId] : null;
+    }
+
+    /// <summary>One public field of a `BotData`, read by name.</summary>
+    static object BotDataField(object data, string name)
+    {
+        if (data is null)
+            throw new InvalidOperationException("the session holds no record for the bot");
+        FieldInfo field = data.GetType().GetField(name);
+        if (field is null)
+            throw new InvalidOperationException(
+                $"the pin's BotData.{name} field moved or was renamed");
+        return field.GetValue(data);
+    }
+
+    /// <summary>A `BotData` UUID field.</summary>
+    static UUID BotDataUuid(object data, string name) => (UUID)BotDataField(data, name);
+
+    /// <summary>How many records the pinned session holds.</summary>
+    static int BotDataCount(BotManager manager)
+        => PrivateField(manager, "m_bots") is System.Collections.IDictionary map
+            ? map.Count
+            : -1;
+
+    /// <summary>
+    /// A presence seated the way a viewer login seats one: the circuit
+    /// `AddNewAgent` looks up and, when `root` is set, the arrival's
+    /// `CompleteMovement` (2375) that promotes it. The appearance carries the
+    /// scenario's tag, so a recording can read which appearance a create took.
+    /// </summary>
+    static ScenePresence SeatOwner(Scene scene, UUID agentId, string tag, bool root = true)
+    {
+        var look = new AvatarAppearance { Tag = tag };
+        var client = new NPCAvatar("Owner", "Resident", agentId, ScenarioPosition,
+            UUID.Random(), false, scene);
+        client.CircuitCode = (uint)Random.Shared.Next(0, int.MaxValue);
+        scene.AuthenticateHandler.AddNewCircuit(new AgentCircuitData
+        {
+            circuitcode = client.CircuitCode,
+            AgentID = agentId,
+            firstname = "Owner",
+            lastname = "Resident",
+            ServiceURLs = new Dictionary<string, object>(),
+            Appearance = look,
+        });
+        scene.AddNewAgent(client, PresenceType.User);
+        ScenePresence sp = scene.GetScenePresence(agentId);
+        if (root)
+            sp.CompleteMovement(client, false);
+        return sp;
+    }
+
+    /// <summary>
+    /// The tag of the appearance the seat carries: `CreateNPC` copies the input
+    /// onto the circuit data (204-212) and `AddNewAgent` seats that copy
+    /// (`Scene.cs` 3436), so the seat's appearance's source is the appearance
+    /// `CreateBotIn` handed over, and the marker rides the copy (Stubs.cs).
+    /// `<untagged>` is an appearance the scenario never tagged — the empty one
+    /// 525-526 builds — and `<none>` a seat with no appearance at all.
+    /// </summary>
+    static string SeatAppearanceTag(Scene scene, UUID botId)
+    {
+        ScenePresence sp = scene.GetScenePresence(botId);
+        if (sp?.Appearance?.Source is null)
+            return "<none>";
+        return sp.Appearance.Source.Tag ?? "<untagged>";
+    }
+
+    /// <summary>How many kills the doubled scene's observers recorded.</summary>
+    static int KillCalls(Scene scene)
+    {
+        int total = 0;
+        foreach (KillObserver observer in scene.KillObservers)
+            total += observer.Killed.Count;
+        return total;
+    }
+
+    /// <summary>One admitted create through the `bot*` door, for the remove
+    /// scenarios that are not about the create.</summary>
+    static UUID CreateOne(BotWorld world, UUID owner)
+    {
+        UUID bot = UUID.Zero;
+        Probe(() => bot = world.Bots.CreateBot(
+            "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner, true, true, out _));
+        return bot;
+    }
+
+    /// <summary>
+    /// The standard verdicts one admitted create leaves: the id came back, the
+    /// NPC is seated as a root NPC with the sense flag the door chose, the
+    /// session holds the record, and the record and the NPC carry the owner and
+    /// the scene the create stored.
+    /// </summary>
+    static void AppendBotCreateVerdicts(
+        CreateRun run, BotWorld world, UUID bot, UUID owner, bool senseAsAgent)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag("returned_nonzero", bot != UUID.Zero);
+        run.Flag("npc_seated", world.Scene.GetScenePresence(bot) != null);
+        run.Flag("npc_root", world.Scene.GetScenePresence(bot) is { IsChildAgent: false });
+        run.Flag("npc_is_npc", world.Scene.GetScenePresence(bot)?.IsNPC == true);
+        run.Flag("is_bot", world.Bots.IsBot(bot));
+        run.Flag("record_present", data != null);
+        run.Flag("record_bot_id_matches", data != null && BotDataUuid(data, "BotID") == bot);
+        run.Flag("record_owner_matches", data != null && BotDataUuid(data, "OwnerID") == owner);
+        run.Flag("record_scene_is_the_region",
+            data != null && ReferenceEquals(BotDataField(data, "BotScene"), world.Scene));
+        run.Flag("sense_as_agent",
+            world.Scene.GetScenePresence(bot)?.ControllingClient?.SenseAsAgent == senseAsAgent);
+        run.Flag("npc_owner_matches", world.Npc.GetOwner(bot) == owner);
+        run.Flag("name_matches", world.Bots.GetBotName(bot) == "Probe Bot");
+    }
+
+    /// <summary>
+    /// The Q631 scenarios. Each runs the pinned bot manager's real create and
+    /// remove over the doubled region — and, through it, the pinned
+    /// `NPCModule.CreateNPC` and `DeleteNPC` Q628 already records — and what it
+    /// decided. The agent ids, circuit codes and born instants are drawn per
+    /// run, so every recorded value is a literal the pin derives deterministically
+    /// (the outfit keys) or a relation.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> SessionScenarios() => new()
+    {
+        // `OutfitKey` (323-327): MD5 over the UTF-8 bytes of the owner's id, a
+        // colon and the lower-cased name, read as the UUID's bytes in order. The
+        // four literals are the pinned `Utils.MD5String` and `UUID.Parse`
+        // answering those inputs. The relations tell the key apart from a
+        // derivation that drops the owner, drops the name or skips the fold, and
+        // the accented case from one that hashes ASCII or the system default.
+        ("outfit-key", run =>
+        {
+            UUID owner = UUID.Parse("11111111-2222-3333-4444-555555555555");
+            UUID other = UUID.Parse("22222222-3333-4444-5555-666666666666");
+            UUID accented = UUID.Parse("abcdefab-cdef-abcd-efef-0123456789ab");
+            UUID summer = BotManager.OutfitKey(owner, "summer");
+            run.Set("key_summer", summer.ToString());
+            run.Set("key_upper", BotManager.OutfitKey(owner, "SUMMER").ToString());
+            run.Set("key_nil_owner", BotManager.OutfitKey(UUID.Zero, "").ToString());
+            run.Set("key_accent", BotManager.OutfitKey(accented, "café").ToString());
+            // The fold is `ToLowerInvariant` (326), a per-code-unit simple
+            // mapping, and two characters part it from Rust's `str::to_lowercase`
+            // and its full special casing: U+0130, whose lowercase is two code
+            // points and which the invariant fold leaves alone, and a
+            // final-position U+03A3, which no context reaches. Both are written
+            // as escapes so the recording cannot drift with the file's encoding.
+            // The two literals are the pin's answers for those names, and the two
+            // relations tell the key apart from a fold that expands U+0130 to `i`
+            // or applies the final sigma.
+            run.Set("key_dotted_i", BotManager.OutfitKey(owner, "\u0130").ToString());
+            run.Set("key_final_sigma", BotManager.OutfitKey(owner, "\u0391\u03A3").ToString());
+            run.Flag("fold_is_case_insensitive",
+                summer == BotManager.OutfitKey(owner, "SUMMER"));
+            run.Flag("owner_is_in_the_key", summer != BotManager.OutfitKey(other, "summer"));
+            run.Flag("name_is_in_the_key", summer != BotManager.OutfitKey(owner, "winter"));
+            run.Flag("stable", summer == BotManager.OutfitKey(owner, "summer"));
+            run.Flag("accent_is_not_ascii",
+                BotManager.OutfitKey(accented, "café")
+                != BotManager.OutfitKey(accented, "cafe"));
+            run.Flag("dotted_i_is_not_folded_to_i",
+                BotManager.OutfitKey(owner, "\u0130") != BotManager.OutfitKey(owner, "i"));
+            run.Flag("sigma_is_not_contextual",
+                BotManager.OutfitKey(owner, "\u0391\u03A3")
+                == BotManager.OutfitKey(owner, "\u03b1\u03c3")
+                && BotManager.OutfitKey(owner, "\u0391\u03A3")
+                != BotManager.OutfitKey(owner, "\u03b1\u03c2"));
+        }),
+
+        // The `bot*` door (423-431) onto the nine-argument door (434-446) and
+        // `CreateBotIn` (486-556): the id comes back, the NPC is seated as a
+        // root NPC, the record holds the bot id, the owner, the script item and
+        // the scene, the sense flag is true as 426 passes it, and the creating
+        // script is registered for `bot_update` (427-429, 1782-1791). The
+        // appearance is the owner's, cloned (507-514).
+        ("create-bot-door", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                UUID script = UUID.Random();
+                ScenePresence ownerSp = SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, null, script, owner, out reason));
+                run.Flag("reason_null", reason is null);
+                AppendBotCreateVerdicts(run, world, bot, owner, senseAsAgent: true);
+                object data = BotDataOf(world.Bots, bot);
+                run.Flag("record_script_item_matches",
+                    data != null && BotDataUuid(data, "ScriptItemID") == script);
+                var scripts = data is null ? null : BotDataField(data, "PathEventScripts") as List<UUID>;
+                run.Num("path_scripts", scripts?.Count ?? -1);
+                run.Flag("creating_script_registered",
+                    scripts != null && scripts.Contains(script));
+                run.Set("appearance_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("appearance_is_a_copy_of_the_owner_look",
+                    world.Scene.GetScenePresence(bot)?.Appearance?.Source?.Source
+                    == ownerSp.Appearance);
+                run.Flag("owner_still_seated", world.Scene.GetScenePresence(owner) != null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The `osNpcCreate` door with the sense flag false (434-446): the same
+        // bot and the same record, the flag the door chose stored, and — unlike
+        // the `bot*` door — no path-event registration even though a script item
+        // was passed, because 427-429 is the `bot*` door's own statement.
+        ("create-osnpc-door-flags", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Random(), owner,
+                    true, false, out reason));
+                run.Flag("reason_null", reason is null);
+                AppendBotCreateVerdicts(run, world, bot, owner, senseAsAgent: false);
+                object data = BotDataOf(world.Bots, bot);
+                var scripts = data is null ? null : BotDataField(data, "PathEventScripts") as List<UUID>;
+                run.Num("path_scripts", scripts?.Count ?? -1);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `OS_NPC_NOT_OWNED` (435, 538): `npcOwner` is the zero id, so the
+        // record's owner and the NPC's owner are both zero, and the remove
+        // door's permission predicate (NPCModule.cs 482-486) then admits any
+        // caller.
+        ("create-osnpc-door-unowned", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    false, true, out reason));
+                run.Flag("reason_null", reason is null);
+                run.Flag("returned_nonzero", bot != UUID.Zero);
+                run.Flag("record_owner_zero", world.Bots.GetBotOwner(bot) == UUID.Zero);
+                run.Flag("npc_owner_zero", world.Npc.GetOwner(bot) == UUID.Zero);
+                run.Flag("is_bot", world.Bots.IsBot(bot));
+                Probe(() => world.Bots.RemoveBot(bot, UUID.Random()));
+                run.Flag("stranger_may_remove",
+                    world.Scene.GetScenePresence(bot) is null && !world.Bots.IsBot(bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The saved-outfit branch (494-505): an outfit the owner holds is the
+        // appearance the create used, and the owner's current look is not. The
+        // save runs through the pin's own `SaveOutfitToDatabase` (1594-1625),
+        // which stores a copy of the owner's look under the derived key; the
+        // owner's look is then retagged, so a create that cloned the owner
+        // instead would record the other tag.
+        ("create-outfit-used", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                ScenePresence ownerSp = SeatOwner(world.Scene, owner, "winter-look");
+                string saveReason = "not run";
+                Probe(() => world.Bots.SaveOutfitToDatabase(owner, "Winter", out saveReason));
+                run.Flag("save_reason_null", saveReason is null);
+                ownerSp.Appearance = new AvatarAppearance { Tag = "spring-look" };
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "winter", UUID.Zero, owner,
+                    true, true, out reason));
+                run.Flag("reason_null", reason is null);
+                run.Set("appearance_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("appearance_is_not_the_owner_current_look",
+                    SeatAppearanceTag(world.Scene, bot) != "spring-look");
+                // The name's case does not matter: 326 folds it, and the save
+                // stored it under the folded key.
+                UUID second = UUID.Zero;
+                Probe(() => second = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "WINTER", UUID.Zero, owner,
+                    true, true, out _));
+                run.Flag("second_uses_the_same_outfit",
+                    SeatAppearanceTag(world.Scene, second) == "winter-look");
+                run.Flag("ids_differ", bot != second);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An empty or null outfit name never reaches the maps (492): the create
+        // takes the owner's look. A name the owner does not hold answers nothing
+        // either (497-504), so the same fall-through covers it.
+        ("create-outfit-empty-and-missing", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                Probe(() => world.Bots.SaveOutfitToDatabase(owner, "Winter", out _));
+                UUID nullName = UUID.Zero;
+                UUID emptyName = UUID.Zero;
+                UUID missingName = UUID.Zero;
+                Probe(() =>
+                {
+                    nullName = world.Bots.CreateBot(
+                        "Probe", "Bot", ScenarioPosition, null, UUID.Zero, owner,
+                        true, true, out _);
+                    emptyName = world.Bots.CreateBot(
+                        "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                        true, true, out _);
+                    missingName = world.Bots.CreateBot(
+                        "Probe", "Bot", ScenarioPosition, "Summer", UUID.Zero, owner,
+                        true, true, out _);
+                });
+                run.Set("null_name_tag", SeatAppearanceTag(world.Scene, nullName));
+                run.Set("empty_name_tag", SeatAppearanceTag(world.Scene, emptyName));
+                run.Set("missing_name_tag", SeatAppearanceTag(world.Scene, missingName));
+                run.Flag("all_three_took_the_owner_look",
+                    SeatAppearanceTag(world.Scene, nullName) == "owner-look"
+                    && SeatAppearanceTag(world.Scene, emptyName) == "owner-look"
+                    && SeatAppearanceTag(world.Scene, missingName) == "owner-look");
+                run.Flag("ids_differ", nullName != emptyName && emptyName != missingName);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The outer key is the owner (496-504): a name saved under one owner is
+        // not found for another, so the second owner's create falls through to
+        // its own look, and the first owner asking for the name it saved does
+        // get it.
+        ("create-outfit-other-owner", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID first = UUID.Random();
+                UUID second = UUID.Random();
+                SeatOwner(world.Scene, first, "first-look");
+                SeatOwner(world.Scene, second, "second-look");
+                Probe(() => world.Bots.SaveOutfitToDatabase(first, "Winter", out _));
+                UUID bot = UUID.Zero;
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "winter", UUID.Zero, second,
+                    true, true, out _));
+                run.Set("appearance_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("second_owner_took_its_own_look",
+                    SeatAppearanceTag(world.Scene, bot) == "second-look");
+                UUID saved = UUID.Zero;
+                Probe(() => saved = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "Winter", UUID.Zero, first,
+                    true, true, out _));
+                run.Flag("first_owner_took_the_saved_look",
+                    SeatAppearanceTag(world.Scene, saved) == "first-look");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The owner is a child agent (510-511): the pin leaves the clone and
+        // asks the avatar service (515-527). With a service registered the
+        // create takes the stored appearance and the service is asked once, for
+        // the owner.
+        ("create-child-owner-service", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "child-look", root: false);
+                var service = new StubAvatarService(world.Log);
+                service.Answers[owner] =
+                    new AvatarData(new AvatarAppearance { Tag = "service-look" });
+                world.Scene.RegisterModuleInterface<IAvatarService>(service);
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    true, true, out reason));
+                run.Flag("reason_null", reason is null);
+                run.Flag("returned_nonzero", bot != UUID.Zero);
+                run.Num("service_asks", service.Asked.Count);
+                run.Flag("service_asked_for_the_owner",
+                    service.Asked.Count == 1 && service.Asked[0] == owner);
+                run.Set("appearance_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("is_bot", world.Bots.IsBot(bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // No avatar service in the region (515-527 answering null): the pin
+        // builds the empty appearance (525-526) and the create still completes.
+        ("create-child-owner-no-service", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "child-look", root: false);
+                UUID bot = UUID.Zero;
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    true, true, out _));
+                run.Flag("returned_nonzero", bot != UUID.Zero);
+                run.Set("appearance_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("is_bot", world.Bots.IsBot(bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The owner is not in the region at all: `FindSceneForRootAgent`
+        // (298-314) falls back to the first scene it holds, so the create still
+        // finds a region, finds no presence, finds no service and builds the
+        // empty appearance. This is the case that tells 442's "Owner not found
+        // in any region" from an owner the region simply does not hold.
+        ("create-owner-absent", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    true, true, out reason));
+                run.Flag("reason_null", reason is null);
+                run.Flag("returned_nonzero", bot != UUID.Zero);
+                run.Flag("owner_never_seated", world.Scene.GetScenePresence(owner) is null);
+                run.Set("appearance_tag", SeatAppearanceTag(world.Scene, bot));
+                run.Flag("record_owner_is_the_absent_owner",
+                    world.Bots.GetBotOwner(bot) == owner);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The manager holds no scene (298-314 answering null): 442's refusal,
+        // and nothing is created. The region is removed after the world is
+        // built, which is the state the lookup answers null in.
+        ("create-no-scene", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                Probe(() => world.Bots.RemoveRegion(world.Scene));
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    true, true, out reason));
+                run.Flag("returned_zero", bot == UUID.Zero);
+                run.Set("reason", reason ?? "<null>");
+                run.Flag("is_bot", world.Bots.IsBot(bot));
+                run.Num("records", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // No `INPCModule` in the region (438): `RegionLoaded` turned the manager
+        // off (209-215) and left the module null, so the create refuses before
+        // it looks for a scene and nothing is seated beside the owner.
+        ("create-no-npc-module", run =>
+        {
+            var world = NewBotWorld(registerModule: false);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    true, true, out reason));
+                run.Flag("returned_zero", bot == UUID.Zero);
+                run.Set("reason", reason ?? "<null>");
+                run.Flag("is_bot", world.Bots.IsBot(bot));
+                run.Num("presences_seated", world.Scene.Presences.Count);
+                run.Num("records", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The cap (NPCModule.cs 162-166, reached through 532-533): the NPC
+        // module refuses, `CreateBotIn` answers zero with its one failure reason
+        // (535-539), no seat is made and no record is kept.
+        ("create-at-cap", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                world.Scene.RootNPCCount = 40;
+                UUID bot = UUID.Zero;
+                string reason = "not run";
+                Probe(() => bot = world.Bots.CreateBot(
+                    "Probe", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                    true, true, out reason));
+                run.Flag("returned_zero", bot == UUID.Zero);
+                run.Set("reason", reason ?? "<null>");
+                run.Flag("is_bot", world.Bots.IsBot(bot));
+                run.Num("records", BotDataCount(world.Bots));
+                run.Num("circuits", world.Scene.AuthenticateHandler.Circuits);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two creates are two bots: the ids differ, both seats are made, both
+        // records are held, and the session's two reads answer each id.
+        ("create-two-bots", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID first = UUID.Zero;
+                UUID second = UUID.Zero;
+                Probe(() =>
+                {
+                    first = world.Bots.CreateBot(
+                        "First", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                        true, true, out _);
+                    second = world.Bots.CreateBot(
+                        "Second", "Bot", ScenarioPosition, "", UUID.Zero, owner,
+                        true, true, out _);
+                });
+                run.Flag("ids_differ", first != second && first != UUID.Zero
+                    && second != UUID.Zero);
+                run.Flag("both_seated",
+                    world.Scene.GetScenePresence(first) != null
+                    && world.Scene.GetScenePresence(second) != null);
+                run.Flag("both_bots", world.Bots.IsBot(first) && world.Bots.IsBot(second));
+                run.Flag("both_owned_by_the_owner",
+                    world.Bots.GetBotOwner(first) == owner
+                    && world.Bots.GetBotOwner(second) == owner);
+                run.Num("records", BotDataCount(world.Bots));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `RemoveBot` by the owner (558-574), in the pin's order: the move
+        // stops (329-343, reaching `StopMoveToTarget`, NPCModule.cs 274-292),
+        // the NPC is deleted (565-567), the record goes after it (569-570) and
+        // the persistence manager is told (573). The bot's velocity is set
+        // before the remove so the stop is observable rather than a no-op on a
+        // resting bot.
+        ("remove-owner", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                world.Scene.KillObservers.Add(new KillObserver());
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Velocity = new Vector3(3, 0, 0);
+                botSp.AbsolutePosition = new Vector3(100, 100, 25);
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                run.Flag("npc_gone", world.Scene.GetScenePresence(bot) is null);
+                run.Flag("is_bot_after", world.Bots.IsBot(bot));
+                run.Flag("owner_zero_after", world.Bots.GetBotOwner(bot) == UUID.Zero);
+                run.Flag("record_absent", BotDataOf(world.Bots, bot) is null);
+                run.Num("records", BotDataCount(world.Bots));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                run.Flag("persistence_notified_this_bot",
+                    world.Persistence.Removed.Count == 1 && world.Persistence.Removed[0] == bot);
+                run.Flag("velocity_zeroed", botSp.Velocity == Vector3.Zero);
+                run.Num("reset_move_calls", botSp.ResetMoveCalls);
+                run.Num("kill_calls", KillCalls(world.Scene));
+                run.Flag("owner_still_seated", world.Scene.GetScenePresence(owner) != null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A caller with no permission (276-282, NPCModule.cs 482-486): nothing
+        // runs. The NPC is still there, the record is still there, the move was
+        // not stopped and persistence was not told.
+        ("remove-other-caller", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                UUID stranger = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Velocity = new Vector3(3, 0, 0);
+                Probe(() => world.Bots.RemoveBot(bot, stranger));
+                run.Flag("npc_present", world.Scene.GetScenePresence(bot) != null);
+                run.Flag("is_bot_after", world.Bots.IsBot(bot));
+                run.Flag("owner_matches_after", world.Bots.GetBotOwner(bot) == owner);
+                run.Flag("record_present", BotDataOf(world.Bots, bot) != null);
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                run.Flag("velocity_untouched", botSp.Velocity != Vector3.Zero);
+                run.Num("reset_move_calls", botSp.ResetMoveCalls);
+                run.Num("kill_calls", KillCalls(world.Scene));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The caller id equal to the bot's own id (NPCModule.cs 458-459): a bot
+        // may remove itself, and the record goes with it.
+        ("remove-self", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                Probe(() => world.Bots.RemoveBot(bot, bot));
+                run.Flag("npc_gone", world.Scene.GetScenePresence(bot) is null);
+                run.Flag("is_bot_after", world.Bots.IsBot(bot));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A zero caller (NPCModule.cs 484): admitted, as it is for every NPC.
+        ("remove-zero-caller", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                Probe(() => world.Bots.RemoveBot(bot, UUID.Zero));
+                run.Flag("npc_gone", world.Scene.GetScenePresence(bot) is null);
+                run.Flag("is_bot_after", world.Bots.IsBot(bot));
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An id the session does not hold (267-282): nothing runs, and the
+        // scene's own presences are untouched — the gate is the session's, not
+        // the scene's.
+        ("remove-unknown", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                int before = world.Scene.Presences.Count;
+                Probe(() => world.Bots.RemoveBot(UUID.Random(), owner));
+                run.Num("presences_added", world.Scene.Presences.Count - before);
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                run.Flag("owner_still_seated", world.Scene.GetScenePresence(owner) != null);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An NPC the session does not hold but the NPC module does: the bot
+        // session's gate reads `m_bots` (267-282), not the module's `m_avatars`,
+        // so a plain NPC is not removable through this door.
+        ("remove-npc-not-a-bot", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID npc = UUID.Zero;
+                Probe(() => npc = world.Npc.CreateNPC(
+                    "Plain", "Npc", ScenarioPosition, owner, true, world.Scene,
+                    new AvatarAppearance()));
+                run.Flag("npc_seated", world.Scene.GetScenePresence(npc) != null);
+                Probe(() => world.Bots.RemoveBot(npc, owner));
+                run.Flag("npc_survives", world.Scene.GetScenePresence(npc) != null);
+                run.Flag("is_bot", world.Bots.IsBot(npc));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A bot whose NPC the module already closed. `DeleteNPC` removes from
+        // `m_avatars` (NPCModule.cs 436-439) and leaves `m_bots`, so
+        // `CheckPermissions`'s lookup at 456 misses and answers false at
+        // 462-465; the `npcID == callerID` clause at 458 sits inside the found
+        // branch, so even a zero caller is refused. `GetBotWithPermission`
+        // (276-282) therefore answers null and `RemoveBot` returns at 561: the
+        // record survives the remove aimed at it, and its owner still answers.
+        ("remove-after-npc-door", run =>
+        {
+            var world = NewBotWorld();
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                run.Flag("npc_seated_before", world.Scene.GetScenePresence(bot) != null);
+                bool deleted = false;
+                Probe(() => deleted = world.Npc.DeleteNPC(bot, world.Scene));
+                run.Flag("npc_door_deleted", deleted);
+                run.Flag("npc_gone", world.Scene.GetScenePresence(bot) is null);
+                run.Flag("record_survives_the_npc_door", world.Bots.IsBot(bot));
+                Probe(() => world.Bots.RemoveBot(bot, owner));
+                run.Flag("is_bot_after_owner_remove", world.Bots.IsBot(bot));
+                run.Flag("owner_still_answers", world.Bots.GetBotOwner(bot) == owner);
+                run.Num("records", BotDataCount(world.Bots));
+                run.Num("persistence_notified", world.Persistence.Removed.Count);
+                // The same remove with a zero caller, which the found branch's
+                // own clause would admit (458) and the private overload's
+                // `callerID.IsZero()` would admit (484): both sit behind the
+                // lookup that missed, so the answer is the same refusal.
+                Probe(() => world.Bots.RemoveBot(bot, UUID.Zero));
+                run.Flag("is_bot_after_zero_caller_remove", world.Bots.IsBot(bot));
+                run.Flag("owner_still_answers_after_zero", world.Bots.GetBotOwner(bot) == owner);
+                run.Num("records_after_zero_caller_remove", BotDataCount(world.Bots));
+                run.Num("persistence_notified_after_zero_caller_remove",
+                    world.Persistence.Removed.Count);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>The session fixture: the stack, the sources, the doubles and
+    /// the senders, then one block per scenario.</summary>
+    static string RenderSession(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("source Source/OpenSim.Framework/ColliderData.cs\n");
+        text.Append("source Source/OpenSim.Framework/ChatTypeEnum.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog PhysicsActor CollisionEventUpdate SceneObjectPart SceneObjectGroup scriptEvents EventManager MainConsole ICommandConsole BotPersistenceManager IScriptModule IAvatarService AvatarData StubAvatarService StubConsole\n");
+        text.Append("sender BotManager.CreateBot BotManager.RemoveBot BotManager.OutfitKey BotManager.IsBot BotManager.GetBotOwner BotManager.GetBotName BotManager.SaveOutfitToDatabase BotManager.RemoveRegion NPCModule.CreateNPC NPCModule.DeleteNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in SessionScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // --- Q634 (P5.46): navigation points and follow ---------------------------
+
+    /// <summary>
+    /// One tick of the pinned navigation loop: the timer's own handler
+    /// (`NavPollTick`, BotManager.cs 749-837) driven by hand. `Initialise`
+    /// (190-195) starts a real 500 ms `System.Timers.Timer`, so a navigation
+    /// scenario stops it with `StopNavPoll` first and then calls this on the
+    /// scenario's own thread: the recording sees exactly the ticks it counts,
+    /// and no background fire races one.
+    /// </summary>
+    static void NavPoll(BotWorld world)
+    {
+        MethodInfo tick = typeof(BotManager).GetMethod(
+            "NavPollTick", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (tick is null)
+            throw new InvalidOperationException("the pin's NavPollTick moved or was renamed");
+        tick.Invoke(world.Bots, new object[]
+        {
+            null, new System.Timers.ElapsedEventArgs(DateTime.UtcNow),
+        });
+    }
+
+    /// <summary>
+    /// Stops the navigation poll timer the pinned `Initialise` (190-195)
+    /// started, so only the hand-driven `NavPoll` runs. The manager's `Close`
+    /// (255-257) stops it again; a double stop is the timer's own no-op. A
+    /// field that moved or changed type throws — the way `NavPoll` throws
+    /// when `NavPollTick` moves — rather than leaving the real 500 ms timer
+    /// racing the hand-driven polls, which would make every recorded count
+    /// and stage order nondeterministic.
+    /// </summary>
+    static void StopNavPoll(BotWorld world)
+    {
+        if (PrivateField(world.Bots, "m_navPollTimer") is System.Timers.Timer timer)
+        {
+            timer.Stop();
+            return;
+        }
+        throw new InvalidOperationException("the pin's m_navPollTimer field moved or was renamed");
+    }
+
+    /// <summary>A waypoint list from literals.</summary>
+    static List<Vector3> Points(params (float X, float Y, float Z)[] entries)
+    {
+        var points = new List<Vector3>();
+        foreach ((float x, float y, float z) in entries)
+            points.Add(new Vector3(x, y, z));
+        return points;
+    }
+
+    /// <summary>
+    /// A travel-mode list. The pin reads modes positionally and answers `Walk`
+    /// past the list's end (706-708); an empty list walks every node. A null
+    /// list is not an input here: the pin's 706 would dereference it, and
+    /// Ferroan's door carries the list in a typed struct that cannot be null.
+    /// </summary>
+    static List<TravelMode> Modes(params TravelMode[] entries) => new(entries);
+
+    /// <summary>An options dictionary from key/value pairs.</summary>
+    static Dictionary<int, object> Opts(params (int Key, object Value)[] entries)
+    {
+        var options = new Dictionary<int, object>();
+        foreach ((int key, object value) in entries)
+            options[key] = value;
+        return options;
+    }
+
+    /// <summary>
+    /// A `Vector3` as three invariant component lines — the Q628 move fixture's
+    /// own shape (1056-1058), so a swapped pair of components cannot match.
+    /// </summary>
+    static void Vec3(CreateRun run, string key, Vector3 value)
+    {
+        run.Set(key + "_x", value.X.ToString(CultureInfo.InvariantCulture));
+        run.Set(key + "_y", value.Y.ToString(CultureInfo.InvariantCulture));
+        run.Set(key + "_z", value.Z.ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>A metre count or an impulse, invariant, as one line.</summary>
+    static void Metres(CreateRun run, string key, float value)
+        => run.Set(key, value.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// The pinned record's navigation state under a prefix, so one scenario
+    /// records it per stage. A `-1` count is the pin's null list (628-629).
+    /// The wall-clock fields (`NavWaitUntil`, `NavElapsedMs`, `NavLastPoll`,
+    /// P5.46a's) are never recorded as values: the fixture carries their
+    /// behaviour as flags and relations, which is what a port can compare.
+    /// </summary>
+    static void NavState(CreateRun run, BotWorld world, UUID bot, string prefix)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag(prefix + "record_present", data != null);
+        if (data is null)
+            return;
+        var points = BotDataField(data, "NavPoints") as List<Vector3>;
+        var modes = BotDataField(data, "NavModes") as List<TravelMode>;
+        run.Flag(prefix + "points_null", points is null);
+        run.Num(prefix + "points", points?.Count ?? -1);
+        run.Num(prefix + "modes", modes?.Count ?? -1);
+        run.Num(prefix + "index", (int)BotDataField(data, "NavIndex"));
+        run.Flag(prefix + "in_flight", (bool)BotDataField(data, "NavInFlight"));
+        run.Flag(prefix + "waiting", (bool)BotDataField(data, "NavWaiting"));
+        run.Flag(prefix + "follow_indefinitely", (bool)BotDataField(data, "NavFollowIndefinitely"));
+        run.Long(prefix + "teleport_after_ms", (long)BotDataField(data, "NavTeleportAfterMs"));
+        Vec3(run, prefix + "current_target", (Vector3)BotDataField(data, "CurrentNavTarget"));
+        run.Flag(prefix + "nav_no_fly", (bool)BotDataField(data, "NavNoFly"));
+        run.Flag(prefix + "nav_running", (bool)BotDataField(data, "NavRunning"));
+    }
+
+    /// <summary>
+    /// What the doubled module's move recorder saw, under a prefix: the call
+    /// count, the stop count and the last call's four arguments, each read on
+    /// its own so a swapped pair cannot match (NPCModule.cs 246-266 passes all
+    /// three flags through; the Q628 fixture's shape, 1054-1061).
+    /// </summary>
+    static void MoveState(CreateRun run, ScenePresence botSp, string prefix)
+    {
+        run.Num(prefix + "move_calls", botSp.MoveToTargetCalls);
+        run.Num(prefix + "reset_move_calls", botSp.ResetMoveCalls);
+        Vec3(run, prefix + "move_pos", botSp.LastMoveTarget);
+        run.Flag(prefix + "move_no_fly", botSp.LastMoveNoFly);
+        run.Flag(prefix + "move_land_at_target", botSp.LastMoveLandAtTarget);
+        run.Flag(prefix + "move_running", botSp.LastMoveRunning);
+    }
+
+    /// <summary>
+    /// The pinned record's follow state under a prefix: the door's flags and
+    /// the option read (1096-1101, 1116-1141) and the step's three mutated
+    /// fields (1165-1207). The target id is drawn per run, so the recording
+    /// carries a relation to it, never the value.
+    /// </summary>
+    static void FollowState(
+        CreateRun run, BotWorld world, UUID bot, string prefix, UUID expectedTarget)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag(prefix + "is_following", (bool)BotDataField(data, "IsFollowing"));
+        run.Flag(prefix + "target_zero", BotDataUuid(data, "FollowTarget") == UUID.Zero);
+        run.Flag(prefix + "target_matches", BotDataUuid(data, "FollowTarget") == expectedTarget);
+        run.Flag(prefix + "lost", (bool)BotDataField(data, "FollowLost"));
+        run.Flag(prefix + "at_avatar", (bool)BotDataField(data, "FollowAtAvatar"));
+        run.Num(prefix + "jump_attempts", (int)BotDataField(data, "FollowJumpAttempts"));
+        run.Flag(prefix + "allow_running", (bool)BotDataField(data, "FollowAllowRunning"));
+        run.Flag(prefix + "allow_flying", (bool)BotDataField(data, "FollowAllowFlying"));
+        run.Flag(prefix + "allow_jumping", (bool)BotDataField(data, "FollowAllowJumping"));
+        run.Flag(prefix + "needs_sight", (bool)BotDataField(data, "FollowNeedsSight"));
+        Vec3(run, prefix + "offset", (Vector3)BotDataField(data, "FollowOffset"));
+        Metres(run, prefix + "start_distance", (float)BotDataField(data, "FollowStartDistance"));
+        Metres(run, prefix + "stop_distance", (float)BotDataField(data, "FollowStopDistance"));
+        Metres(run, prefix + "lost_distance", (float)BotDataField(data, "FollowLostDistance"));
+    }
+
+    /// <summary>The jump the doubled physics actor was given (1240-1241).</summary>
+    static void JumpState(CreateRun run, ScenePresence botSp, string prefix)
+    {
+        var actor = botSp.PhysicsActor as StubPhysicsActor;
+        run.Num(prefix + "jump_impulses", actor?.JumpImpulses ?? -1);
+        if (actor is not null)
+            Metres(run, prefix + "jump_impulse", actor.LastJumpImpulse);
+    }
+
+    /// <summary>
+    /// A seated target at a position, the follow scenarios' avatar. The seat is
+    /// the login-shaped one `SeatOwner` builds; the position is set after.
+    /// </summary>
+    static ScenePresence SeatTarget(BotWorld world, UUID targetId, Vector3 position)
+    {
+        ScenePresence target = SeatOwner(world.Scene, targetId, "target-look");
+        target.AbsolutePosition = position;
+        return target;
+    }
+
+    /// <summary>
+    /// The Q634 scenarios. Each runs the pinned manager's real navigation and
+    /// follow over the doubled region — `SetBotNavigationPoints` (620-647),
+    /// `StartFollowingAvatar` (1082-1105), the 500 ms poll's two passes
+    /// (749-837) hand-driven through `NavPoll`, and the module's move and stop
+    /// doors (NPCModule.cs 246-292) under them — and records what they decided.
+    /// The agent ids are drawn per run, so every recorded value is a literal
+    /// the pin derives or a relation; the wall clock's fields are recorded as
+    /// behaviour, never as values.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> NavigationScenarios() => new()
+    {
+        // The set over a plain walk path: the stop ran (626), the two lists and
+        // the options stored (628-630), the index at zero (631), the teleport
+        // default restored (636), and the first node started at the door
+        // (645-646) with Walk's flags (710-711) and `landAtTarget` true (732).
+        // An empty mode list answers Walk for every node (706-708).
+        ("nav-set-walk", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25), (150, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "start_");
+                NavState(run, world, bot, "start_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The empty list (645): nothing starts, but the stop still ran (626)
+        // and the options still reset (636-637) — the record holds an empty
+        // path at index zero, out of flight, at the default teleport-after.
+        ("nav-set-empty", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, new List<Vector3>(), Modes(), null, owner));
+                MoveState(run, botSp, "empty_");
+                NavState(run, world, bot, "empty_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The mode list is parallel and shorter than the points (628-629): node
+        // 0 walks, node 1 runs (710-711), node 2 falls back to Walk (706-708).
+        // Arrival advances one node per poll (778-780, 788-791), and the
+        // exhausted list ends the path without another move (675-697; 695's
+        // completion is P5.47b's event, and the bot has no registered script,
+        // 369-371).
+        ("nav-modes", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25), (150, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Walk, TravelMode.Run), null, owner));
+                MoveState(run, botSp, "walk_");
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveState(run, botSp, "run_");
+                botSp.AbsolutePosition = points[1];
+                NavPoll(world);
+                MoveState(run, botSp, "fallback_");
+                botSp.AbsolutePosition = points[2];
+                NavPoll(world);
+                MoveState(run, botSp, "done_");
+                NavState(run, world, bot, "done_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A Teleport node (713-720): `TeleportBot` (650-659) puts the bot at
+        // the point at once — stop, velocity zero, pose written — the index
+        // moves on (716) and the next node starts in the same call (719's
+        // recursion). The scenario's velocity is set before the set so the
+        // zeroing is observable rather than a zero that proves nothing.
+        ("nav-teleport", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Velocity = new Vector3(3, 0, 0);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Teleport, TravelMode.Walk), null, owner));
+                run.Flag("velocity_zeroed", botSp.Velocity == Vector3.Zero);
+                run.Flag("pose_is_the_teleport_point", botSp.AbsolutePosition == points[0]);
+                MoveState(run, botSp, "tele_");
+                NavState(run, world, bot, "tele_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two teleports and a walk (713-720's recursion): one call puts the bot
+        // at the second point and starts the third, the index past both.
+        ("nav-teleport-chain", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points =
+                    Points((130, 128, 25), (140, 128, 25), (150, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Teleport, TravelMode.Teleport, TravelMode.Walk),
+                    null, owner));
+                run.Flag("pose_is_the_second_point", botSp.AbsolutePosition == points[1]);
+                MoveState(run, botSp, "chain_");
+                NavState(run, world, bot, "chain_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A Wait node (721-729): the move in flight stops (726), the record
+        // holds for the point's X seconds — `(long)(Math.Max(0f, X) * 1000f)`
+        // (727) — and the index moves on with no move call. The poll leaves a
+        // running hold alone (763-765); the wait's deadline is the wall clock's
+        // and is recorded as the relation below, never as a value.
+        ("nav-set-wait", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((30, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                MoveState(run, botSp, "hold_");
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64
+                    < (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil"));
+                NavPoll(world);
+                MoveState(run, botSp, "poll_");
+                NavState(run, world, bot, "poll_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The zero hold (727: `Math.Max(0f, 0f)`): the wait is already due at
+        // the next poll, which ends it (765-767) and starts the node after it.
+        ("nav-wait-zero", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((0, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                NavState(run, world, bot, "hold_");
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The negative hold (727's `Math.Max(0f, X)`): a point below zero holds
+        // for zero, as the zero point does — the clamp keeps the deadline from
+        // running into the past.
+        ("nav-wait-negative", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((-5, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An extreme hold (727's cast): X of 1e18 seconds pushes the product
+        // past the range of long, and the conversion is what C#'s out-of-range
+        // float-to-long answers. The deadline is the door's TickCount64 plus
+        // that count (664, unchecked), so the hold is not in the future and
+        // the next poll ends it (765-767) as the zero hold does. The two flag
+        // relations record the deadline's side of the door's own tick; the
+        // value itself stays a relation, never a number. Ferroan's port
+        // reproduces the conversion's answer and sums with wrapping_add
+        // (frame.rs's Wait arm); docs/found/Q634.md records this observation
+        // with the platform and date.
+        ("nav-wait-extreme", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((1e18f, 0, 0), (140, 128, 25));
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                long deadline = (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil");
+                MoveState(run, botSp, "hold_");
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64 < deadline);
+                // The deadline sits more than a second below the door's own
+                // reading: the conversion's far-past answer, not a saturated
+                // maximum, which a zero clock would read as a future hold.
+                run.Flag("hold_deadline_past", deadline < before - 1000);
+                NavPoll(world);
+                MoveState(run, botSp, "poll_");
+                NavState(run, world, bot, "poll_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A NaN hold (727's `Math.Max(0f, X)` and the `(long)` cast of a NaN
+        // product): the two relations record, as a pair, which way the pin's
+        // NaN went — a deadline at the door's own tick (a zero millisecond
+        // count) or one far in the past (the conversion's far-past answer).
+        // Either way the hold is not in the future and the next poll ends it
+        // (765-767); docs/found/Q634.md records the observed answer beside
+        // Ferroan's guard, which maps a NaN X to zero seconds.
+        ("nav-wait-nan", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((float.NaN, 0, 0), (140, 128, 25));
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                long deadline = (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil");
+                long after = Environment.TickCount64;
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64 < deadline);
+                run.Flag("hold_deadline_at_the_door", deadline >= before && deadline <= after);
+                run.Flag("hold_deadline_past", deadline < before - 1000);
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The options dictionary (633-643): key 0 is the follow-indefinitely
+        // flag and only an `int` 1 sets it (639-640); key 1 is the
+        // teleport-after seconds and only an `int` or `float` reads, through
+        // `Convert.ToSingle(...) * 1000f` (641-642). Every set restarts the
+        // record — 626's stop clears the flag and 636 restores the default —
+        // so seven sets on one bot record seven parses: the admitted pair, an
+        // int 2 and int 10, a float 1 against a string (both type tests fail,
+        // 639 and 641), an out-of-range float, a negative out-of-range float
+        // and a NaN float at the cast (642), and the null dictionary (637's
+        // guard).
+        ("nav-options", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 1), (1, 5.5f)), owner));
+                NavState(run, world, bot, "int_flag_float_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 2), (1, 10)), owner));
+                NavState(run, world, bot, "two_and_int_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 1.0f), (1, "text")), owner));
+                NavState(run, world, bot, "float_flag_string_seconds_");
+                // The cast's edges (642's `(long)`): the three floats pass
+                // the type test, and the conversion's answer lands in the
+                // stored field — recorded whole, because the past-int32
+                // answers are the point (docs/found/Q634.md holds the
+                // observation's platform and date).
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, 1e18f)), owner));
+                NavState(run, world, bot, "extreme_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, -1e18f)), owner));
+                NavState(run, world, bot, "negative_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, float.NaN)), owner));
+                NavState(run, world, bot, "nan_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                NavState(run, world, bot, "null_options_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The follow-indefinitely loop (685-694): at the list's end with the
+        // flag set, the index goes back to zero and the first point holds to
+        // the next poll (690-692) — the loop does not start inside this tick.
+        // The next poll's expired hold starts node 0 (765-767).
+        ("nav-follow-indefinitely", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 1)), owner));
+                MoveState(run, botSp, "first_");
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveState(run, botSp, "second_");
+                botSp.AbsolutePosition = points[1];
+                NavPoll(world);
+                // The poll that found the list ended: the loop reset the index
+                // and held, and no move ran in that tick.
+                MoveState(run, botSp, "loop_");
+                NavState(run, world, bot, "loop_");
+                NavPoll(world);
+                MoveState(run, botSp, "relaunched_");
+                NavState(run, world, bot, "relaunched_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The arrival test (778-780): horizontal distance squared against the
+        // tolerance squared, inclusive. Three bots at the three relations to
+        // node 0 — exactly 1.5 m across, 1.51 m across, and 50 m up with no
+        // horizontal span — and one poll each: the first and the third advance,
+        // the second holds.
+        ("nav-arrive-advance", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                UUID onTheBound = CreateOne(world, owner);
+                UUID pastTheBound = CreateOne(world, owner);
+                UUID above = CreateOne(world, owner);
+                Probe(() => world.Bots.SetBotNavigationPoints(onTheBound, points, Modes(), null, owner));
+                Probe(() => world.Bots.SetBotNavigationPoints(pastTheBound, points, Modes(), null, owner));
+                Probe(() => world.Bots.SetBotNavigationPoints(above, points, Modes(), null, owner));
+                ScenePresence onSp = world.Scene.GetScenePresence(onTheBound);
+                ScenePresence pastSp = world.Scene.GetScenePresence(pastTheBound);
+                ScenePresence aboveSp = world.Scene.GetScenePresence(above);
+                // The sets leave the bots at the create position, 2 m west of
+                // node 0; place them and poll once.
+                onSp.AbsolutePosition = new Vector3(131.5f, 128, 25);
+                pastSp.AbsolutePosition = new Vector3(131.51f, 128, 25);
+                aboveSp.AbsolutePosition = new Vector3(130, 128, 75);
+                NavPoll(world);
+                MoveState(run, onSp, "on_the_bound_");
+                NavState(run, world, onTheBound, "on_the_bound_");
+                MoveState(run, pastSp, "past_the_bound_");
+                NavState(run, world, pastTheBound, "past_the_bound_");
+                MoveState(run, aboveSp, "above_");
+                NavState(run, world, above, "above_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The last node's arrival (788-791 into 675-697): the path ends, the
+        // record leaves flight and no further move runs. A second poll finds
+        // the bot out of both passes (756, 813) and does nothing at all.
+        ("nav-arrive-last", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveState(run, botSp, "arrived_");
+                NavState(run, world, bot, "arrived_");
+                NavPoll(world);
+                MoveState(run, botSp, "again_");
+                NavState(run, world, bot, "again_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The poll's missing seat (775-776): a bot whose presence is gone while
+        // the record still holds — the state Q628's delete door leaves — drops
+        // out of flight without a move. The delete closes the presence and
+        // leaves `m_bots` (NPCModule.cs 417-449), so the record's in-flight
+        // flag is all the poll reads.
+        ("nav-missing-seat", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "before_");
+                Probe(() => world.Npc.DeleteNPC(bot, world.Scene));
+                NavPoll(world);
+                NavState(run, world, bot, "after_");
+                run.Num("after_move_calls", botSp.MoveToTargetCalls);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The permission gate (623-624): a caller the pin's predicate refuses
+        // (276-282) answers null and nothing runs — no stop, no lists, no
+        // move. The owner's own set then runs the whole path.
+        ("nav-permission", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID stranger = UUID.Random();
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, stranger));
+                MoveState(run, botSp, "refused_");
+                NavState(run, world, bot, "refused_");
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "admitted_");
+                NavState(run, world, bot, "admitted_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Both doors stop everything that ran before (626, 1094): a set on a
+        // following bot clears the follow state and the move in flight, and a
+        // follow start on a navigating bot clears the waypoint state. The two
+        // bots below record each direction.
+        ("nav-stops-prior", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+
+                // Follow first, then the set.
+                UUID follower = CreateOne(world, owner);
+                ScenePresence followerSp = world.Scene.GetScenePresence(follower);
+                Probe(() => world.Bots.StartFollowingAvatar(follower, targetId, null, owner));
+                FollowState(run, world, follower, "follow_then_set_", targetId);
+                MoveState(run, followerSp, "follow_then_set_");
+                Probe(() => world.Bots.SetBotNavigationPoints(follower, points, Modes(), null, owner));
+                MoveState(run, followerSp, "set_over_follow_");
+                FollowState(run, world, follower, "set_over_follow_", targetId);
+                NavState(run, world, follower, "set_over_follow_");
+
+                // The path first, then the follow start. Two stages, two
+                // prefixes: the set's own record and the follow's.
+                UUID walker = CreateOne(world, owner);
+                ScenePresence walkerSp = world.Scene.GetScenePresence(walker);
+                Probe(() => world.Bots.SetBotNavigationPoints(walker, points, Modes(), null, owner));
+                NavState(run, world, walker, "set_only_");
+                MoveState(run, walkerSp, "set_only_");
+                Probe(() => world.Bots.StartFollowingAvatar(walker, targetId, null, owner));
+                NavState(run, world, walker, "follow_over_");
+                MoveState(run, walkerSp, "follow_over_");
+                FollowState(run, world, walker, "follow_over_", targetId);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `StartFollowingAvatar` (1082-1105) admitted: the result is the pin's
+        // enum's zero, the stop ran (1094), the follow state and the default
+        // option read stand (1096-1101, 1118-1123), and the first step (1103)
+        // already sent the bot toward the avatar — 12 m away, past the 2 m stop
+        // distance (1179-1180) — with the target's own flags (1209: not flying;
+        // 1238: not running). The flat step also drops the attempts counter
+        // once (1232-1235's else).
+        ("follow-start", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                BotMovementResult result = BotMovementResult.Error;
+                Probe(() => result = world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                run.Num("result", (int)result);
+                FollowState(run, world, bot, "start_", targetId);
+                MoveState(run, botSp, "start_");
+                NavState(run, world, bot, "start_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate's answers (1085-1092): an id the session does not hold is
+        // `BotNotFound`, a target the region does not seat is `UserNotFound`,
+        // and a refused caller is `BotNotFound` too (623-624's null) — with the
+        // record untouched in all three.
+        ("follow-gate", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                UUID stranger = UUID.Random();
+                BotMovementResult result = BotMovementResult.Error;
+                Probe(() => result = world.Bots.StartFollowingAvatar(UUID.Random(), targetId, null, owner));
+                run.Num("unknown_bot", (int)result);
+                Probe(() => result = world.Bots.StartFollowingAvatar(bot, UUID.Random(), null, owner));
+                run.Num("unknown_target", (int)result);
+                Probe(() => result = world.Bots.StartFollowingAvatar(bot, targetId, null, stranger));
+                run.Num("stranger", (int)result);
+                FollowState(run, world, bot, "untouched_", targetId);
+                MoveState(run, botSp, "untouched_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The stop/start hysteresis (1179-1192): the bot stops beside the
+        // avatar strictly inside the stop distance, and once stopped it keeps
+        // following strictly outside the start distance. Four polls walk the
+        // bot through the band: exactly at 2 m (not inside the strict test),
+        // at 1.5 m (inside: the stop branch), at 2.5 m (still inside the start
+        // distance) and at 3.5 m (outside both: following again).
+        ("follow-stop-hysteresis", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                MoveState(run, botSp, "start_");
+                botSp.AbsolutePosition = new Vector3(138, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "at_stop_");
+                FollowState(run, world, bot, "at_stop_", targetId);
+                botSp.AbsolutePosition = new Vector3(138.5f, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "inside_stop_");
+                FollowState(run, world, bot, "inside_stop_", targetId);
+                botSp.AbsolutePosition = new Vector3(137.5f, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "in_band_");
+                FollowState(run, world, bot, "in_band_", targetId);
+                botSp.AbsolutePosition = new Vector3(136.5f, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "outside_");
+                FollowState(run, world, bot, "outside_", targetId);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The offset and its clamp (1174-1176): the offset is added to the
+        // avatar's position and X and Y clamp into the region while Z passes
+        // through. Three bots: an offset past the east edge, one past the west
+        // edge, and a lift of 0.2 m — too flat to reach the climb logic
+        // (1212), so the Z the move carries is the offset's, not the bot's own
+        // height plus a step (1222).
+        ("follow-offset-clamp", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID east = CreateOne(world, owner);
+                UUID west = CreateOne(world, owner);
+                UUID lift = CreateOne(world, owner);
+                // Three targets, three positions; the ids are drawn, so the
+                // recording carries relations to them, never the values.
+                UUID eastTarget = UUID.Random();
+                UUID westTarget = UUID.Random();
+                UUID liftTarget = UUID.Random();
+                SeatTarget(world, eastTarget, new Vector3(250, 128, 25));
+                SeatTarget(world, westTarget, new Vector3(5, 128, 25));
+                SeatTarget(world, liftTarget, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    east, eastTarget, Opts((4, new Vector3(10, 0, 0))), owner));
+                MoveState(run, world.Scene.GetScenePresence(east), "east_");
+                FollowState(run, world, east, "east_", eastTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    west, westTarget, Opts((4, new Vector3(-10, 0, 0))), owner));
+                MoveState(run, world.Scene.GetScenePresence(west), "west_");
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    lift, liftTarget, Opts((4, new Vector3(5, 0, 0.2f))), owner));
+                MoveState(run, world.Scene.GetScenePresence(lift), "lift_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The lost avatar (1162-1171): a target gone from the region, or a
+        // child agent standing in another, raises the lost flag once and sends
+        // no move; the avatar found again re-arms the step (1193's clear sits
+        // in the followed path). Three stages on one bot: gone, re-seated,
+        // child.
+        ("follow-lost", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                MoveState(run, botSp, "start_");
+                // Gone: the presence leaves the seated map while the record
+                // keeps the target id.
+                world.Scene.Presences.Remove(targetId);
+                NavPoll(world);
+                FollowState(run, world, bot, "gone_", targetId);
+                MoveState(run, botSp, "gone_");
+                // Re-seated: the step runs again and the lost flag clears.
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                NavPoll(world);
+                FollowState(run, world, bot, "back_", targetId);
+                MoveState(run, botSp, "back_");
+                // A child agent: the pin's test (1163) reads it as lost.
+                world.Scene.GetScenePresence(targetId).IsChildAgent = true;
+                NavPoll(world);
+                FollowState(run, world, bot, "child_", targetId);
+                MoveState(run, botSp, "child_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The lost distance (1196, 1202): farther than the option's lost
+        // distance raises the flag once, and — unlike the blocked sight — the
+        // bot keeps following (1204 answers only for `outOfSight`). The second
+        // bot's default 1000 m leaves the same 12 m well inside.
+        ("follow-lost-distance", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID nearBot = CreateOne(world, owner);
+                ScenePresence nearSp = world.Scene.GetScenePresence(nearBot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(nearBot, targetId, Opts((8, 5f)), owner));
+                FollowState(run, world, nearBot, "five_metres_", targetId);
+                MoveState(run, nearSp, "five_metres_");
+                NavPoll(world);
+                FollowState(run, world, nearBot, "poll_", targetId);
+                MoveState(run, nearSp, "poll_");
+                UUID defaultBot = CreateOne(world, owner);
+                Probe(() => world.Bots.StartFollowingAvatar(defaultBot, targetId, null, owner));
+                FollowState(run, world, defaultBot, "default_", targetId);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Line of sight (1195, 1247-1261): with the option set, an object the
+        // line crosses and taller than the minimum answers lost and no move at
+        // all (1204's return); the same geometry with a zero-height object is
+        // not in the way (1257's strict `Scale.Z > minHeight` against the 0 m
+        // minimum 1195 passes); and clearing the crossing re-arms the step.
+        // The doubled group answers the preset intersection whatever the ray
+        // (BotStubs.cs), so the scenario sets the hit, the distance and the
+        // scale the pin's test reads.
+        ("follow-sight", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                var blocked = new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 5,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                };
+                world.Scene.ObjectGroups.Add(blocked);
+                UUID sightBot = CreateOne(world, owner);
+                ScenePresence sightSp = world.Scene.GetScenePresence(sightBot);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    sightBot, targetId, Opts((5, 1)), owner));
+                FollowState(run, world, sightBot, "blocked_", targetId);
+                MoveState(run, sightSp, "blocked_");
+                NavPoll(world);
+                MoveState(run, sightSp, "blocked_poll_");
+                FollowState(run, world, sightBot, "blocked_poll_", targetId);
+                // Cleared: the empty intersection the doubled group answers
+                // when the scenario set none.
+                blocked.Intersection = null;
+                NavPoll(world);
+                FollowState(run, world, sightBot, "clear_", targetId);
+                MoveState(run, sightSp, "clear_");
+                // The too-short object still stands on the line.
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 5,
+                        obj = new SceneObjectPart { Scale = Vector3.Zero },
+                    },
+                });
+                UUID shortBot = CreateOne(world, owner);
+                ScenePresence shortSp = world.Scene.GetScenePresence(shortBot);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    shortBot, targetId, Opts((5, 1)), owner));
+                FollowState(run, world, shortBot, "too_short_", targetId);
+                MoveState(run, shortSp, "too_short_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The jump branch (1219-1230): with jumping allowed and something
+        // taller than the bot in the way, the attempts counter climbs (1226-
+        // 1227), the jump gate (1229) reads the horizontal span and the rise,
+        // and the impulse (1240-1241) reaches the physics actor only while the
+        // bot is colliding. The move still goes to the avatar's own position —
+        // lowering it to the bot's height plus a step is the unblocked
+        // branch's (1221-1222).
+        ("follow-jump", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Appearance.AvatarHeight = 1.9f;
+                botSp.IsColliding = true;
+                botSp.PhysicsActor = new StubPhysicsActor();
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(129, 128, 27.5f));
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                FollowState(run, world, bot, "rising_", targetId);
+                MoveState(run, botSp, "rising_");
+                JumpState(run, botSp, "rising_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The unblocked branch (1219-1223): with nothing taller in the way the
+        // bot does not jump — the counter drops (1221) and the target point
+        // comes down to the bot's own height plus a step (1222), which is what
+        // "at its own height" means in the method's note (1152-1154).
+        ("follow-jump-unblocked", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Appearance.AvatarHeight = 1.9f;
+                botSp.IsColliding = true;
+                botSp.PhysicsActor = new StubPhysicsActor();
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(129, 128, 27.5f));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                FollowState(run, world, bot, "flat_", targetId);
+                MoveState(run, botSp, "flat_");
+                JumpState(run, botSp, "flat_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The jump gate's three refusals (1229, 1240): a rise of 1.4 m is not
+        // over 1.5, a horizontal span of 2.5 m is not under 2, and a bot that
+        // is not colliding gets no impulse however the gate answers. The
+        // counter still climbs on all three (1226-1227).
+        ("follow-jump-gate", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                UUID lowRise = CreateOne(world, owner);
+                UUID wideSpan = CreateOne(world, owner);
+                UUID notColliding = CreateOne(world, owner);
+                ScenePresence lowSp = world.Scene.GetScenePresence(lowRise);
+                ScenePresence wideSp = world.Scene.GetScenePresence(wideSpan);
+                ScenePresence stillSp = world.Scene.GetScenePresence(notColliding);
+                lowSp.Appearance.AvatarHeight = 1.9f;
+                wideSp.Appearance.AvatarHeight = 1.9f;
+                stillSp.Appearance.AvatarHeight = 1.9f;
+                stillSp.IsColliding = false;
+                lowSp.PhysicsActor = new StubPhysicsActor();
+                wideSp.PhysicsActor = new StubPhysicsActor();
+                stillSp.PhysicsActor = new StubPhysicsActor();
+                UUID lowTarget = UUID.Random();
+                UUID wideTarget = UUID.Random();
+                UUID stillTarget = UUID.Random();
+                // 1.8 m across so the 2.28 m distance stays outside the stop
+                // branch (1180) and the gate below is the only refusal.
+                SeatTarget(world, lowTarget, new Vector3(129.8f, 128, 26.4f));
+                SeatTarget(world, wideTarget, new Vector3(130.5f, 128, 27.5f));
+                SeatTarget(world, stillTarget, new Vector3(129, 128, 27.5f));
+                Probe(() => world.Bots.StartFollowingAvatar(lowRise, lowTarget, null, owner));
+                Probe(() => world.Bots.StartFollowingAvatar(wideSpan, wideTarget, null, owner));
+                Probe(() => world.Bots.StartFollowingAvatar(notColliding, stillTarget, null, owner));
+                FollowState(run, world, lowRise, "low_rise_", lowTarget);
+                JumpState(run, lowSp, "low_rise_");
+                FollowState(run, world, wideSpan, "wide_span_", wideTarget);
+                JumpState(run, wideSp, "wide_span_");
+                FollowState(run, world, notColliding, "not_colliding_", stillTarget);
+                JumpState(run, stillSp, "not_colliding_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The counter's climb to the cap (1212-1217): an obstructed bot a
+        // little above the avatar climbs one attempt per step (1226-1227 — the
+        // gate below 1.5 m answers no jump, so the impulses stay at zero)
+        // until the attempts pass 5, and the step past the cap flies instead
+        // (1214-1217): the move goes out not-no-fly and the counter stands at
+        // 6. The target sits 1.8 m across so the 2.16 m distance stays outside
+        // the stop branch (1180).
+        ("follow-attempts-cap", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Appearance.AvatarHeight = 1.9f;
+                botSp.IsColliding = true;
+                botSp.PhysicsActor = new StubPhysicsActor();
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(129.8f, 128, 26.2f));
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                for (int poll = 0; poll < 5; poll++)
+                    NavPoll(world);
+                FollowState(run, world, bot, "after_five_polls_", targetId);
+                JumpState(run, botSp, "after_five_polls_");
+                // The sixth poll: the cap is past, and the step flies.
+                NavPoll(world);
+                MoveState(run, botSp, "cap_");
+                FollowState(run, world, bot, "cap_", targetId);
+                JumpState(run, botSp, "cap_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fly sources (1209, 1232-1236): the avatar flying sends the bot
+        // out not-no-fly and leaves the counter alone (both dz branches sit
+        // behind `!fly`); a descent steeper than 3 m does the same when flying
+        // is allowed (1234), after the counter drops (1235); and the option's
+        // refusal keeps a flying avatar's follower on the ground, counter and
+        // all (1235's else runs, 1209's guard refuses).
+        ("follow-fly", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID avatarFlyer = CreateOne(world, owner);
+                UUID diver = CreateOne(world, owner);
+                UUID grounded = CreateOne(world, owner);
+                UUID avatarTarget = UUID.Random();
+                UUID diveTarget = UUID.Random();
+                UUID groundTarget = UUID.Random();
+                ScenePresence avatarSp = world.Scene.GetScenePresence(avatarFlyer);
+                ScenePresence avatarTargetSp = SeatTarget(
+                    world, avatarTarget, new Vector3(140, 128, 25));
+                avatarTargetSp.Flying = true;
+                SeatTarget(world, diveTarget, new Vector3(140, 128, 25));
+                ScenePresence groundTargetSp = SeatTarget(
+                    world, groundTarget, new Vector3(140, 128, 25));
+                groundTargetSp.Flying = true;
+                Probe(() => world.Bots.StartFollowingAvatar(avatarFlyer, avatarTarget, null, owner));
+                MoveState(run, avatarSp, "avatar_flying_");
+                FollowState(run, world, avatarFlyer, "avatar_flying_", avatarTarget);
+                // The diver starts 5 m above its target.
+                ScenePresence diverSp = world.Scene.GetScenePresence(diver);
+                diverSp.AbsolutePosition = new Vector3(128, 128, 30);
+                Probe(() => world.Bots.StartFollowingAvatar(diver, diveTarget, null, owner));
+                MoveState(run, diverSp, "diving_");
+                FollowState(run, world, diver, "diving_", diveTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(grounded, groundTarget, Opts((2, 0)), owner));
+                MoveState(run, world.Scene.GetScenePresence(grounded), "grounded_");
+                FollowState(run, world, grounded, "grounded_", groundTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The steep rise (1214-1217): more than 3 m above the bot, the step
+        // does not climb one jump at a time — the counter jumps to 6 and, with
+        // flying allowed, the bot flies at once. Without the allowance the
+        // counter still stands at 6 and the move stays on the ground. The
+        // targets stand one metre off the bot's axis on purpose: directly
+        // overhead, the real ScenePresence.MoveToTarget's first update ends the
+        // move on its XY tolerance test (3090-3100) and snaps the pose onto the
+        // target, and the doubled presence — a pure recorder of the module's
+        // argument — has no update to end it, so the off-axis target is the
+        // state both sides keep the move in.
+        ("follow-great-height", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID climber = CreateOne(world, owner);
+                UUID grounded = CreateOne(world, owner);
+                UUID climbTarget = UUID.Random();
+                UUID groundTarget = UUID.Random();
+                SeatTarget(world, climbTarget, new Vector3(129, 128, 30));
+                SeatTarget(world, groundTarget, new Vector3(129, 128, 30));
+                Probe(() => world.Bots.StartFollowingAvatar(climber, climbTarget, null, owner));
+                MoveState(run, world.Scene.GetScenePresence(climber), "flying_");
+                FollowState(run, world, climber, "flying_", climbTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(grounded, groundTarget, Opts((2, 0)), owner));
+                MoveState(run, world.Scene.GetScenePresence(grounded), "grounded_");
+                FollowState(run, world, grounded, "grounded_", groundTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The landing (1185-1188): a bot whose counter climbed past zero lands
+        // — its flying flag clears — when it reaches the avatar and the avatar
+        // is not flying any more; the counter goes to zero with it. The bot
+        // whose counter never climbed keeps its flag: the guard reads the
+        // counter, not the altitude.
+        ("follow-land", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                // The climber: obstructed, a little above, six polls to the cap
+                // (the follow-attempts-cap shape), then the avatar within
+                // reach and no longer the reason to be up.
+                UUID climber = CreateOne(world, owner);
+                ScenePresence climberSp = world.Scene.GetScenePresence(climber);
+                climberSp.Appearance.AvatarHeight = 1.9f;
+                climberSp.IsColliding = true;
+                climberSp.PhysicsActor = new StubPhysicsActor();
+                UUID climbTarget = UUID.Random();
+                ScenePresence climbTargetSp = SeatTarget(
+                    world, climbTarget, new Vector3(129.8f, 128, 26.2f));
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                Probe(() => world.Bots.StartFollowingAvatar(climber, climbTarget, null, owner));
+                for (int poll = 0; poll < 6; poll++)
+                    NavPoll(world);
+                // The bot is up (the cap step flew it) and the target is now
+                // within the stop distance.
+                climberSp.Flying = true;
+                climberSp.AbsolutePosition = new Vector3(129, 128, 26.2f);
+                NavPoll(world);
+                run.Flag("flying_cleared", !climberSp.Flying);
+                FollowState(run, world, climber, "landed_", climbTarget);
+                MoveState(run, climberSp, "landed_");
+                // The never-climbed bot: same stop branch, counter at minus
+                // one, flag kept.
+                UUID stander = CreateOne(world, owner);
+                ScenePresence standerSp = world.Scene.GetScenePresence(stander);
+                standerSp.Flying = true;
+                UUID standTarget = UUID.Random();
+                SeatTarget(world, standTarget, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(stander, standTarget, null, owner));
+                standerSp.AbsolutePosition = new Vector3(138.5f, 128, 25);
+                NavPoll(world);
+                run.Flag("flying_kept", standerSp.Flying);
+                FollowState(run, world, stander, "kept_", standTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The run flag (1238): the avatar running sends the bot running when
+        // the allowance holds, and the option's refusal (1132) keeps the walk.
+        ("follow-run", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID runner = CreateOne(world, owner);
+                UUID walker = CreateOne(world, owner);
+                UUID runTarget = UUID.Random();
+                UUID walkTarget = UUID.Random();
+                ScenePresence runTargetSp = SeatTarget(world, runTarget, new Vector3(140, 128, 25));
+                SeatTarget(world, walkTarget, new Vector3(140, 128, 25));
+                runTargetSp.SetAlwaysRun = true;
+                world.Scene.GetScenePresence(walkTarget).SetAlwaysRun = true;
+                Probe(() => world.Bots.StartFollowingAvatar(runner, runTarget, null, owner));
+                MoveState(run, world.Scene.GetScenePresence(runner), "running_");
+                FollowState(run, world, runner, "running_", runTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    walker, walkTarget, Opts((1, 0)), owner));
+                MoveState(run, world.Scene.GetScenePresence(walker), "refused_");
+                FollowState(run, world, walker, "refused_", walkTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>
+    /// The Q634 fixture text: the stack, the doubled world, the senders, and
+    /// one block per scenario. The waits and the elapsed clocks are the wall
+    /// clock's, so the recording carries their behaviour — flags, counts and
+    /// relations — and never a timestamp.
+    /// </summary>
+    static string RenderNavigation(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog PhysicsActor StubPhysicsActor SceneObjectPart SceneObjectGroup EntityIntersection scriptEvents EventManager MainConsole ICommandConsole BotPersistenceManager IScriptModule IAvatarService AvatarData StubAvatarService StubConsole\n");
+        text.Append("sender BotManager.SetBotNavigationPoints BotManager.StartFollowingAvatar BotManager.NavPollTick NPCModule.MoveToTarget NPCModule.StopMoveToTarget NPCModule.DeleteNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in NavigationScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
     }
 
     public static string Escape(string text)
