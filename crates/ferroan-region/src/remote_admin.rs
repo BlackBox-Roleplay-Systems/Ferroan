@@ -743,7 +743,12 @@ fn member_value<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Va
 /// reader captures none for such content, so the deserializer boxes the
 /// member as the null it still holds — the faces `reset-land.json` records —
 /// while a non-breaking space is not a character XML calls whitespace, is
-/// captured, and is a write of itself.
+/// captured, and is a write of itself. The rule is the deserializer's and not
+/// any one method's, so it reaches every member the body reads: `auth.json`
+/// records the single-space password answering the empty member's message and
+/// the non-breaking-space password answering `wrong password`, the pair that
+/// separates this rule from keeping the text and from trimming by
+/// [`char::is_whitespace`].
 fn uncaptured_text(text: &str) -> bool {
     text.chars()
         .all(|character| matches!(character, ' ' | '\t' | '\r' | '\n'))
@@ -1184,7 +1189,15 @@ impl Value {
             // non-breaking-space face as a write of that character (XML does
             // not call it whitespace, so the reader captures it) and the
             // space-padded face as a verbatim write; `auth.json` records "the
-            // password is empty" against the null the password check reads.
+            // password is empty" against the null the password check reads,
+            // and — the rule being the deserializer's and not the method's,
+            // so every member shares it — the single-space password against
+            // that same message and the non-breaking-space password against
+            // `wrong password`. Those two faces are what tell this rule apart
+            // from keeping the member's text, which answers `wrong password`
+            // for the first, and from trimming by Rust's `char::is_whitespace`,
+            // which calls U+00A0 whitespace and would answer the empty
+            // member's message for the second.
             "string" if uncaptured_text(&kind.text()) => Self::Nil,
             "string" => Self::String(kind.text()),
             // Int32 is the pinned width: `http.json` records the member past

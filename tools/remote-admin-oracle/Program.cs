@@ -324,6 +324,55 @@ static class Program
             AccessIps = [],
             Body = Call(FixtureMethod, ("password", "")),
         };
+
+        // The rule above the empty member is the deserializer's and not the
+        // method's: it captures no text node for a `<string>` whose text is
+        // empty or made only of characters XML calls whitespace, the `</value>`
+        // arm then assigns the null `_text` still holds, and the member boxes
+        // as null. `reset-land.json` records that face for the reset's `music`
+        // member — case "the music member is a single space", where the pin
+        // logs `musicURL=unchanged` and writes no parcel — so the password
+        // check, which reads the same `Hashtable` the same deserializer filled,
+        // reads the same null: `CheckStringParameters`' `Contains` at 2435 is
+        // true, `(string)null` does not throw at 228, and `String.IsNullOrEmpty`
+        // at 2440 answers "parameter password is empty". A reader that kept the
+        // space as the member's text would reach the comparison at 253 and
+        // answer "wrong password" instead, a reply no recording contains.
+        yield return new AuthCase
+        {
+            Label = "the password member is a single space, which the deserializer captures no text for",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><string> </string></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
+        };
+
+        // A non-breaking space is not a character XML calls whitespace, so the
+        // reader captures it and the member boxes as the string itself: the
+        // password check compares it, fails, and answers "wrong password".
+        // This is the case that tells the pin's rule apart from a Rust
+        // `char::is_whitespace` trim, which would call U+00A0 whitespace and
+        // box the member as null — answering the empty member's message for a
+        // password the pin compares. `reset-land.json` records the same face
+        // for `music`, where the pin writes the character it captured. The
+        // request carries it as a character reference, the spelling
+        // `reset-land.json`'s own case uses, so the recording also settles
+        // that the reference decodes to the character before the rule reads
+        // it.
+        yield return new AuthCase
+        {
+            Label = "the password member is a non-breaking space, which the deserializer captures",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><string>&#160;</string></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
+        };
         yield return new AuthCase
         {
             Label = "no password is configured and any non-empty one is accepted (TB226)",
