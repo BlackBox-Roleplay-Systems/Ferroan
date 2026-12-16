@@ -41,6 +41,7 @@
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 pub mod buy;
+pub mod cap_body;
 pub mod edit;
 pub mod info;
 pub mod oar;

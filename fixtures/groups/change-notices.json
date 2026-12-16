@@ -1,0 +1,663 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "backend": "sqlite",
+  "key": "the groups key",
+  "gather_ms_default": 250,
+  "steps": [
+    {
+      "label": "putgroup update no perms",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=PUTGROUP\u0026OP=UPDATE\u0026RequestingAgentID=00000000-0000-4000-8000-0000000000c2\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026Charter=hacked\u0026MembershipFee=1\u0026OpenEnrollment=False",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c416c6c6f775075626c6973683e46616c73653c2f416c6c6f775075626c6973683e3c436861727465723e546865204561737420636861727465723c2f436861727465723e3c466f756e64657249443e30303030303030302d303030302d343030302d383030302d3030303030303030303030323c2f466f756e64657249443e3c466f756e6465725555493e3c2f466f756e6465725555493e3c47726f757049443e30303030303030302d303030302d343030302d383030302d3030303030303030303030613c2f47726f757049443e3c47726f75704e616d653e456173743c2f47726f75704e616d653e3c496e7369676e696149443e30303030303030302d303030302d343030302d383030302d3030303030303030303062323c2f496e7369676e696149443e3c4d61747572655075626c6973683e46616c73653c2f4d61747572655075626c6973683e3c4d656d626572736869704665653e3530303c2f4d656d626572736869704665653e3c4f70656e456e726f6c6c6d656e743e547275653c2f4f70656e456e726f6c6c6d656e743e3c4f776e6572526f6c6549443e30303030303030302d303030302d343030302d383030302d3030303030303030303032303c2f4f776e6572526f6c6549443e3c536572766963654c6f636174696f6e3e3c2f536572766963654c6f636174696f6e3e3c53686f776e496e4c6973743e547275653c2f53686f776e496e4c6973743e3c4d656d626572436f756e743e353c2f4d656d626572436f756e743e3c526f6c65436f756e743e353c2f526f6c65436f756e743e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": null
+        }
+      ]
+    },
+    {
+      "label": "addagent self open",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=ADDAGENTTOGROUP\u0026RequestingAgentID=00000000-0000-4000-8000-000000009999\u0026AgentID=00000000-0000-4000-8000-000000009999\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026RoleID=00000000-0000-0000-0000-000000000000",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c4163636570744e6f74696365733e547275653c2f4163636570744e6f74696365733e3c416363657373546f6b656e3e3c2f416363657373546f6b656e3e3c4163746976653e547275653c2f4163746976653e3c416374697665526f6c653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f416374697665526f6c653e3c416c6c6f775075626c6973683e46616c73653c2f416c6c6f775075626c6973683e3c436861727465723e546865204561737420636861727465723c2f436861727465723e3c436f6e747269627574696f6e3e303c2f436f6e747269627574696f6e3e3c466f756e64657249443e30303030303030302d303030302d343030302d383030302d3030303030303030303030323c2f466f756e64657249443e3c47726f757049443e30303030303030302d303030302d343030302d383030302d3030303030303030303030613c2f47726f757049443e3c47726f75704e616d653e456173743c2f47726f75704e616d653e3c47726f7570506963747572653e30303030303030302d303030302d343030302d383030302d3030303030303030303062323c2f47726f7570506963747572653e3c47726f7570506f776572733e383c2f47726f7570506f776572733e3c47726f75705469746c653e4d656d6265723c2f47726f75705469746c653e3c4c697374496e50726f66696c653e547275653c2f4c697374496e50726f66696c653e3c4d61747572655075626c6973683e46616c73653c2f4d61747572655075626c6973683e3c4d656d626572736869704665653e3530303c2f4d656d626572736869704665653e3c4f70656e456e726f6c6c6d656e743e547275653c2f4f70656e456e726f6c6c6d656e743e3c53686f77496e4c6973743e547275653c2f53686f77496e4c6973743e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": "00000000-0000-4000-8000-000000009999"
+        }
+      ]
+    },
+    {
+      "label": "removeagent self",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=REMOVEAGENTFROMGROUP\u0026RequestingAgentID=00000000-0000-4000-8000-000000009999\u0026AgentID=00000000-0000-4000-8000-000000009999\u0026GroupID=00000000-0000-4000-8000-00000000000a",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e747275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": "00000000-0000-4000-8000-000000009999"
+        }
+      ]
+    },
+    {
+      "label": "putrole add ejectors",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=PUTROLE\u0026OP=ADD\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026RoleID=00000000-0000-4000-8000-0000000000d1\u0026Name=Ejectors\u0026Description=may%20eject\u0026Title=Ejector\u0026Powers=4",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": null
+        }
+      ]
+    },
+    {
+      "label": "removerole ejectors",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=REMOVEROLE\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026RoleID=00000000-0000-4000-8000-0000000000d1",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e747275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": null
+        }
+      ]
+    },
+    {
+      "label": "agentrole add",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=AGENTROLE\u0026OP=ADD\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026RoleID=00000000-0000-4000-8000-000000000010",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": "00000000-0000-4000-8000-000000000001"
+        }
+      ]
+    },
+    {
+      "label": "agentrole delete",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=AGENTROLE\u0026OP=DELETE\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026RoleID=00000000-0000-4000-8000-000000000010",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": "00000000-0000-4000-8000-000000000001"
+        }
+      ]
+    },
+    {
+      "label": "setactive group self",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=SETACTIVE\u0026OP=GROUP\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-4000-8000-00000000000b",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c4163636570744e6f74696365733e547275653c2f4163636570744e6f74696365733e3c416363657373546f6b656e3e3c2f416363657373546f6b656e3e3c4163746976653e547275653c2f4163746976653e3c416374697665526f6c653e30303030303030302d303030302d343030302d383030302d3030303030303030303031303c2f416374697665526f6c653e3c416c6c6f775075626c6973683e547275653c2f416c6c6f775075626c6973683e3c436861727465723e3c2f436861727465723e3c436f6e747269627574696f6e3e303c2f436f6e747269627574696f6e3e3c466f756e64657249443e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f466f756e64657249443e3c47726f757049443e30303030303030302d303030302d343030302d383030302d3030303030303030303030623c2f47726f757049443e3c47726f75704e616d653e576573743c2f47726f75704e616d653e3c47726f7570506963747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f47726f7570506963747572653e3c47726f7570506f776572733e303c2f47726f7570506f776572733e3c47726f75705469746c653e3c2f47726f75705469746c653e3c4c697374496e50726f66696c653e46616c73653c2f4c697374496e50726f66696c653e3c4d61747572655075626c6973683e547275653c2f4d61747572655075626c6973683e3c4d656d626572736869704665653e303c2f4d656d626572736869704665653e3c4f70656e456e726f6c6c6d656e743e46616c73653c2f4f70656e456e726f6c6c6d656e743e3c53686f77496e4c6973743e547275653c2f53686f77496e4c6973743e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000b",
+          "agent": "00000000-0000-4000-8000-000000000001"
+        }
+      ]
+    },
+    {
+      "label": "updatemembership self",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=UPDATEMEMBERSHIP\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026AcceptNotices=False\u0026ListInProfile=True",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e747275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": "00000000-0000-4000-8000-000000000001"
+        }
+      ]
+    },
+    {
+      "label": "updatemembership uui agent",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=UPDATEMEMBERSHIP\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001\u0026AgentID=00000000-0000-4000-8000-000000000001;http://elsewhere.example:8002/;Visiting%20Person\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026AcceptNotices=True\u0026ListInProfile=False",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e747275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": "00000000-0000-4000-8000-000000000001;http://elsewhere.example:8002/;Visiting Person"
+        }
+      ]
+    },
+    {
+      "label": "addnotice refused id",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=ADDNOTICE\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026NoticeID=nope",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e4e554c4c3c2f524553554c543e3c524541534f4e3e426164206e6574776f726b20646174613c2f524541534f4e3e3c2f536572766572526573706f6e73653e",
+      "notified": [
+        {
+          "group": "00000000-0000-4000-8000-00000000000a",
+          "agent": null
+        }
+      ]
+    },
+    {
+      "label": "invite is not a change",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=INVITE\u0026OP=ADD\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026InviteID=00000000-0000-4000-8000-0000000000e1\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026RoleID=00000000-0000-4000-8000-000000000010\u0026AgentID=00000000-0000-4000-8000-0000000000c2",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e547275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": []
+    },
+    {
+      "label": "getgroup is not a change",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=GETGROUP\u0026RequestingAgentID=00000000-0000-4000-8000-ffffffffffff\u0026GroupID=00000000-0000-4000-8000-00000000000a",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c5420747970653d224c697374223e3c416c6c6f775075626c6973683e46616c73653c2f416c6c6f775075626c6973683e3c436861727465723e546865204561737420636861727465723c2f436861727465723e3c466f756e64657249443e30303030303030302d303030302d343030302d383030302d3030303030303030303030323c2f466f756e64657249443e3c466f756e6465725555493e3c2f466f756e6465725555493e3c47726f757049443e30303030303030302d303030302d343030302d383030302d3030303030303030303030613c2f47726f757049443e3c47726f75704e616d653e456173743c2f47726f75704e616d653e3c496e7369676e696149443e30303030303030302d303030302d343030302d383030302d3030303030303030303062323c2f496e7369676e696149443e3c4d61747572655075626c6973683e46616c73653c2f4d61747572655075626c6973683e3c4d656d626572736869704665653e3530303c2f4d656d626572736869704665653e3c4f70656e456e726f6c6c6d656e743e547275653c2f4f70656e456e726f6c6c6d656e743e3c4f776e6572526f6c6549443e30303030303030302d303030302d343030302d383030302d3030303030303030303032303c2f4f776e6572526f6c6549443e3c536572766963654c6f636174696f6e3e3c2f536572766963654c6f636174696f6e3e3c53686f776e496e4c6973743e547275653c2f53686f776e496e4c6973743e3c4d656d626572436f756e743e353c2f4d656d626572436f756e743e3c526f6c65436f756e743e353c2f526f6c65436f756e743e3c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": []
+    },
+    {
+      "label": "membership zero group",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=UPDATEMEMBERSHIP\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-0000-0000-000000000000\u0026AcceptNotices=True\u0026ListInProfile=False",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e747275653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": []
+    },
+    {
+      "label": "putrole bad group",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=PUTROLE\u0026OP=ADD\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026GroupID=nope\u0026RoleID=00000000-0000-4000-8000-000000000010\u0026Name=x\u0026Description=x\u0026Title=x\u0026Powers=0",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e4e554c4c3c2f524553554c543e3c524541534f4e3e556e6b6e6f776e206d6574686f643c2f524541534f4e3e3c2f536572766572526573706f6e73653e",
+      "notified": []
+    },
+    {
+      "label": "putrole tailed group",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=PUTROLE\u0026OP=ADD\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026GroupID=00000000-0000-4000-8000-00000000000ax\u0026RoleID=00000000-0000-4000-8000-000000000010\u0026Name=x\u0026Description=x\u0026Title=x\u0026Powers=0",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e46616c73653c2f524553554c543e3c2f536572766572526573706f6e73653e",
+      "notified": []
+    },
+    {
+      "label": "putrole no group id",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=PUTROLE\u0026OP=ADD\u0026RequestingAgentID=00000000-0000-4000-8000-000000000002\u0026RoleID=00000000-0000-4000-8000-000000000010\u0026Name=x\u0026Description=x\u0026Title=x\u0026Powers=0",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c524553554c543e4e554c4c3c2f524553554c543e3c524541534f4e3e426164206e6574776f726b20646174613c2f524541534f4e3e3c2f536572766572526573706f6e73653e",
+      "notified": []
+    },
+    {
+      "label": "gate without the key",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=UPDATEMEMBERSHIP\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026AcceptNotices=False\u0026ListInProfile=True",
+      "key": null,
+      "status": 403,
+      "contentType": "application/xml",
+      "reply": "",
+      "notified": []
+    },
+    {
+      "label": "gate with the wrong key",
+      "kind": "groups",
+      "method": "POST",
+      "target": "/groups",
+      "body": "METHOD=UPDATEMEMBERSHIP\u0026RequestingAgentID=00000000-0000-4000-8000-000000000001\u0026AgentID=00000000-0000-4000-8000-000000000001\u0026GroupID=00000000-0000-4000-8000-00000000000a\u0026AcceptNotices=False\u0026ListInProfile=True",
+      "key": "not the key",
+      "status": 403,
+      "contentType": "application/xml",
+      "reply": "",
+      "notified": []
+    },
+    {
+      "label": "a region forgets a group it is told of",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000001",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "4f4b",
+      "subject": {
+        "kind": "group",
+        "value": "00000000-0000-4000-8000-ffff00000001"
+      },
+      "fetches_before": 1,
+      "fetches_after": 2,
+      "expect": {
+        "groups": [
+          "00000000-0000-4000-8000-ffff00000001"
+        ],
+        "agents": []
+      }
+    },
+    {
+      "label": "a region takes no notice without the key",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000001",
+      "key": null,
+      "status": 403,
+      "contentType": "application/xml",
+      "reply": "",
+      "subject": {
+        "kind": "group",
+        "value": "00000000-0000-4000-8000-ffff00000001"
+      },
+      "fetches_before": 1,
+      "fetches_after": 1,
+      "expect": {
+        "groups": [],
+        "agents": []
+      }
+    },
+    {
+      "label": "a region takes no notice with the wrong key",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000001",
+      "key": "not the key",
+      "status": 403,
+      "contentType": "application/xml",
+      "reply": "",
+      "subject": {
+        "kind": "group",
+        "value": "00000000-0000-4000-8000-ffff00000001"
+      },
+      "fetches_before": 1,
+      "fetches_after": 1,
+      "expect": {
+        "groups": [],
+        "agents": []
+      }
+    },
+    {
+      "label": "a change to one group keeps what is cached about another",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000002",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "4f4b",
+      "subject": {
+        "kind": "group",
+        "value": "00000000-0000-4000-8000-ffff00000001"
+      },
+      "fetches_before": 1,
+      "fetches_after": 1,
+      "expect": {
+        "groups": [
+          "00000000-0000-4000-8000-ffff00000002"
+        ],
+        "agents": []
+      }
+    },
+    {
+      "label": "an avatar\u0027s own groups are forgotten when they change",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000002\u0026AgentIDs=00000000-0000-4000-8000-FFFF00000003%3BHTTP%3A%2F%2FELSEWHERE.EXAMPLE%3A8002%2F%3BVISITING\u002BPERSON",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "4f4b",
+      "subject": {
+        "kind": "agent",
+        "value": "00000000-0000-4000-8000-FFFF00000003;HTTP://ELSEWHERE.EXAMPLE:8002/;VISITING PERSON"
+      },
+      "fetches_before": 1,
+      "fetches_after": 2,
+      "expect": {
+        "groups": [
+          "00000000-0000-4000-8000-ffff00000002"
+        ],
+        "agents": [
+          "00000000-0000-4000-8000-FFFF00000003;HTTP://ELSEWHERE.EXAMPLE:8002/;VISITING PERSON"
+        ]
+      }
+    },
+    {
+      "label": "an avatar not named keeps what is cached",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000002",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "4f4b",
+      "subject": {
+        "kind": "agent",
+        "value": "00000000-0000-4000-8000-ffff00000003;http://elsewhere.example:8002/;Visiting Person"
+      },
+      "fetches_before": 1,
+      "fetches_after": 1,
+      "expect": {
+        "groups": [
+          "00000000-0000-4000-8000-ffff00000002"
+        ],
+        "agents": []
+      }
+    },
+    {
+      "label": "a malformed group is left out and the good one forgotten",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "GroupIDs=00000000-0000-4000-8000-ffff00000001,not-a-uuid,00000000-0000-0000-0000-000000000000\u0026Other=00000000-0000-4000-8000-ffff00000002",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "4f4b",
+      "subject": {
+        "kind": "group",
+        "value": "00000000-0000-4000-8000-ffff00000001"
+      },
+      "fetches_before": 1,
+      "fetches_after": 2,
+      "expect": {
+        "groups": [
+          "00000000-0000-4000-8000-ffff00000001"
+        ],
+        "agents": []
+      }
+    },
+    {
+      "label": "an empty body takes and forgets nothing",
+      "kind": "changed",
+      "method": "POST",
+      "target": "/groups-changed",
+      "body": "",
+      "key": "the groups key",
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "4f4b",
+      "subject": {
+        "kind": "group",
+        "value": "00000000-0000-4000-8000-ffff00000001"
+      },
+      "fetches_before": 1,
+      "fetches_after": 1,
+      "expect": {
+        "groups": [],
+        "agents": []
+      }
+    },
+    {
+      "label": "the gathered changes post once per distinct server",
+      "kind": "notifier",
+      "gather_ms": 100,
+      "servers": [
+        "http://sim-a.example:9000/",
+        "http://sim-a.example:9000",
+        "http://SIM-A.example:9000/",
+        "http://sim-b.example:9010/"
+      ],
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": null
+        },
+        {
+          "group": "00000000-0000-4000-8000-ffff00000006",
+          "agent": null
+        },
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": null
+        }
+      ],
+      "posts": [
+        {
+          "url": "http://sim-a.example:9000/groups-changed",
+          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000005%2C00000000-0000-4000-8000-ffff00000006",
+          "key": "the groups key"
+        },
+        {
+          "url": "http://sim-b.example:9010/groups-changed",
+          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000005%2C00000000-0000-4000-8000-ffff00000006",
+          "key": "the groups key"
+        }
+      ],
+      "wait_ms": 5000,
+      "quiet_ms": 300
+    },
+    {
+      "label": "a region server that cannot be reached does not stop the others",
+      "kind": "notifier",
+      "gather_ms": 50,
+      "servers": [
+        "http://down.example/",
+        "http://up.example/"
+      ],
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": null
+        }
+      ],
+      "posts": [],
+      "wait_ms": 5000,
+      "quiet_ms": 300,
+      "fail_prefix": "http://down",
+      "reached": [
+        "http://up.example/groups-changed"
+      ]
+    },
+    {
+      "label": "a notice carries its agents too",
+      "kind": "notifier",
+      "gather_ms": 100,
+      "servers": [
+        "http://sim-c.example:9020/"
+      ],
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": "00000000-0000-4000-8000-ffff00000007"
+        },
+        {
+          "group": "00000000-0000-4000-8000-ffff00000006",
+          "agent": "00000000-0000-4000-8000-ffff00000008;http://elsewhere.example:8002/;Visiting Person"
+        }
+      ],
+      "posts": [
+        {
+          "url": "http://sim-c.example:9020/groups-changed",
+          "body": "GroupIDs=00000000-0000-4000-8000-ffff00000005%2C00000000-0000-4000-8000-ffff00000006\u0026AgentIDs=00000000-0000-4000-8000-ffff00000007%2C00000000-0000-4000-8000-ffff00000008%3Bhttp%3A%2F%2Felsewhere.example%3A8002%2F%3BVisiting\u002BPerson",
+          "key": "the groups key"
+        }
+      ],
+      "wait_ms": 5000,
+      "quiet_ms": 300
+    },
+    {
+      "label": "a zero group tells nothing",
+      "kind": "notifier",
+      "gather_ms": 50,
+      "servers": [
+        "http://sim-d.example:9030/"
+      ],
+      "changes": [
+        {
+          "group": "00000000-0000-0000-0000-000000000000",
+          "agent": "00000000-0000-4000-8000-ffff00000007"
+        }
+      ],
+      "posts": [],
+      "wait_ms": 1000,
+      "quiet_ms": 300
+    },
+    {
+      "label": "a disposed notifier tells nothing",
+      "kind": "notifier",
+      "gather_ms": 50,
+      "servers": [
+        "http://sim-e.example:9040/"
+      ],
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": null
+        }
+      ],
+      "posts": [],
+      "wait_ms": 1000,
+      "quiet_ms": 300,
+      "dispose": true
+    },
+    {
+      "label": "a failed server listing sends nothing",
+      "kind": "notifier",
+      "gather_ms": 50,
+      "servers": [
+        "http://sim-f.example:9050/"
+      ],
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": null
+        }
+      ],
+      "posts": [],
+      "wait_ms": 1000,
+      "quiet_ms": 300,
+      "listing_fails": true
+    },
+    {
+      "label": "an empty server list sends nothing",
+      "kind": "notifier",
+      "gather_ms": 50,
+      "servers": [],
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": null
+        }
+      ],
+      "posts": [],
+      "wait_ms": 1000,
+      "quiet_ms": 300
+    },
+    {
+      "label": "the real post carries the wire the port mirrors",
+      "kind": "wire",
+      "changes": [
+        {
+          "group": "00000000-0000-4000-8000-ffff00000005",
+          "agent": "00000000-0000-4000-8000-ffff00000008;http://elsewhere.example:8002/;Visiting Person"
+        }
+      ],
+      "request_line": "POST /groups-changed HTTP/1.1",
+      "headers": [
+        [
+          "Host",
+          "127.0.0.1:\u003Cport\u003E"
+        ],
+        [
+          "X-OpenSim-Groups-Key",
+          "the groups key"
+        ],
+        [
+          "Connection",
+          "close"
+        ],
+        [
+          "Content-Type",
+          "application/x-www-form-urlencoded"
+        ],
+        [
+          "Content-Length",
+          "152"
+        ]
+      ],
+      "body": "47726f75704944733d30303030303030302d303030302d343030302d383030302d666666663030303030303035264167656e744944733d30303030303030302d303030302d343030302d383030302d66666666303030303030303825334268747470253341253246253246656c736577686572652e6578616d706c65253341383030322532462533425669736974696e672b506572736f6e",
+      "reply_status": 200,
+      "reply_body": "OK"
+    }
+  ]
+}
