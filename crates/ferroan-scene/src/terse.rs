@@ -993,14 +993,22 @@ impl ViewerFeed {
         self.wake.notify_one();
     }
 
-    /// The waiting terrain patches, oldest first. A later call is empty
-    /// until the frame's next check produces more.
-    pub fn take_terrain_patches(&self) -> Vec<TerrainLayer> {
+    /// At most `max` waiting terrain patches, oldest first. A later call is
+    /// empty until the frame's next check produces more. The circuit asks for
+    /// a bounded number per pass — the room the land bucket's reliable window
+    /// leaves — and what it does not take stays here, where
+    /// [`MAX_TERRAIN_PATCHES`] bounds the queue and `region.terrain-patches`
+    /// reports the refusal, the shape [`Self::take_avatar_packets`] gives the
+    /// avatar queue.
+    pub fn take_terrain_patches(&self, max: usize) -> Vec<TerrainLayer> {
         let mut patches = self
             .terrain_patches
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        patches.drain(..).collect()
+        // The oldest `max`, the clamp `AvatarPackets::take` makes: a `drain`
+        // past the queue's own length is a panic, not an empty answer.
+        let count = max.min(patches.len());
+        patches.drain(..count).collect()
     }
 
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
@@ -2296,9 +2304,12 @@ mod tests {
         }
         feed.push_terrain_patch(layer);
         assert!(ferroan_diag::metrics().contains("region.terrain-patches"));
-        let taken = feed.take_terrain_patches();
+        let taken = feed.take_terrain_patches(usize::MAX);
         assert_eq!(taken.len(), 4096, "the waiting patches stay");
-        assert!(feed.take_terrain_patches().is_empty(), "the queue drains");
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "the queue drains"
+        );
         let readout = ferroan_diag::render();
         assert!(
             readout

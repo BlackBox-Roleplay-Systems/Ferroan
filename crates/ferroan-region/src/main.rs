@@ -3849,8 +3849,8 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.take_wind()
     }
 
-    fn take_terrain_patches(&self) -> Vec<ferroan_scene::TerrainLayer> {
-        self.feed.take_terrain_patches()
+    fn take_terrain_patches(&self, max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        self.feed.take_terrain_patches(max)
     }
 
     fn time_dilation(&self) -> f32 {

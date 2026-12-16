@@ -523,8 +523,10 @@ impl crate::EntityUpdates for TerrainSource {
         Vec::new()
     }
 
-    fn take_terrain_patches(&self) -> Vec<ferroan_scene::TerrainLayer> {
-        std::mem::take(&mut *self.patches.lock().unwrap())
+    fn take_terrain_patches(&self, max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        let mut patches = self.patches.lock().unwrap();
+        let count = max.min(patches.len());
+        patches.drain(..count).collect()
     }
 }
 
@@ -692,6 +694,65 @@ async fn a_stalled_window_leaves_terrain_patches_in_the_feed() {
     assert!(
         terrain_layers(&io.sent.lock().unwrap()).is_empty(),
         "a stalled feed sends no terrain patch"
+    );
+}
+
+/// The land bucket's own window bounds what one pass moves, the cap
+/// `take_avatar_packets` computes for the avatar outbox. With `pending_land`
+/// already holding the whole reliable window there is no room left, so the
+/// frame's terrain patches stay in the feed, where `region.terrain-patches`
+/// bounds them, instead of joining a queue `drain_land` empties only as fast as
+/// the acknowledgements and the LAND budget allow. Dropping the cap reddens
+/// this: the two patches would leave the feed for `pending_land` behind the
+/// window's own backlog. The test above is the other half of the same gate —
+/// that one stalls the window so nothing moves, this one fills it so the room
+/// is zero while the ack gate is still open.
+#[tokio::test(start_paused = true)]
+async fn a_full_land_window_leaves_terrain_patches_in_the_feed() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(TerrainSource::default());
+    let mut state = State::new(captured_config(), terrain_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+    assert!(
+        state.unacked.len() <= ACK_STALL,
+        "the ack gate is open, so the stall above is not what holds these: {}",
+        state.unacked.len()
+    );
+
+    // Fill the window the patches would join. The arrival's own overlay chunks
+    // ride in it, so the fill is what is left under `MAX_UNACKED`.
+    for _ in state.pending_land.len()..MAX_UNACKED {
+        state.pending_land.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+    assert_eq!(
+        state.pending_land.len(),
+        MAX_UNACKED,
+        "the land bucket holds the whole reliable window"
+    );
+    source.patches.lock().unwrap().extend_from_slice(&[
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![0x08, 0x01, 16, 0x4c, 7, 7],
+        },
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        },
+    ]);
+
+    state.advance_throttle(Duration::from_millis(200));
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        source.patches.lock().unwrap().len(),
+        2,
+        "the pass found no room and left both patches in the feed"
     );
 }
 

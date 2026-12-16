@@ -1789,6 +1789,14 @@ impl State {
     /// shape `take_avatar_packets` gives the avatar queue and
     /// `region.avatar-packets`. An encode failure already reported
     /// (`UDP_DATAGRAM`); a one-patch `LayerData` stays far under the bound.
+    ///
+    /// One pass moves at most the room the reliable window leaves, the cap
+    /// `take_avatar_packets` computes for the avatar outbox: `pending_land` is
+    /// a queue of its own and `drain_land` sends on the ack gate and the LAND
+    /// budget, so a viewer whose acknowledgements or whose budget run slower
+    /// than the frame's production would otherwise grow it past the feed's
+    /// bound. What does not move stays in the feed, where
+    /// `region.terrain-patches` bounds it and reports.
     fn take_terrain_patches(&mut self) {
         // The land bucket's ACK gate, the comparison `drain_land` sends on:
         // past the stall nothing leaves, so moving patches now would only grow
@@ -1796,10 +1804,18 @@ impl State {
         if self.unacked.len() > ACK_STALL {
             return;
         }
+        // The room left under the reliable window over what the land bucket
+        // already holds — the arrival's own land packets and the overlay chunks
+        // ride ahead of these — the same subtraction `take_avatar_packets`
+        // makes for the task outbox.
+        let room = MAX_UNACKED.saturating_sub(self.pending_land.len() + self.unacked.len());
+        if room == 0 {
+            return;
+        }
         let layers = self
             .feed
             .as_ref()
-            .map(|feed| feed.updates.take_terrain_patches())
+            .map(|feed| feed.updates.take_terrain_patches(room))
             .unwrap_or_default();
         for layer in layers {
             let mut message = LayerData::default();

@@ -430,12 +430,15 @@ pub trait EntityUpdates: Send + Sync {
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         None
     }
-    /// The terrain `LayerData` patches the frame's terrain check produced for
-    /// this viewer since the last take, oldest first. The pin's legacy
-    /// `SendToClients` (`TerrainModule.cs` 1126-1165) sends one patch per
-    /// tainted patch to every client at once; a feed that never reaches the
-    /// terrain gate leaves this empty.
-    fn take_terrain_patches(&self) -> Vec<ferroan_scene::TerrainLayer> {
+    /// At most `max` of the terrain `LayerData` patches the frame's terrain
+    /// check produced for this viewer since the last take, oldest first. The
+    /// pin's legacy `SendToClients` (`TerrainModule.cs` 1126-1165) sends one
+    /// patch per tainted patch to every client at once; a feed that never
+    /// reaches the terrain gate leaves this empty. The circuit asks for the
+    /// room the land bucket's reliable window leaves and the rest wait in the
+    /// feed, bounded by `region.terrain-patches`, as
+    /// [`Self::take_avatar_packets`] does for the avatar queue.
+    fn take_terrain_patches(&self, _max: usize) -> Vec<ferroan_scene::TerrainLayer> {
         Vec::new()
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.

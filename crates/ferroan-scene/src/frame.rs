@@ -48032,7 +48032,7 @@ mod tests {
             .modify_terrain(estate, vec![point_raise(128.0)])
             .unwrap();
         wait_frames(&frame, 5);
-        let layers = feed.take_terrain_patches();
+        let layers = feed.take_terrain_patches(usize::MAX);
         assert_eq!(
             layers.len(),
             4,
@@ -48044,7 +48044,10 @@ mod tests {
             assert_eq!(layer.kind, 0x4c);
             assert!(!layer.data.is_empty(), "the patch carries a body");
         }
-        assert!(feed.take_terrain_patches().is_empty(), "the queue drains");
+        assert!(
+            feed.take_terrain_patches(usize::MAX).is_empty(),
+            "the queue drains"
+        );
     }
 
     /// The pin's cooldown is one module-wide field (1369-1370, stamped in the
@@ -48065,7 +48068,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 5);
         assert_eq!(
-            feed.take_terrain_patches().len(),
+            feed.take_terrain_patches(usize::MAX).len(),
             4,
             "the first block's patches alone: the second fell inside the window"
         );
@@ -48075,7 +48078,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 5);
         assert_eq!(
-            feed.take_terrain_patches().len(),
+            feed.take_terrain_patches(usize::MAX).len(),
             1,
             "the second brush's single patch, (6,6)"
         );
@@ -48104,7 +48107,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 5);
         assert!(
-            feed.take_terrain_patches().is_empty(),
+            feed.take_terrain_patches(usize::MAX).is_empty(),
             "every cell of the stranger's brush was refused"
         );
         frame
@@ -48112,7 +48115,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 5);
         assert_eq!(
-            feed.take_terrain_patches().len(),
+            feed.take_terrain_patches(usize::MAX).len(),
             4,
             "the estate override answers before BlockTerraform"
         );
@@ -48188,7 +48191,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 5);
         assert_eq!(
-            feed.take_terrain_patches().len(),
+            feed.take_terrain_patches(usize::MAX).len(),
             4,
             "the point brush at 128 paints its four patches"
         );
@@ -48210,7 +48213,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 5);
         assert!(
-            feed.take_terrain_patches().is_empty(),
+            feed.take_terrain_patches(usize::MAX).is_empty(),
             "the non-point block painted nothing, and the point block after it \
              fell inside the window the non-point block stamped"
         );
