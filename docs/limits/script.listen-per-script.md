@@ -1,0 +1,5 @@
+# `script.listen-per-script`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.listen-per-script` | 64 listens per script as shipped, 65 by code default | `crates/ferroan-scripting/src/listens.rs` | hard | `[LL-Functions] max_listens_per_script` | `PhloxListenManager.DefaultMaxListensPerScript` is 65, SL's count and `WorldCommModule`'s `m_maxhandles`, and the shipped `RegionServerDefaults.ini` 2184 sets 64. A value below 1 means no limit, normalised to 2,147,483,647 — the reference's signed maximum (`PhloxListenManager.cs` 169–171, 205–208), which is also the domain the signed handle lives in; a cap the reference's reader cannot represent clamps to the same maximum. `Add` counts every listen the script holds, active or switched off, and refuses the one past the cap with -1 (255–261); the P4.19c recording's refused 65th listen is that cap. A script holding every handle of the signed domain is refused with -1 like a full cap, and the scan checks that boundary without allocating registrations. Ferroan reports the refusal. |
