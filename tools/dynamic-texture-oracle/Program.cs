@@ -695,10 +695,21 @@ static class Program
 
     /// <summary>
     /// The hex of <paramref name="bytes"/> with every occurrence of
-    /// <paramref name="maskFrom"/>'s raw bytes replaced by the token's. The
-    /// guard reads the two containments against each other, so a byte order
-    /// the mask does not land in fails the run instead of recording the raw
-    /// random id.
+    /// <paramref name="maskFrom"/>'s raw bytes replaced by the token's. Both
+    /// callers hand in an id they have just written into those bytes - the
+    /// returned asset id in the stored texture entry, and the same id in the
+    /// terse packet's texture section - so the containment is required and
+    /// its absence aborts <c>generate</c> rather than recording the raw random
+    /// id, which <c>verify</c> compares byte for byte and which differs on
+    /// every run.
+    ///
+    /// The check cannot be read off the replacement. <c>Replace</c> puts the
+    /// token in the output exactly when it replaced something, so comparing
+    /// the input's containment of <c>from</c> against the output's containment
+    /// of <c>token</c> is a tautology in one direction and, in the other, a
+    /// false positive: it fires only when the token was already in the bytes,
+    /// and stays silent - the case that matters - when the id's byte order did
+    /// not land and nothing was replaced at all.
     /// </summary>
     static string MaskedHex(byte[] bytes, UUID maskFrom)
     {
@@ -708,15 +719,11 @@ static class Program
             return hex;
         }
         string from = Hex(maskFrom.GetBytes());
-        string token = Hex(MaskToken.GetBytes());
-        string masked = hex.Replace(from, token);
-        bool had = hex.Contains(from, StringComparison.Ordinal);
-        bool has = masked.Contains(token, StringComparison.Ordinal);
-        if (had != has)
+        if (!hex.Contains(from, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("the id mask did not land; the recorded bytes' id order is not the UUID's");
+            throw new InvalidOperationException("the id " + maskFrom + " is not in the recorded bytes in any byte order, so the mask cannot land; the fixture would carry a per-run random id");
         }
-        return masked;
+        return hex.Replace(from, Hex(MaskToken.GetBytes()));
     }
 
     static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
