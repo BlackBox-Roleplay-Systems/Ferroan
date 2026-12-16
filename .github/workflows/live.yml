@@ -134,6 +134,8 @@ jobs:
           cargo xtask load-oar-options verify
           cargo xtask oar-save verify
           cargo xtask iar verify
+          cargo xtask iar-save verify
+          cargo xtask iar-save crosscheck
           cargo xtask terrain-member verify
           cargo xtask maptile verify
           cargo xtask object-media verify
