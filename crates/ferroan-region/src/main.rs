@@ -6164,6 +6164,16 @@ mod tests {
             body.contains("frame\n        .set_region_handle(config.handle())"),
             "the terrain load must install the region's own handle, argument whole"
         );
+        // One install of the handle in this function. The sound line at its
+        // end writes the same frame field through `Request::Sound`, so a
+        // second `set_region_handle` here would be a duplicate the match
+        // above cannot tell apart from the first, and the record's "idempotent
+        // pair" would be describing two calls of one kind.
+        assert_eq!(
+            body.matches("set_region_handle(").count(),
+            1,
+            "load_terrain installs the region handle once"
+        );
         let server = ferroan_config::Config::parse(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
@@ -6202,14 +6212,20 @@ mod tests {
     /// literals below stand for — and then the e2e test's socket flow against
     /// the frame the load returned, so the load's install outcome is pinned on
     /// the wire. What reddens what is measured, not assumed — the battery at
-    /// this tip: the flag call is the module's only writer, so re-argumenting
-    /// it to false is the pin's silence, the driven test's 30 s wait for the
-    /// reply and its red beside the source match's (`load-dwell` reddens
-    /// both). The handle install is an idempotent pair — the sound line's own
-    /// `config.handle()` argument writes the same frame field after the dwell
-    /// call (`frame.rs` 6885-6892, Q610) — so re-argumenting only the dwell
-    /// call leaves the outcome correct: the driven test stays green and the
-    /// source match reddens (`load-handle`), which is the pair dividing the
+    /// this tip, both halves re-run when the first-pass review asked for it:
+    /// the flag call is the module's only writer, so re-argumenting it to
+    /// false is the pin's silence, the driven test's 30 s wait for the reply
+    /// and its red beside the source match's (`load-dwell` reddens both). The
+    /// handle install is an idempotent pair: the second writer is this
+    /// function's own sound line, `set_sound(config.sound_max_distance,
+    /// config.handle())`, the last install `load_terrain` makes, and its
+    /// `Request::Sound` arm writes the same frame field after the dwell call
+    /// (Q610; `docs/found/Q654.md` names the arm's lines at the tip the
+    /// battery ran at). So re-argumenting only the dwell call leaves the
+    /// outcome correct — the driven test stays green and the source match
+    /// reddens alone (`load-handle`) — while re-argumenting the sound line's
+    /// reddens the driven test at the pin's parcel id and Q610's own driven
+    /// test, so neither call is decoration. That is the pair dividing the
     /// work — the text match pins each call's own line, and the driven test
     /// reddens when no writer leaves the frame with the right handle: the
     /// handle packs the fake id's first eight bytes little-endian
