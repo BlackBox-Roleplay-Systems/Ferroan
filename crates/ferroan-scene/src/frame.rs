@@ -22826,6 +22826,28 @@ mod tests {
         }
     }
 
+    /// Assert the frame's step count stays at `held` for `window`.
+    ///
+    /// A stopped worker has no value to wait for, so the window is the budget
+    /// and every read inside it has to agree — the shape the region crate's
+    /// `physics_flag_held` uses for the same claim. One read after one sleep
+    /// samples the window once; a wrong physics key value steps the worker and
+    /// reddens this on the first read inside it.
+    fn physics_steps_held(frame: &TerrainFrame, held: i64, window: Duration) {
+        let deadline = std::time::Instant::now() + window;
+        loop {
+            let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+            assert_eq!(
+                pose.total_steps, held,
+                "the worker kept stepping after its flag stopped it"
+            );
+            if std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Wait for the frame loop to run one more tick. The loop ticks every
     /// `frame_wait` (91 ms at `FRAME_TIME`), and the deadline is the same five
     /// seconds the physics waits use, so a loaded host slows this test rather
@@ -45939,14 +45961,15 @@ mod tests {
                 "the worker's flag follows the request only with the module"
             );
             let held = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
-            std::thread::sleep(Duration::from_millis(400));
-            let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
             if commands_present {
-                assert_eq!(
-                    pose.total_steps, held.total_steps,
-                    "the module present: the worker stopped"
-                );
+                // The worker stopped, so there is no value to wait for: the
+                // window is polled and every read inside it has to agree.
+                physics_steps_held(&frame, held.total_steps, Duration::from_millis(400));
             } else {
+                // The worker kept stepping, so this waits for its next step
+                // against a budget rather than against a wall clock, and a
+                // loaded host slows the test instead of failing it.
+                let pose = wait_for_physics_steps(&frame, held.total_steps + 1);
                 assert!(
                     pose.total_steps > held.total_steps,
                     "the module absent: the worker kept stepping"
