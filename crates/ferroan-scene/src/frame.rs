@@ -21629,11 +21629,18 @@ impl Scene {
             let Some(_guard) = try_terrain_modify(&self.terrain_modify) else {
                 continue;
             };
-            // `bool god = m_scene.Permissions.IsGod(user);` (1378). The
-            // pin's only `OnIsAdministrator` handler is the permissions
-            // module's own `IsAdministrator` (`PermissionsModule.cs` 257),
-            // so `IsGod` is the administrator fold.
-            let god = self.is_administrator(agent);
+            // `bool god = m_scene.Permissions.IsGod(user);` (1378), and
+            // `if (!god) EnforceEstateLimits(...)` (1424-1425) is the only
+            // thing it gates. It is not the administrator fold: the
+            // handler-less facade answers true (`Scene.Permissions.cs`
+            // 883-895) and the bypass key answers `m_bypassPermissionsValue`
+            // (`PermissionsModule.cs` 640-643, whose value is true at 82), so
+            // a region with no permissions module or with
+            // `serverside_object_permissions = false` skips the clamp for a
+            // stranger. [`Self::is_god`] is that fold, and the fixture's
+            // `no-module-skips-limits` and `bypass-skips-limits` rows record
+            // the pin's answer for both.
+            let god = self.is_god(agent);
             if input.north == input.south && input.east == input.west {
                 self.paint_point_brush(agent, god, input, &mut *map);
             }
@@ -22133,6 +22140,37 @@ impl Scene {
         self.parcels
             .as_ref()
             .is_some_and(|parcels| parcels.is_administrator(agent))
+    }
+
+    /// `Scene.Permissions.IsGod` (`Scene.Permissions.cs` 883-895) with the
+    /// permissions module's handler behind it: the flag the terrain brush's
+    /// estate clamp reads (`TerrainModule.cs` 1378, gating 1424-1425 in the
+    /// point branch and 1525-1526 in the flood branch, which is Q728's).
+    ///
+    /// It is not [`Self::is_administrator`], and the difference is the whole of
+    /// it. The facade answers **true** when `OnIsAdministrator` has no handler,
+    /// which is a region with no `DefaultPermissionsModule` — its `Initialise`
+    /// returns at 150-151 before 257 subscribes the handler — so every brush
+    /// there skips the estate clamp, a stranger included. With the module
+    /// loaded and `serverside_object_permissions = false`, `m_bypassPermissions`
+    /// (158) makes `IsGridAdministrator` answer `m_bypassPermissionsValue`
+    /// (640-643), whose initializer is true (82), so `IsAdministrator`
+    /// (617-631) reports any non-nil agent as god and the clamp is skipped
+    /// again. `IsAdministrator` refuses the nil UUID first (619-620), which is
+    /// the bypass arm's `!agent.is_nil()`.
+    ///
+    /// The region installs the mode from `config.staff_permissions` folded
+    /// one-to-one, and the parcel map's administrator callback behind the
+    /// Enforce arm (`ferroan-region`'s `main.rs`). The fixture rows
+    /// `no-module-skips-limits` and `bypass-skips-limits` record the pin's own
+    /// answer for the two configurations, and
+    /// [`crate::terrain_brush::BrushWorld::god`] is what the brush reads.
+    fn is_god(&self, agent: Uuid) -> bool {
+        match self.permission_mode {
+            PermissionMode::NoModule => true,
+            PermissionMode::Bypass => !agent.is_nil(),
+            PermissionMode::Enforce => self.is_administrator(agent),
+        }
     }
 
     fn offer_priority(&self, viewer: Uuid, local_id: u32) -> Option<u8> {
@@ -48186,6 +48224,76 @@ mod tests {
             21.0,
             "the point block the window refused is untouched"
         );
+    }
+
+    /// The estate clamp is gated on the pin's `IsGod` and not on the
+    /// administrator rule (`TerrainModule.cs` 1378 with its `if (!god)` at
+    /// 1424-1425), and the two differ exactly where the handler is absent or
+    /// bypassing. One geometry, three arms: a flat 18 m map, the fixture's own
+    /// brush — size 4 at (16, 16), strength 4, the +4 raise its `seconds`
+    /// carries — and a 0.5 m `TerrainRaiseLimit`, the limit
+    /// `god-skips-limits` and `limits-clamp-nongod` use. What the pin leaves
+    /// alone is recorded: `no-module-skips-limits` and `bypass-skips-limits`
+    /// carry the same 45 cells `god-skips-limits` does, the centre at exactly
+    /// 22.0 (`41b00000`), while `limits-clamp-nongod` — the arm with no god —
+    /// has all 45 at 18.5 (`41940000`), `bakedHeight + maxDelta`
+    /// (`LimitChannelChanges`, 1105-1107). The Enforce arm below is that
+    /// control: a bare scene installs no grid level and no administrator rule,
+    /// so `IsAdministrator` answers no and the clamp runs.
+    ///
+    /// The mode, the two limits and the baked baseline are the fields the region
+    /// installs in production — `config.staff_permissions` folded one-to-one,
+    /// the region-settings row, the store's `bakedterrain` row — poked here as
+    /// the unknown-action test pokes `baked`, because what this test is about
+    /// is the fold the frame reads when the post arrives, and
+    /// [`Scene::is_god`] is that fold.
+    #[test]
+    fn only_is_god_skips_the_estate_limits_not_the_administrator_rule() {
+        let estate = Uuid::from_u128(0x624_0007);
+        let stranger = Uuid::from_u128(0x624_0008);
+        let arms = [
+            (PermissionMode::Enforce, estate, 18.5, "limits-clamp-nongod"),
+            (
+                PermissionMode::NoModule,
+                stranger,
+                22.0,
+                "no-module-skips-limits",
+            ),
+            (
+                PermissionMode::Bypass,
+                stranger,
+                22.0,
+                "bypass-skips-limits",
+            ),
+        ];
+        for (mode, agent, centre, row) in arms {
+            let mut scene = bare_scene();
+            scene.permission_mode = mode;
+            scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(estate, 0)));
+            scene.region_info.settings.terrain_raise_limit = 0.5;
+            scene.region_info.settings.terrain_lower_limit = -0.5;
+            let map = Heightmap::from_cells(256, 256, vec![18.0; 256 * 256]);
+            scene.baked = Some(map.clone());
+            let mut map = map;
+            apply_inbound(
+                Inbound::ModifyTerrain {
+                    agent,
+                    blocks: vec![point_raise(16.0)],
+                },
+                &mut scene,
+                Some(&mut map),
+            );
+            assert_eq!(
+                map.cells().iter().filter(|cell| **cell != 18.0).count(),
+                45,
+                "{mode:?}: the brush painted the {row} row's 45 cells"
+            );
+            assert_eq!(
+                map.cell_height(16, 16),
+                centre,
+                "{mode:?}: the centre cell is what {row} records at the pin"
+            );
+        }
     }
 
     /// One list of roots in attach order goes to every open viewer, a child
