@@ -1,6 +1,6 @@
 format 1
 byte_order little-endian
-source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 906-1010 1018-1249 1251-1343 1357-1520 1640-1670 1817-1875 2032-2078 2138-2317 2407-2543 2659-2756 2966-2977 3040-3115 3122-3413 3438-3540
+source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 906-1010 1018-1249 1251-1343 1357-1520 1640-1670 1817-1875 2032-2078 2122-2383 2407-2543 2659-2756 2966-2977 3040-3115 3122-3413 3438-3540
 source HalcyonVehicleLaws.cs 79-102 536-578 623-647
 source VehicleSpring.cs 12-82
 source VehicleStepProvider.cs 30-160
@@ -8,6 +8,7 @@ source JoltPrim.cs 2663-2678
 source VehicleStepSplitTests.cs 24-156
 source VehicleBehaviourRig.cs 19-137
 source IVehicleBody.cs 42-100
+source Harness.cs 385-389
 clock 2000-01-01T00:00:00Z
 ticks_per_second 10000000
 update 3CB60B61
@@ -173,6 +174,160 @@ final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00
 show final_z 42C83974
 show final_linear_z 3F1041FE
 show final_gravity_factor 00000000
+case hover-water-only
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; HoverWaterOnly; BUOYANCY=1; HOVER_TIMESCALE=1; HOVER_EFFICIENCY=1; HOVER_HEIGHT=8; body z=29; 300x StepUpdate(Update,1)
+access 6AD2DCB0E3A8379FACF05B0EBB6CF0B85B83D619CEBD27E763D4F0066B38CC5D
+trace 760312A5302ABEEBD641696D2DAAD23694D8F7C268B926F632ED69FEEB6DB3C7
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 BC0C5A6A 41E013FC 00000000
+show final_z 41E013FC
+show final_linear_z BC0C5A6A
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000007
+show hover_on 1
+show hover_target 41E00000
+show hover_up_only 0
+case hover-terrain-only
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; HoverTerrainOnly; BUOYANCY=1; HOVER_TIMESCALE=1; HOVER_EFFICIENCY=1; HOVER_HEIGHT=8; body z=32; 300x StepUpdate(Update,1)
+access 87FE3D946CC8F5880B7BB9E76FD0C6B1568129CF1E8824F2B93F0C0D5D9CF2F0
+trace BD1C6E3E6929CD6A9965DC466F931FF6A913C7252F8C504BC90253059F112F5B
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 3C0C5C44 4203F602 00000000
+show final_z 4203F602
+show final_linear_z 3C0C5C44
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 0000000B
+show hover_on 1
+show hover_target 42040000
+show hover_up_only 0
+case hover-global-height
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; HoverGlobalHeight; BUOYANCY=1; HOVER_TIMESCALE=1; HOVER_EFFICIENCY=1; HOVER_HEIGHT=40; body z=41; 300x StepUpdate(Update,1)
+access 32B536616F3A1F50D720FABD655CD01186A7DBF055CEF587A8242D4C5096FA78
+trace CD4C3A059BCACADCE9B77E57F0D9822EEBD22A766565ABEE32087B0BBA33ACC1
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 BC0C5C44 422009FE 00000000
+show final_z 422009FE
+show final_linear_z BC0C5C44
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000013
+show hover_on 1
+show hover_target 42200000
+show hover_up_only 0
+case hover-water-and-terrain-flags
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; HoverWaterOnly; HoverTerrainOnly; BUOYANCY=1; HOVER_TIMESCALE=1; HOVER_EFFICIENCY=1; HOVER_HEIGHT=8; body z=32; 300x StepUpdate(Update,1)
+access D520EC68112988733860F2E0821377B282AF6685B55DBD2A8D87E4633E6FF4B7
+trace BD1C6E3E6929CD6A9965DC466F931FF6A913C7252F8C504BC90253059F112F5B
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 3C0C5C44 4203F602 00000000
+show final_z 4203F602
+show final_linear_z 3C0C5C44
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 0000000F
+show hover_on 1
+show hover_target 42040000
+show hover_up_only 0
+case hover-no-hover-flag
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; BUOYANCY=1; HOVER_TIMESCALE=1; HOVER_EFFICIENCY=1; HOVER_HEIGHT=8; body z=32; 300x StepUpdate(Update,1)
+access D520EC68112988733860F2E0821377B282AF6685B55DBD2A8D87E4633E6FF4B7
+trace BD1C6E3E6929CD6A9965DC466F931FF6A913C7252F8C504BC90253059F112F5B
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 3C0C5C44 4203F602 00000000
+show final_z 4203F602
+show final_linear_z 3C0C5C44
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000003
+show hover_on 1
+show hover_target 42040000
+show hover_up_only 0
+case hover-global-height-wins
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; HoverGlobalHeight; HoverWaterOnly; HoverTerrainOnly; BUOYANCY=1; HOVER_TIMESCALE=1; HOVER_EFFICIENCY=1; HOVER_HEIGHT=40; body z=41; 300x StepUpdate(Update,1)
+access 32B536616F3A1F50D720FABD655CD01186A7DBF055CEF587A8242D4C5096FA78
+trace CD4C3A059BCACADCE9B77E57F0D9822EEBD22A766565ABEE32087B0BBA33ACC1
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 BC0C5C44 422009FE 00000000
+show final_z 422009FE
+show final_linear_z BC0C5C44
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 0000001F
+show hover_on 1
+show hover_target 42200000
+show hover_up_only 0
+case hover-up-only-water-above
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverWaterOnly; HoverUpOnly; BUOYANCY=1; HOVER_TIMESCALE=2; HOVER_EFFICIENCY=1; HOVER_HEIGHT=8; body z=29; 6x StepUpdate(Update,1)
+access 27F7F1ECA79426384499253DAD37E2A0F15BE22C919AF15AD8F9D4B2201BE159
+trace B7E28800172B1E84BFDED53589F22DCA93993227F586206DA84B9A7F136EEF4C
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 BFA75DE9 41E72FB9 3F800000
+show final_z 41E72FB9
+show final_linear_z BFA75DE9
+show final_gravity_factor 3F800000
+show terrain 41C80000
+show water 41A00000
+show flags 00000027
+show hover_on 1
+show hover_target 41E00000
+show hover_up_only 1
+case hover-up-only-global-below
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverGlobalHeight; HoverUpOnly; BUOYANCY=1; HOVER_TIMESCALE=2; HOVER_EFFICIENCY=1; HOVER_HEIGHT=40; body z=39; 60x StepUpdate(Update,1)
+access 999568EBE4CCF68713A0EA7C32980E3D4DB19746D370E492536863D54878E935
+trace 8D0480389EA0BA285C493E8BE424A870297E5FA470200A2A33A463DA1C81D3B4
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 3E2EC0AC 421C93C3 00000000
+show final_z 421C93C3
+show final_linear_z 3E2EC0AC
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000033
+show hover_on 1
+show hover_target 42200000
+show hover_up_only 1
+case hover-critically-damped-settle
+op rig car documented secondlife gravity=true; terrain 25, water 20; HoverUpOnly removed; BUOYANCY=1; HOVER_TIMESCALE=2; HOVER_EFFICIENCY=1; HOVER_HEIGHT=5; body z=25.52; 1350x StepUpdate(Update,1)
+access FD0A9EA4631B1BB6AA462185043600BB61C12426FFB7181BCC8B86C913084F73
+trace 76866DE0BC17DA9F6D071F090FAE8C4C4C32344F7E2CC37E5E2ABACA73D1AA72
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 379CBE10 41EFFFDB 00000000
+show final_z 41EFFFDB
+show final_linear_z 379CBE10
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000003
+show hover_on 1
+show hover_target 41F00000
+show hover_up_only 0
+case hover-inworldz-water-only
+op rig car inworldz gravity=true; terrain 25, water 20; HoverUpOnly removed; HoverWaterOnly; BUOYANCY=0; HOVER_TIMESCALE=0.5; HOVER_EFFICIENCY=0.5; HOVER_HEIGHT=8; body z=27; 300x StepUpdate(Update,1)
+access A51C7E6EBC400F8DE20179E9AB7DD76CF9B35E74B1049D2D0CA14AC7A87E92A6
+trace 4A79E8F934D930357BEC351E0FC799523D18712BA0DC4105377FD4978D7FD039
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 3B4152FC 41DF9B75 00000000
+show final_z 41DF9B75
+show final_linear_z 3B4152FC
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000007
+show hover_on 1
+show hover_target 41E00000
+show hover_up_only 0
+case hover-inworldz-up-only-buoyant
+op rig car inworldz gravity=true; terrain 25, water 20; HoverWaterOnly; HoverUpOnly; BUOYANCY=1; HOVER_TIMESCALE=0.5; HOVER_EFFICIENCY=0.5; HOVER_HEIGHT=8; body z=29; 300x StepUpdate(Update,1)
+access 11B6CE4F25F4437E1971389CA81FCF9C0AE3137205A6BB6C2F6EE8394F8C0A02
+trace EA2CA5BB564FB2420DCB15A25D0962A5E18C2E131ED3AA06785918346DC2E80F
+final 00000000 00000000 00000000 3F800000 00000000 00000000 00000000 00000000 00000000 BB4152FC 41E0648B 00000000
+show final_z 41E0648B
+show final_linear_z BB4152FC
+show final_gravity_factor 00000000
+show terrain 41C80000
+show water 41A00000
+show flags 00000027
+show hover_on 1
+show hover_target 41E00000
+show hover_up_only 0
 case attractor-banking-sl
 op rig car documented secondlife gravity=false; LIMIT_ROLL_ONLY removed; VERTICAL_ATTRACTION_TIMESCALE=2; VERTICAL_ATTRACTION_EFFICIENCY=0.5; BANKING_EFFICIENCY=0.5; BANKING_MIX=0; Tilt(15,10); 3x StepUpdate(Update,1)
 access 96859220795D1B68C8190564A5184F14BCA6E27D554A59F554621E1A1E2FF861
@@ -264,4 +419,4 @@ show spike_angular_cuts 1
 show spike_linear_cuts 1
 show final_linear_z 00000000
 show final_angular_y 00000000
-digest F8DB7F45F230896360F6911585E0FE094485CF909A7F55367DC29D22F1D452A9
+digest C084265D03ACC03BDF6BBB2F1792E8DA17869B082541FB25B5F7E20384AA3CC2
