@@ -5288,6 +5288,8 @@ mod tests {
             objects_culling: false,
             probe_parts: false,
             sit_store: false,
+            teleport_probe: None,
+            remote_console: false,
         };
         assert!(region_service_rewrites(&bare).is_empty());
         let wired = RegionStart {
