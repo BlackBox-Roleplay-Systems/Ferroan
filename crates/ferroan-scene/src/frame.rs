@@ -13230,10 +13230,10 @@ impl Scene {
             // squared length is under 1e-6 and keeps the previous value
             // (965-992): a degenerate sit target's seat keeps the rotation
             // the avatar arrived with, and the seated block carries that
-            // retained rotation. This is the only place Ferroan writes the
-            // pose rotation, so the guard here is the setter's
-            // transcription.
-            if crate::sit::rotation_is_usable(rotation) {
+            // retained rotation. Ferroan's other pose-rotation writes stand
+            // in `motion.rs`, where the same rule is already stated as
+            // `usable_rotation`; this reuses that one statement of it.
+            if crate::motion::usable_rotation(rotation) {
                 avatar.pose.rotation = rotation;
             }
         }

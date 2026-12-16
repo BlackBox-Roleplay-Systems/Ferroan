@@ -362,23 +362,6 @@ pub fn seated_world_position(root: &ObjectPart, offset: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The `ScenePresence.Rotation` setter's guard (965-992): a rotation is
-/// usable when every component is finite and its squared length reaches
-/// 1e-6 — the bound the pin's own comment ties to `LLClientView`'s avatar
-/// update serialiser. `Rotation = newRot` (3911) lands in that setter, so a
-/// degenerate sit target's pose rotation is ignored and the avatar keeps the
-/// rotation it arrived with; `fixtures/sit-pose/poses.txt` records the
-/// retained rotation on those rows. Ferroan writes the pose rotation in one
-/// place, the seat, so this guard there is the setter's transcription.
-pub(crate) fn rotation_is_usable(rotation: [f32; 4]) -> bool {
-    rotation.iter().all(|value| value.is_finite())
-        && rotation[0] * rotation[0]
-            + rotation[1] * rotation[1]
-            + rotation[2] * rotation[2]
-            + rotation[3] * rotation[3]
-            >= 1.0e-6
-}
-
 /// `AvatarAppearance`'s default height: `ScenePresence.AddToPhysicalScene`
 /// (5540-5542) sets a zero stored height to 1.9 before the actor is made, and
 /// `AvatarWire::standing` keeps the same default.
@@ -479,10 +462,10 @@ pub(crate) mod pose_fixture {
     }
 
     /// The pose rotations the pin's `Rotation` setter (965-992) ignores —
-    /// the negation of [`super::rotation_is_usable`], the one rule stated
-    /// once.
+    /// the negation of [`crate::motion::usable_rotation`], the one rule
+    /// stated once.
     pub(crate) fn rotation_is_degenerate(rotation: [f32; 4]) -> bool {
-        !super::rotation_is_usable(rotation)
+        !crate::motion::usable_rotation(rotation)
     }
 
     /// The fixture's rows in file order. The layout is the oracle's
