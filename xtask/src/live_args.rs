@@ -114,7 +114,6 @@ impl RunSpec {
     pub(crate) fn rust_avatar(&self) -> bool {
         self.rust_services.iter().any(|service| service == "avatar")
     }
-
     /// True when this grid run serves the grid service from `ferroan-robust`.
     ///
     /// The C# services and regions that use the grid service then point at
@@ -125,6 +124,18 @@ impl RunSpec {
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn rust_grid(&self) -> bool {
         self.rust_services.iter().any(|service| service == "grid")
+    }
+
+    /// True when this grid run points the regions' `[Groups]
+    /// GroupsServerURI` at `ferroan-robust`.
+    ///
+    /// The run must already serve groups remotely — a scenario with a parcel
+    /// seed or `groups_always` — or the request fails instead of starting a
+    /// service nothing points at. The caller lives in the Linux harness;
+    /// tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_groups(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "groups")
     }
 }
 
@@ -138,9 +149,10 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "agentprefs"
             && service != "avatar"
             && service != "grid"
+            && service != "groups"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar and grid"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs, avatar, grid and groups"
             ));
         }
     }
@@ -393,8 +405,9 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "griduser" => crate::form_compare::compare_griduser(),
         "agentprefs" => crate::form_compare::compare_agentprefs(),
         "avatar" => crate::avatar_live::compare(),
+        "groups" => crate::form_compare::compare_groups(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs and avatar; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, grid, presence, agentprefs, avatar and groups; {service} is not wired yet"
         ))),
     }
 }
@@ -894,8 +907,15 @@ mod tests {
         assert!(avatar.rust_avatar());
         assert!(!avatar.rust_accounts());
         assert!(!avatar.rust_auth());
+        let groups = run(&["run", "login", "grid", "--rust", "groups"]);
+        assert!(groups.rust_groups());
+        assert!(!groups.rust_assets());
+        let avatar_groups = run(&["run", "login", "grid", "--rust", "avatar,groups"]);
+        assert!(avatar_groups.rust_avatar() && avatar_groups.rust_groups());
         assert!(require_known_services(&griduser.rust_services).is_ok());
         assert!(require_known_services(&avatar.rust_services).is_ok());
+        assert!(require_known_services(&groups.rust_services).is_ok());
+        assert!(require_known_services(&avatar_groups.rust_services).is_ok());
     }
 
     #[test]
@@ -919,9 +939,10 @@ mod tests {
         assert!(both.rust_grid());
         assert!(both.ferroan_region);
         assert!(require_known_services(&both.rust_services).is_ok());
-        // The refusal message ends on the list's last entry, grid (Q29f).
+        // The refusal message ends on the list's last entry, groups (Q33f),
+        // with grid (Q29f) the entry before it.
         let error = require_known_services(&["neighbour".into()]).expect_err("unknown service");
-        assert!(error.contains("avatar and grid"));
+        assert!(error.contains("grid and groups"));
         assert!(error.starts_with("neighbour is not served"));
     }
 
