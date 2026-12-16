@@ -2154,6 +2154,11 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
         }
         None => {
             head_kind = 0;
