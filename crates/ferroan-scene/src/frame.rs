@@ -37178,6 +37178,25 @@ mod tests {
             .expect("the npc");
         assert_eq!(npc, agent, "the create seats the chosen id");
 
+        // Move the NPC after its create, so the assertion below cannot be
+        // satisfied by a door that answered with the pose the seat was built
+        // with. `Avatar` keeps that build pose a second time as `last_move`
+        // (`ScenePresence.posLastMove`, "Starts at the pose this avatar was
+        // built with", 2573–2574, written from the pose at 8356 and updated
+        // only on a significant move at 21871), so for an NPC that never moves
+        // the two are the same number and a port reading either one passes.
+        // The pin reads the entity's live position (`NPCAvatar.Position`
+        // 242–246), so the test has to make them differ. All three are exact
+        // in `f32` — halves and quarters — so the assertion is an equality and
+        // not a tolerance.
+        let moved = [131.5, 129.25, 26.75];
+        scene
+            .presences
+            .get_mut(&agent)
+            .expect("the presence")
+            .pose
+            .position = moved;
+
         let verdict = npc_chat(
             &mut scene,
             npc,
@@ -37195,14 +37214,12 @@ mod tests {
         // `OSChatMessage.SenderUUID` is `NPCAvatar.AgentId` (273).
         assert_eq!(line.agent, agent, "the agent id is the sender");
         // `OSChatMessage.Position` is `NPCAvatar.Position` (242–246), the
-        // presence's absolute position.
-        let pose = scene
-            .presences
-            .get(&agent)
-            .expect("the presence")
-            .pose
-            .position;
-        assert_eq!(line.position, pose, "the position is the presence's");
+        // presence's absolute position read live: the pose set above, not the
+        // one the seat was built with, which `last_move` still holds.
+        assert_eq!(
+            line.position, moved,
+            "the position is the presence's live pose"
+        );
         // The channel and the type the module was called with.
         assert_eq!(line.channel, 9, "the channel");
         assert_eq!(line.kind, crate::npc::NpcChatKind::Shout, "the type");
