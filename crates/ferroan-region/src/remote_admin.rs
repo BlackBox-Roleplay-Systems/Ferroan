@@ -105,7 +105,7 @@ use std::pin::Pin;
 use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
-use ferroan_scene::TerrainFrame;
+use ferroan_scene::{TerrainError, TerrainFrame};
 use uuid::Uuid;
 
 use crate::config::RemoteAdminSettings;
@@ -266,6 +266,12 @@ pub struct RemoteAdmin {
     /// where the frame exists (`main.rs`'s `serve`, as `ParcelIdCaps` holds
     /// the same handle); no other body reads it yet.
     scene: Option<Arc<TerrainFrame>>,
+    /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
+    /// the body's frame-gone branch — the one reply shape the pin never emits —
+    /// is reachable by a capture without a public stop API no production path
+    /// wants. [`Self::reset_door_send`] reads it; no production path arms it.
+    #[cfg(test)]
+    door_refused: bool,
 }
 
 impl RemoteAdmin {
@@ -292,6 +298,8 @@ impl RemoteAdmin {
             allowed: settings.access_ip_addresses.iter().cloned().collect(),
             registered: register(&settings.enabled_methods)?,
             scene,
+            #[cfg(test)]
+            door_refused: false,
         })
     }
 
@@ -553,7 +561,7 @@ impl RemoteAdmin {
             flags: set_flags.then_some(flags),
         };
         if let Some(frame) = &self.scene
-            && let Err(error) = frame.reset_land(reset)
+            && let Err(error) = self.reset_door_send(frame, reset)
         {
             // The frame is gone. The pin has no such failure — its method runs
             // beside the scene it writes — so the reply is the shape the pin's
@@ -574,6 +582,32 @@ impl RemoteAdmin {
             target: "ferroan::remote-admin",
             "Reset Land Request complete"
         );
+    }
+
+    /// The reset door's send (P5.76b): the frame thread takes the request, or
+    /// the door reports the frame gone with [`TerrainError::Stopped`].
+    ///
+    /// Under `cfg(test)`, [`Self::door_refused`] stands in for the send with
+    /// that same refusal, so [`Self::reset_land`]'s frame-gone branch — the
+    /// one reply shape the pin never emits, its method running beside the
+    /// scene it writes — is reachable by a capture. A public stop API is the
+    /// wrong shape for the seam: no production path wants one, and the
+    /// region's own stop path drops every handle, the listener's included
+    /// (docs/found/Q696.md records the decision). The door half is pinned by
+    /// `ferroan-scene`'s `the_reset_door_refuses_a_stopped_frame`: a stopped
+    /// frame's door gives exactly this refusal, and the send can report no
+    /// other failure.
+    fn reset_door_send(
+        &self,
+        frame: &TerrainFrame,
+        reset: ferroan_scene::parcels::ResetLand,
+    ) -> Result<ferroan_scene::Pending<Option<Arc<ferroan_scene::parcels::ParcelMap>>>, TerrainError>
+    {
+        #[cfg(test)]
+        if self.door_refused {
+            return Err(TerrainError::Stopped);
+        }
+        frame.reset_land(reset)
     }
 
     /// The two checks and the body call, in the pin's order.
@@ -1684,5 +1718,144 @@ mod tests {
                 "the pin parses {text:?} to {value}"
             );
         }
+    }
+
+    /// The fmt lines a captured run writes, under a lock, as
+    /// `tests/reset_land.rs` carries them: the registering thread's default
+    /// decides what the shared callsites register, so the subscriber must be
+    /// set before the request runs.
+    #[derive(Clone)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// The frame-gone refusal (Q696's self-review): the pin never emits this
+    /// reply — its method runs beside the scene it writes — so the branch that
+    /// answers the pin's throw shape (232-239) for a reset that cannot reach
+    /// its parcels is Ferroan's own, and this pins it by capture rather than by
+    /// reading: the recorded case's own request driven through the real
+    /// dispatch with the door's send replaced by the refusal a stopped frame's
+    /// door gives (`TerrainError::Stopped` — the door half is pinned by
+    /// `ferroan-scene`'s `the_reset_door_refuses_a_stopped_frame`), answering
+    /// the throw-shape reply bytes and the pin's request line followed by
+    /// Ferroan's error line at the error level, and no completion line
+    /// (docs/found/Q696.md records the decision).
+    #[test]
+    fn a_frame_gone_reset_answers_the_pins_throw_shape() {
+        let recorded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/remote-admin/reset-land.json"
+        ))
+        .expect("the reset-land fixture");
+        let cases = recorded["cases"].as_array().expect("the cases");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(cases.len(), 49, "the fixture carries 49 reset cases");
+        let case = &cases[0];
+        let label = case["label"].as_str().expect("a label");
+        let request = case["request"].as_str().expect("a request");
+        // The pin's own request line for the recorded case, the prefix
+        // stripped the way Q688's convention has it: the body logs it before
+        // it opens the door, so the refusal run carries it too.
+        let pin_request_line = case["logs"][0]
+            .as_str()
+            .expect("a log line")
+            .strip_prefix("[RADMIN]: ")
+            .unwrap_or_else(|| panic!("{label}: the recorded line carries the pin's prefix"))
+            .to_owned();
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(CapturedLines(std::sync::Arc::clone(&lines)))
+                .finish(),
+        );
+        let frame = std::sync::Arc::new(
+            ferroan_scene::TerrainFrame::start_without_map().expect("the frame starts"),
+        );
+        let settings = crate::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let mut admin = super::RemoteAdmin::new(&settings, Some(frame)).expect("the listener");
+        // The seam: the door's send answers what a stopped frame's door
+        // answers. The frame's own thread is untouched; the admin's drop
+        // stops it with the test.
+        admin.door_refused = true;
+        let reply = admin.handle(
+            request.as_bytes(),
+            "127.0.0.1".parse().expect("the recorded caller"),
+            false,
+        );
+        let super::Reply::Xml { body, cors: true } = reply else {
+            panic!("{label}: a found method answers the XML reply with the CORS header 1260 adds")
+        };
+        // The reply bytes: the pin's throw shape (232-239) — `error` then
+        // `success` false in sorted key order — carrying Ferroan's own message
+        // for the frame that is gone, which the pin never writes.
+        let expected = concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param>\
+             <value><struct><member><name>error</name><value><string>terrain frame stopped\
+             </string></value></member><member><name>success</name><value><boolean>0\
+             </boolean></value></member></struct></value></param></params></methodResponse>",
+        );
+        assert_eq!(
+            body,
+            expected.as_bytes(),
+            "{label}: the throw-shape reply bytes"
+        );
+        // The run's lines at the target: the pin's request line, then
+        // Ferroan's error line — and not the completion line the pin writes
+        // after its loop, which the refusal never reaches.
+        let raw = {
+            let buffer = lines.lock().unwrap_or_else(|poison| poison.into_inner());
+            String::from_utf8_lossy(&buffer).into_owned()
+        };
+        let captured: Vec<&str> = raw
+            .lines()
+            .filter_map(|line| {
+                line.split_once("ferroan::remote-admin: ")
+                    .map(|(_, message)| message)
+            })
+            .collect();
+        assert_eq!(
+            captured,
+            vec![
+                pin_request_line.as_str(),
+                "Method admin_reset_land failed.  Exception terrain frame stopped",
+            ],
+            "{label}: the pin's request line then Ferroan's error line, and no completion line"
+        );
+        let error_line = raw
+            .lines()
+            .find(|line| line.contains("Method admin_reset_land failed."))
+            .unwrap_or_else(|| panic!("{label}: the error line is missing: {raw}"));
+        assert!(
+            error_line.contains("ERROR"),
+            "{label}: the refusal logs at the error level: {error_line}"
+        );
     }
 }
