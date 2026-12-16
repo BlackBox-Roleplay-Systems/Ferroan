@@ -125,6 +125,7 @@ public static class Program
         CapCases(cases, world);
         HandlerCases(cases, world);
         GateCases(cases, world);
+        FlagsCases(cases, world);
         TerrainCases(cases, world);
         TerrainConvertCases(cases);
         SniffCases(cases);
@@ -931,6 +932,217 @@ public static class Program
         cases.Add($"gate nil -> {world.Scene.Permissions.CanIssueEstateCommand(UUID.Zero, false)}");
     }
 
+    /// Q717 (P5.13g): the viewer-visible region-info block, from the pin's
+    /// own sender. `SendRegionInfoPacketToAll` (2202-2210) calls
+    /// `HandleRegionInfoRequest` (1894-1920) for every client, which builds
+    /// `RegionInfoForEstateMenuArgs` — `regionFlags` from
+    /// `EstateManagementModule.GetRegionFlags` (134-191), the rest from the
+    /// scene's settings, estate and config — and hands it to
+    /// `IClientAPI.SendRegionInfoToEstateMenu`, which
+    /// `LLClientView.SendRegionInfoToEstateMenu` (6635-6677) writes into the
+    /// `RegionInfo` packet. A capturing client records those args, so every
+    /// line below is the pin's own viewer observation and not a
+    /// transcription. Q616a recorded the gap these close: the flags word and
+    /// the argument mapping were settled by reading the pin, with no oracle
+    /// run (docs/found/Q616a.md entry 10).
+    ///
+    /// The reopen rows judge a store against these lines: a viewer write or a
+    /// pinned write, the same store reopened, and the viewer's block must be
+    /// the block these lines carry for the same field values.
+    static void FlagsCases(List<string> cases, World world)
+    {
+        // The scene's own estate object, restored at the end so the group
+        // leaves the harness as the World built it.
+        EstateSettings sceneEstate = world.Scene.RegionInfo.EstateSettings;
+
+        void Case(string name, Action<RegionSettings> settings, Action<EstateSettings> estate)
+        {
+            world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            world.Scene.RegionInfo.EstateSettings = new EstateSettings
+            {
+                EstateOwner = OwnerId,
+                EstateManagers = new[] { ManagerId },
+            };
+            settings(world.Scene.RegionInfo.RegionSettings);
+            estate?.Invoke(world.Scene.RegionInfo.EstateSettings);
+            cases.Add($"flags {name} -> {Capture(world)}");
+        }
+
+        // The C# fresh initialisers: what a row-less region sends, the four
+        // default-on bits (AllowLandJoinDivide, AllowVoice, AllowLandmark and
+        // AllowSetHome) and nothing else.
+        Case("fresh", _ => { }, null);
+
+        // One settings condition at a time. The four fields whose C# default
+        // already sets a bit are turned off, so each line's word carries that
+        // flip and nothing else; `AllowLandResell` is the one inverted test
+        // (144-145). `FixedSun` is commented out at 165-166 and has no case.
+        Case("allow_damage", s => s.AllowDamage = true, null);
+        Case("block_terraform", s => s.BlockTerraform = true, null);
+        Case("allow_land_resell_false", s => s.AllowLandResell = false, null);
+        Case("disable_collisions", s => s.DisableCollisions = true, null);
+        Case("disable_scripts", s => s.DisableScripts = true, null);
+        Case("disable_physics", s => s.DisablePhysics = true, null);
+        Case("block_fly", s => s.BlockFly = true, null);
+        Case("restrict_pushing", s => s.RestrictPushing = true, null);
+        Case("allow_land_join_divide_false", s => s.AllowLandJoinDivide = false, null);
+        Case("block_show_in_search", s => s.BlockShowInSearch = true, null);
+        Case("casino", s => s.Casino = true, null);
+        Case("god_block_search", s => s.GodBlockSearch = true, null);
+        Case("sandbox", s => s.Sandbox = true, null);
+
+        // The six estate conditions, one at a time. Three default on and are
+        // turned off; three default off and are turned on.
+        Case("allow_voice_false", _ => { }, e => e.AllowVoice = false);
+        Case("allow_landmark_false", _ => { }, e => e.AllowLandmark = false);
+        Case("allow_set_home_false", _ => { }, e => e.AllowSetHome = false);
+        Case("block_dwell", _ => { }, e => e.BlockDwell = true);
+        Case("reset_home_on_teleport", _ => { }, e => e.ResetHomeOnTeleport = true);
+        Case("allow_environment_override", _ => { }, e => e.AllowEnvironmentOverride = true);
+
+        // All nineteen conditions together, the settings in their
+        // flag-setting orientation.
+        Case(
+            "every_condition",
+            s =>
+            {
+                s.AllowDamage = true;
+                s.BlockTerraform = true;
+                s.AllowLandResell = false;
+                s.DisableCollisions = true;
+                s.DisableScripts = true;
+                s.DisablePhysics = true;
+                s.BlockFly = true;
+                s.RestrictPushing = true;
+                s.AllowLandJoinDivide = true;
+                s.BlockShowInSearch = true;
+                s.GodBlockSearch = true;
+                s.Casino = true;
+                s.Sandbox = true;
+            },
+            e =>
+            {
+                e.AllowVoice = true;
+                e.AllowLandmark = true;
+                e.AllowSetHome = true;
+                e.BlockDwell = true;
+                e.ResetHomeOnTeleport = true;
+                e.AllowEnvironmentOverride = true;
+            });
+
+        // The settings the `cap full` row's write leaves (its snapshot: the
+        // ten fields after `SetRegionInfobyCap` on a fresh object). This line
+        // is the pin's block for that row's result; the direction-A reopen
+        // test writes the same ten keys with the agent limit moved off the
+        // fresh default and reads the `cap_write_alt` line below.
+        Case(
+            "cap_write",
+            s =>
+            {
+                s.BlockTerraform = true;
+                s.BlockFly = true;
+                s.AllowDamage = true;
+                s.AllowLandResell = false;
+                s.AgentLimit = 40;
+                s.ObjectBonus = 1.5;
+                s.Maturity = 1;
+                s.RestrictPushing = true;
+                s.AllowLandJoinDivide = true;
+                s.BlockShowInSearch = true;
+            },
+            null);
+
+        // The direction-A reopen test's own write: the cap's full map's ten
+        // values with the agent limit at 55, off the fresh default's 40, so a
+        // save that drops the key reddens the test's dump and packet compares
+        // instead of matching the default row a dropped write leaves behind.
+        Case(
+            "cap_write_alt",
+            s =>
+            {
+                s.BlockTerraform = true;
+                s.BlockFly = true;
+                s.AllowDamage = true;
+                s.AllowLandResell = false;
+                s.AgentLimit = 55;
+                s.ObjectBonus = 1.5;
+                s.Maturity = 1;
+                s.RestrictPushing = true;
+                s.AllowLandJoinDivide = true;
+                s.BlockShowInSearch = true;
+            },
+            null);
+
+        // The packet-visible fields of the regionstore oracle's settings
+        // decoy (tools/regionstore-oracle `DecoySettings`, the Q225 writer's
+        // own decoy): every settable field off the fresh defaults. The
+        // direction-B reopen test has the pin store that decoy and reopens
+        // the row Ferroan reads; this line is the pin's block for it. The
+        // decoy's textures, elevations, spawns and covenant are not packet
+        // fields and Q225's cell compare already carries them.
+        Case("reopen_decoy", s =>
+        {
+            s.BlockTerraform = true;
+            s.BlockFly = true;
+            s.AllowDamage = true;
+            s.RestrictPushing = true;
+            s.AllowLandResell = false;
+            s.AllowLandJoinDivide = false;
+            s.BlockShowInSearch = true;
+            s.AgentLimit = 23;
+            s.ObjectBonus = 3.5;
+            s.Maturity = 18;
+            s.DisableScripts = true;
+            s.DisableCollisions = true;
+            s.DisablePhysics = true;
+            s.WaterHeight = 52.5;
+            s.TerrainRaiseLimit = 150;
+            s.TerrainLowerLimit = -150;
+            s.Sandbox = true;
+            s.GodBlockSearch = true;
+            s.Casino = true;
+        }, null);
+
+        world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+        world.Scene.RegionInfo.EstateSettings = sceneEstate;
+    }
+
+    /// The pin's `HandleRegionInfoRequest` (1894-1920) through a capturing
+    /// client: the `RegionInfoForEstateMenuArgs` it hands
+    /// `SendRegionInfoToEstateMenu`, in the pin's field order, floats in the
+    /// invariant culture with the round-trip format the `cap` snapshot uses.
+    static string Capture(World world)
+    {
+        RegionInfoForEstateMenuArgs captured = null;
+        IClientAPI client = InputProxy.For<IClientAPI>((method, arguments) =>
+        {
+            if (method == "SendRegionInfoToEstateMenu")
+            {
+                captured = (RegionInfoForEstateMenuArgs)arguments[0];
+                return null;
+            }
+            throw new InvalidOperationException($"unexpected client call {method}");
+        });
+        world.Estate.HandleRegionInfoRequest(client);
+        if (captured is null)
+        {
+            throw new InvalidOperationException("HandleRegionInfoRequest sent no packet");
+        }
+        RegionInfoForEstateMenuArgs args = captured;
+        string Real(float value) => value.ToString("R", CultureInfo.InvariantCulture);
+        return $"regionFlags={args.regionFlags} simAccess={args.simAccess} " +
+            $"maxAgents={args.maxAgents} objectBonusFactor={Real(args.objectBonusFactor)} " +
+            $"waterHeight={Real(args.waterHeight)} " +
+            $"terrainRaiseLimit={Real(args.terrainRaiseLimit)} " +
+            $"terrainLowerLimit={Real(args.terrainLowerLimit)} " +
+            $"billableFactor={Real(args.billableFactor)} estateID={args.estateID} " +
+            $"parentEstateID={args.parentEstateID} pricePerMeter={args.pricePerMeter} " +
+            $"redirectGridX={args.redirectGridX} redirectGridY={args.redirectGridY} " +
+            $"useEstateSun={args.useEstateSun} sunHour={Real(args.sunHour)} " +
+            $"simName={args.simName} regionType={args.regionType} " +
+            $"AgentCapacity={args.AgentCapacity} ObjectsCapacity={args.ObjectsCapacity}";
+    }
+
     /// Q621 (P5.18a): the two viewer terrain writes, the pin's own
     /// `EstateManagementModule.SetEstateTerrainBaseTexture` (635-683) and
     /// `SetEstateTerrainTextureHeights` (686-712), on a fresh seeded
@@ -1272,4 +1484,26 @@ public static class Program
             return bytes.ToArray();
         }
     }
+}
+
+/// A dispatch proxy that routes every interface call to one handler, the
+/// pattern tools/parcel-props-oracle uses to capture a call a module makes
+/// into a client. Q717's `flags` group captures
+/// `IClientAPI.SendRegionInfoToEstateMenu` that way: the estate module's
+/// `HandleRegionInfoRequest` hands it the args the `RegionInfo` packet
+/// carries, and any other call on the interface is a failure, not a silent
+/// no-op.
+public class InputProxy : DispatchProxy
+{
+    Func<string, object[], object> read;
+
+    public static T For<T>(Func<string, object[], object> read)
+        where T : class
+    {
+        T proxy = Create<T, InputProxy>();
+        ((InputProxy)(object)proxy).read = read;
+        return proxy;
+    }
+
+    protected override object Invoke(MethodInfo method, object[] args) => read(method.Name, args);
 }
