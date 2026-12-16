@@ -332,6 +332,9 @@ pub enum RanEvent {
     /// answer the region's notecard fan-out posted, the asker's own copy or
     /// another script's marked one alike.
     Dataserver,
+    /// A posted `email` event ran to completion (Q273a): the mail one script
+    /// took off the prim's queue, posted to every script of that prim.
+    Email,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -364,13 +367,14 @@ impl RanEvent {
             | Self::Timer
             | Self::Listen
             | Self::RemoteData
-            | Self::Dataserver => return None,
+            | Self::Dataserver
+            | Self::Email => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these sixteen). The codes
-    /// are `ferroan_executor.h`'s ran-event codes.
+    /// (the drive's own completion list only carries these seventeen). The
+    /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -389,6 +393,7 @@ impl RanEvent {
             14 => Some(Self::LandCollision),
             15 => Some(Self::LandCollisionEnd),
             16 => Some(Self::Dataserver),
+            17 => Some(Self::Email),
             _ => None,
         }
     }
@@ -413,6 +418,7 @@ impl fmt::Display for RanEvent {
             Self::LandCollision => "LAND_COLLISION",
             Self::LandCollisionEnd => "LAND_COLLISION_END",
             Self::Dataserver => "DATASERVER",
+            Self::Email => "EMAIL",
         })
     }
 }
@@ -1201,6 +1207,30 @@ pub(crate) fn session_event_handlers(session: &RegionSession) -> u64 {
     unsafe { ferroan_executor_region_event_handlers(session.raw) }
 }
 
+/// Whether the session has a handler in flight (Q494): the engine's own
+/// `Script::isHandlerActive`, which the drive's delivery point tests at the
+/// top of every slice — a drive that finds a handler active resumes it
+/// instead of delivering the posted head. The scheduler reads it between
+/// drives so the detect-array publication keys off the drive it is about to
+/// run: a resume drive delivers no head, and the pin's `RunningEvent`
+/// (`RuntimeState.cs` 468, set when a handler starts and left standing
+/// across the sleep's park and resume) still carries the parked event's
+/// records, so the publication must leave the parked event's array standing.
+pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call neither frees it nor keeps it. The answer
+    // is one int the engine computed from the session it owns.
+    // Lifetime: no borrow of the session outlives the call, and the answer
+    // borrows nothing.
+    // Threading: the script thread is the caller and owns the session; the
+    // type is not `Send`, so no other thread calls through this handle while
+    // a drive runs.
+    // Bounds: the call takes that one pointer and returns one int; no buffer
+    // crosses the boundary.
+    unsafe { ferroan_executor_region_handler_active(session.raw) != 0 }
+}
+
 /// Whether the session's script declares a `touch` handler, the pin's
 /// `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631, which asks the
 /// engine's `FindEvent(TOUCH)` for the same handler set). The touch event is
@@ -1223,7 +1253,7 @@ pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
 /// .NET's `Encoding.UTF8.GetString` makes. The engine compiles that text,
 /// not the raw asset bytes, so a quoted message carrying byte `FF` reaches
 /// the script as U+FFFD.
-fn asset_text(source: &[u8]) -> Vec<u8> {
+pub(crate) fn asset_text(source: &[u8]) -> Vec<u8> {
     let stripped = match source.last() {
         Some(0) => &source[..source.len() - 1],
         _ => source,
@@ -1826,6 +1856,318 @@ fn region_open_inner(
     }
 }
 
+/// One region start that carries an imported state (Q247): the record the
+/// drive produced, the drive's minimum event delay observations, the engine's
+/// state register after the import and the drive, and whether the engine
+/// took the import.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocumentRestore {
+    /// The record [`region_open`] would have produced for the same source:
+    /// says, ran events, sleep and finished readouts. `queued_state_entry`
+    /// is always false — the import posts none — and `queued_changed` is
+    /// the document's Running flag conjoined with the imported state
+    /// handling `changed()`.
+    pub start: RegionStart,
+    /// The drive's minimum event delay observations (P4.10), as
+    /// [`region_open`]'s third reply element is: the floor the imported
+    /// state's `llMinEventDelay` left, the deadline its handler starts
+    /// armed and the trace's lines.
+    pub drive: RegionDrive,
+    /// The engine's `mCurrentState` after the import and the drive: the
+    /// index the recording's `state` line resolves through the name table.
+    pub current_state: i32,
+    /// `importState` took the index. The refusal is the host-bug net — the
+    /// index comes from the same name table the plan resolved — and it
+    /// faults the script, so a false here never reaches a held session.
+    pub imported: bool,
+}
+
+/// One region start of an LSL script with its imported state document
+/// applied (P4.13a, Q247).
+///
+/// `blob` is the encoded globals [`crate::plan_document`] placed, `state`
+/// the index its plan resolved and `running` the document's flag; everything
+/// else is [`region_open`]'s. The blob parse's budget and depth crossings
+/// report through their snapshot limit ids, as the snapshot path's do, and
+/// the script thread answers them with the fresh default start the pin's
+/// reader answers a failed read with.
+///
+/// # Errors
+///
+/// Returns [`RegionFault`] for every way the open or the drive fails, with
+/// the says the drive made before the fault and the kill flag as
+/// [`region_open`] does; [`ExecError::SnapshotParse`] and
+/// [`ExecError::SnapshotDepth`] mark the blob's bound crossings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn region_open_document(
+    source: &[u8],
+    blob: &[u8],
+    state: i32,
+    running: bool,
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, DocumentRestore), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_open_document_inner(source, blob, state, running, change, run, clock, url);
+    set_drive_facts(None);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn region_open_document_inner(
+    source: &[u8],
+    blob: &[u8],
+    state: i32,
+    running: bool,
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, DocumentRestore), RegionFault> {
+    install_limit_report();
+    admit_source_len(source.len())?;
+    let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+    if blob_len > crate::snapshot::SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            crate::snapshot::SNAPSHOT_BYTES,
+            blob_len,
+            "script.snapshot",
+        );
+        return Err(ExecError::Snapshot.into());
+    }
+    let text = asset_text(source);
+    let mut says = says_buffer();
+    let mut says_len = 0usize;
+    let mut truncated = 0i32;
+    let mut trunc_says = 0i32;
+    let mut trunc_bytes = 0i32;
+    let mut trunc_observed = 0usize;
+    let mut queued_state_entry = 0i32;
+    let mut queued_changed = 0i32;
+    let mut ran_state_entry = 0i32;
+    let mut ran_changed = 0i32;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut killed = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
+    let mut compile_refused = 0i32;
+    let mut lane_parked = 0i32;
+    let mut current_state = 0i32;
+    let mut imported = 0i32;
+    let mut parse_fault = 0i32;
+    let mut parse_observed = 0usize;
+    let mut url_dropped = 0u64;
+    let mut err = [0u8; ERR_BYTES];
+    // The bridge's box: the engine's record copies the struct, and the box
+    // rides the session until its handle closes, as in region_open.
+    let box_ptr = url.map(|host| Box::into_raw(Box::new(UrlBridgeBox { host })));
+    let mut bridge = FerroanUrlBridge {
+        user: ptr::null_mut(),
+        request: Some(url_request_tramp),
+        free_urls: Some(url_free_tramp),
+        release: Some(url_release_tramp),
+    };
+    if let Some(boxed) = box_ptr {
+        bridge.user = boxed.cast();
+    }
+    let bridge_arg = if box_ptr.is_some() {
+        &bridge as *const FerroanUrlBridge
+    } else {
+        ptr::null()
+    };
+    // SAFETY:
+    // Ownership: the call returns the one handle of this session. This
+    // value frees it through `ferroan_executor_region_close` in `Drop`, and
+    // nothing else frees it. The bridge box belongs to the returned
+    // `RegionSession`, which frees it after the handle closes; a refused
+    // open frees it here. `source`, `blob`, `says` and `err` are borrowed
+    // for the call: the shim compiles and copies what it reads.
+    // Lifetime: the shim keeps `says`, `err`, `current_state`, `imported`,
+    // `parse_fault`, `parse_observed` and the integer outs for the call
+    // only, and the record keeps a copy of the bridge struct; the struct's
+    // `user` points at the box, which outlives the handle. The record's
+    // host context points into the session itself, never into anything the
+    // caller owns.
+    // Threading: the script thread is the caller; the handle is opened,
+    // driven and closed on this thread, and `RegionSession` is not `Send`.
+    // A say callback and the bridge entries run on this same thread, and
+    // the shim flags a say from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
+    // `text` is no longer than `source`. `blob.len()` is at most
+    // `SNAPSHOT_BYTES`, checked above. `says.len()` is `SAYS_BUFFER`, the
+    // outbox cap the shim packs into. `err.len()` is the capacity the shim
+    // writes. `ran_codes` is the ran-event array, and its length crosses
+    // the boundary as the fill capacity (`ran_count`), the way `says_cap`
+    // and `err_cap` do. The two event arrays are `REGION_START_SLICES`
+    // entries each, and their lengths cross the boundary as the fill
+    // capacity (`start_count`), the way `ran_count`'s does; the shim bounds
+    // its list to that and to the constant (one handler start per slice);
+    // `read_drive` clamps the copied count again.
+    let raw = unsafe {
+        ferroan_executor_region_open_document(
+            text.as_ptr(),
+            text.len(),
+            blob.as_ptr(),
+            blob.len(),
+            c_int::from(state),
+            c_int::from(running),
+            change,
+            c_int::from(run),
+            clock.sim_fps,
+            clock.time_dilation,
+            says.as_mut_ptr(),
+            says.len(),
+            &mut says_len,
+            &mut truncated,
+            &mut trunc_says,
+            &mut trunc_bytes,
+            &mut trunc_observed,
+            &mut queued_state_entry,
+            &mut queued_changed,
+            &mut ran_state_entry,
+            &mut ran_changed,
+            &mut sleep,
+            &mut finished,
+            &mut killed,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
+            &mut compile_refused,
+            &mut lane_parked,
+            &mut current_state,
+            &mut imported,
+            &mut parse_fault,
+            &mut parse_observed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            bridge_arg,
+            &mut url_dropped,
+        )
+    };
+    report_url_dropped(url_dropped);
+    if raw.is_null() {
+        if let Some(boxed) = box_ptr {
+            // SAFETY: the box this call allocated and nothing else holds;
+            // the open was refused, so no session owns it.
+            unsafe { drop(Box::from_raw(boxed)) };
+        }
+        // The blob parse's crossings report through their snapshot limit
+        // ids, as the snapshot path's do, and the script thread answers
+        // them with the fresh default start. The compile refusal is the
+        // compile phase, flagged so the thread turns a YEngine-routed one
+        // into the refusal; anything else is ordinary.
+        if parse_fault == 2 {
+            let budget = u64::try_from(SNAPSHOT_PARSE_BUDGET).unwrap_or(u64::MAX);
+            let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_SNAPSHOT_PARSE_BYTES,
+                Kind::Hard,
+                budget,
+                observed,
+                "script.snapshot",
+            );
+            return Err(ExecError::SnapshotParse.into());
+        }
+        if parse_fault == 3 {
+            let bound = u64::try_from(SNAPSHOT_DEPTH).unwrap_or(u64::MAX);
+            let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_SNAPSHOT_DEPTH,
+                Kind::Hard,
+                bound,
+                observed,
+                "script.snapshot",
+            );
+            return Err(ExecError::SnapshotDepth.into());
+        }
+        let error = if compile_refused != 0 {
+            ExecError::Compile(message_from(&err))
+        } else {
+            ExecError::Engine(message_from(&err))
+        };
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error,
+            killed: killed != 0,
+        });
+    }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
+    let start = read_start(
+        &says,
+        says_len,
+        truncated,
+        trunc_says,
+        trunc_bytes,
+        trunc_observed,
+        queued_state_entry,
+        queued_changed,
+        ran_state_entry,
+        ran_changed,
+        sleep,
+        finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        0,
+        lane_parked,
+    );
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    match start {
+        Ok(start) => Ok((
+            RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            },
+            DocumentRestore {
+                start,
+                drive,
+                current_state,
+                imported: imported != 0,
+            },
+        )),
+        Err(error) => {
+            // The session owns both frees now: closing the handle ends the
+            // engine's calls through the bridge, and the box goes with it.
+            drop(RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            });
+            Err(error.into())
+        }
+    }
+}
+
 /// Drive one kept region-start session once and report its record.
 ///
 /// The scheduler served the sleep: the shim clears it before the window,
@@ -2046,6 +2388,36 @@ fn region_continue_inner(
             head_pos_y = 0.0;
             head_pos_z = 0.0;
         }
+        // An email head (Q273a) carries none of the listen, remote_data,
+        // object or dataserver payload: its five values ride the packed
+        // buffer below, which the boundary checks for its own kind
+        // (FERROAN_HEAD_EMAIL in `ferroan_executor.h`, kind 6 — Q375's
+        // dataserver event holds 5, and Q272's object event holds 4).
+        Some(crate::events::PostRef::Email(_)) => {
+            head_kind = 6;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -2072,6 +2444,36 @@ fn region_continue_inner(
             head_ds_data_len = 0;
         }
     }
+    // The `email` head's packed mail (Q273a). The four texts are not one
+    // contiguous run in the queue's payload, so this is the one head whose
+    // payload is packed rather than borrowed: four
+    // `[u32 little-endian length][bytes]` runs in the event's own order, then
+    // one `i32 little-endian` `numLeft`, the shape `push_email_args` in
+    // executor.cpp walks. The pack cannot overflow: the four texts together are
+    // bounded at `EMAIL_POST_BYTES` before the event is posted
+    // (`admit_email_post`), and the overhead is four lengths and one integer,
+    // which is the cap the shim checks the buffer at
+    // (`FERROAN_EXECUTOR_EMAIL_POST_BYTES + 20`). A non-email head passes a
+    // null buffer and no length, as the boundary refuses one for its kind.
+    let mut email_wire: Vec<u8> = Vec::new();
+    let (head_email, head_email_len);
+    if let Some(crate::events::PostRef::Email(mail)) = head {
+        for text in [
+            &mail.time[..],
+            &mail.sender[..],
+            &mail.subject[..],
+            &mail.message[..],
+        ] {
+            email_wire.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            email_wire.extend_from_slice(text);
+        }
+        email_wire.extend_from_slice(&mail.num_left.to_le_bytes());
+        head_email = email_wire.as_ptr();
+        head_email_len = email_wire.len();
+    } else {
+        head_email = core::ptr::null();
+        head_email_len = 0;
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
@@ -2091,9 +2493,11 @@ fn region_continue_inner(
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_DATASERVER_BYTES` for a dataserver, Q375), checked when the
-    // event was posted. An object head's `head_count` is the detect record
-    // count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
-    // `head_event` is one the shim checks against the engine's
+    // event was posted, and `EMAIL_POST_BYTES` plus its twenty bytes of
+    // headers for an email, Q273a, checked when the event was posted and
+    // again at the boundary. An object head's `head_count` is the
+    // detect record count (bounded by `POST_DETECT_RECORDS` when posted,
+    // Q272) and `head_event` is one the shim checks against the engine's
     // touch-to-land-collision range; the three `head_pos_*` floats are the
     // post's vector argument and hold finite values the post checked.
     // `ran_codes` is the ran-event array,
@@ -2131,6 +2535,8 @@ fn region_continue_inner(
             head_ds_key,
             head_ds_data,
             head_ds_data_len,
+            head_email,
+            head_email_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -4451,6 +4857,51 @@ unsafe extern "C" {
         bridge: *const FerroanUrlBridge,
         url_dropped: *mut u64,
     ) -> *mut FerroanRegion;
+    fn ferroan_executor_region_open_document(
+        source: *const u8,
+        len: usize,
+        blob: *const u8,
+        blob_len: usize,
+        state: c_int,
+        running: c_int,
+        change: i32,
+        run: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
+        says: *mut u8,
+        says_cap: usize,
+        says_len: *mut usize,
+        truncated: *mut i32,
+        trunc_says: *mut i32,
+        trunc_bytes: *mut i32,
+        trunc_observed: *mut usize,
+        queued_state_entry: *mut i32,
+        queued_changed: *mut i32,
+        ran_state_entry: *mut i32,
+        ran_changed: *mut i32,
+        sleep: *mut f32,
+        finished: *mut i32,
+        killed: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
+        compile_refused: *mut i32,
+        lane_parked: *mut i32,
+        current_state: *mut i32,
+        imported: *mut i32,
+        parse_fault: *mut i32,
+        parse_observed: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+        bridge: *const FerroanUrlBridge,
+        url_dropped: *mut u64,
+    ) -> *mut FerroanRegion;
     fn ferroan_executor_region_continue(
         region: *mut FerroanRegion,
         sim_fps: f32,
@@ -4478,6 +4929,8 @@ unsafe extern "C" {
         head_ds_key: *const u8,
         head_ds_data: *const u8,
         head_ds_data_len: usize,
+        head_email: *const u8,
+        head_email_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -4543,6 +4996,7 @@ unsafe extern "C" {
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
 
     fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
+    fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,
