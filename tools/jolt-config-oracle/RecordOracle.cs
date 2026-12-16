@@ -116,6 +116,11 @@
 // It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
 // rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
 // integrated channel and the pin's own summary figures (BoatOracle.cs).
+// It also writes carturn.txt (Q162, P3.20c): the harness carturn scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz car with
+// its motor and angular motor held for the hold and released, the angular
+// motor's integrated ramp and decay, and the pin's own summary figures
+// (CarTurnOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -328,6 +333,9 @@ static partial class RecordOracle
         // new radius with the old shape gone.
         manifest.Append("avatar-size").Append('\n');
         manifest.Append("boat").Append('\n');
+        // Q162 (P3.20c): the carturn recording — the angular motor and banking's
+        // integrated channel, shared with P3.22a (Q165).
+        manifest.Append("carturn").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -571,6 +579,10 @@ static partial class RecordOracle
         string boat = BoatText();
         RejectMachinePaths(boat, reference);
         File.WriteAllText(Path.Combine(directory, "boat.txt"), boat);
+        // Q162 (P3.20c): the carturn channel, the angular motor's integrated run.
+        string carturn = CarTurnText();
+        RejectMachinePaths(carturn, reference);
+        File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
     }
 
 
