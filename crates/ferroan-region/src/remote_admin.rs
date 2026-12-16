@@ -1815,13 +1815,10 @@ mod tests {
         };
         // The reply bytes: the pin's throw shape (232-239) — `error` then
         // `success` false in sorted key order — carrying Ferroan's own message
-        // for the frame that is gone, which the pin never writes.
-        let expected = concat!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param>\
-             <value><struct><member><name>error</name><value><string>terrain frame stopped\
-             </string></value></member><member><name>success</name><value><boolean>0\
-             </boolean></value></member></struct></value></param></params></methodResponse>",
-        );
+        // for the frame that is gone, which the pin never writes. One literal
+        // and not a `concat!`, which clippy's useless-concat refuses for a
+        // single part; the test below is the proof the bytes are the reply's.
+        let expected = "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct><member><name>error</name><value><string>terrain frame stopped</string></value></member><member><name>success</name><value><boolean>0</boolean></value></member></struct></value></param></params></methodResponse>";
         assert_eq!(
             body,
             expected.as_bytes(),
