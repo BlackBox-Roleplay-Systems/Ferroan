@@ -599,6 +599,9 @@ pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
 pub(crate) struct LiveCount {
     /// The root's local id: the key the sitting and attachment sets use.
     pub root: u32,
+    /// The root's local id. The tally ignores it; the parcel selection (Q705)
+    /// forces it onto a viewer.
+    pub local_id: u32,
     pub position: [f32; 3],
     pub owner: Uuid,
     pub group: Uuid,
@@ -6221,6 +6224,7 @@ impl StoredScene {
             };
             live.push(LiveCount {
                 root: *id,
+                local_id: prim.part.local_id,
                 position: prim.part.group_position,
                 owner: prim.part.owner_id,
                 group: prim.part.group_id,

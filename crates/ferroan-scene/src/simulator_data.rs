@@ -442,6 +442,7 @@ pub(crate) fn request_simulator_data(
             value: LaneAnswer::Key(ZERO_KEY.to_vec()),
             delay_ms: 1000,
             event: None,
+            email: None,
         });
     }
     // `NewDataserverQuery()` (846-860): `UUID.Random()`, the query the
@@ -505,6 +506,7 @@ pub(crate) fn request_simulator_data(
             key: query.into_bytes(),
             data: reply,
         }),
+        email: None,
     })
 }
 
@@ -532,6 +534,7 @@ fn gone() -> LaneOutcome {
         value: LaneAnswer::Key(ZERO_KEY.to_vec()),
         delay_ms: 0,
         event: None,
+        email: None,
     }
 }
 
