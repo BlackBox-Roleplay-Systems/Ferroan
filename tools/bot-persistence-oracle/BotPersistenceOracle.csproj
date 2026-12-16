@@ -1,0 +1,69 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.BotPersistenceOracle</RootNamespace>
+    <AssemblyName>BotPersistenceOracle</AssemblyName>
+    <Description>The pinned BotPersistenceManager.cs file, schema, cap and TTL verdicts for the Ferroan bot persistence row (Q632).</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- The pin's BotPersistenceManager.cs is compiled from the checkout named
+         by FerroanRef; it is not copied into this repository. -->
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <NoWarn>CA1416</NoWarn>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- FERROAN_REF wins when FerroanRef was not passed as a property, as the
+         npc oracle's project does: the shared checkouts root is not always
+         under $HOME. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs." />
+  </Target>
+
+  <ItemGroup>
+    <!-- This tool's own sources. -->
+    <Compile Include="Program.cs" />
+    <Compile Include="Stubs.cs" />
+    <!-- The pinned decision code, compiled from the checkout and not copied.
+         BotPersistenceManager.cs carries the 2026 Legion Builds notice and the
+         MPL-2.0 header of the pin's NPC folder; it stays under its original
+         licence in the reference tree. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs" Link="Pin/BotPersistenceManager.cs" />
+    <!-- The real transfer context the pin constructs at BotPersistenceManager.cs
+         300 and hands to AvatarAppearance.Pack. Its only collaborator outside
+         OpenMetaverse.StructuredData is OpenSim.VersionInfo, whose three const
+         strings are Nerdbank.GitVersioning's ThisAssembly fields; that class is
+         the one thing doubled here (see Stubs.cs), so this file is the pin's.
+         BSD-3-Clause (opensimulator.org contributors). -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/EntityTransferContext.cs" Link="Pin/EntityTransferContext.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pinned Nini and the OpenMetaverse build Tranquillity ships
+         (`Directory.Build.props` 29-33 at Pin10). UUID, Vector3, Quaternion,
+         ParcelFlags, DllmapConfigHelper, OSDParser and the config parser are
+         the pinned ones, not a reimplementation. -->
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.Types" Version="1.2.9" />
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.StructuredData" Version="1.2.9" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+    <!-- The same two the pin's own OpenSim.Region.OptionalModules.csproj 39-41
+         references for this very file: the ADO.NET provider and the native
+         engine its SQLiteConnection P/Invokes. -->
+    <PackageReference Include="System.Data.SQLite" Version="2.0.4" />
+    <PackageReference Include="SQLite" Version="3.54.1" />
+  </ItemGroup>
+
+</Project>
