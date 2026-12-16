@@ -1975,8 +1975,18 @@ thread_local std::string t_host_kill;
 // The arena registry's drain, defined with the scene section below (D181's
 // guard, settled by Q505): a pure call that carries a list argument (Q432d)
 // holds its walk's arena registered while this runs, and every raise below
-// longjmps across it, so each raise drains the registry first — the pure
-// path's half of the guard the scene path's raises already run.
+// longjmps across it, so each raise the shim controls drains the registry
+// first. On the pure path that is now every entry check — the list reader's
+// two, this row's earlier fix, and the float and vector readers' two, which
+// the branch's first-pass review found bare. On the scene path the list
+// reader's two drain and the other four readers' entry checks (float,
+// vector, rotation, key) still raise bare; that gap is main's, recorded in
+// docs/found/Q432d.md for a main-side row rather than widened here. An
+// engine reader's own raise — `luaL_checkvector`, `luaSL_checkquaternion`,
+// the walk's element checks — cannot be drained before it at all, because
+// the drain would run on a call that usually succeeds and free the arenas an
+// earlier argument built while this block's list slot still points into
+// them; `scene_list_refuse`'s note names that exception.
 void scene_arena_drain();
 
 // Calls one Rust entry and pushes the result. A throw, an internal error, a
@@ -2325,13 +2335,42 @@ const uint8_t *scene_key(lua_State *L, int idx, size_t *len, char *buf, size_t c
     return reinterpret_cast<const uint8_t *>(text);
 }
 
+// The engine's double narrowed to the float the argument block holds. The
+// pin narrows the same value through `Convert.ToSingle`, the fall-through arm
+// of both of its `ConvToFloat`s — `InWorldz.Phlox/Glue/SyscallShim.cs` 65-72
+// and `InWorldz.Phlox/VM/Interpreter.Actions.cs` 51-58, the two a builtin's
+// declared `float` parameter reaches — and that conversion answers an
+// infinity for a value outside the float range instead of refusing it:
+// measured on .NET 10.0.15, `Convert.ToSingle(1e300)` is `Infinity` while
+// `Convert.ToInt32(1e300)` throws `OverflowException`, which is the
+// asymmetry that makes `check_int`'s finite refusal below pin-faithful and a
+// refusal here not. The C++ cast of the same double is undefined
+// (`[conv.float]`), and undefined lets an optimiser assume the value is
+// inside the range — an `std::isinf` on the result could fold away — so the
+// two edges are taken here by hand and the cast only ever sees a value the
+// destination holds. Every other double narrows through the cast unchanged,
+// subnormals and rounding included, so the answer is the one the cast gives
+// on every target the CI builds (x86-64 `cvtsd2ss`, ARM64 `fcvt`, MSVC x64)
+// and the one the pin crosses. Both of the bridge's number readers use it:
+// `scene_float` and its pure twin `pure_float`.
+float narrow_to_float(double value) {
+    constexpr double kFloatMax = static_cast<double>(std::numeric_limits<float>::max());
+    if (value > kFloatMax) {
+        return std::numeric_limits<float>::infinity();
+    }
+    if (value < -kFloatMax) {
+        return -std::numeric_limits<float>::infinity();
+    }
+    return static_cast<float>(value);
+}
+
 float scene_float(lua_State *L, int idx) {
     int is_number = 0;
     double value = lua_tonumberx(L, idx, &is_number);
     if (is_number == 0) {
         luaL_error(L, "scene function: argument %d is not a number", idx);
     }
-    return static_cast<float>(value);
+    return narrow_to_float(value);
 }
 
 // The vector and rotation readers take the engine's own type checks
@@ -2748,19 +2787,39 @@ void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneAr
 // type checks (`lua_tonumberx`'s flag, `luaL_checkvector`), as the scene
 // readers' do; the slots are the trampolines' own, the markers cap the
 // kinds at the block's arrays, and the guards below are the shape's
-// defense.
+// defense. The float reader narrows through `narrow_to_float`, so the
+// double an SLua script supplies past the float range answers the infinity
+// the pin's `Convert.ToSingle` answers instead of casting a value the
+// destination cannot hold; the two raises the shim controls — the number
+// test's and the vector slot guard's — drain the arena registry first, as
+// the list reader's do, and the engine's own vector check cannot be drained
+// before it (the registry's note names why).
 
 float pure_float(lua_State *L, int idx) {
     int is_number = 0;
     double value = lua_tonumberx(L, idx, &is_number);
     if (is_number == 0) {
+        // A raise the shim controls drains first, as the list reader's two
+        // do: an earlier argument's walk may have registered its arena, and
+        // the longjmp would strand it for the next list call's entry drain.
+        scene_arena_drain();
         luaL_error(L, "pure function: argument %d is not a number", idx);
     }
-    return static_cast<float>(value);
+    return narrow_to_float(value);
 }
 
 void pure_vector(lua_State *L, int idx, FerroanPureArgs &args, int slot) {
     if (slot < 0 || slot >= 1) {
+        // The list reader's twin, drains and all: the slot guard is a raise
+        // the shim controls, and an earlier argument's walk may have
+        // registered its arena (the registry's note). The engine's own
+        // `luaL_checkvector` below cannot be drained before it — a drain on
+        // a call that usually succeeds would free the arenas an earlier
+        // argument built and leave this block's list slot pointing into
+        // freed memory for the invoke that follows — so its raise stays the
+        // exception the note names, and no shipped marker puts a list
+        // argument before a vector for one to cross.
+        scene_arena_drain();
         luaL_error(L, "pure function: vector slot %d is past the block", slot);
     }
     const float *vector = luaL_checkvector(L, idx);

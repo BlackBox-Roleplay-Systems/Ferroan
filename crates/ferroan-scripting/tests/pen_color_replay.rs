@@ -24,7 +24,10 @@
 //! alone), so the name form's own line and the alpha form's — the line the
 //! vector form's delegation lands on — each answer the pin's stop with
 //! `AllowOSFunctions = false`, the text the pin's own throws carry (the
-//! upstream `funtions` spelling and all).
+//! upstream `funtions` spelling and all). A third probe carries the one fact
+//! no recorded case reaches: an alpha past the float range, which the pin's
+//! marshalling narrows to an infinity and the helper's upper clamp answers
+//! `FF` rather than refuses.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -53,6 +56,7 @@ const SETTLE: Duration = Duration::from_millis(500);
 const ITEM_FORMS: u128 = 0x432d_0046;
 const ITEM_NAME_GATED: u128 = 0x432d_0047;
 const ITEM_ALPHA_GATED: u128 = 0x432d_0048;
+const ITEM_ALPHA_HUGE: u128 = 0x432d_0049;
 const ASSET_NAME_GATED: u128 = 0x432d_0054;
 const ASSET_ALPHA_GATED: u128 = 0x432d_0055;
 
@@ -388,6 +392,54 @@ fn the_gate_stops_the_alpha_form() {
     assert!(
         matches!(notes.last(), Some(RegionNote::Killed { message }) if message == DENIAL),
         "the last note is not the pin's stop: {notes:?}"
+    );
+    worker.stop().unwrap();
+}
+
+/// An alpha past the float range answers the pin's infinity's byte instead of
+/// stopping the script. The pin narrows the script's number through
+/// `Convert.ToSingle` — the fall-through arm of `ConvToFloat`
+/// (`InWorldz.Phlox/Glue/SyscallShim.cs` 65-72, the same fall-through as
+/// `InWorldz.Phlox/VM/Interpreter.Actions.cs` 51-58) — and measured on
+/// .NET 10.0.15 that conversion answers `Infinity` for `1e300` where
+/// `Convert.ToInt32(1e300)` throws `OverflowException`: the float path does
+/// not refuse what the integer path does. `Utils.FloatZeroOneToByte`'s upper
+/// clamp (`val >= 1.0f`) then answers 255, so the alpha form answers
+/// `dPenColor FF000000; ` — the colour's own three bytes from the recording's
+/// zero component — and the script goes on.
+///
+/// The bridge's narrowing (`narrow_to_float`, `executor.cpp`) answers the
+/// same infinity the pin answers, so this line is the pin's; a bridge that
+/// refused the value instead — the first-pass review's own suggestion, and
+/// the reading the integer path's refusal invites — stops the script here and
+/// this test goes red on it. What no binding can show is the other choice the
+/// narrowing has between the two edges: the clamp answers 255 for an infinity
+/// and for `FLT_MAX` alike (measured on the same runtime), so the recording
+/// cannot tell them apart and the probe in [docs/found/Q432d.md](../../../docs/found/Q432d.md)
+/// carries the infinity half and this test the byte.
+#[test]
+fn an_alpha_past_the_float_range_answers_the_clamps_byte() {
+    let source = b"default\n{\n    state_entry()\n    {\n        string t = osSetPenColor(\"d\", <0, 0, 0>, 1e300);\n        llSay(0, t);\n    }\n}\n";
+    let mut worker = ScriptThread::start().unwrap();
+    let (result, notes) = start(&worker, ITEM_ALPHA_HUGE, Uuid::nil(), source);
+    result.unwrap();
+    let got = says(&notes);
+    assert_eq!(
+        got.len(),
+        1,
+        "the out-of-range alpha did not say exactly one line: {notes:?}"
+    );
+    assert_eq!(got[0].channel, 0, "the alpha case did not say on channel 0");
+    assert_eq!(
+        got[0].message,
+        b"dPenColor FF000000; ".to_vec(),
+        "the out-of-range alpha is not the byte the pin's infinity answers: {notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
+        "the run did not go on quietly: {notes:?}"
     );
     worker.stop().unwrap();
 }
