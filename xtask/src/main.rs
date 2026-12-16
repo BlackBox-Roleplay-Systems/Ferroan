@@ -222,9 +222,13 @@
 //! the pinned PGSQL plugin on the local schema-server container. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
-//! throwaway MySQL container of its own, and `groups cross postgres` over the
-//! version 6 schema on PostgreSQL. None of these starts a server or the live
-//! harness.
+//! throwaway MySQL container of its own — loaded from
+//! `fixtures/db/mysql/schema.sql` through the container's own client — and
+//! `groups cross postgres` over the version 6 schema on a database the
+//! operator loads from the same fixture. The MySQL and PostgreSQL entries run
+//! the Q33f replay of the 221 recorded exchanges through the connector their
+//! engine's stores build, after the cross-read has passed. None of these
+//! starts a server or the live harness.
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
@@ -494,6 +498,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask parcel-info generate|verify
+       cargo xtask parcel-props-cap generate|verify
        cargo xtask return generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask land-buy generate|verify
@@ -639,6 +644,12 @@ fn main() -> ExitCode {
         }
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
+        ["parcel-props-cap", "generate"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", true)
+        }
+        ["parcel-props-cap", "verify"] => {
+            access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
+        }
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["parcel-select", "generate"] => {
