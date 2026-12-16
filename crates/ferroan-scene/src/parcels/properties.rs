@@ -223,14 +223,20 @@ impl ParcelPropertiesSend {
     }
 }
 
-/// `PrimFlags.TemporaryOnRez`. `PrimCountModule.AddObject` skips it on the root.
-/// A stored group is counted even when its root pcode is 9 and `State` is
-/// non-zero: `IsAttachment` is a field a restored group never has.
+/// `PrimFlags.TemporaryOnRez`. `PrimCountModule.AddObject` skips it on the
+/// root — for the tally only: the rebuild that refills `primsOverMe`
+/// (`LandManagementModule.cs` 1205-1207) drops only the deleted and the
+/// attached, so `select_over` (Q705) keeps a temporary root. A stored group is
+/// counted even when its root pcode is 9 and `State` is non-zero:
+/// `IsAttachment` is a field a restored group never has.
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 
 /// One rezzed prim. `PrimCountModule.AddObject` counts it with the stored groups.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LivePrim {
+    /// The root's local id. The count ignores it; `select_over` (Q705) forces
+    /// it onto a viewer.
+    pub local_id: u32,
     pub position: [f32; 3],
     pub owner: Uuid,
     pub group: Uuid,
@@ -350,6 +356,159 @@ fn add_counted(
     if item.selected {
         slot.selected = slot.selected.saturating_add(item.parts);
     }
+}
+
+/// One root prim `LandObject.SendForceObjectSelect` (`LandObject.cs`
+/// 1743-1780) can force onto a viewer: the local id, owner and group it reads
+/// off each `SceneObjectGroup` in `primsOverMe`, and the position the rebuild
+/// (`LandManagementModule.EventManagerOnParcelPrimCountUpdate` 1195-1210) maps
+/// to a parcel with `GetLandObject`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SelectRoot {
+    pub local_id: u32,
+    pub position: [f32; 3],
+    pub owner: Uuid,
+    pub group: Uuid,
+}
+
+/// The roots the rebuild would have placed on `local_id`'s parcel. The
+/// rebuild (`LandManagementModule.EventManagerOnParcelPrimCountUpdate`,
+/// 1195-1210) refills `primsOverMe` from the scene's entities, adding every
+/// group that is present and not an attachment (1205-1207), so this walks the
+/// same membership: admitted groups first (a `shadowed` root counts through
+/// its live record), then the prims rezzed since startup. A `TemporaryOnRez`
+/// root stays — `PrimCountModule.AddObject`'s temporary skip (171-172) is the
+/// tally's and has no counterpart in the list — and an attached root is out,
+/// read through `is_attachment`, the group-side `m_isAttachment` fact the
+/// rebuild's filter tests. A root is on the parcel when `at_metres` answers it
+/// for the root's position and that parcel's local id is the one asked for, as
+/// `EventManagerOnParcelPrimCountAdd` (1136-1144) adds it to the land object
+/// under `obj.AbsolutePosition`.
+///
+/// Each root's position is the one `prim_counts` reads for the same category, so
+/// selection and the parcel tally agree on which parcel a root sits on. An
+/// admitted group is an immutable startup snapshot, so it is placed by its
+/// physics-posed position (`posed`, falling back to the stored `group_position`).
+/// A rezzed prim is a live runtime part, not a snapshot, and `count_inputs`
+/// reads its current `group_position` directly; `posed_root_positions` excludes
+/// the runtime parts, so the two sources never overlap and a rezzed prim that
+/// has moved is placed by where it is now.
+///
+/// The request-type filter and the `obj.LocalId > 0` test
+/// (`SendForceObjectSelect` 1755) are the caller's: this hands back every root
+/// on the parcel, in walk order. The pin's `primsOverMe` is an insertion-ordered
+/// list whose order a rebuild reshuffles, so the caller sorts by local id for a
+/// deterministic replay the way `send_land_update` walks the viewers.
+pub(crate) fn select_over(
+    map: &ParcelMap,
+    groups: &[ObjectGroup],
+    live: &[LivePrim],
+    posed: &HashMap<u32, [f32; 3]>,
+    shadowed: &HashSet<u32>,
+    is_attachment: &dyn Fn(u32) -> bool,
+    local_id: i32,
+) -> Vec<SelectRoot> {
+    let mut out = Vec::new();
+    for group in groups {
+        let Some(root) = group.parts.first() else {
+            continue;
+        };
+        if shadowed.contains(&root.local_id) {
+            continue;
+        }
+        if is_attachment(root.local_id) {
+            continue;
+        }
+        push_over(
+            map,
+            local_id,
+            SelectRoot {
+                local_id: root.local_id,
+                position: posed
+                    .get(&root.local_id)
+                    .copied()
+                    .unwrap_or(root.group_position),
+                owner: root.owner_id,
+                group: root.group_id,
+            },
+            &mut out,
+        );
+    }
+    for prim in live {
+        if is_attachment(prim.local_id) {
+            continue;
+        }
+        push_over(
+            map,
+            local_id,
+            SelectRoot {
+                local_id: prim.local_id,
+                position: prim.position,
+                owner: prim.owner,
+                group: prim.group,
+            },
+            &mut out,
+        );
+    }
+    out
+}
+
+fn push_over(map: &ParcelMap, local_id: i32, root: SelectRoot, out: &mut Vec<SelectRoot>) {
+    let Some(land) = map.at_metres(root.position[0], root.position[1]) else {
+        return;
+    };
+    if land.local_id == local_id {
+        out.push(root);
+    }
+}
+
+/// `LandChannel.LAND_SELECT_OBJECTS_OWNER/GROUP/OTHER` (`LandChannel.cs` 49-51)
+/// and `ObjectReturnType.List` (OpenMetaverse `ParcelManager.cs` 44-58, the
+/// pin's NuGet UtopiaSkye.OpenMetaverse 1.2.9). The pin widens the packet's
+/// `u32` return type with `Convert.ToInt32` (`LLClientView.cs` 10948); a value
+/// past `i32::MAX` throws there and selects nothing, and every type it compares
+/// is small, so these four are the whole of what matches.
+pub(crate) const SELECT_OWNER: u32 = 2;
+pub(crate) const SELECT_GROUP: u32 = 4;
+pub(crate) const SELECT_OTHER: u32 = 8;
+pub(crate) const SELECT_LIST: u32 = 16;
+
+/// `SendForceObjectSelect` (`LandObject.cs` 1755-1772): the request type picks
+/// the filter and a root whose local id is 0 is never forced (`obj.LocalId > 0`,
+/// 1755). The roots arrive in the order `select_over` walked them, so the
+/// caller sorts before this for a deterministic replay.
+///
+/// - OWNER: the prim's owner is the parcel's owner.
+/// - GROUP: the prim's group is the parcel's group and the parcel's group is
+///   not zero (1760, `!LandData.GroupID.IsZero()`).
+/// - OTHER: the prim's owner is not the requester (1764,
+///   `obj.OwnerID.NotEqual(remote_client.AgentId)`).
+/// - LIST: the prim's owner is in the returned list (1768).
+pub(crate) fn forced_select_ids(
+    roots: &[SelectRoot],
+    request_type: u32,
+    parcel_owner: Uuid,
+    parcel_group: Uuid,
+    agent: Uuid,
+    return_ids: &[Uuid],
+) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for root in roots {
+        if root.local_id == 0 {
+            continue;
+        }
+        let admitted = match request_type {
+            SELECT_OWNER => root.owner == parcel_owner,
+            SELECT_GROUP => !parcel_group.is_nil() && root.group == parcel_group,
+            SELECT_OTHER => root.owner != agent,
+            SELECT_LIST => return_ids.contains(&root.owner),
+            _ => false,
+        };
+        if admitted {
+            ids.push(root.local_id);
+        }
+    }
+    ids
 }
 
 impl ParcelMap {
@@ -1290,6 +1449,226 @@ mod tests {
     }
 
     #[test]
+    fn select_over_returns_the_roots_on_one_parcel() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let bob = uuid::uuid!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        let group = uuid::uuid!("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        // West (local id 1) is x < 128, east (local id 2) is x >= 128.
+        let map = ParcelMap::test_east_west(alice, 0);
+        let root = |owner: Uuid, gid: Uuid, position: [f32; 3], local_id: u32, flags: u32| {
+            let mut part = crate::xml::blank_part();
+            part.owner_id = owner;
+            part.group_id = gid;
+            part.group_position = position;
+            part.local_id = local_id;
+            part.flags = flags;
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        };
+        let groups = vec![
+            root(alice, Uuid::nil(), [10.0, 10.0, 0.0], 101, 0),
+            root(bob, group, [200.0, 10.0, 0.0], 201, 0),
+            root(alice, Uuid::nil(), [20.0, 20.0, 0.0], 102, 0x2000_0000),
+            root(alice, Uuid::nil(), [30.0, 20.0, 0.0], 103, 0),
+            root(alice, Uuid::nil(), [40.0, 20.0, 0.0], 104, 0),
+        ];
+        let live = [
+            LivePrim {
+                local_id: 301,
+                position: [40.0, 10.0, 0.0],
+                owner: bob,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: false,
+                selected: false,
+            },
+            LivePrim {
+                local_id: 302,
+                position: [50.0, 10.0, 0.0],
+                owner: alice,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: true,
+                selected: false,
+            },
+            LivePrim {
+                local_id: 303,
+                position: [60.0, 10.0, 0.0],
+                owner: alice,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: false,
+                selected: false,
+            },
+        ];
+        let mut shadowed = HashSet::new();
+        shadowed.insert(103);
+        // The group-side `m_isAttachment` registry, as `is_attachment` reads
+        // it: 104 is an attached stored root and 303 an attached live prim.
+        let attachments: HashSet<u32> = [104, 303].into_iter().collect();
+        let is_attachment = |local_id: u32| attachments.contains(&local_id);
+
+        let west: Vec<u32> = select_over(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &shadowed,
+            &is_attachment,
+            1,
+        )
+        .iter()
+        .map(|r| r.local_id)
+        .collect();
+        // 101 (alice), 102 (temporary — the rebuild that refills
+        // `primsOverMe` keeps it, LandManagementModule.cs 1205-1207), 301
+        // (the live prim, bob) and 302 (the temporary live prim) are over
+        // west; 103 is shadowed, 104 and 303 are attached — the rebuild drops
+        // them — and 201 is over east.
+        assert_eq!(west, vec![101, 102, 301, 302]);
+
+        let east: Vec<(u32, Uuid, Uuid)> = select_over(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &shadowed,
+            &is_attachment,
+            2,
+        )
+        .iter()
+        .map(|r| (r.local_id, r.owner, r.group))
+        .collect();
+        assert_eq!(east, vec![(201, bob, group)]);
+
+        // A posed root reads the posed position, not the stored one: a group
+        // stored over east but posed over west selects on west.
+        let mut posed = HashMap::new();
+        posed.insert(201u32, [10.0, 10.0, 0.0]);
+        let west_posed: Vec<u32> =
+            select_over(&map, &groups, &live, &posed, &shadowed, &is_attachment, 1)
+                .iter()
+                .map(|r| r.local_id)
+                .collect();
+        // Walk order, not sorted: the groups first in their own order — 201
+        // included by its posed position — then the live prims.
+        assert_eq!(west_posed, vec![101, 201, 102, 301, 302]);
+    }
+
+    /// `SendForceObjectSelect` 1755-1772 over roots `select_over` would hand
+    /// back: the request type picks the filter and a zero local id is never
+    /// forced. The cases mirror `fixtures/parcel-select/observations.json`,
+    /// which the oracle records from the pinned `LandObject`; a wrong filter,
+    /// a dropped group-zero rule or an included zero id answers a different set.
+    #[test]
+    fn forced_select_ids_filters_the_request_type() {
+        let owner = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let stranger = uuid::uuid!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        let manager = uuid::uuid!("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        let group = uuid::uuid!("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        let root = |local_id: u32, owner: Uuid, gid: Uuid| SelectRoot {
+            local_id,
+            position: [0.0, 0.0, 0.0],
+            owner,
+            group: gid,
+        };
+        let pick = |roots: &[SelectRoot],
+                    kind: u32,
+                    parcel_owner: Uuid,
+                    parcel_group: Uuid,
+                    agent: Uuid,
+                    list: &[Uuid]|
+         -> Vec<u32> {
+            let mut ids = forced_select_ids(roots, kind, parcel_owner, parcel_group, agent, list);
+            ids.sort_unstable();
+            ids
+        };
+
+        // OWNER: the parcel owner's prims only.
+        let prims = vec![
+            root(10, owner, Uuid::nil()),
+            root(11, stranger, Uuid::nil()),
+        ];
+        assert_eq!(
+            pick(
+                &prims,
+                super::SELECT_OWNER,
+                owner,
+                Uuid::nil(),
+                stranger,
+                &[]
+            ),
+            vec![10]
+        );
+
+        // GROUP: the parcel's group when the parcel group is non-zero; a nil
+        // group prim and another group's prim do not match.
+        let prims = vec![
+            root(20, stranger, group),
+            root(21, stranger, Uuid::nil()),
+            root(22, stranger, manager),
+        ];
+        assert_eq!(
+            pick(&prims, super::SELECT_GROUP, stranger, group, stranger, &[]),
+            vec![20]
+        );
+        // The parcel group is zero, so nothing matches even with a nil-group prim.
+        assert!(
+            pick(
+                &prims,
+                super::SELECT_GROUP,
+                stranger,
+                Uuid::nil(),
+                stranger,
+                &[]
+            )
+            .is_empty()
+        );
+
+        // OTHER: every prim the requester does not own.
+        let prims = vec![
+            root(30, owner, Uuid::nil()),
+            root(31, stranger, Uuid::nil()),
+            root(32, manager, Uuid::nil()),
+        ];
+        assert_eq!(
+            pick(&prims, super::SELECT_OTHER, owner, Uuid::nil(), owner, &[]),
+            vec![31, 32]
+        );
+
+        // LIST: the prims whose owner is in the returned list.
+        let prims = vec![
+            root(40, stranger, Uuid::nil()),
+            root(41, manager, Uuid::nil()),
+            root(42, owner, Uuid::nil()),
+        ];
+        assert_eq!(
+            pick(
+                &prims,
+                super::SELECT_LIST,
+                owner,
+                Uuid::nil(),
+                owner,
+                &[stranger]
+            ),
+            vec![40]
+        );
+
+        // A zero local id is never forced, whatever the request type.
+        let prims = vec![root(0, owner, Uuid::nil()), root(50, owner, Uuid::nil())];
+        assert_eq!(
+            pick(&prims, super::SELECT_OWNER, owner, Uuid::nil(), owner, &[]),
+            vec![50]
+        );
+
+        // An unknown request type selects nothing.
+        assert!(pick(&prims, 99, owner, Uuid::nil(), owner, &[]).is_empty());
+    }
+
+    #[test]
     fn a_rezzed_prim_joins_the_owner_and_the_selected_tally() {
         let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
         let map = ParcelMap::test_cover(alice, 0);
@@ -1309,6 +1688,7 @@ mod tests {
         selected.insert(5);
         let live = [
             LivePrim {
+                local_id: 100,
                 position: [20.0, 20.0, 1.0],
                 owner: alice,
                 group: Uuid::nil(),
@@ -1317,6 +1697,7 @@ mod tests {
                 selected: true,
             },
             LivePrim {
+                local_id: 101,
                 position: [30.0, 30.0, 1.0],
                 owner: alice,
                 group: Uuid::nil(),

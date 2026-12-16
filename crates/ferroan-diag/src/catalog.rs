@@ -134,6 +134,9 @@ pub const TEXTURE_BYTES: &str = "texture.bytes";
 pub const TEXTURE_FACES: &str = "texture.faces";
 pub const TEXTURE_BITFIELD: &str = "texture.bitfield";
 pub const MAPTILE_TEXTURE_SAMPLES: &str = "maptile.texture-samples";
+pub const MAPTILE_PRIM_COUNT: &str = "maptile.prim-count";
+pub const MAPTILE_TEXTURE_CHANNEL: &str = "maptile.texture-channel";
+pub const MAPTILE_EDGE_BOUND: &str = "maptile.edge-bound";
 pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
@@ -597,6 +600,12 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The bytes a posted `email` event's four texts may carry together (Q273a):
+/// the time, the sender, the subject and the message. Ferroan's own bound — the
+/// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
+/// 15461-15470) — refused before any session's queue is touched, and the mail
+/// is dropped rather than cut.
+pub const SCRIPT_EMAIL_POST: &str = "script.email-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
