@@ -9556,6 +9556,7 @@ int ran_code(int event) {
     // Q375: the lane's own dataserver events report this code too — the
     // code having been 0, unreported, until the row.
     case Luau::LSLEvent::Dataserver: return FERROAN_RAN_DATASERVER;
+    case Luau::LSLEvent::Email: return FERROAN_RAN_EMAIL;
     default: return 0;
     }
 }
@@ -10350,6 +10351,15 @@ void register_start_timer(lua_State *L, const char *table) {
 // `simulator_data` module), the first production body on the seam. The
 // other two still fault until the service wiring arrives, the same seam the
 // pin's shim bodies sit behind.
+//
+// `llGetNextEmail` is the fourth of them and the second with a production
+// body (Q273a), and it is not a stand-in: the engine declares it
+// (`builtins.txt` 158,
+// `void llGetNextEmail( string address, string subject )`) and the pin's shim
+// routes it through `RunAsync` (`SyscallShim.cs` 2345-2357), so it is the real
+// call, registered in the `ll` and `llcompat` tables like the others. Its body
+// is registered per session under the item whose script parked, because the
+// door it reaches is built from that session's host facts.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -10398,6 +10408,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
     register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
+    register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
+    register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -10504,6 +10516,15 @@ struct HeadEvent {
     const uint8_t *ds_key = nullptr; // 16 bytes
     const uint8_t *ds_data = nullptr;
     size_t ds_data_len = 0;
+    // The `email` event's packed mail (Q273a): four [u32 little-endian
+    // length][bytes] runs in the event's own order — time, sender, subject,
+    // message — then one i32 little-endian `numLeft`. The Rust side packs it
+    // (`crate::service`), bounds the four texts at EMAIL_POST_BYTES and
+    // reports script.email-post-bytes before the post; the runs are validated
+    // here once, at the boundary, so the pusher below reads a buffer it knows
+    // fits. The pointer stays valid for the call only, as the others do.
+    const uint8_t *email = nullptr;
+    size_t email_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -10598,6 +10619,71 @@ void push_dataserver_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushuuidbytes(handler, head->ds_key);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->ds_data), head->ds_data_len);
+}
+
+// The `email` event's packed mail (Q273a): four [u32 little-endian
+// length][bytes] runs in the event's own order, then one i32 little-endian
+// `numLeft`. The four texts together are bounded at
+// FERROAN_EXECUTOR_EMAIL_POST_BYTES on the Rust side, so the buffer carries at
+// most that plus the four length headers and the integer.
+constexpr size_t kEmailWireOverhead = 20;
+
+// Reads a little-endian uint32 at `at`. The caller has checked the bytes.
+uint32_t email_wire_u32(const uint8_t *buffer, size_t at) {
+    return static_cast<uint32_t>(buffer[at]) |
+           (static_cast<uint32_t>(buffer[at + 1]) << 8) |
+           (static_cast<uint32_t>(buffer[at + 2]) << 16) |
+           (static_cast<uint32_t>(buffer[at + 3]) << 24);
+}
+
+// Whether `buffer` of `length` bytes is exactly the shape `push_email_args`
+// reads: four length-prefixed runs whose lengths leave room for the fourth's
+// own bytes and for the trailing integer, and nothing after it. Checked once at
+// the boundary, so the pusher walks a buffer that fits.
+bool email_wire_fits(const uint8_t *buffer, size_t length) {
+    if (buffer == nullptr || length > FERROAN_EXECUTOR_EMAIL_POST_BYTES + kEmailWireOverhead) {
+        return false;
+    }
+    size_t at = 0;
+    for (size_t run = 0; run < 4; run++) {
+        if (length - at < 4) {
+            return false;
+        }
+        uint32_t span = email_wire_u32(buffer, at);
+        if (span > FERROAN_EXECUTOR_EMAIL_POST_BYTES) {
+            return false;
+        }
+        at += 4;
+        if (length - at < span) {
+            return false;
+        }
+        at += span;
+    }
+    return length - at == 4;
+}
+
+// The `email()` handler's five arguments (string time, string address, string
+// subject, string msg, integer num_left), pushed from the packed mail the head
+// carries (Q273a). The order and the types are the pin's: `LSLSystemAPI.cs`
+// 15462-15469 builds `new object[] { email.time, email.sender, email.subject,
+// email.message, email.numLeft }`, and the engine's event table declares the
+// handler `email( string time, string address, string subject, string msg,
+// integer num_left )` (`builtins.txt` 1631). The four texts are pushed on as
+// the queue holds them — the pin's null-coalescing at 15476-15477 belongs to
+// the offer to the other engines, not to this post — and the integer pushes as
+// a native integer, as the remote_data pusher does for its own.
+void push_email_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    const uint8_t *buffer = head->email;
+    size_t at = 0;
+    for (int run = 0; run < 4; run++) {
+        uint32_t span = email_wire_u32(buffer, at);
+        at += 4;
+        lua_pushlstring(handler, reinterpret_cast<const char *>(buffer + at), span);
+        at += span;
+    }
+    int32_t num_left = static_cast<int32_t>(email_wire_u32(buffer, at));
+    luaSL_pushnativeinteger(handler, num_left);
 }
 
 // Why a drive stopped.
@@ -10720,9 +10806,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // own channel — or a touch or collision OBJECT_EVENT
                 // (Q272), whose event index names one of the nine — or the
                 // fetch answer's DATASERVER (Q375), the query key and the
-                // answer's text the region's notecard fan-out posted. A timer
-                // request recorded during this drive already removed a TIMER
-                // — SetTimer's RemovePendingTimerEvent
+                // answer's text the region's notecard fan-out posted — or the
+                // prim's EMAIL (Q273a), the mail one script took off the
+                // queue every script of the prim shares. A timer request
+                // recorded during this drive already removed a TIMER —
+                // SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
                 // is in flight, before this delivery point — and a state
                 // without the handler drops it, as the pin's delivery does
@@ -10734,36 +10822,45 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
-                uint64_t bit;
-                if (head.kind == FERROAN_HEAD_OBJECT_EVENT) {
+                uint64_t bit = 0;
+                switch (head.kind) {
+                case FERROAN_HEAD_TIMER:
+                    bit = Luau::LSLEventBit::Timer;
+                    event = Luau::LSLEvent::Timer;
+                    break;
+                case FERROAN_HEAD_LISTEN:
+                    bit = Luau::LSLEventBit::Listen;
+                    event = Luau::LSLEvent::Listen;
+                    break;
+                case FERROAN_HEAD_REMOTE_DATA:
+                    bit = Luau::LSLEventBit::RemoteData;
+                    event = Luau::LSLEvent::RemoteData;
+                    break;
+                case FERROAN_HEAD_OBJECT_EVENT:
                     // The entry validated the index (touch_start through
                     // land_collision_end) at the boundary; the mask bit is
                     // the engine's own (LSLBuiltins.h lslEventBit).
                     bit = Luau::lslEventBit(head.event);
-                } else {
-                    bit = head.kind == FERROAN_HEAD_TIMER
-                                ? Luau::LSLEventBit::Timer
-                                : (head.kind == FERROAN_HEAD_LISTEN
-                                           ? Luau::LSLEventBit::Listen
-                                           : (head.kind == FERROAN_HEAD_REMOTE_DATA
-                                                      ? Luau::LSLEventBit::RemoteData
-                                                      : Luau::LSLEventBit::Dataserver));
+                    event = head.event;
+                    break;
+                case FERROAN_HEAD_DATASERVER:
+                    // The fetch answer the region's notecard fan-out posted
+                    // (Q375): the query key and the answer's text ride the
+                    // head, as the dispatch below reads them.
+                    bit = Luau::LSLEventBit::Dataserver;
+                    event = Luau::LSLEvent::Dataserver;
+                    break;
+                default:
+                    // FERROAN_HEAD_EMAIL: the boundary above refused every
+                    // other kind, so this is the email head.
+                    bit = Luau::LSLEventBit::Email;
+                    event = Luau::LSLEvent::Email;
+                    break;
                 }
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
-                }
-                if (head.kind == FERROAN_HEAD_OBJECT_EVENT) {
-                    event = head.event;
-                } else {
-                    event = head.kind == FERROAN_HEAD_TIMER
-                                ? Luau::LSLEvent::Timer
-                                : (head.kind == FERROAN_HEAD_LISTEN
-                                           ? Luau::LSLEvent::Listen
-                                           : (head.kind == FERROAN_HEAD_REMOTE_DATA
-                                                      ? Luau::LSLEvent::RemoteData
-                                                      : Luau::LSLEvent::Dataserver));
                 }
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
                 // This slice delivers the head's dataserver, not a lane
@@ -10848,6 +10945,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_listen_args, &head);
         } else if (event == Luau::LSLEvent::RemoteData) {
             result = script->callEventHandler(event, push_remote_data_args, &head);
+        } else if (event == Luau::LSLEvent::Email) {
+            // The prim's email event (Q273a): the mail one script took off the
+            // queue every script of the prim shares, posted by
+            // `PostObjectEvent` to each of them. The five arguments come out of
+            // the packed buffer the head carries, which stays valid for the
+            // call.
+            result = script->callEventHandler(event, push_email_args, &head);
         } else if (event >= Luau::LSLEvent::TouchStart && event <= Luau::LSLEvent::CollisionEnd) {
             // The touch and collision events (Q272): the handler reads the
             // one count argument the pin posts with them.
@@ -12502,6 +12606,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_ds_key,
                                                 const uint8_t *head_ds_data,
                                                 size_t head_ds_data_len,
+                                                const uint8_t *head_email, size_t head_email_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -12575,9 +12680,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.ds_key = head_ds_key;
     head.ds_data = head_ds_data;
     head.ds_data_len = head_ds_data_len;
+    head.email = head_email;
+    head.email_len = head_email_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
-        head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER) {
+        head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
+        head_kind != FERROAN_HEAD_EMAIL) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -12608,6 +12716,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         (head_ds_key == nullptr || head_ds_data == nullptr ||
          head_ds_data_len > FERROAN_EXECUTOR_POST_DATASERVER_BYTES)) {
         write_cstr(err, err_cap, "posted dataserver event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_EMAIL && !email_wire_fits(head_email, head_email_len)) {
+        write_cstr(err, err_cap, "posted email event is not valid");
         return 1;
     }
     *lane_parked = 0;
