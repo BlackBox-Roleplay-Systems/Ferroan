@@ -1564,7 +1564,12 @@ public static class Program
     /// `regionFlags`, and each of its nineteen conditions is flipped once from
     /// the fresh defaults so a bit is attributable to the field that sets it.
     /// `FixedSun` is commented out at 165-166 and the `estate-fixed_sun` row
-    /// proves the word never carries it.
+    /// is vacuous by the pin's own construction: the estate field's setter
+    /// hard-codes `m_FixedSun = false` (`EstateSettings.cs` 126-131), so the
+    /// seed cannot make it true, and the commented-out condition reads
+    /// `Scene.RegionInfo.RegionSettings.FixedSun` (`RegionSettings.cs`
+    /// 397-401), whose getter always answers false. The row records the same
+    /// no-`SunFixed`-bit word `fresh` does.
     ///
     /// The scene has no clients, so the args are the whole observable: they are
     /// what `SendRegionInfoToEstateMenu` (6635-6677) turns into the packet, and
@@ -1672,8 +1677,13 @@ public static class Program
         Request("estate-reset_home_on_teleport");
         Seed(Nothing, e => e.AllowEnvironmentOverride = true);
         Request("estate-allow_environment_override");
-        // The commented-out condition at 165-166: the estate field exists and
-        // is true here, and the word still carries no SunFixed bit.
+        // Vacuous by the pin's construction, kept because the row names the
+        // commented-out condition at 165-166: `EstateSettings.FixedSun`'s
+        // setter hard-codes `m_FixedSun = false` (EstateSettings.cs 126-131),
+        // so the field cannot be made true, and that condition reads
+        // `Scene.RegionInfo.RegionSettings.FixedSun` (RegionSettings.cs
+        // 397-401), whose getter always answers false. The row records the
+        // same no-SunFixed-bit word the `fresh` row does.
         Seed(Nothing, e => e.FixedSun = true);
         Request("estate-fixed_sun");
 

@@ -1766,13 +1766,18 @@ mod tests {
 
     /// The model Ferroan holds for the scene the oracle seeded under `row`.
     ///
-    /// Every row but the two combined ones flips exactly one field from the
-    /// C# fresh defaults, which is what
+    /// Every row but the two combined ones and `estate-fixed_sun` flips
+    /// exactly one field from the C# fresh defaults, which is what
     /// [`RegionInfoModel::default`] already is apart from the test scene's
-    /// region name. `estate-fixed_sun` sets a field Ferroan's model does not
-    /// hold: `EstateSettings.FixedSun` is commented out of `GetRegionFlags` at
-    /// 165-166, so the default model is the right one and the row's word must
-    /// carry no `SunFixed` bit.
+    /// region name. `estate-fixed_sun` is vacuous by the pin's own
+    /// construction: `EstateSettings.FixedSun`'s setter hard-codes
+    /// `m_FixedSun = false` (`EstateSettings.cs` 126-131), so the seed cannot
+    /// make the field true, and the condition commented out of
+    /// `GetRegionFlags` at 165-166 reads
+    /// `Scene.RegionInfo.RegionSettings.FixedSun` (`RegionSettings.cs`
+    /// 397-401), whose getter always answers false. Its word therefore
+    /// carries no `SunFixed` bit exactly as `fresh`'s does, and the default
+    /// model is the right one.
     fn seeded_model(row: &str) -> RegionInfoModel {
         let mut model = RegionInfoModel {
             sim_name: "WriteFixture".to_owned(),
