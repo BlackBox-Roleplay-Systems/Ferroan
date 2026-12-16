@@ -610,9 +610,35 @@ fn vehicle_groups_with_ini(ini: &str, groups: Vec<Vec<ObjectPart>>) -> TerrainFr
     .unwrap()
 }
 
+/// What one case's run left behind: what the region start of its source into
+/// the part produced, and what the case read back off the frame afterwards.
+///
+/// A struct and not the tuple it was: its first two fields are both `bool`, so
+/// a positional six-tuple reads as `true, false` with nothing at either end to
+/// say which is which, and clippy's `type_complexity` refuses the tuple in a
+/// signature under `-D warnings` however it is written. Both call sites take it
+/// apart with a pattern, which binds the same names they bound before.
+struct VehicleRun {
+    /// `RegionScriptOutcome::Started`'s `ran_state_entry`: the `state_entry`
+    /// ran to completion.
+    ran_state_entry: bool,
+    /// `finished`: no pending event, no handler in flight and no sleep.
+    finished: bool,
+    /// The engine's remaining sleep, `Script::getSleep`'s figure read at the
+    /// end of the drive, and not the handler's own.
+    sleep: f32,
+    /// Every note the sink was handed, drained to the recording's own count.
+    /// The answer's own says are not a field: `run_case` ties this list to them
+    /// as a prefix before it returns, and no caller reads the answer's alone.
+    says: Vec<HostSay>,
+    /// The store the part carries after the case, `None` for the pin's
+    /// `store none`.
+    store: Option<Option<crate::Vehicle>>,
+}
+
 /// One case's run: the region start of its source into the part, the says the
-/// sink was handed, the says the answer carried, and the store the part
-/// carries after it.
+/// sink was handed, and the store the part carries after it. The answer's own
+/// says are not returned: they are tied to the sink's as a prefix below.
 ///
 /// The two lists are not the same list and must not be compared as equal. The
 /// contract (`crates/ferroan-scene/src/region_start.rs` 152-157) is that the
@@ -662,14 +688,7 @@ fn run_case(
     source: &str,
     expected: usize,
     what: &str,
-) -> (
-    bool,
-    bool,
-    f32,
-    Vec<HostSay>,
-    Vec<HostSay>,
-    Option<Option<crate::Vehicle>>,
-) {
+) -> VehicleRun {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(item),
         part_id: part,
@@ -740,7 +759,13 @@ fn run_case(
         .local_id_of_uuid(part)
         .unwrap_or_else(|| panic!("no live part carries {part}"));
     let store = frame.part_vehicle(local).unwrap().blocking_wait().unwrap();
-    (ran_state_entry, finished, sleep, notes, answered, store)
+    VehicleRun {
+        ran_state_entry,
+        finished,
+        sleep,
+        says: notes,
+        store,
+    }
 }
 
 /// Every forward the frame's vehicle handlers made, read on the frame thread
@@ -766,8 +791,14 @@ fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
         let item = VEHICLE_ITEM_BASE + index as u128;
         let frame = vehicle_groups(vec![vec![vehicle_part(part_uuid, flags, item)]]);
         let what = format!("{} case {}", section.name, case.name);
-        let (ran_state_entry, finished, sleep, notes, _answered, store) =
-            run_case(&frame, part_uuid, item, source, case.says.len(), &what);
+        let VehicleRun {
+            ran_state_entry,
+            finished,
+            sleep,
+            says: notes,
+            store,
+            ..
+        } = run_case(&frame, part_uuid, item, source, case.says.len(), &what);
         // A case the pin refused parks the script inside its `state_entry` for
         // `ChatSleep`'s 15 ms, so the start's first drive ends with the handler
         // suspended and both readouts of a completed start read false:
@@ -907,8 +938,12 @@ fn the_linkset_section_matches_the_phlox_recording() {
         // Neither of the linkset section's two cases is refused, so neither
         // parks and both readouts of a completed start hold, as they did before
         // the refusal's pause existed.
-        let (ran_state_entry, finished, _sleep, notes, _answered, _unused) =
-            run_case(&frame, child, item, source, case.says.len(), &what);
+        let VehicleRun {
+            ran_state_entry,
+            finished,
+            says: notes,
+            ..
+        } = run_case(&frame, child, item, source, case.says.len(), &what);
         assert!(ran_state_entry, "{what}: state_entry did not run");
         assert!(finished, "{what}: the region start did not finish");
         assert_says(&what, &notes, &case.says);
