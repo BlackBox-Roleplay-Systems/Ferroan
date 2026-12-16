@@ -61594,7 +61594,7 @@ mod tests {
     ///
     /// The NaN case is the point: both of the pin's tests are false against it,
     /// so it survives to the packet, where `SendSound`'s clamp would have
-    /// answered 1. So is the negative zero: 2212's `< 0` is false against it,
+    /// answered 1. So is the negative zero: 2213's `< 0` is false against it,
     /// and 2218's narrowing carries the sign into the block, so the packet
     /// carries `0x80000000` where the `-4` case's assignment lands
     /// `0x00000000` — two different datagrams, compared by pattern below
@@ -61640,12 +61640,12 @@ mod tests {
             for change in &changes {
                 assert_eq!(change.object_id, prim, "{agent}: 2218 passes the part");
             }
-            assert_eq!(changes[0].gain, 1.0, "{agent}: 2210 clamps 2.5 to 1");
+            assert_eq!(changes[0].gain, 1.0, "{agent}: 2211–2212 clamp 2.5 to 1");
             assert!(
                 changes[1].gain.is_nan(),
                 "{agent}: 2211–2214 leave a NaN standing"
             );
-            assert_eq!(changes[2].gain, 0.0, "{agent}: 2212 clamps -4 to zero");
+            assert_eq!(changes[2].gain, 0.0, "{agent}: 2213–2214 clamp -4 to zero");
             assert_eq!(
                 changes[2].gain.to_bits(),
                 0x0000_0000,
@@ -61655,7 +61655,7 @@ mod tests {
             assert_eq!(
                 changes[4].gain.to_bits(),
                 0x8000_0000,
-                "{agent}: 2212's `< 0` lets a negative zero stand and 2218 keeps its sign"
+                "{agent}: 2213's `< 0` lets a negative zero stand and 2218 keeps its sign"
             );
         }
     }

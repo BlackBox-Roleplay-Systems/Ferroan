@@ -680,12 +680,16 @@ static class Program
             "zero",
             new UUID("00000000-0000-0000-0000-000000000001"),
             0.0f));
-        // The four the sender itself does not refuse. `float.MaxValue` is what
-        // `(float)volume` gives a `double` above the float range, the NaN is
-        // what `AdjustSoundGain`'s two `if`s let through at 2211–2214, and the
-        // negative zero is what the `< 0` at 2212 lets stand with its sign,
-        // which 2218's narrowing carries into the block: `80000000` and
-        // `00000000` are two different datagrams.
+        // The four the sender itself does not refuse. `float.MaxValue` is the
+        // largest finite gain the sender writes into the block as it stands,
+        // and no caller reaches it: 2211–2212 clamps every `double` above 1 —
+        // every one above the float range included — to 1 before 2218's
+        // narrowing, and that cast answers Infinity, not saturation, for a
+        // `double` above the range. The NaN is what `AdjustSoundGain`'s two
+        // `if`s let through at 2211–2214, and the negative zero is what the
+        // `< 0` at 2213 lets stand with its sign, which 2218's narrowing
+        // carries into the block: `80000000` and `00000000` are two different
+        // datagrams.
         cases.Add(GainChangeCase(
             "max-float",
             new UUID("00000000-0000-0000-0000-000000000002"),
