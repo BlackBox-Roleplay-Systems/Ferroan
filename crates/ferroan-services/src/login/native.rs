@@ -725,7 +725,18 @@ impl LLLoginService {
         // value beside the reply and `set_level_matches_the_recording` reads it
         // back. 450 admits or refuses on this field, so what the drive leaves in
         // it is observable behaviour and not an internal.
-        if let Ok(mut current) = self.min_login_level.lock() {
+        // The block is the whole write and nothing else, as it was under the
+        // old `if let Ok`: the guard is dropped before the line below and
+        // before the reply, so the critical section does not grow. It recovers
+        // a poisoned lock the way the three reads in this file do (432, 816,
+        // 831) and the way this crate recovers one everywhere else, because the
+        // old shape skipped the write and still answered `success`, reporting a
+        // change that never landed.
+        {
+            let mut current = self
+                .min_login_level
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             *current = level;
         }
         // 348: the line the pin writes after the assignment.
@@ -756,7 +767,11 @@ impl LLLoginService {
                     // and not Nini's.
                     match parse_level(argv[2]) {
                         Some(level) => {
-                            if let Ok(mut current) = self.min_login_level.lock() {
+                            {
+                                let mut current = self
+                                    .min_login_level
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
                                 *current = level;
                             }
                             CommandOutcome::lines(vec![format!(
@@ -778,7 +793,11 @@ impl LLLoginService {
                 // are the constructor's, so the configured value is the one
                 // `startup::reads` answered and not a second read.
                 let level = self.startup.min_login_level;
-                if let Ok(mut current) = self.min_login_level.lock() {
+                {
+                    let mut current = self
+                        .min_login_level
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
                     *current = level;
                 }
                 CommandOutcome::lines(vec![format!("Reset min login level to {level}")])
@@ -786,7 +805,16 @@ impl LLLoginService {
             "text" => {
                 if argv.len() > 2 {
                     let text = argv[2];
-                    if let Ok(mut current) = self.welcome_message.lock() {
+                    // This arm locks the same mutex twice, so each write is
+                    // its own block and the first guard is dropped before the
+                    // second lock is taken; a guard left bound across both
+                    // would deadlock the arm against itself. Both recover a
+                    // poisoned lock as the reads do.
+                    {
+                        let mut current = self
+                            .welcome_message
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
                         *current = text.to_string();
                     }
                     // 1219–1222: the pin prints the text as written and only
@@ -795,7 +823,11 @@ impl LLLoginService {
                     let outcome = CommandOutcome::lines(vec![format!(
                         "Login welcome message set to '{text}'"
                     )]);
-                    if let Ok(mut current) = self.welcome_message.lock() {
+                    {
+                        let mut current = self
+                            .welcome_message
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
                         *current = current.replace("\\n", "\n");
                     }
                     outcome
@@ -1835,6 +1867,106 @@ mod tests {
                 error: Some("unknown login command".to_string())
             }
         );
+    }
+
+    /// Panic under the guard, which is the only way to reach a poisoned
+    /// `Mutex` on stable Rust. The panic message reaching the test log is the
+    /// helper working and not the test failing; libtest captures it with the
+    /// test's own output.
+    fn poison<T>(mutex: &std::sync::Mutex<T>) {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = mutex.lock().unwrap();
+            panic!("poisoned on purpose");
+        }));
+        assert!(
+            outcome.is_err(),
+            "the guard did not panic, so the mutex was not poisoned"
+        );
+        assert!(mutex.is_poisoned());
+    }
+
+    /// A poisoned lock must not drop the write and still report it. The old
+    /// `if let Ok(…lock())` shape skipped the assignment and answered
+    /// `success` or printed the console line anyway, so the operator was told
+    /// a change landed that never did; the three reads in this file recover a
+    /// poison with `into_inner` and so do the five writes. Each field is
+    /// poisoned first, which is what makes the assertions below kill the
+    /// mutation rather than merely pass: with the old shape back, the level
+    /// stays where the constructor left it while the line still says 50, and
+    /// `login text` is the arm that locks the same mutex twice, so a guard left
+    /// bound across both writes hangs the arm against itself and this test
+    /// times out instead of answering.
+    #[tokio::test]
+    async fn a_poisoned_lock_still_writes_and_still_reports_the_write() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 200,
+            })
+        });
+        let mut config = startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores, sender());
+
+        poison(&login.min_login_level);
+        poison(&login.welcome_message);
+        assert!(login.min_login_level.is_poisoned());
+        assert!(login.welcome_message.is_poisoned());
+
+        // 1204–1208: the console's level write, and the read that proves it
+        // landed rather than the line that claims it did.
+        let before = login.min_login_level();
+        assert_eq!(
+            login.command(&["login", "level", "50"]),
+            CommandOutcome {
+                lines: vec!["Set minimum login level to 50".to_string()],
+                error: None
+            }
+        );
+        assert_eq!(
+            login.min_login_level(),
+            50,
+            "a poisoned lock dropped the level write while the line still said it landed"
+        );
+
+        // 1210–1213: the reset write, on the same field.
+        assert_eq!(
+            login.command(&["login", "reset"]),
+            CommandOutcome {
+                lines: vec![format!("Reset min login level to {before}")],
+                error: None
+            }
+        );
+        assert_eq!(
+            login.min_login_level(),
+            before,
+            "the reset write did not land"
+        );
+
+        // 1218–1223: the arm that writes the same field twice, once as typed
+        // and once with the two-character sequence replaced.
+        assert_eq!(
+            login.command(&["login", "text", r"a\nb"]),
+            CommandOutcome {
+                lines: vec!["Login welcome message set to 'a\\nb'".to_string()],
+                error: None
+            }
+        );
+        assert_eq!(
+            login.welcome_message(),
+            "a\nb",
+            "the welcome-message write did not land"
+        );
+
+        // 347: `SetLevel`'s own write, which is the one that answers `success`
+        // and so is the site the finding's "reports a change that never
+        // landed" is strongest at.
+        assert_eq!(
+            login.set_level("F", "L", "p", 5).await,
+            XmlValue::struct_of(vec![("success".to_string(), XmlValue::Bool(true))])
+        );
+        assert_eq!(login.min_login_level(), 5, "SetLevel's write did not land");
     }
 
     #[test]
