@@ -5754,7 +5754,9 @@ pub(crate) fn scene_arenas_in_flight() -> usize {
 
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
 /// id; the argument block, the result slot and the error text follow the
-/// contract in `executor.cpp`.
+/// contract in `executor.cpp`. `used_memory` is the calling script's VM
+/// memory figure the shim sampled at the call (Q772), which the thread's
+/// accounting runtime publishes for the session before the answer crosses.
 ///
 /// # Safety
 ///
@@ -5768,6 +5770,7 @@ pub(crate) fn scene_arenas_in_flight() -> usize {
 pub unsafe extern "C" fn ferroan_scene_call(
     func: c_int,
     args: *const FerroanSceneArgs,
+    used_memory: c_int,
     result: *mut FerroanSceneResult,
     err: *mut c_char,
     err_cap: usize,
@@ -5791,6 +5794,12 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // P4.27c wires its routing — runs without one, and its scene calls are
     // refused here with the text below rather than answered from nowhere.
     let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
+        // The live VM memory sample rides ahead of the answer (Q772): the
+        // pin's `ScriptTotal` reads `MemInfo.MemoryUsed` at the call it
+        // answers, so the session's published figure is this call's
+        // reading. An id with no published mark — a rezzed or unowned
+        // session — takes the sample as nothing to update.
+        crate::scene::note_call_memory(session, used_memory);
         // The dispatch, generated from the same marker scan as the ids
         // (Q432c): one arm per scene binding id, in id order. An arm checks
         // the block's counts against the marker's `args`, decodes it, hands
@@ -11402,6 +11411,10 @@ seen = 1
             ferroan_scene_call(
                 crate::scene_ids::SCENE_GET_SCALE,
                 &args,
+                // The memory sample the shim reads at the call (Q772); this
+                // test's point is the refused context, so the sample is the
+                // zero a state with no script gives and nothing reads it.
+                0,
                 &mut result,
                 err.as_mut_ptr(),
                 err.len(),

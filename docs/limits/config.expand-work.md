@@ -1,0 +1,5 @@
+# `config.expand-work`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `config.expand-work` | 64 MiB | `crates/ferroan-config/src/expand.rs` | hard | no | Nini has no iteration cap either (TB251), and the 4,096-step cap Q396 left does not bound the work: one step scans the whole value and builds the whole next one, so a token whose replacement is another token keeps every step's result near 16 MiB and 4,096 steps walk it 4,096 times. A 15,728,692-byte INI with that shape ran 213 s on the debug build before the step cap refused it (Q587). Ferroan charges each step the bytes it reads and the bytes the replacement writes, and refuses the pass at 64 MiB, which is four 16 MiB values substituted once each. The charge is on the scan and is taken before the two searches run, so a value carrying no token is charged its whole length once: a configuration with no substitution at all is charged the total length of its values and can be refused, which Nini's uncapped pass does not do. The readout's configured value is the budget and the observed value is the total the charging step would have taken it past. |
