@@ -2058,6 +2058,25 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Dwell]` module (Q654): `DefaultDwellModule.Initialise`
+    // (`DwellModule.cs` 52-63) reads the section before the first client,
+    // and the region installs the resolved flag here.
+    frame
+        .set_dwell_module(config.dwell_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
+    // packs it with the parcel's last marked cell (`LandObject.cs` 1292).
+    // Installed before logins, as the pin computes `FakeID` when it loads
+    // the land.
+    frame
+        .set_region_handle(config.handle())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     // The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the same install
     // point, as the pin's `WorldMapModule.Initialise` and `AddRegion` run
     // before the first client, and the `refreshmapvisibility` case's
@@ -2768,6 +2787,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelBuy(args) => queued(frame.parcel_buy(args)),
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
+        }
+        SceneCall::ParcelDwellRequest { local_id } => {
+            queued(frame.parcel_dwell_request(agent, local_id))
         }
         SceneCall::ParcelInfoRequest(parcel_id) => {
             queued(frame.parcel_info_request(agent, parcel_id))
@@ -3888,6 +3910,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         sequence_id,
                         data: data.to_vec(),
                     });
+                }
+                // The frame already built the reply with the recipient's own
+                // agent id (`SendParcelDwellReply`, Q654); nothing is missing.
+                ferroan_scene::AvatarPacket::ParcelDwellReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelDwellReply(packet));
                 }
                 // The frame already built the reply from the cache snapshot
                 // and the live region inputs (Q701b); the circuit encodes it
@@ -6150,6 +6177,225 @@ mod tests {
             "the builder install must be awaited before the worker is spawned: a dropped \
              `pending.wait()` leaves `SetHandshakeBuilder` racing the worker's first job"
         );
+    }
+
+    /// The dwell oracle's own recording of the fixture region's handle — the
+    /// top-level `handle` field of `fixtures/dwell/observations.json`, what
+    /// the pin's `RegionInfo` carried for `Location=256,256`
+    /// (`Util.UIntsToLong`, `RegionInfo.cs` 427-429). The round-10
+    /// self-review's ask: the two config assertions below read this recording
+    /// instead of a literal recomputed from the formula under test, so a
+    /// `handle()` that disagrees with the pin's output reddens both.
+    fn fixture_recorded_handle() -> u64 {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the dwell fixture reads");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the dwell fixture parses");
+        fixture["handle"].as_u64().expect("the fixture's handle")
+    }
+
+    /// `load_terrain` installs the resolved `[Dwell]` flag and the region's
+    /// own handle on the frame before the first login (Q654) — `serve` calls
+    /// it before anything listens: the pin's `DefaultDwellModule.Initialise`
+    /// (`DwellModule.cs` 52-63) reads the section before the first client,
+    /// and `LandObject` packs `FakeID` with the scene's own handle
+    /// (`RegionInfo.cs` 427-429, `LandObject.cs` 1292). The other dwell
+    /// tests install their own flag and handle, and the frame's defaults
+    /// (off, 0) are what a deleted or re-argumented call leaves behind with
+    /// no read-back getter to show it — so the load body's source is what
+    /// pins the wiring, in the form `serve_installs_the_region_reprioritization`
+    /// uses for the interval pair and stricter: the two calls are matched
+    /// whole, argument included. The parse beside them shows the two fields
+    /// carry the shipped section's verdict and the fixture's handle, the pair
+    /// the e2e test's literals stand for. The behavioural complement below
+    /// drives the same load over the wire and reddens when the load's install
+    /// outcome is wrong — the flag off is the pin's silence, a wrong handle
+    /// packs a different fake id — while this match is what pins each call's
+    /// own text, the handle install being an idempotent pair with the sound
+    /// line's.
+    #[test]
+    fn load_terrain_installs_the_dwell_flag_and_handle() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame\n        .set_dwell_module(config.dwell_module)"),
+            "the terrain load must install the resolved [Dwell] flag, argument whole"
+        );
+        assert!(
+            body.contains("frame\n        .set_region_handle(config.handle())"),
+            "the terrain load must install the region's own handle, argument whole"
+        );
+        // One install of the handle in this function. The sound line at its
+        // end writes the same frame field through `Request::Sound`, so a
+        // second `set_region_handle` here would be a duplicate the match
+        // above cannot tell apart from the first, and the record's "idempotent
+        // pair" would be describing two calls of one kind.
+        assert_eq!(
+            body.matches("set_region_handle(").count(),
+            1,
+            "load_terrain installs the region handle once"
+        );
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Dwell]\nDwellModule = DefaultDwellModule\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=256,256\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            config.dwell_module,
+            "the shipped section turns the module on"
+        );
+        assert_eq!(
+            config.handle(),
+            fixture_recorded_handle(),
+            "world location 256, 256 packs the fixture's recorded handle"
+        );
+    }
+
+    /// The round-4 self-review's ask: the source-text match above cannot see a
+    /// call that stays in the text but stops taking effect — moved behind an
+    /// early return, dead-coded — and every other dwell test installs its own
+    /// flag and handle by hand, so only this test drives the production load.
+    /// It runs the real `load_terrain` over the real config parse — the
+    /// shipped section's verdict and the fixture's handle, the pair the
+    /// literals below stand for — and then the e2e test's socket flow against
+    /// the frame the load returned, so the load's install outcome is pinned on
+    /// the wire. What reddens what is measured, not assumed — the battery at
+    /// this tip, both halves re-run when the first-pass review asked for it:
+    /// the flag call is the module's only writer, so re-argumenting it to
+    /// false is the pin's silence, the driven test's 30 s wait for the reply
+    /// and its red beside the source match's (`load-dwell` reddens both). The
+    /// handle install is an idempotent pair: the second writer is this
+    /// function's own sound line, `set_sound(config.sound_max_distance,
+    /// config.handle())`, the last install `load_terrain` makes, and its
+    /// `Request::Sound` arm writes the same frame field after the dwell call
+    /// (Q610; `docs/found/Q654.md` names the arm's lines at the tip the
+    /// battery ran at). So re-argumenting only the dwell call leaves the
+    /// outcome correct — the driven test stays green and the source match
+    /// reddens alone (`load-handle`) — while re-argumenting the sound line's
+    /// reddens the driven test at the pin's parcel id and Q610's own driven
+    /// test, so neither call is decoration. That is the pair dividing the
+    /// work — the text match pins each call's own line, and the driven test
+    /// reddens when no writer leaves the frame with the right handle: the
+    /// handle packs the fake id's first eight bytes little-endian
+    /// (`land_id.rs` 65-82), so the frame's default 0 packs a different id
+    /// than the pin-recorded literal below. Q610's
+    /// `load_terrain_installs_the_sounds_distance_and_the_region_handle`
+    /// established the driven form in this file. The finding's "left
+    /// unawaited" variant is inert at the API — both setters queue their
+    /// `Request` at call time (`frame.rs` 4033-4048) and the `Pending` is
+    /// only the frame's confirmation — so dropping it changes nothing the
+    /// wire can see.
+    ///
+    /// The parcel is the generated whole-region default (`fill_unclaimed`
+    /// over the empty map: local id 1, every cell marked, dwell 0.0), not the
+    /// fixture's stored one: no production fixture store carries a full cover
+    /// at dwell 90 (`fixtures/persist/seeded.db`'s single land row is the
+    /// default at 0, and `DefaultParcel` has no dwell field to write), so the
+    /// reply's dwell is the default's 0.0 and the pin-recorded full-cover
+    /// parcel id — the same literal the e2e asserts off `observations.json` —
+    /// is what the installed handle must pack.
+    #[tokio::test]
+    async fn load_terrain_installs_the_dwell_flag_and_handle_over_the_wire() {
+        use ferroan_protocol::Msg;
+        use ferroan_protocol::msgs::ParcelDwellReply;
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Dwell]\nDwellModule = DefaultDwellModule\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000007\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=256,256\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            config.object_store.is_none(),
+            "the driven load takes the storeless path: no DatabaseService section"
+        );
+        assert!(
+            config.dwell_module,
+            "the shipped section turns the module on"
+        );
+        assert_eq!(
+            config.handle(),
+            fixture_recorded_handle(),
+            "the config's handle is the oracle's recording for 256, 256"
+        );
+
+        // The production load itself — not a hand-built frame.
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+
+        let mut harness = Harness::with_god_account(Some(frame)).await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut request = ferroan_protocol::msgs::ParcelDwellRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.data.local_id = 1;
+        send(&socket, &request, 3).await;
+
+        // The arrival's own packets may still be in flight; collect until the
+        // reply shows up.
+        let reply = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ParcelDwellReply::ID {
+                    return packet.decode::<ParcelDwellReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the dwell reply arrives");
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert_eq!(reply.data.local_id, 1);
+        assert_eq!(
+            reply.data.dwell, 0.0,
+            "the generated default parcel's dwell rides the reply as the pin's F32"
+        );
+        assert_eq!(
+            reply.data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell with the handle load_terrain installed"
+        );
+        harness.finish().await.unwrap();
     }
 
     /// The startup path opens the experience connector before the terrain
@@ -9438,6 +9684,80 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Acquire),
             1,
             "the second attach read the cached level"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q654 end to end over the region harness: a viewer logs into a region
+    /// whose `[Dwell]` module is on, whose handle is installed and whose
+    /// parcel covers the region at dwell 90, then asks local id 1 over UDP.
+    /// The `ParcelDwellReply` that reaches the wire carries the recipient's
+    /// own agent id, the echoed local id, the parcel's fake id — the installed
+    /// handle packed with the full cover's last cell — and the stored dwell,
+    /// the whole datagram-to-wire path `DwellModule.cs` 92-106 reaches through
+    /// `LLClientView.SendParcelDwellReply` (4437-4450). The fixture replay in
+    /// the frame test proves the fields against the pin; this proves the
+    /// region's own wiring posts them.
+    #[tokio::test]
+    async fn a_dwell_request_answers_the_seated_viewer_over_the_wire() {
+        use ferroan_protocol::Msg;
+        use ferroan_protocol::msgs::ParcelDwellReply;
+        let owner = Uuid::from_u128(7);
+        let handle = 281_474_976_776_192_u64;
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_dwell(owner, 90.0)),
+            )
+            .unwrap(),
+        );
+        frame.set_dwell_module(true).unwrap().wait().await.unwrap();
+        frame
+            .set_region_handle(handle)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut harness = Harness::with_god_account(Some(frame)).await;
+        let expect = harness.admit(false, false).await;
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut request = ferroan_protocol::msgs::ParcelDwellRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.data.local_id = 1;
+        send(&socket, &request, 3).await;
+
+        // The arrival's own packets may still be in flight; collect until the
+        // reply shows up.
+        let reply = tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ParcelDwellReply::ID {
+                    return packet.decode::<ParcelDwellReply>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the dwell reply arrives");
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id);
+        assert_eq!(reply.data.local_id, 1);
+        assert_eq!(reply.data.dwell, 90.0);
+        // The pin's own value, not the production packer restated: the
+        // `dwell-sent` case records the same full cover at dwell 90 and its
+        // `parcelId` is `00000100-0000-0100-fc00-0000fc000000`
+        // (`fixtures/dwell/observations.json`, and `reply.txt`'s
+        // `parcel_id` line) — an expectation built from `build_fake_parcel_id`
+        // would pass even if the walk or the packing were wrong.
+        assert_eq!(
+            reply.data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell with the installed handle"
         );
         harness.finish().await.unwrap();
     }
