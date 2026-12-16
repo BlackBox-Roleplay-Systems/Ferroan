@@ -227,17 +227,19 @@ type SharedAudience = Arc<Mutex<Option<AudienceSource>>>;
 
 /// Where the frame's scene-chat sink (Q364) reads the route's sending end.
 /// The sink is installed before the walk and this slot is empty until
-/// [`StartChat::open`] spawns the delivery thread for the first started item.
-/// The walk opens the route before it hands the first item to the frame, and
-/// today's production drives are the boot walk's started items alone, so no
-/// production script can whisper into an empty slot. A rezzed script's drive
-/// runs the handlers too — its `Local` scene owner resolves through
-/// `TerrainFrame::local_id_of_uuid`, the id `RezRouting`'s `object` names —
-/// and the production region has no caller of `TerrainFrame::rez_script` yet.
-/// When the rez wiring lands, that row either opens the route before the
-/// first rez or keeps this drop: in a region whose walk started no item a
-/// rezzed script's whisper and shout find the slot empty, and the line is
-/// dropped, the shape the empty audience's (D-Q364-empty-route-drops-rezzed-chat).
+/// [`StartChat::open`] spawns the delivery thread. The walk opens the route
+/// before it hands the first item to the frame, and Q450b's rez worker takes
+/// the same route: it builds each rezzed seed's sink through
+/// [`StartChat::sink`], which opens it, so a region whose boot walk started no
+/// item opens the route at its first rez and the rezzed script's whisper and
+/// shout reach the delivery thread like any other. A rezzed script's drive
+/// runs the handlers either way — its `Local` scene owner resolves through
+/// `TerrainFrame::local_id_of_uuid`, the id `RezRouting`'s `object` names.
+/// What is left of the drop is the worker spawned with no `StartChat` at all,
+/// which the region's own wiring never does: `StartChat` exists exactly where
+/// the frame does, and the sink drops on the empty slot only if the route's
+/// spawn failed (`D-Q364-empty-route-drops-rezzed-chat` records how Q450b
+/// discharged this row's obligation).
 type SharedChatTx = Arc<Mutex<Option<SyncSender<ChatMsg>>>>;
 
 /// The started items' chat route: the bounded queue their sinks feed, the
@@ -247,8 +249,9 @@ type SharedChatTx = Arc<Mutex<Option<SyncSender<ChatMsg>>>>;
 /// The route is region-scoped: the region opens it before the walk, keeps
 /// it while the region runs (a held session's later drives still say
 /// through it) and closes it on shutdown. Its one delivery thread is only
-/// spawned when the walk hands the first item to the frame, so a region
-/// with scripts disabled, no LSL item or only stopped items starts none.
+/// spawned when the walk hands the first item to the frame or the rez worker
+/// (Q450b) builds the first rezzed seed's sink, so a region with scripts
+/// disabled, no LSL item or only stopped items starts none at boot.
 pub struct StartChat {
     frame: Weak<TerrainFrame>,
     audience: SharedAudience,
@@ -287,9 +290,11 @@ impl StartChat {
     /// item's first drive can already whisper. The sink reads the sending
     /// end from the shared slot, which [`StartChat::open`] fills when the
     /// walk opens the route, so installing here spawns nothing by itself and
-    /// a region whose walk starts no item keeps its no-thread behavior: a
-    /// script it later rezzes finds the slot empty and its chat lines drop
-    /// until the rez wiring opens the route (see [`SharedChatTx`]). A
+    /// a region whose walk starts no item keeps its no-thread behavior until
+    /// something else opens the route: Q450b's rez worker builds each rezzed
+    /// seed's sink through [`StartChat::sink`], which opens it, so a rezzed
+    /// object's scripts reach this sink from the moment their own sink exists
+    /// (see [`SharedChatTx`]). A
     /// frame that refuses the install leaves the whisper and shout handlers
     /// on the pin's null-delivery case — the cut line is computed and
     /// dropped — and the says are unaffected.
