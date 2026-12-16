@@ -93,14 +93,23 @@ pub const LAND_MANAGE_BANNED: u64 = 1_073_741_824;
 /// none of the three paths that fill `Parcel.access`: `UpdateAccessList`
 /// (1155-1165) appends without limit, and the region load and the archive load
 /// are Ferroan's own bounds at the same 65,536 (`region.parcel-access`,
-/// `oar.parcel-access`). Each row is 24 bytes in the stored vector, so the cap
-/// is also a byte cap of about 1.5 MiB per parcel.
+/// `oar.parcel-access`). The three share the value and not the scope — those
+/// two count a region's rows on load and one load's parcel files, this one
+/// counts a parcel — so the aggregate across parcels grown by updates is
+/// bounded by none of them, which `docs/found/Q651.md` records as a residual
+/// rather than closing here. Each row is 24 bytes in the stored vector, so the
+/// cap is also a byte cap of about 1.5 MiB per parcel.
 pub const MAX_PARCEL_ACCESS: usize = 65_536;
 
-/// The reply's fixed wire bytes (Q651): the two-byte message id of `Low 216`,
-/// `Data`'s 28 (AgentID 16, SequenceID 4, Flags 4, LocalID 4) and the variable
-/// list's one-byte count — `message_template.msg` 4892-4905.
-const REPLY_FIXED_BYTES: usize = 31;
+/// The reply's fixed wire bytes (Q651): the **four** bytes a `Low` message id
+/// writes — `FF FF` and a big-endian `u16` (`ferroan-protocol`'s `MsgId::encode`,
+/// `src/lib.rs` 70-81, and the generated `Msg::ID` for this packet is
+/// `MsgId::Low(216)`) — `Data`'s 28 (AgentID 16, SequenceID 4, Flags 4,
+/// LocalID 4) and the variable list's one-byte count, `message_template.msg`
+/// 4892-4905. 33 and not 31: counting that id as two bytes under-reports
+/// every refused bucket by two, and `circuit_tests` now asserts the exact
+/// counts, which is what caught it.
+const REPLY_FIXED_BYTES: usize = 33;
 /// One `List` block: ID 16, Time 4, Flags 4 (4900-4905).
 const REPLY_BLOCK_BYTES: usize = 24;
 

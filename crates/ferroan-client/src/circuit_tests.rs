@@ -6119,16 +6119,40 @@ fn the_access_list_reply_budget_constant_is_the_encoder_s_own() {
         message
     };
     let budget = ferroan_scene::parcels::access::MAX_REPLY_ENTRIES;
-    assert!(
-        encode_payload(&reply(budget)).is_ok(),
-        "a bucket of exactly the budget leaves as one datagram"
-    );
+    let fits = encode_payload(&reply(budget)).expect("a bucket of exactly the budget leaves");
     assert!(
         matches!(
             encode_payload(&reply(budget + 1)),
             Err(CircuitError::TooLarge)
         ),
         "one block past the budget refuses"
+    );
+    // The exact counts and not only two inequalities: the encoder charges the
+    // payload it wrote plus the header, and the guard's number has to be that
+    // number. A `Low` id is four bytes (`FF FF` and a big-endian `u16`),
+    // `Data` is 28 and the variable list's count is one, so a bucket is
+    // 33 + 24n raw bytes and the datagram 39 + 24n. Two inequalities cannot
+    // see a two-byte gap in either direction, and the bound round's first
+    // constant did carry one.
+    assert_eq!(
+        fits.bytes.len(),
+        33 + 24 * budget,
+        "the payload the encoder wrote for the bucket that fits"
+    );
+    assert_eq!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget),
+        fits.bytes.len() + ferroan_protocol::packet::HEADER_SIZE,
+        "the reported count is the encoder's own charge"
+    );
+    assert_eq!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget),
+        4095,
+        "169 blocks, the budget, are 4095 bytes"
+    );
+    assert_eq!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget + 1),
+        4119,
+        "one block past the budget is 4119, one block more"
     );
     // The bytes the guard reports for the same bucket are the bytes the
     // encoder's own check computes: header, the reply's fixed bytes and one
