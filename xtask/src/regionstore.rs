@@ -1424,3 +1424,246 @@ fn oracle_stdout(dll: &Path, args: &[&str]) -> Option<String> {
         }
     }
 }
+
+/// The gate's refusals, one test per shape the reopen proofs must not
+/// consume. Q796 split the recording into one case file and one digest per
+/// group, and the gate grew a refusal per new shape: a non-`.txt` entry, an
+/// empty folder, the two folders not pairing one for one, the `flags` pair the
+/// proofs read gone from either folder, and the pre-Q796 single-file recording
+/// back beside them. A hand-run mutation battery proved each one bites
+/// ([docs/found/Q796.md](../../docs/found/Q796.md)); these tests keep it
+/// biting, because a later refactor of `pin_fixture` or `group_file_names` can
+/// drop a refusal with no other CI signal — the missing `flags` pair refusal
+/// is itself a regression this item found only by hand. Every test drives the
+/// real functions on a temporary root shaped like the committed fixture, never
+/// a copy of the gate's logic.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_testkit::TempDir;
+    use std::path::PathBuf;
+
+    /// The pin the synthetic `docs/REFERENCES.md` row carries and the
+    /// `revision.txt` beside it must repeat, so the gate's pin check sees the
+    /// committed tree's own consistent pair.
+    const TEST_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    fn write(path: &Path, contents: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, contents).unwrap();
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// A root shaped like the committed fixture: the `flags` group the reopen
+    /// proofs read plus one more group, each case file's SHA-256 beside it
+    /// under `digests/`, and a `revision.txt` repeating the pin the synthetic
+    /// `docs/REFERENCES.md` row carries. Every refusal test starts from here
+    /// and changes one thing.
+    fn committed_root(label: &str) -> (PathBuf, TempDir) {
+        let dir = TempDir::new(&format!("ferroan-q796-{label}"));
+        let root = dir.path().to_path_buf();
+        write(
+            &root.join("docs/REFERENCES.md"),
+            &format!("| `OpenSim-Tranquillity` | `develop` | `{TEST_PIN}` |\n"),
+        );
+        for (group, body) in [
+            (PROOF_GROUP, "flags water 12\n"),
+            ("water260", "water 260\n"),
+        ] {
+            write(
+                &root
+                    .join("fixtures/region-write/cases")
+                    .join(format!("{group}.txt")),
+                body,
+            );
+            write(
+                &root
+                    .join("fixtures/region-write/digests")
+                    .join(format!("{group}.txt")),
+                &sha256_hex(body.as_bytes()),
+            );
+        }
+        write(&root.join("fixtures/region-write/revision.txt"), TEST_PIN);
+        (root, dir)
+    }
+
+    #[test]
+    fn the_committed_shape_passes_the_gate() {
+        let (root, _dir) = committed_root("shape");
+        assert!(
+            pin_fixture(&root).is_ok(),
+            "the gate must accept the committed shape"
+        );
+    }
+
+    #[test]
+    fn a_flipped_digest_byte_is_refused() {
+        let (root, _dir) = committed_root("flipped-digest");
+        let path = root.join("fixtures/region-write/digests/flags.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        let mut chars = text.chars();
+        let first = chars.next().unwrap();
+        let flipped: String = std::iter::once(if first == '0' { '1' } else { '0' })
+            .chain(chars)
+            .collect();
+        assert_ne!(flipped, text, "the mutation must change the digest");
+        write(&path, &flipped);
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a digest that does not match its case file must be refused"
+        );
+    }
+
+    #[test]
+    fn a_case_file_without_a_digest_is_refused() {
+        let (root, _dir) = committed_root("case-without-digest");
+        write(
+            &root.join("fixtures/region-write/cases/extra.txt"),
+            "extra\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a case file with no digest beside it must be refused"
+        );
+    }
+
+    #[test]
+    fn a_digest_without_a_case_file_is_refused() {
+        let (root, _dir) = committed_root("digest-without-case");
+        let body = "extra\n";
+        write(
+            &root.join("fixtures/region-write/digests/extra.txt"),
+            &sha256_hex(body.as_bytes()),
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a digest with no case file beside it must be refused"
+        );
+    }
+
+    #[test]
+    fn a_non_txt_entry_is_refused() {
+        let (root, _dir) = committed_root("non-txt-entry");
+        write(
+            &root.join("fixtures/region-write/cases/notes.md"),
+            "# notes\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "a non-.txt entry in the cases folder must be refused"
+        );
+    }
+
+    #[test]
+    fn an_empty_folder_is_refused() {
+        let (root, _dir) = committed_root("empty-cases");
+        for group in [PROOF_GROUP, "water260"] {
+            fs::remove_file(
+                root.join("fixtures/region-write/cases")
+                    .join(format!("{group}.txt")),
+            )
+            .unwrap();
+        }
+        assert!(
+            pin_fixture(&root).is_err(),
+            "an empty cases folder must be refused"
+        );
+
+        let (root, _dir) = committed_root("empty-digests");
+        for group in [PROOF_GROUP, "water260"] {
+            fs::remove_file(
+                root.join("fixtures/region-write/digests")
+                    .join(format!("{group}.txt")),
+            )
+            .unwrap();
+        }
+        assert!(
+            pin_fixture(&root).is_err(),
+            "an empty digests folder must be refused"
+        );
+    }
+
+    #[test]
+    fn the_pre_split_single_file_recording_is_refused() {
+        let (root, _dir) = committed_root("stale-cases-txt");
+        write(
+            &root.join("fixtures/region-write/cases.txt"),
+            "flags water 12\n",
+        );
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the pre-Q796 cases.txt beside the folders must be refused"
+        );
+
+        let (root, _dir) = committed_root("stale-digest-txt");
+        write(&root.join("fixtures/region-write/digest.txt"), "00\n");
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the pre-Q796 digest.txt beside the folders must be refused"
+        );
+    }
+
+    #[test]
+    fn the_proof_group_missing_from_either_folder_is_refused() {
+        let (root, _dir) = committed_root("flags-cases-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/cases/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from cases must be refused"
+        );
+
+        let (root, _dir) = committed_root("flags-digests-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/digests/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from digests must be refused"
+        );
+
+        // Both gone pairs cleanly with nothing left to compare against, which
+        // is the regression the gate's named group refuses and the pairing
+        // check alone cannot see.
+        let (root, _dir) = committed_root("flags-both-gone");
+        fs::remove_file(root.join(format!("fixtures/region-write/cases/{PROOF_GROUP}.txt")))
+            .unwrap();
+        fs::remove_file(root.join(format!("fixtures/region-write/digests/{PROOF_GROUP}.txt")))
+            .unwrap();
+        assert!(
+            pin_fixture(&root).is_err(),
+            "the flags group missing from both folders must be refused"
+        );
+    }
+
+    #[test]
+    fn group_file_names_refuses_a_non_txt_entry_with_its_reason() {
+        let dir = TempDir::new("ferroan-q796-group-names");
+        let cases = dir.path().join("cases");
+        fs::create_dir_all(&cases).unwrap();
+        fs::write(cases.join("flags.txt"), "flags water 12\n").unwrap();
+        fs::write(cases.join("notes.md"), "# notes\n").unwrap();
+        let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
+        assert!(error.contains("notes.md"), "{error}");
+        assert!(error.contains("not a .txt"), "{error}");
+    }
+
+    #[test]
+    fn group_file_names_refuses_an_empty_folder_with_its_reason() {
+        let dir = TempDir::new("ferroan-q796-group-empty");
+        let cases = dir.path().join("cases");
+        fs::create_dir_all(&cases).unwrap();
+        let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
+        assert!(error.contains("holds no group file"), "{error}");
+    }
+}
