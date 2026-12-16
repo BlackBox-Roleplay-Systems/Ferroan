@@ -21625,12 +21625,12 @@ mod tests {
     /// that dropped its `activate_body` would leave the force dead on a
     /// sleeping body. The fixture cannot tell that: its bodies are awake on
     /// every beat but the recreate's two trailing ones, which carry no
-    /// provider (`providers 0`, `armed -1`). This lets a placed dynamic body
-    /// fall asleep on the ground as the rest recording's box does, sets a
-    /// local force, and reads the wake off the live body: active again, the
-    /// listener firing, and the provider's impulse in the velocity. Removing
-    /// the walk's `activate_body` leaves the body asleep and unmoved — red
-    /// here, where every recorded beat stays green.
+    /// provider (`providers 0`). This lets a placed dynamic body fall asleep
+    /// on the ground as the rest recording's box does, sets a local force,
+    /// and reads the wake off the live body: active again, the listener
+    /// firing, and the provider's impulse in the velocity. Removing the
+    /// walk's `activate_body` leaves the body asleep and unmoved — red here,
+    /// where every recorded beat stays green.
     #[test]
     fn the_script_force_wakes_a_body_that_fell_asleep() {
         let _hold = hold_jolt();
