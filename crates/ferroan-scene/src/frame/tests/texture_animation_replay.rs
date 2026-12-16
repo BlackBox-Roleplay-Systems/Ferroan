@@ -34,6 +34,14 @@
 //! of the parts the state lines refer to: the replay ties them by the pinned
 //! uuids below and carries the rest, because the owner mask and the side
 //! count are the fixture's own shape facts, not the write's.
+//!
+//! The file carries one test outside the recording: the binding's
+//! float-range edge, [`an_out_of_range_start_stores_the_pins_infinity_bytes`].
+//! No recording drives an out-of-range double through a scene float binding,
+//! and the scene path's three timing floats ride `scene_float`, whose
+//! narrowing past the float range is the pin's `Convert.ToSingle` infinity;
+//! the test's expected bytes are the recording's own root bytes with that
+//! start field replaced, and its doc names what it kills and what it cannot.
 
 use super::*;
 use ferroan_scripting::RegionNote;
@@ -54,6 +62,8 @@ const TA_ITEM_ROOT: u128 = 0x432d_0011;
 const TA_ITEM_LINKSET: u128 = 0x432d_0012;
 const TA_ITEM_SET: u128 = 0x432d_0013;
 const TA_ITEM_CLEAR: u128 = 0x432d_0014;
+/// The float-range edge's own item id, outside the recording's four.
+const TA_ITEM_RANGE: u128 = 0x432d_0015;
 
 /// One prim line's identity: the role and the uuid. The line's owner and
 /// owner mask are parsed and format-checked but not held — they are the
@@ -685,4 +695,62 @@ fn the_clear_section_matches_the_phlox_recording() {
         .as_ref()
         .expect("the parse checked the root animation line");
     assert_anim("clear", want, &read_anim(&frame, uuid));
+}
+
+/// The binding's float-range edge, which no recording holds: the root
+/// section's own call with its `start` past the float range. The three
+/// timing floats ride `scene_float` (`executor.cpp`), which narrows through
+/// `narrow_to_float` — a double past `FLT_MAX` reaches the binding as the
+/// pin's `Convert.ToSingle` infinity instead of the platform cast's result —
+/// and every scene float binding marshals through it, so the scene path's
+/// edge is this test's and not the recording's: the pen-colour probe holds
+/// the pure twin's, and no recording drives an out-of-range value.
+///
+/// The expected bytes are the pin's. The pin's builtin takes `float start`
+/// (`LSLSystemAPI.cs` 9647 at Pin10), the engine's double reaching it
+/// through `ConvToFloat`'s fall-through arm, `Convert.ToSingle`
+/// (`InWorldz.Phlox/Glue/SyscallShim.cs` 66-73 and
+/// `InWorldz.Phlox/VM/Interpreter.Actions.cs` 51-58), which answers
+/// `Infinity` for `1e300` — measured on .NET 10.0.15 and recorded in
+/// [docs/found/Q432d.md](../../../docs/found/Q432d.md) beside the pure
+/// twin's probe — and `AddTextureAnimation` (`SceneObjectPart.cs`
+/// 2186-2207) stores it little-endian at offset 4, the infinity's
+/// IEEE-754 encoding `00 00 80 7f`. The other twelve bytes are the
+/// recording's own root section's: its `root-anim` line
+/// `1bff08080000003f000000400000803f` holds the same mode, face, sizes,
+/// length and rate, and this call changes nothing but the start.
+///
+/// What the test kills: a scene reader that refuses the out-of-range value
+/// (the call would fail and the part keep no bytes), floats swapped or
+/// stored big-endian, and a write that never lands. What it cannot kill on
+/// the CI hosts: a reverted bare `static_cast<float>` — `cvtsd2ss` and
+/// `fcvt` answer infinity for the overflow too — which is why the two edges
+/// are taken by hand, for the portability the found note records and not
+/// for a test.
+#[test]
+fn an_out_of_range_start_stores_the_pins_infinity_bytes() {
+    let uuid = Uuid::from_u128(TA_ROOT_UUID);
+    let frame = ta_frame(vec![ta_part(uuid, 1, Some(TA_ITEM_RANGE))]);
+    let source = "default\n{\n    state_entry()\n    {\n        llSetLinkTextureAnim(LINK_THIS, ANIM_ON | SMOOTH | LOOP | PING_PONG, ALL_SIDES, 8, 8, 1e300, 2.0, 1.0);\n        llSay(0, \"done\");\n    }\n}\n";
+    let (says, notes) = start_ta_script(&frame, uuid, TA_ITEM_RANGE, source);
+    assert_eq!(
+        says.len(),
+        1,
+        "the run did not say exactly one line: {notes:?}"
+    );
+    assert_eq!(&says[0].message, b"done", "the run's own say is not there");
+    let got = read_anim(&frame, uuid);
+    let want: [u8; 16] = [
+        0x1b, // mode: ANIM_ON|SMOOTH|LOOP|PING_PONG
+        0xff, // face: ALL_SIDES as the pin's 255
+        8,    // sizex
+        8,    // sizey
+        0x00, 0x00, 0x80, 0x7f, // start: the pin's Convert.ToSingle infinity
+        0x00, 0x00, 0x00, 0x40, // length: 2.0
+        0x00, 0x00, 0x80, 0x3f, // rate: 1.0
+    ];
+    assert_eq!(
+        got, want,
+        "the stored animation is not the pin's bytes for an out-of-range start"
+    );
 }
