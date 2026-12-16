@@ -2557,17 +2557,34 @@ impl StoredScene {
         Some((position, part.name.clone(), part.owner_id))
     }
 
-    /// Root local id of a live part. A child and its root share that id.
+    /// Root local id of a live part. A child and its root share that id, in
+    /// either layer: the stored map answers through [`Self::describe`], and the
+    /// runtime layer walks `link_of` the way `describe`'s runtime branch does.
+    /// A prim rezzed or duplicated this session is absent from `by_uuid` —
+    /// [`Self::admit`] is the map's only insert — so answering the part's own
+    /// local id names a link member as its own group's root, and the reads that
+    /// would miss every runtime link child are the autoreturn sitter set, the
+    /// three removal stand-up walks, the properties family's root and the
+    /// pay-price lookup (Q707). A runtime part with no `link_of` entry is a solo
+    /// and answers its own id, the reading [`Self::return_candidates`] takes.
+    ///
+    /// The hidden mark stays out of the runtime branch, although [`Self::describe`]
+    /// applies it at its head: the stand-up walks read a seat's part while its
+    /// group is leaving, and dropping a hidden part's seat would leave the
+    /// sitter the pin stands up (`DeleteGroupFromScene` 3014-3032) seated on a
+    /// part that has gone.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
         if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
             return self.describe(local_id).map(|facts| facts.root_local_id);
         }
         let runtime = self.runtime();
-        runtime
+        let local_id = runtime
             .parts
             .values()
-            .find(|prim| prim.part.uuid == uuid)
-            .map(|prim| prim.part.local_id)
+            .find(|prim| prim.part.uuid == uuid)?
+            .part
+            .local_id;
+        Some(runtime.link_of.get(&local_id).copied().unwrap_or(local_id))
     }
 
     /// What the NPC sit paths read from the part a sit names (Q629), as

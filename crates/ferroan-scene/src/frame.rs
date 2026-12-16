@@ -48661,6 +48661,161 @@ mod tests {
         assert!(frame.objects.describe(roots[0]).is_some());
     }
 
+    /// A live non-NPC sitter on a **child** of a linkset built this session
+    /// keeps the whole group, as the pin does (Q707's review). The pin's sitter
+    /// loop walks the group's own `m_sittingAvatars` (3266-3275) and
+    /// `AddSittingAvatar` records a sit on any part of the group into
+    /// `ParentGroup.m_sittingAvatars` (`SceneObjectPart.cs` 5863-5881, the group
+    /// add at 5874-5875, "called for all the sitting avatars whether there is a
+    /// sit target set or not", 5858), so a sitter on a cushion keeps the
+    /// linkset. `IsSatOnObject` is `ParentID != 0` (`ScenePresence.cs` 1019),
+    /// written on the part actually sat on (3923-3924).
+    ///
+    /// Ferroan's sits live on the presence and name that part, so the sweep has
+    /// to resolve it to its group's root. A part loaded from the store answers
+    /// that through the store's uuid map, which is why the sibling test above —
+    /// a sitter on one stored prim — stays green either way; a prim rezzed or
+    /// duplicated this session is absent from that map, whose only insert is the
+    /// store load, and the runtime layer's own resolution answers the part's
+    /// local id rather than the root's. The sitter set then holds a child id the
+    /// candidates never carry — `return_candidates` emits roots — the
+    /// `contains` misses, and the sweep takes the occupied linkset out from
+    /// under its sitter. Two session linksets age past the bound in one pass:
+    /// the pair the sitter sits on stays and the pair it does not leaves. The
+    /// control is what makes the keep the sitter's — a sweep that took nothing
+    /// at all would leave both pairs in the region and fail the job assertion —
+    /// and the `root_of_uuid` read below is what makes it the *child's* sitter:
+    /// the resolution the sitter set reads answers the linkset root, where the
+    /// runtime layer answering the part's own local id would not.
+    #[test]
+    fn a_sitter_on_a_session_linkset_child_keeps_the_group() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        // One stored box owned by the parcel's own owner: the sweep never takes
+        // it, so every job in the inbox below is a session linkset's.
+        let (frame, feed, mut inbox, viewer, _roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, owner, Uuid::nil(), owner)],
+        );
+        // The seated pair lands within the engine branch's ten metres of the
+        // viewer; the control pair is farther off and nobody sits on it.
+        let seated = session_linkset(&frame, viewer, [128.0, 128.0], [130.0, 128.0]);
+        let control = session_linkset(&frame, viewer, [136.0, 128.0], [138.0, 128.0]);
+        // The sit lands before the ageing: the sweep runs every frame, and an
+        // aged pair with no sitter yet leaves on the tick between the two — the
+        // sibling test's own order.
+        let child_uuid = frame.objects.view(seated.1).expect("the child").part.uuid;
+        frame
+            .sit_request(viewer, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        frame.agent_sit(viewer).unwrap();
+        // The premise, asserted where this handle can reach it. The seat itself
+        // lives on the presence, which the frame thread owns, so two reads stand
+        // in for it: the seated block reaches the viewer with the group root as
+        // its parent — `seat_avatar` wrote the seat and the avatar block named
+        // it — and the store answers the linkset root for the uuid the avatar
+        // sat on, the resolution the sitter set reads. A sit the pipeline
+        // refused writes neither, and the control pair below then fails the test
+        // with the seated pair gone as well. Which part the seat names is the
+        // pin's own `FindNextAvailableSitTarget` (3438-3481): neither part
+        // carries a sit target, so no part is available and the clicked child
+        // answers (`sit.rs` 167-196, `lowest.unwrap_or(clicked)`).
+        wait_until(&frame, |_| drain_avatar_parents(&feed).contains(&seated.0));
+        assert_eq!(
+            frame.objects.root_of_uuid(child_uuid),
+            Some(seated.0),
+            "the runtime layer answers the linkset root for the part rezzed this session"
+        );
+        age_box(&frame, seated.0, 40);
+        age_box(&frame, control.0, 40);
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![control.0]],
+            "the seated linkset stays and the unseated one leaves: {jobs:?}"
+        );
+        for id in [seated.0, seated.1] {
+            assert!(
+                frame.objects.describe(id).is_some(),
+                "the occupied linkset's part {id} stays under its sitter"
+            );
+        }
+        assert!(
+            frame.objects.describe(control.0).is_none(),
+            "the unseated session linkset leaves"
+        );
+        drain_feed(&feed);
+    }
+
+    /// Two prims rezzed this session at the two given spots and linked into one
+    /// runtime linkset, answered `(root, child)`. This is the build the pin's
+    /// `LinkObjects` path serves and the one the review names: neither part is
+    /// in the store's uuid map, so the pair exists only in the runtime layer,
+    /// and the link retires the child's `Rezzed` stamp while the root keeps its
+    /// own (`commit_link`).
+    fn session_linkset(
+        frame: &TerrainFrame,
+        viewer: Uuid,
+        first: [f32; 2],
+        second: [f32; 2],
+    ) -> (u32, u32) {
+        let before: Vec<u32> = frame.objects.runtime_ids();
+        for spot in [first, second] {
+            let mut request = crate::rez::tests_request(0.5, 0);
+            request.ray_start = [spot[0], spot[1], 40.0];
+            request.ray_end = [spot[0], spot[1], 25.0];
+            frame.object_add(viewer, request).unwrap();
+        }
+        wait_until(&frame, |frame| {
+            frame.objects.runtime_ids().len() == before.len() + 2
+        });
+        let mut added: Vec<u32> = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        added.sort_unstable();
+        assert_eq!(
+            added.len(),
+            2,
+            "the two rezzed prims are the new runtime parts"
+        );
+        let (root, child) = (added[0], added[1]);
+        frame.object_link(viewer, root, vec![child]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![root, child])
+        });
+        (root, child)
+    }
+
+    /// Every parent an avatar full block in the feed names, in order, draining
+    /// the feed as [`drain_feed`] does. The seated block's parent is the seat's
+    /// `root_local` (`CreateAvatarUpdateBlock` 7537-7541), so this is how a
+    /// frame-handle test sees that a sit wrote its seat.
+    fn drain_avatar_parents(feed: &crate::terse::ViewerFeed) -> Vec<u32> {
+        let mut parents = Vec::new();
+        loop {
+            let batch = feed.take_avatar_packets(64);
+            if batch.is_empty() {
+                break;
+            }
+            for packet in &batch {
+                if let AvatarPacket::Full(full) = packet {
+                    parents.push(full.parent);
+                }
+            }
+        }
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+        parents
+    }
+
     /// "Do not respect npcs" (3268): an NPC sitter answers `IsNPC` and does
     /// not keep the group, so the day-old stranger's box leaves under an NPC
     /// sitting on it — the pin's sitter loop skips the NPC and falls through
