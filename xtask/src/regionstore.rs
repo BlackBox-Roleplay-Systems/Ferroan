@@ -17,6 +17,7 @@ use crate::asset_oracle::{
     reference_root,
 };
 use crate::oracle_reference::prepare;
+use sha2::{Digest, Sha256};
 
 const LABEL: &str = "regionstore";
 const ARTIFACTS: &str = ".scratch/regionstore-oracle/artifacts";
@@ -1137,6 +1138,150 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     }
     println!("{LABEL}: wrote {} and {}", FIXTURE, DUMP);
     ExitCode::SUCCESS
+}
+
+/// Pin the region-write fixture the reopen proofs read at runtime: the bytes
+/// of `cases.txt` must hash to the committed `digest.txt`, and `revision.txt`
+/// must record the pin `docs/REFERENCES.md` carries. A mismatch means a stale,
+/// hand-edited or another pin's fixture, and the proofs' viewer-side
+/// expected values stop being the pin's recorded answer; the gate refuses it
+/// with a printed reason instead of consuming it quietly.
+fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
+    let fail = |reason: String| -> ExitCode {
+        eprintln!("{LABEL}: {reason}");
+        ExitCode::FAILURE
+    };
+    let bytes = match fs::read(root.join("fixtures/region-write/cases.txt")) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/cases.txt: {error}"
+            )));
+        }
+    };
+    let expected = match fs::read_to_string(root.join("fixtures/region-write/digest.txt")) {
+        Ok(text) => text.trim().to_owned(),
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/digest.txt: {error}"
+            )));
+        }
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != expected {
+        return Err(fail(format!(
+            "fixtures/region-write/cases.txt does not match fixtures/region-write/digest.txt ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
+        )));
+    }
+    let references = match fs::read_to_string(root.join("docs/REFERENCES.md")) {
+        Ok(text) => text,
+        Err(error) => return Err(fail(format!("could not read docs/REFERENCES.md: {error}"))),
+    };
+    let pinned = match pinned_revision(&references) {
+        Ok(pin) => pin,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read the pin from docs/REFERENCES.md: {error}"
+            )));
+        }
+    };
+    let recorded = match fs::read_to_string(root.join("fixtures/region-write/revision.txt")) {
+        Ok(text) => text.trim().to_owned(),
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/revision.txt: {error}"
+            )));
+        }
+    };
+    if recorded != pinned {
+        return Err(fail(format!(
+            "fixtures/region-write/revision.txt records {recorded}, not the pin {pinned} that docs/REFERENCES.md carries"
+        )));
+    }
+    Ok(())
+}
+
+/// Q717 (P5.13g): the region-settings reopen proofs. Builds the region-store
+/// oracle and runs the two `regionwrite_reopen` tests in `ferroan-region`
+/// against it: a viewer region-info write whose row the pin's own loader
+/// reopens, and a pin-written decoy row Ferroan reopens and its viewer sees.
+/// The judge on the store side is the pin's `settings-read`/`settings-store`;
+/// on the viewer side it is the region-write fixture's `flags` lines, the
+/// pin's `HandleRegionInfoRequest` block for the same values.
+///
+/// The proof requires the harness's own lines for both tests and their
+/// run sentinels, the way the D180 load proof does: both tests skip green
+/// without the oracle environment, so a skip must not read as a pass.
+///
+/// The gate pins the viewer-side judge before it runs: the proofs read the
+/// region-write fixture's `flags` lines at runtime, so the gate checks the
+/// file's bytes against its committed digest and its recorded revision
+/// against the pin `docs/REFERENCES.md` carries, and refuses a stale,
+/// hand-edited or another pin's fixture with a printed reason — the way the
+/// store side asserts the dump's own pin before a single cell is compared.
+pub fn reopen() -> ExitCode {
+    let root = crate::repo_root();
+    if let Err(code) = pin_fixture(&root) {
+        return code;
+    }
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONSTORE", "1")
+        .env("FERROAN_REGIONSTORE_ORACLE", &dll)
+        .args([
+            "test",
+            "-p",
+            "ferroan-region",
+            "--lib",
+            "regionwrite_reopen",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-region --lib regionwrite_reopen");
+    match command.output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.status.success() {
+                eprintln!("{LABEL}: the reopen proofs exited with {}", output.status);
+                eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                return ExitCode::FAILURE;
+            }
+            let proof_ran = stdout
+                .contains("regionwrite_reopen_viewer_write_pin_reads_the_same_flags ... ")
+                && stdout
+                    .contains("regionwrite_reopen_pin_written_row_viewer_sees_the_same_flags ... ")
+                && stdout.contains("regionwrite reopen: the viewer write ran")
+                && stdout.contains("regionwrite reopen: the pin-written row ran")
+                && stdout.contains("test result: ok. 2 passed");
+            if proof_ran {
+                print!("{stdout}");
+                ExitCode::SUCCESS
+            } else {
+                eprintln!(
+                    "{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:"
+                );
+                eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn verify_fixture(root: &Path, dll: &Path) -> ExitCode {
