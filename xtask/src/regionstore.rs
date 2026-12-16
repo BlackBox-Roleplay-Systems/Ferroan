@@ -1140,44 +1140,99 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The `.txt` names `fixtures/region-write/cases/` holds, sorted. Q796 split
+/// the one `cases.txt` into one file per group, so the gate reads the folder
+/// rather than a name it would have to keep in step with the oracle's groups.
+fn group_file_names(directory: &Path, folder: &str) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let entries =
+        fs::read_dir(directory).map_err(|error| format!("could not read {folder}: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read a {folder} entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.path().extension().and_then(|ext| ext.to_str()) != Some("txt") {
+            return Err(format!("{folder}/{name} is not a .txt file"));
+        }
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(format!("{folder} holds no group file"));
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Pin the region-write fixture the reopen proofs read at runtime: the bytes
-/// of `cases.txt` must hash to the committed `digest.txt`, and `revision.txt`
-/// must record the pin `docs/REFERENCES.md` carries. A mismatch means a stale,
-/// hand-edited or another pin's fixture, and the proofs' viewer-side
-/// expected values stop being the pin's recorded answer; the gate refuses it
-/// with a printed reason instead of consuming it quietly.
+/// of every group file under `fixtures/region-write/cases/` must hash to the
+/// digest of the same name under `fixtures/region-write/digests/`, the two
+/// folders must pair one for one, and `revision.txt` must record the pin
+/// `docs/REFERENCES.md` carries. Q796 replaced the single `cases.txt` and
+/// `digest.txt` this used to read with one file and one digest per group, so
+/// the pairing is checked across both folders: a group file with no digest, a
+/// digest with no group file and the pre-Q796 single-file recording sitting
+/// beside them are all refused. A mismatch means a stale, hand-edited or
+/// another pin's fixture, and the proofs' viewer-side expected values stop
+/// being the pin's recorded answer; the gate refuses it with a printed reason
+/// instead of consuming it quietly.
 fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
     let fail = |reason: String| -> ExitCode {
         eprintln!("{LABEL}: {reason}");
         ExitCode::FAILURE
     };
-    let bytes = match fs::read(root.join("fixtures/region-write/cases.txt")) {
-        Ok(bytes) => bytes,
-        Err(error) => {
+    let fixture = root.join("fixtures/region-write");
+    for stale in ["cases.txt", "digest.txt"] {
+        if fixture.join(stale).exists() {
             return Err(fail(format!(
-                "could not read fixtures/region-write/cases.txt: {error}"
+                "fixtures/region-write/{stale} is the pre-Q796 single-file recording; remove it and regenerate with `cargo xtask region-write generate`"
             )));
         }
+    }
+    let cases = fixture.join("cases");
+    let digests = fixture.join("digests");
+    let names = match group_file_names(&cases, "fixtures/region-write/cases") {
+        Ok(names) => names,
+        Err(error) => return Err(fail(error)),
     };
-    let expected = match fs::read_to_string(root.join("fixtures/region-write/digest.txt")) {
-        Ok(text) => text.trim().to_owned(),
-        Err(error) => {
-            return Err(fail(format!(
-                "could not read fixtures/region-write/digest.txt: {error}"
-            )));
-        }
+    let digest_names = match group_file_names(&digests, "fixtures/region-write/digests") {
+        Ok(digest_names) => digest_names,
+        Err(error) => return Err(fail(error)),
     };
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if actual != expected {
+    if digest_names != names {
         return Err(fail(format!(
-            "fixtures/region-write/cases.txt does not match fixtures/region-write/digest.txt ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
+            "fixtures/region-write/cases and fixtures/region-write/digests do not pair one for one (cases: {}; digests: {})",
+            names.join(", "),
+            digest_names.join(", ")
         )));
+    }
+    for name in &names {
+        let bytes = match fs::read(cases.join(name)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(fail(format!(
+                    "could not read fixtures/region-write/cases/{name}: {error}"
+                )));
+            }
+        };
+        let expected = match fs::read_to_string(digests.join(name)) {
+            Ok(text) => text.trim().to_owned(),
+            Err(error) => {
+                return Err(fail(format!(
+                    "could not read fixtures/region-write/digests/{name}: {error}"
+                )));
+            }
+        };
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != expected {
+            return Err(fail(format!(
+                "fixtures/region-write/cases/{name} does not match fixtures/region-write/digests/{name} ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
+            )));
+        }
     }
     let references = match fs::read_to_string(root.join("docs/REFERENCES.md")) {
         Ok(text) => text,
@@ -1220,11 +1275,13 @@ fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
 /// without the oracle environment, so a skip must not read as a pass.
 ///
 /// The gate pins the viewer-side judge before it runs: the proofs read the
-/// region-write fixture's `flags` lines at runtime, so the gate checks the
-/// file's bytes against its committed digest and its recorded revision
-/// against the pin `docs/REFERENCES.md` carries, and refuses a stale,
-/// hand-edited or another pin's fixture with a printed reason — the way the
-/// store side asserts the dump's own pin before a single cell is compared.
+/// region-write fixture's `cases/flags.txt` lines at runtime, so the gate
+/// checks every group file's bytes against the digest of its own name under
+/// `fixtures/region-write/digests/` (Q796 split the recording one file per
+/// group) and the recorded revision against the pin `docs/REFERENCES.md`
+/// carries, and refuses a stale, hand-edited or another pin's fixture with a
+/// printed reason — the way the store side asserts the dump's own pin before
+/// a single cell is compared.
 pub fn reopen() -> ExitCode {
     let root = crate::repo_root();
     if let Err(code) = pin_fixture(&root) {

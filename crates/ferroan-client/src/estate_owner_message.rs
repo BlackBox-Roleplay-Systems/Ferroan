@@ -470,9 +470,10 @@ fn dotnet_trim(text: &str) -> &str {
 /// and 5 (LLClientView.cs 11035–11036): the field decodes, trims, takes one
 /// optional sign, then ASCII digits, group commas the parser skips wherever
 /// a digit came before them in the integer part, and one decimal point. The
-/// fixture's `convert260` rows (`fixtures/region-write/cases.txt`, generated
-/// at Pin10 `7dbaf74dd6` through the same `Convert` calls the pin makes)
-/// fix the grammar:
+/// fixture's `convert260` rows
+/// (`fixtures/region-write/cases/convert260.txt`, generated at Pin10
+/// `7dbaf74dd6` through the same `Convert` calls the pin makes) fix the
+/// grammar:
 ///
 /// - `1,00`, `10,00`, `1,000,`, `1,,00`, `1,2,3`, `5,,` and `0,0` parse;
 ///   `,100`, `+,100`, `-,100`, `,5`, `,,5`, `1.000,5` and `1,000.5,` throw.
@@ -725,11 +726,11 @@ fn single_en_us(field: &str) -> Result<f32, ConversionError> {
 ///
 /// This is the same measured grammar
 /// `ferroan-region`'s `region_info_write` carries for the cap's String
-/// coercions, recorded in `fixtures/region-write/cases.txt`'s `coerce real
-/// String` rows and re-measured here by the `terrain260 single` rows. The
-/// copy stays in this crate because the (260) decode runs on the circuit and
-/// `ferroan-client` sits below `ferroan-region`; docs/found/Q621.md records
-/// it.
+/// coercions, recorded in `fixtures/region-write/cases/coerce.txt`'s
+/// `coerce real String` rows and re-measured here by the `terrain260 single`
+/// rows. The copy stays in this crate because the (260) decode runs on the
+/// circuit and `ferroan-client` sits below `ferroan-region`;
+/// docs/found/Q621.md records it.
 fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
     // The symbol retry runs first: the two stages are disjoint, so the order
     // is unobservable, and the fixture pins both sides of it.
@@ -1884,8 +1885,8 @@ mod tests {
     /// can produce that are not finite numbers ride through: `nan` is the
     /// culture's symbol word and `1e400` saturates past the `float` range, and
     /// the estate module's elevation properties clamp both to the maximum
-    /// (`fixtures/region-write/cases.txt`, `terrain260 heights low_nan` and
-    /// `high_infinite`).
+    /// (`fixtures/region-write/cases/terrain260.txt`, `terrain260 heights
+    /// low_nan` and `high_infinite`).
     #[test]
     fn textureheights_converts_the_prefix_and_stops_at_the_throw() {
         let first = b"0 11.5 61.25".to_vec();
