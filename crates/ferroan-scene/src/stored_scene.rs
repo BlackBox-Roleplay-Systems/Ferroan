@@ -1483,6 +1483,113 @@ pub(crate) fn group_bounding_box(root: &ObjectPart, parts: &[ObjectPart]) -> ([f
     (low, high)
 }
 
+/// .NET's `Math.Min` for floats, as the pin's two factor folds read it
+/// (Q498). The probe is committed: `tools/scale-fold-oracle` transcribes
+/// the pin's two fold expressions, hard-checks the runtime, reproduces
+/// the recording's eight fold answers bit for bit, and then prints the
+/// corners below (`dotnet run --project tools/scale-fold-oracle --
+/// fixtures/script-oracle`). Probed on .NET 10.0.14 — the runtime the
+/// script oracle builds against — on 14 December 2026, and in agreement
+/// with Q345's probe of the two zeros (`docs/found/Q345.md`) and with
+/// `vehicle_math`'s `dotnet_min_f`: a NaN operand passes through with its
+/// payload and its sign, the first NaN argument answering when both are
+/// NaN; a min of two zeros answers `-0` when either argument carries the
+/// negative sign and `+0` only when both are `+0`; otherwise the smaller.
+/// It is not IEEE `minNum`, which answers the non-NaN operand, and not
+/// Rust's `min`, which answers the non-NaN operand too — the zero-tie
+/// `-0` alone the two share (probed: Rust 1.100.0's `min` answers `-0`
+/// for both zero orders). The folds below keep the pin's own argument
+/// order regardless.
+fn net_min(a: f32, b: f32) -> f32 {
+    if a.is_nan() {
+        return a;
+    }
+    if b.is_nan() {
+        return b;
+    }
+    if a == 0.0 && b == 0.0 {
+        return if a.is_sign_negative() || b.is_sign_negative() {
+            -0.0
+        } else {
+            0.0
+        };
+    }
+    if a < b { a } else { b }
+}
+
+/// `(float)Math.Round(value, 5)` (`LSLSystemAPI.cs` 2090 and 2108 at Pin10,
+/// Q498): the float widens to the double .NET rounds, to the nearest value
+/// at five decimal places with ties to even — .NET's default
+/// `MidpointRounding.ToEven` — and the double casts back. A NaN and an
+/// infinity pass through, as `Math.Round` answers them. The scaled product
+/// of the pin's own shape; no recorded value lands on a tie, so the tie rule
+/// and the scale-then-round error both stay unreachable from a recording
+/// (`docs/found/Q498.md`) — the unit test pins the tie rule directly instead,
+/// with probe-confirmed ties (0.015625 → 0.01562, -0.015625 → -0.01562).
+fn round5(value: f32) -> f32 {
+    let wide = f64::from(value);
+    if wide.is_nan() || wide.is_infinite() {
+        return value;
+    }
+    let scaled = wide * 1e5;
+    let rounded = scaled.round_ties_even();
+    let unscaled = rounded / 1e5;
+    unscaled as f32
+}
+
+/// The pin's `llGetMaxScaleFactor` fold (`LSLSystemAPI.cs` 2077-2091 at
+/// Pin10, Q498): the smallest maximum factor `llScaleByFactor` could use —
+/// `64 / axis` folded over every part with [`net_min`], the pin's own nesting
+/// — and the fold rounded to five places. The untouched maximum is the
+/// sentinel: a group whose every axis is zero divides to infinity, which
+/// `Math.Min` never takes below `float.MaxValue`, and the pin answers 1. A
+/// NaN axis divides to NaN, which [`net_min`] passes through, so the
+/// part's fold — and with it the answer — is NaN, exactly as the probe of
+/// the pin's own fold expression answers; the sentinel survives only while
+/// the fold stays at `float.MaxValue`, and NaN never does.
+pub(crate) fn max_scale_factor(parts: &[ObjectPart]) -> f32 {
+    let mut max_factor = f32::MAX;
+    for part in parts {
+        let scale = part.shape.scale;
+        let fx = 64.0 / scale[0];
+        let fy = 64.0 / scale[1];
+        let fz = 64.0 / scale[2];
+        let part_min = net_min(fx, net_min(fy, fz));
+        max_factor = net_min(max_factor, part_min);
+    }
+    if max_factor == f32::MAX {
+        1.0
+    } else {
+        round5(max_factor)
+    }
+}
+
+/// The pin's `llGetMinScaleFactor` fold (`LSLSystemAPI.cs` 2092-2109 at
+/// Pin10, Q498): the smallest factor `llScaleByFactor` could use before some
+/// axis drops under 0.01 — `axis / 0.01` folded over every part with
+/// [`net_min`], and the fold's reciprocal rounded to five places. The
+/// untouched maximum, and any fold at or below zero — a zero or negative axis
+/// lands there — answer 1, as the pin's guard does; a NaN axis folds to NaN
+/// through [`net_min`], passes the guard (both of its tests are false) and
+/// answers the rounded reciprocal's NaN, exactly as the probe of the pin's
+/// own fold expression answers.
+pub(crate) fn min_scale_factor(parts: &[ObjectPart]) -> f32 {
+    let mut min_factor = f32::MAX;
+    for part in parts {
+        let scale = part.shape.scale;
+        let fx = scale[0] / 0.01;
+        let fy = scale[1] / 0.01;
+        let fz = scale[2] / 0.01;
+        let part_min = net_min(fx, net_min(fy, fz));
+        min_factor = net_min(min_factor, part_min);
+    }
+    if min_factor == f32::MAX || min_factor <= 0.0 {
+        1.0
+    } else {
+        round5(1.0 / min_factor)
+    }
+}
+
 fn group_spans(groups: &[ObjectGroup], parts: &[PreparedPart]) -> Vec<Option<GroupSpan>> {
     let mut spans = vec![None; groups.len()];
     let mut index = 0;
@@ -2621,6 +2728,18 @@ impl StoredScene {
             .map(|posed| Arc::clone(&posed.part))
             .unwrap_or_else(|| Arc::clone(&entry.snapshot));
         Some(part.shape.scale)
+    }
+
+    /// The addressed part's `OffsetPosition` (`SceneObjectPart.cs` 928-936
+    /// at Pin10), the field `llScaleByFactor` scales on every non-root part
+    /// (`LSLSystemAPI.cs` 2070-2071, Q498). The same read authority
+    /// [`Self::part_scale`] runs — a runtime part's live state, a stored part
+    /// the posed overlay over its admitted snapshot — so a scale the part's
+    /// own script wrote reads back, and a hidden part is absent. Tests only:
+    /// the Q498 replay compares the recording's child-offset lines through it.
+    #[cfg(test)]
+    pub(crate) fn part_offset(&self, local_id: u32) -> Option<[f32; 3]> {
+        self.view(local_id).map(|view| view.part.offset)
     }
 
     /// `m_host.AbsolutePosition` and `m_host.GetWorldPosition()` of the
@@ -3970,6 +4089,43 @@ impl StoredScene {
             self.store_edit(back);
         }
         applied
+    }
+
+    /// The pin's `llScaleByFactor` write (`LSLSystemAPI.cs` 2049-2076 at
+    /// Pin10, Q498): the whole group the addressed part sits in scales by one
+    /// factor, or nothing does. The pin's null host, deleted group and
+    /// at-or-below-zero factor all answer 0 before a part is read — the frame
+    /// handler carries the host's own answers — and its part check, the
+    /// resize of every part, the non-root offset scaling and the full-update
+    /// schedules run in [`object_change::scale_by_factor`], which the write
+    /// applies through the same `gather_edit`/`store_edit` path
+    /// [`Self::apply_change`] runs, in frame order (D39). `None` is the pin's
+    /// 0: the group stays exactly as it was.
+    ///
+    /// The clamp is the nonphysical limit the recording verifies: the pin's
+    /// `Resize` (`SceneObjectPart.cs` 3304-3327) reads the part's physics
+    /// actor and takes `m_minPhys`/`m_maxPhys` for one that is physical, but
+    /// the harness that records the row makes no actors ("the scene never sees
+    /// a physical part here", `tools/script-oracle/Sets/Scale.cs`), so every
+    /// recorded part takes the nonphysical limit, and the pin's factor check
+    /// already holds every written axis inside [0.01, 64] — within the
+    /// nonphysical [0.001, 256] — so the clamp only ever acts on a NaN factor,
+    /// which rides to the maximum exactly as `llSetScale`'s does. `docs/found/
+    /// Q498.md` records the actor branch as unreachable from a recording, and D244 records the live-region divergence it leaves and the physical-prim check that would see it.
+    pub(crate) fn apply_scale_by_factor(&self, local_id: u32, factor: f32) -> Option<Applied> {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        if self.hidden(local_id) {
+            return None;
+        }
+        let (mut links, mut back) = self.gather_edit(local_id)?;
+        let limits = ScaleLimits {
+            min: self.physics_limits.nonphys_min,
+            max: self.physics_limits.nonphys_max,
+        };
+        let applied = object_change::scale_by_factor(&mut links, factor, limits)?;
+        back.paint(&links);
+        self.store_edit(back);
+        Some(applied)
     }
 
     fn gather_edit(&self, local_id: u32) -> Option<(Vec<LinkPart>, EditBack)> {
@@ -10797,5 +10953,218 @@ mod sound_tests {
         // The shadowed admitted entry is untouched, and so is the overlay,
         // which a runtime part never reads.
         assert_eq!(scene.groups[0].parts[0].sound_radius, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod scale_factor_tests {
+    use super::*;
+
+    /// Bit equality of two floats, every NaN equal to every NaN: the folds
+    /// answer the pin's exact bits, and the assertion names them.
+    fn same(left: f32, right: f32) -> bool {
+        (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
+    }
+
+    fn part(scale: [f32; 3], offset: [f32; 3]) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.shape.scale = scale;
+        part.offset = offset;
+        part
+    }
+
+    #[test]
+    fn net_min_is_the_pins_math_min_not_ieee_min_num() {
+        // The probe of 14 December 2026 on .NET 10.0.14 — the runtime the
+        // script oracle builds against — with Q345's zero-sign rule
+        // (docs/found/Q345.md) agreeing: a NaN operand passes through with
+        // its payload and sign, the first NaN argument answering when both
+        // are NaN. IEEE `minNum` answers the non-NaN operand instead.
+        assert!(same(net_min(f32::NAN, 5.0), f32::NAN));
+        assert!(same(net_min(5.0, f32::NAN), f32::NAN));
+        let payload = f32::from_bits(0x7FC00001);
+        assert_eq!(net_min(payload, 5.0).to_bits(), 0x7FC00001);
+        assert_eq!(net_min(5.0, payload).to_bits(), 0x7FC00001);
+        assert_eq!(net_min(payload, f32::NAN).to_bits(), 0x7FC00001);
+        assert_eq!(net_min(f32::NAN, payload).to_bits(), f32::NAN.to_bits());
+        // The two zeros: `-0` when either argument carries the negative
+        // sign, `+0` only when both are `+0`.
+        assert_eq!(net_min(0.0, -0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(net_min(-0.0, 0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(net_min(-0.0, -0.0).to_bits(), (-0.0f32).to_bits());
+        assert_eq!(net_min(0.0, 0.0).to_bits(), 0.0f32.to_bits());
+        // And the ordering the folds rely on.
+        assert_eq!(net_min(1.0, 2.0), 1.0);
+        assert_eq!(net_min(2.0, 1.0), 1.0);
+        assert_eq!(net_min(-1.0, -2.0), -2.0);
+        assert!(same(net_min(f32::MAX, f32::INFINITY), f32::MAX));
+    }
+
+    #[test]
+    fn round5_rounds_to_five_places_and_passes_nan_and_infinity() {
+        // The pin's `(float)Math.Round(value, 5)`: five decimal places,
+        // ties to even, NaN and the infinities through.
+        assert!(same(round5(85.333336), 85.33334));
+        assert!(same(round5(33.68421), 33.68421));
+        assert!(same(round5(0.02), 0.02));
+        // The ties the recording cannot carry: 0.015625 is exact in f32
+        // (2^-6), so its scaled product is exactly 1562.5 and ties-to-even
+        // answers the even neighbour 1562 — 0.01562, where away-from-zero
+        // rounding would answer 0.01563. The negative mirror kills
+        // ties-toward-minus-infinity, which the positive case alone would
+        // not. Both answers are the probe's (tools/scale-fold-oracle
+        // section 5, docs/found/Q498.md), which also confirms the pin's
+        // own Math.Round(value, 5) agrees with the scaled transcription
+        // bit for bit on both.
+        assert!(same(round5(0.015625), 0.01562));
+        assert!(same(round5(-0.015625), -0.01562));
+        assert!(same(round5(f32::NAN), f32::NAN));
+        assert!(same(round5(f32::INFINITY), f32::INFINITY));
+    }
+
+    #[test]
+    fn the_max_fold_takes_the_smallest_quotient_over_every_part() {
+        // The pin's fold (2077-2091): `64 / axis` per part, the smallest
+        // wins, five places. <64,1,2> bounds the factor at 64/64 = 1;
+        // <2,0.5,1.25> at 64/2 = 32; the two parts together at 1.
+        let one = part([64.0, 1.0, 2.0], [0.0; 3]);
+        assert!(same(max_scale_factor(std::slice::from_ref(&one)), 1.0));
+        let phys = part([2.0, 0.5, 1.25], [0.0; 3]);
+        assert!(same(max_scale_factor(std::slice::from_ref(&phys)), 32.0));
+        assert!(same(max_scale_factor(&[phys.clone(), one.clone()]), 1.0));
+        // The rounding is the pin's, to the bit: 64/0.75f is 85.33333587...,
+        // and the pin answers the five-place 85.33334, not the quotient.
+        let awkward = part([0.75; 3], [0.0; 3]);
+        assert!(same(
+            max_scale_factor(std::slice::from_ref(&awkward)),
+            85.33334
+        ));
+        assert!(!same(85.333336, max_scale_factor(&[awkward])));
+    }
+
+    #[test]
+    fn the_max_fold_answers_its_sentinel_and_a_nan_axis_folds_to_nan() {
+        // Every axis zero divides to infinity, which the fold never takes
+        // below float.MaxValue, and the untouched maximum answers 1 (2090).
+        let zero = part([0.0; 3], [0.0; 3]);
+        assert!(same(max_scale_factor(&[zero]), 1.0));
+        // One zero axis divides to infinity and leaves the finite axes to
+        // bound the fold: 64/1 = 64.
+        let one_zero = part([0.0, 1.0, 1.0], [0.0; 3]);
+        assert!(same(max_scale_factor(&[one_zero]), 64.0));
+        // A NaN axis divides to NaN, and .NET 10's Math.Min passes the NaN
+        // through, so the fold — and the answer — is NaN in either axis
+        // position, exactly as the probe of the pin's own fold expression
+        // answers (2085-2090); the sentinel test is false against NaN, so
+        // the sentinel does not survive it.
+        let nan = part([f32::NAN, 1.0, 1.0], [0.0; 3]);
+        assert!(same(max_scale_factor(&[nan]), f32::NAN));
+        let nan_second = part([1.0, f32::NAN, 1.0], [0.0; 3]);
+        assert!(same(max_scale_factor(&[nan_second]), f32::NAN));
+        // A negative axis folds negatively, and the guard only answers 1 for
+        // the untouched maximum: the pin answers the rounded negative.
+        let neg = part([-1.0, 1.0, 1.0], [0.0; 3]);
+        assert!(same(max_scale_factor(&[neg]), -64.0));
+    }
+
+    #[test]
+    fn the_min_fold_takes_the_reciprocal_of_the_smallest_quotient() {
+        // The pin's fold (2092-2109): `axis / 0.01` per part, the smallest
+        // wins, the reciprocal answers, five places. <64,1,2> binds at
+        // 1/0.01 = 100 and answers 0.01; <2,0.5,1.25> at 0.5/0.01 = 50 and
+        // answers 0.02; the two parts together at the smaller, 0.02.
+        let one = part([64.0, 1.0, 2.0], [0.0; 3]);
+        assert!(same(min_scale_factor(std::slice::from_ref(&one)), 0.01));
+        let phys = part([2.0, 0.5, 1.25], [0.0; 3]);
+        assert!(same(min_scale_factor(std::slice::from_ref(&phys)), 0.02));
+        assert!(same(min_scale_factor(&[phys, one]), 0.02));
+        // The rounding is the pin's, to the bit: 1.9f/0.01f is 190 exactly,
+        // its reciprocal 0.00526315..., and the pin answers 0.00526.
+        let awkward = part([1.9; 3], [0.0; 3]);
+        assert!(same(
+            min_scale_factor(std::slice::from_ref(&awkward)),
+            0.00526
+        ));
+        assert!(!same(0.005263158, min_scale_factor(&[awkward])));
+    }
+
+    #[test]
+    fn the_min_fold_answers_its_guard_for_zero_and_negative_folds() {
+        // The guard (2107): the untouched maximum, and any fold at or below
+        // zero, answer 1. A zero axis folds to 0; a negative axis folds
+        // negative; both land in the guard.
+        let zero = part([0.0; 3], [0.0; 3]);
+        assert!(same(min_scale_factor(&[zero]), 1.0));
+        let one_zero = part([0.0, 1.0, 1.0], [0.0; 3]);
+        assert!(same(min_scale_factor(&[one_zero]), 1.0));
+        let neg = part([-1.0, 1.0, 1.0], [0.0; 3]);
+        assert!(same(min_scale_factor(&[neg]), 1.0));
+        // A NaN axis folds to NaN through net_min, the guard's two tests
+        // are both false against it, and the fold answers the rounded
+        // reciprocal's NaN, exactly as the probe of the pin's own fold
+        // expression answers.
+        let nan = part([f32::NAN, 1.0, 1.0], [0.0; 3]);
+        assert!(same(min_scale_factor(&[nan]), f32::NAN));
+    }
+
+    #[test]
+    fn apply_scale_by_factor_scales_the_group_or_leaves_it() {
+        // A two-part group admitted with the scales the recording carries:
+        // the root <2, 0.5, 1.25> at the origin, the child <1.9, 1.9, 1.9>
+        // one metre east and two north of it. The root carries an
+        // OffsetPosition of its own — the state the pin's guard keeps
+        // (2070-2071 scales the non-root parts' offsets only), and the one
+        // this test's last read witnesses.
+        let mut root = part([2.0, 0.5, 1.25], [4.0, -2.0, 0.5]);
+        root.uuid = Uuid::from_u128(1);
+        let mut child = part([1.9, 1.9, 1.9], [1.0, 2.0, 0.5]);
+        child.uuid = Uuid::from_u128(2);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+
+        // The refused factor: the root's 2 * 33 = 66 crosses 64, so nothing
+        // is written anywhere and the call answers the pin's 0.
+        assert!(scene.apply_scale_by_factor(child_id, 33.0).is_none());
+        assert!(same(scene.part_scale(root_id).unwrap()[0], 2.0));
+        assert!(same(scene.part_scale(child_id).unwrap()[0], 1.9));
+        assert!(same(scene.part_offset(child_id).unwrap()[0], 1.0));
+
+        // The accepted one: every part scales, the child's offset scales
+        // with it, and the reads come back through the posed overlay.
+        let applied = scene
+            .apply_scale_by_factor(child_id, 0.5)
+            .expect("the group scales");
+        assert!(applied.changed);
+        assert_eq!(
+            applied.offers,
+            vec![
+                crate::object_change::Offer::Full(root_id),
+                crate::object_change::Offer::Full(child_id),
+            ]
+        );
+        assert!(same(scene.part_scale(root_id).unwrap()[0], 1.0));
+        assert!(same(scene.part_scale(child_id).unwrap()[1], 0.95));
+        assert!(same(scene.part_offset(child_id).unwrap()[0], 0.5));
+        assert!(same(scene.part_offset(child_id).unwrap()[2], 0.25));
+        // The root's own OffsetPosition is not its position and stays: 4.0
+        // where a scaled root offset would answer 2.0.
+        assert!(same(scene.part_offset(root_id).unwrap()[0], 4.0));
     }
 }

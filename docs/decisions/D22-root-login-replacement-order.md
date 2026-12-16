@@ -1,0 +1,5 @@
+# D22
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D22 | Root-login replacement order | On a successful replacement, verify presence before accepting the new circuit, and send GridUser `LoggedOut` from the dispatcher after that HTTP response. On a failed Presence verify of an existing root, close that root and wait for its logout inside the CreateAgent budget, then refuse | C# `NewUserConnection` closes the old root before `VerifyUserPresence` (`Scene.cs` around 4308–4370 at `40432e0`). Ferroan keeps the success-path order: `replacement_waits_for_root_writes_and_old_generation_cannot_report_again` requires verification to wait behind in-progress root reporting, and a `LoggedOut` before accept can mark the new session offline. A failed verify of a root still closes it and fires `LoggedOut` and Presence logout before the refusal returns. Close-before-verify is intentional C# behavior, not a Tranquillity bug, so no TB row is filed. Recorded by Q10i (#81). The maintainer accepted the Rust order on 19 November 2026 |
