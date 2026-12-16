@@ -6075,6 +6075,66 @@ mod tests {
         );
     }
 
+    /// `serve` hands the frame `load_terrain` returned to the remote admin it
+    /// builds, in both bind shapes (Q696's self-review). The admin's reset body
+    /// writes the region's parcels only through that frame: an admin built with
+    /// one writes the map
+    /// (`the_recorded_reset_cases_write_what_the_pin_writes`), and one built
+    /// without answers the identical `success` true reply and writes nothing
+    /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
+    /// reply alone cannot tell the two apart. What no test could see is that
+    /// `serve` passes the frame and not `None`: both behavioural tests build
+    /// their own admin, so replacing `terrain.clone()` with `None` in `serve`
+    /// leaves every one of them green while a reset silently writes no parcel.
+    /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
+    /// for the same reason: `serve`'s body is the subject, so the argument is
+    /// asserted in it. A test that built an admin from `terrain` and drove a
+    /// reset would pass with `serve`'s argument deleted, which is the mutation
+    /// this one exists to refuse.
+    #[test]
+    fn serve_hands_the_loaded_frame_to_the_remote_admin() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        // The frame is the one `load_terrain` returned, bound before the admin is
+        // built; asserting the argument name alone would pass on a `terrain`
+        // bound to something else, so the binding is pinned too.
+        assert!(
+            body.contains("let terrain = load_terrain(&config)"),
+            "serve must bind the frame from `load_terrain` before building the admin"
+        );
+        // Whitespace-insensitive: the shared branch writes the call over four
+        // lines and the dedicated branch on one, so one squashed needle covers
+        // both shapes. Counting constructions rather than matching a whole call
+        // keeps the check honest about a trailing comma the two shapes differ in.
+        let squashed: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let total = squashed.matches("RemoteAdmin::new(").count();
+        let framed = squashed
+            .matches("RemoteAdmin::new(&config.remote_admin,terrain.clone")
+            .count();
+        // Two constructions — `BindPolicy::Shared` on the region's own HTTP
+        // server and `BindPolicy::Listen` on a dedicated listener. A count that
+        // drifts from two means a shape was added or dropped, which this test
+        // must see rather than pass over.
+        assert_eq!(
+            total, 2,
+            "serve builds the remote admin twice, for the shared and the dedicated bind"
+        );
+        // Every construction is handed the frame. `None` in `terrain.clone()`'s
+        // place is the mutation this refuses: the frame-less body answers the
+        // same `success` true reply, so only this assertion reddens on it.
+        assert_eq!(
+            framed, total,
+            "every `RemoteAdmin::new` in serve is handed the frame `terrain.clone()`; \
+             `None` in its place writes no parcel while answering the same reply"
+        );
+    }
+
     /// The startup path opens the experience connector before the terrain
     /// (Q641's review): a grid region whose remote connector cannot name its
     /// service does not start, and the error is the config error, not the
