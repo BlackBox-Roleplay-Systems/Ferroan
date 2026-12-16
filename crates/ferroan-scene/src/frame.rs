@@ -19912,10 +19912,14 @@ impl Scene {
         }
         let clients = !self.viewers.is_empty();
         // The pin's `DelinkFromGroup` hands every part that leaves a group the
-        // old root's `Rezzed` (`SceneObjectGroup.cs` 4632 in the part overload,
-        // 4735 in the list overload, each after `AddNewSceneObject` stood the
-        // new group up), so a delinked solo ages from the group it left and
-        // not from the region's start (Q707). Capture each affected group's
+        // old root's `Rezzed` (`SceneObjectGroup.cs` 4632, after
+        // `AddNewSceneObject` stood the new group up around the part; the list
+        // overload carries the same write at 4735, inside the commented-out
+        // block that runs 4678-4781 and does not compile, and
+        // `SceneGraph.DelinkObjects` calls the live part overload for each
+        // leaving child at 2071 and for the remainder's parts at 2094), so a
+        // delinked solo ages from the group it left and not from the region's
+        // start (Q707). Capture each affected group's
         // old root stamp before the commits retire the entries — `commit_link`
         // drops a member's and `commit_solo` the part it installs as a solo's,
         // the old root included — then hand it to every part the group was
@@ -20413,10 +20417,16 @@ impl Scene {
     /// (3232) and `TemporaryOnRez` (3238). `IsDeleted` has no scene-graph
     /// counterpart here: a root Ferroan still holds is a root the pin's graph
     /// holds, and a deleted group left the scene before its store delete
-    /// queued. The three scene gates (3246-3248) hold whenever the periodic
-    /// pass runs — the loop is up, the prims are admitted and the region is
-    /// not shutting down — and the shutdown batch never sweeps, as the pin's
-    /// `!ShuttingDown` gate leaves autoreturn "till next restart".
+    /// queued. Two of the three scene gates (3246-3248) hold whenever the
+    /// periodic pass runs — the loop is up and the prims are admitted, and the
+    /// shutdown batch never sweeps, as the pin's `!ShuttingDown` gate leaves
+    /// autoreturn "till next restart". `LoginsEnabled` is the third and has no
+    /// Ferroan flag, and the pin does not hold it on every frame either: it
+    /// turns logins on at frame 20 (`Scene.cs` 1896-1909), after the heartbeat's
+    /// backup gate at 1880, so a configured interval of 1 to 19 frames sweeps a
+    /// couple of seconds before the pin does and returns the same set once the
+    /// region is open. The shipped default interval is 200 frames, whose first
+    /// pass falls after the enable (Q707's review).
     ///
     /// An eligible root leaves through [`Self::return_objects`] with a nil
     /// agent: the pin's `DeRezObjects(null, [RootPart.LocalId], UUID.Zero,
@@ -20550,7 +20560,13 @@ impl Scene {
     /// Ferroan's sits live on the presence: the viewer pipeline's seat and
     /// the NPC door's body seat are the two records a sit writes, and a seat
     /// whose part resolves to the group's root is `IsSatOnObject`
-    /// (`ParentID != 0`, `ScenePresence.cs` 1019) on it. `IsDeleted` is the
+    /// (`ParentID != 0`, `ScenePresence.cs` 1019) on it. The seat names the
+    /// part the avatar clicked, as the pin's `ParentPart`/`ParentID` do
+    /// (3923-3924), and the pin records the sit on the group whatever part
+    /// that was, so the resolution is [`StoredScene::root_of_uuid`]'s: the
+    /// linkset root in either layer, a prim rezzed or duplicated this session
+    /// included — the candidates are roots, so a part's own local id would
+    /// match none of them (Q707's review). `IsDeleted` is the
     /// presence's removal — a logout drops the presence and its seat with it,
     /// so a map member is a live sitter — and the NPC kind answers false, "do
     /// not respect npcs" (3268). Child agents are not filtered: this set does
@@ -49067,9 +49083,10 @@ mod tests {
 
     /// A delinked solo keeps the clock of the group it left. The pin's
     /// `DelinkFromGroup` hands the unlinked part the old root's `Rezzed`
-    /// (`SceneObjectGroup.cs` 4632 in the part overload, 4735 in the list
-    /// overload, each after `AddNewSceneObject` stood the new group up), so
-    /// in an aged region the box's age reads from its own rez, not from the
+    /// (`SceneObjectGroup.cs` 4632 in the part overload `SceneGraph.DelinkObjects`
+    /// calls, after `AddNewSceneObject` stood the new group up; the list
+    /// overload's 4735 is inside the commented-out block that runs 4678-4781),
+    /// so in an aged region the box's age reads from its own rez, not from the
     /// region's whole uptime: a box rezzed minutes ago does not leave on the
     /// next due backup frame (Q707). Two boxes rezzed this session link and
     /// one delinks back out; the commits retire both parts' stamps and the

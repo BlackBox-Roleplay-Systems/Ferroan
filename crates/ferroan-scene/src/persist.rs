@@ -270,10 +270,17 @@ fn time_to_persist(facts: &BackupFacts) -> bool {
 /// `ProcessBackup` never runs), `IsDeleted`, `inTransit` and `UUID.IsZero()`
 /// (`SceneObjectGroup.cs` 3224-3240 at Pin10), then `TemporaryOnRez` (3238).
 /// The three scene gates ahead of the block (3246-3248: `!ShuttingDown`,
-/// `LoginsEnabled`, `!LoadingPrims`) have no Ferroan state here — the periodic
-/// backup pass runs only in the frame loop, after the region's prims are
-/// admitted and before the shutdown batch, so all three hold whenever this
-/// runs; the shutdown pass never sweeps.
+/// `LoginsEnabled`, `!LoadingPrims`) have no Ferroan state here, and two of
+/// them hold structurally: the periodic backup pass runs only in the frame
+/// loop, after the region's prims are admitted (`!LoadingPrims`) and before
+/// the shutdown batch (`!ShuttingDown`, which the shutdown pass never sweeps).
+/// `LoginsEnabled` is the third, and the pin does not hold it on every frame
+/// either: it turns logins on at frame 20 (`Scene.cs` 1896-1909), after the
+/// heartbeat's backup gate at 1880, so a configured backup interval of 1 to 19
+/// frames sweeps a couple of seconds before the pin does. The set is the same
+/// once the region is open — the enable changes nothing this block reads — and
+/// the shipped default interval is 200 frames, whose first pass falls after the
+/// enable (Q707's review).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AutoreturnFacts {
     /// `parcel.LandData.OtherCleanTime` — the autoreturn number of minutes
@@ -314,9 +321,19 @@ pub struct AutoreturnFacts {
 ///
 /// The age comparison is the pin's in integers: `TotalMinutes` is the tick
 /// difference over 10^7 as a double, and `age_ticks > other_clean_time *
-/// TICKS_PER_MINUTE` is that comparison's exact form — the division's rounding
-/// cannot move a difference of one tick (10^-7 minutes) across an integral
-/// minute bound at any age the field reaches. The equal age stays, as `>` does.
+/// TICKS_PER_MINUTE` is that comparison's exact form for the minute counts a
+/// parcel carries — the division's rounding cannot move a difference of one
+/// tick (10^-7 minutes) across an integral bound while the bound is an
+/// ordinary minute count. The equal age stays, as `>` does.
+///
+/// It is not exact at the field's extremes (Q707's review, measured over the
+/// first 399 ticks past each bound): at `OtherCleanTime` 2147483647 and
+/// -2147483648 the pin's double rounds back onto the bound one tick past it and
+/// stays, where the integer comparison leaves; `OtherCleanTime` 1073741823, the
+/// third value the review named, agrees at every tick of that range, its
+/// exponent's unit in the last place (2^-23 minutes) still resolving 10^-7.
+/// None of the three is a viewer's ordinary parcel setting, and the unit tests
+/// pin the just-before and just-after cases at ordinary counts.
 pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
     if facts.other_clean_time == 0 {
         return false;

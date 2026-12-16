@@ -5495,9 +5495,11 @@ impl StoredScene {
     /// Hands a part the `RootPart.Rezzed` the group it left carried: the
     /// delink's `DelinkFromGroup` writes the old root's value onto the
     /// unlinked part once the scene has stood the new group up around it
-    /// (`SceneObjectGroup.cs` 4632 in the part overload, 4735 in the list
-    /// overload), so a delinked solo ages from the group it left and not from
-    /// the region's start (Q707). The delink's commits retire the entries
+    /// (`SceneObjectGroup.cs` 4632 in the part overload, which
+    /// `SceneGraph.DelinkObjects` calls at 2071 and 2094; the list overload's
+    /// 4735 sits inside the commented-out block that runs 4678-4781 and does
+    /// not compile), so a delinked solo ages from the group it left and not
+    /// from the region's start (Q707). The delink's commits retire the entries
     /// first — [`Self::commit_link`] drops a member's and [`Self::commit_solo`]
     /// the part it installs as a solo's — and the frame writes them back with
     /// the old root's stamp.
