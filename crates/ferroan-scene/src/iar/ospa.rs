@@ -63,8 +63,9 @@ const TUPLE_SEPARATOR: char = '|';
 /// `OSPA_NAME_VALUE_SEPARATOR`.
 const NAME_VALUE_SEPARATOR: char = ' ';
 /// The null-reference message the pin's `ospa.StartsWith` throws for a null
-/// creator id.
-const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
+/// creator id, and the one its `FindFoldersByPath` throws for a null root folder
+/// on the save path.
+pub(super) const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
 /// The fixed parts of the pin's non-tuple warning (`OspResolver.cs` 129), which
 /// embeds the component and then the whole OSPA string. Splitting the text this
 /// way is what lets a warning be counted before it is formatted.
@@ -130,6 +131,29 @@ impl OspaNotices {
         self.spent = total;
         true
     }
+}
+
+/// `MakeOspa(firstName, lastName)`: the OSPA string the save writes into an
+/// item's `CreatorUUID` element. The two-argument overload the write request
+/// reaches; the one-argument overload that resolves an id to an account is
+/// [`resolve_ospa`]'s caller's business.
+pub(super) fn make_ospa(first: &str, last: &str) -> String {
+    format!("{PREFIX}{NAME_KEY}{PAIR_SEPARATOR}{first}{NAME_VALUE_SEPARATOR}{last}")
+}
+
+/// The byte length of [`make_ospa`]'s result, so a caller can charge
+/// `iar.save-control-bytes` for the element before the copy exists rather than
+/// after it. UTF-8 concatenation adds and the two separators are counted with
+/// `len_utf8`, so this is the formatted string's exact length and not an upper
+/// bound on it — the same arithmetic [`non_tuple_bytes`] does over a warning.
+pub(super) fn make_ospa_len(first: &str, last: &str) -> u64 {
+    let len = PREFIX.len()
+        + NAME_KEY.len()
+        + PAIR_SEPARATOR.len_utf8()
+        + first.len()
+        + NAME_VALUE_SEPARATOR.len_utf8()
+        + last.len();
+    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 /// The byte length of the pin's non-tuple warning for these two texts: its
