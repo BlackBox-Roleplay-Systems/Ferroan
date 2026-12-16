@@ -17524,21 +17524,48 @@ impl Scene {
 
     /// The worker half of one accepted vehicle call. `SceneObjectPart` hands
     /// the code and the value to the part's actor when the part is its group's
-    /// root and has one (3880-3884 and its four siblings), and the actor is
-    /// what gives a group its physics body: the gate here is the group's
-    /// physics flag, read the way [`Self::scene_set_scale`] reads
-    /// `ParentGroup.UsesPhysics`. A worker that refuses is logged, as the
-    /// water and inertia pushes log one, and the record the replay reads
-    /// takes the pair either way, as [`submit_inertia`]'s does.
+    /// root and has one (3880-3884 and its four siblings), and the actor's
+    /// presence is the whole of that gate: **not** the group's physics flag.
+    /// A prim that is not physical still has an actor. `ApplyPhysics` reads the
+    /// flag into `isPhysical` and then admits the part on a different condition
+    /// — `(!isPhantom || isPhysical || _VolumeDetectActive) &&
+    /// !IsAttachmentCheckFull() && Shape.PathCurve != Flexible` (2350-2360) —
+    /// passing the flag through to `AddToPhysics`, which hands it to
+    /// `AddPrimShape` as the body's own `isPhysical` (5039-5060); the `else`
+    /// arm nulls the actor and only that arm does. `RemoveFromPhysics` says the
+    /// same in its own remark: "This isn't the same as turning off physical,
+    /// since even without being physical the prim has a physics representation
+    /// for collision detection" (5158-5165). And `JoltPrim.VehicleType`'s
+    /// setter calls `EnsureVehicle` with no flag test at all, so the controller
+    /// is built and registered on a static body and survives the toggle that
+    /// makes the body dynamic (`JoltPrim.cs` 2588-2614 and 2807-2823 at Pin10,
+    /// the same two members at 2303 and 2522 at Pin9, which is the pin the
+    /// physics rows' own `JoltPrim` citations name).
+    ///
+    /// Ferroan applies the pin's admission condition to placement and not to
+    /// this gate: `actor_clamps_scale` (`crates/ferroan-scene/src/stored_scene.rs`
+    /// 315-335) is `(!phantom || physical || volume) && !attachment &&
+    /// path_curve != FLEXIBLE`, the pin's 2356-2358, and `place_prim` gives a
+    /// placed non-physical part its static body
+    /// (`crates/ferroan-physics/src/native.rs` 4065-4074). "The worker holds
+    /// this local" is therefore the `PhysActor != null` test, and only the
+    /// worker knows it: `set_prim_vehicle_type` refuses a local the scene does
+    /// not hold (native.rs 13496-13501) and the four parameter setters go
+    /// through `with_vehicle`, which answers false for a local with no
+    /// controller. A second rule here would be a flag test the pin does not
+    /// have, and it is the one that kept a script's controller from existing
+    /// until the physics flag was already on — at which point the re-place the
+    /// flag change makes takes the body with it.
+    ///
+    /// A worker that refuses is logged, as the water and inertia pushes log
+    /// one, and the record the replay reads takes the pair either way, as
+    /// [`submit_inertia`]'s does.
     fn forward_vehicle(&mut self, root: u32, physics: Option<&Physics>, forward: VehicleForward) {
         let Some(physics) = physics else {
             // The direct-call path has no worker to ask (Q432c), as the
             // actor-less group has no actor.
             return;
         };
-        if !self.objects.root_uses_physics(root).unwrap_or(false) {
-            return;
-        }
         let sent = match &forward {
             VehicleForward::Type(code) => physics.scene_vehicle_type(root, *code),
             VehicleForward::Float(code, value) => physics.scene_vehicle_float(root, *code, *value),

@@ -811,26 +811,23 @@ fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
             &case.store,
             store.flatten().as_ref(),
         );
-        // A part that is not a vehicle's root never reaches the worker: the
-        // pin makes no actor for it and Ferroan's handler refuses the forward
-        // on the same rule (`root_uses_physics`, SceneObjectGroup.cs
-        // 510-514). The physical section's part is a root that does, and every
-        // case opens with a type call the handler accepts, so that section's
-        // list must not be empty; what it carries beyond that is the shape
-        // `the_forward_reaches_a_worker_only_for_a_physical_root` checks, and
-        // the recording cannot show either half.
+        // Every case's part is placed, physical or not, and a placed root
+        // forwards: the pin's gate is the actor's presence and not the physics
+        // flag (`SceneObjectPart.cs` 2350-2360 and 5158-5165, and
+        // `JoltPrim.VehicleType`'s `EnsureVehicle` with no flag test), and
+        // Ferroan places a non-physical part on the pin's own admission
+        // condition with `place_prim`'s static layer. Every case opens with a
+        // type call the handler accepts, so no section's list is empty. What
+        // the list carries beyond that is the exact-forward test's, and the
+        // recording cannot show either half: the pin's harness makes no actor.
+        // The distinction this used to draw — a nonphysical root forwarding
+        // nothing — was Ferroan's own gate and not the pin's, and the exact
+        // forward test below is what turns the gate red when it comes back.
         let forwarded = vehicle_forwarded(&frame);
-        if flags == 0 {
-            assert!(
-                forwarded.is_empty(),
-                "{what}: a nonphysical part forwarded {forwarded:?} to the worker"
-            );
-        } else {
-            assert!(
-                !forwarded.is_empty(),
-                "{what}: a physical part forwarded nothing to the worker"
-            );
-        }
+        assert!(
+            !forwarded.is_empty(),
+            "{what}: a placed root forwarded nothing to the worker"
+        );
     }
 }
 
@@ -940,8 +937,15 @@ fn the_linkset_section_matches_the_phlox_recording() {
         );
         let forwarded = vehicle_forwarded(&frame);
         assert!(
-            forwarded.is_empty(),
-            "{what}: a nonphysical root forwarded {forwarded:?} to the worker"
+            !forwarded.is_empty(),
+            "{what}: a placed root forwarded nothing to the worker"
+        );
+        // The pin's bodies call `m_host.ParentGroup.RootPart`, so a child's
+        // script hands the worker the ROOT's local id and not the child's, and
+        // the physics flag is not the gate on either side.
+        assert!(
+            forwarded.iter().all(|(root, _)| *root == root_local),
+            "{what}: the worker was handed {forwarded:?}, not the root's {root_local}"
         );
     }
 }
@@ -1002,18 +1006,33 @@ fn vehicle_args(
     }
 }
 
-/// The six calls a physical root forwards and a nonphysical one does not, each
-/// in the shape the pin hands `PhysActor` (SceneObjectPart.cs 3880-3884,
+/// The six calls a placed root forwards, whether or not it is physical, each in
+/// the shape the pin hands `PhysActor` (SceneObjectPart.cs 3880-3884,
 /// 3917-3921, 3929-3933, 3942-3946 and 3955-3959): the code and the value the
 /// script sent, for the type, the float, the vector, the rotation and the two
 /// flag arms. The store those calls write is the recording's business and the
 /// sections above carry it; this is the wiring they cannot show, because the
-/// pin's harness makes no actor and so records no forward of its own. The
-/// plain root on the second frame takes the same type call and forwards
-/// nothing, which is the rule's other half and the reason the two roots are
-/// two frames and not two parts of one group.
+/// pin's harness makes no actor and so records no forward of its own.
+///
+/// The physics flag is not the gate, and the two frames are what says so. The
+/// pin's gate is `_parentID == 0 && PhysActor != null`, and a non-physical part
+/// has an actor: `ApplyPhysics` admits one on
+/// `(!isPhantom || isPhysical || _VolumeDetectActive) && !IsAttachmentCheckFull()
+/// && Shape.PathCurve != Flexible` (2350-2360) and hands the flag to
+/// `AddPrimShape` as the body's own `isPhysical` (5039-5060), and
+/// `RemoveFromPhysics`'s remark says the quiet part out loud — "This isn't the
+/// same as turning off physical, since even without being physical the prim has
+/// a physics representation for collision detection" (5158-5165). Ferroan
+/// places that part on the pin's own condition (`actor_clamps_scale`,
+/// `crates/ferroan-scene/src/stored_scene.rs` 315-335) and with `place_prim`'s
+/// static layer, so the plain root on the second frame forwards the same six as
+/// the physical one on the first. The two roots are two frames and not two
+/// parts of one group, so the rule under test is the group's own.
+///
+/// What the worker makes of a forward is a second claim, and it is measured
+/// where the worker is reachable: the test after this one.
 #[test]
-fn the_forward_reaches_a_worker_only_for_a_physical_root() {
+fn the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical() {
     // Two frames, one physical root and one plain, so the rule under test is
     // the group's own and not a second part's inside one group.
     let physical = Uuid::from_u128(VEHICLE_PHYSICAL_UUID);
@@ -1033,27 +1052,9 @@ fn the_forward_reaches_a_worker_only_for_a_physical_root() {
         .local_id_of_uuid(plain)
         .expect("the plain root");
 
-    // A type makes the store the four parameter calls need, on both roots.
-    for (target, local) in [(&frame, physical_local), (&quiet, plain_local)] {
-        let answer = vehicle_call(
-            target,
-            local,
-            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
-            vehicle_args(vec![2], Vec::new(), Vec::new(), Vec::new()),
-        );
-        assert_eq!(
-            answer,
-            SceneAnswer::Value(SceneValue::Void),
-            "llSetVehicleType on {local} did not answer the pin's void"
-        );
-    }
-    assert!(
-        vehicle_forwarded(&quiet).is_empty(),
-        "a type call on a nonphysical root forwarded {:?} to the worker",
-        vehicle_forwarded(&quiet)
-    );
     // Each entry: the call, its four argument lists, and the forward the pin
-    // hands `PhysActor` for it.
+    // hands `PhysActor` for it. The first is the type, which makes the store
+    // the four parameter calls need.
     let calls = [
         (
             ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
@@ -1096,26 +1097,48 @@ fn the_forward_reaches_a_worker_only_for_a_physical_root() {
             VehicleForward::Flags(1, true),
         ),
     ];
-    let mut want = vec![(physical_local, VehicleForward::Type(2))];
-    for (func, ints, floats, vectors, rotations, forward) in calls {
+    let mut want = Vec::new();
+    for (target, local) in [(&frame, physical_local), (&quiet, plain_local)] {
+        want.clear();
+        // A type makes the store the four parameter calls need, on both roots.
         let answer = vehicle_call(
-            &frame,
-            physical_local,
-            func,
-            vehicle_args(ints, floats, vectors, rotations),
+            target,
+            local,
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+            vehicle_args(vec![2], Vec::new(), Vec::new(), Vec::new()),
         );
         assert_eq!(
             answer,
             SceneAnswer::Value(SceneValue::Void),
-            "the call {func} on a physical root did not answer the pin's void"
+            "llSetVehicleType on {local} did not answer the pin's void"
         );
-        want.push((physical_local, forward));
+        want.push((local, VehicleForward::Type(2)));
+        for (func, ints, floats, vectors, rotations, forward) in &calls {
+            let answer = vehicle_call(
+                target,
+                local,
+                *func,
+                vehicle_args(
+                    ints.clone(),
+                    floats.clone(),
+                    vectors.clone(),
+                    rotations.clone(),
+                ),
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::Value(SceneValue::Void),
+                "the call {func} on {local} did not answer the pin's void"
+            );
+            want.push((local, *forward));
+        }
+        assert_eq!(
+            vehicle_forwarded(target),
+            want,
+            "the forwards on {local} are not the calls the pin hands PhysActor"
+        );
     }
-    assert_eq!(
-        vehicle_forwarded(&frame),
-        want,
-        "the forwards are not the calls the pin hands PhysActor"
-    );
+    let before_read = vehicle_forwarded(&frame).len();
 
     // The read answers the word the two flag calls left and forwards nothing: a
     // read is not a command. The expected figure is the pin's arithmetic and
@@ -1139,7 +1162,7 @@ fn the_forward_reaches_a_worker_only_for_a_physical_root() {
     );
     assert_eq!(
         vehicle_forwarded(&frame).len(),
-        want.len(),
+        before_read,
         "a read forwarded to the worker"
     );
 }
@@ -1455,9 +1478,19 @@ fn a_type_change_over_a_store_discards_it() {
         .and_then(|case| case.store.clone())
         .expect("the recording's root section holds no type-sled store");
     assert_store("root", "type-sled", &Some(recorded), Some(&sled));
-    assert!(
-        vehicle_forwarded(&frame).is_empty(),
-        "a nonphysical root forwarded a type change or a float write to the worker"
+    // The three calls this test made, in order, are what the worker was handed:
+    // a placed root forwards whether or not it is physical, and this solo was
+    // placed by the frame's startup sync. The list is exact, so a handler that
+    // forwarded another code, or dropped one, goes red here as well as in the
+    // forward test.
+    assert_eq!(
+        vehicle_forwarded(&frame),
+        vec![
+            (local, VehicleForward::Type(crate::vehicle::TYPE_CAR)),
+            (local, VehicleForward::Float(36, 0.3)),
+            (local, VehicleForward::Type(crate::vehicle::TYPE_SLED)),
+        ],
+        "the forwards are not the calls this test made on a nonphysical root"
     );
 }
 
