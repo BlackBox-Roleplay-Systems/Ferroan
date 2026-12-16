@@ -30,6 +30,8 @@ use std::sync::Arc;
 use ferroan_diag::{Kind, SCRIPT_SCENE_LIST_BYTES, SCRIPT_SCENE_LIST_DEPTH, refuse};
 use uuid::Uuid;
 
+use crate::runtime::SharedRuntime;
+
 /// The bytes one scene-call list carries (docs/LIMITS.md,
 /// `script.scene-list-bytes`): every element is charged its
 /// [`SCENE_ELEMENT_BYTES`] block and every text element its bytes, and the
@@ -287,12 +289,39 @@ pub struct SceneCall {
     pub args: SceneArgs,
 }
 
-/// What the bridge answered: a value, or a refusal whose text stops the
+/// What the bridge answered: a value, a value with the pause and the shout
+/// the pin's body runs inside the call, or a refusal whose text stops the
 /// script the way the pin's kill stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
     Value(SceneValue),
+    /// The frame's answer with the call's own pause and error shout (Q375's
+    /// notecard reads): `value` the call returns, `sleep_ms` the milliseconds
+    /// the pin's `ScriptSleep` leaves on the script — which replaces the
+    /// wake, so the engine sets the sleep the way `format_invoke`'s answer
+    /// sets it, and zero leaves the script alone — and `shout` the DEBUG_CHANNEL
+    /// text the pin's `ShoutError` runs inside the call, already cut to the
+    /// chat's 1024 bytes with the `"Script error: "` prefix (the pin cuts the
+    /// whole line, `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the
+    /// shout first, protected, sets the sleep, then pushes `value` — the
+    /// order the pin's bodies run in. A value without either rides
+    /// [`SceneAnswer::Value`]; every answer this variant carries admits the
+    /// kind its marker names, as [`SceneAnswer::Value`] does. The sleep
+    /// suspends the handler where the pin's does — the engine's interrupt
+    /// yields it at the next checkpoint once the sleep is set, and the
+    /// scheduler resumes it when the wake is served, the readings the pin's
+    /// own harness takes (`Sleeps.cs`'s notecard section ends each handler in
+    /// the pause and reads the script suspended).
+    ValueDelayed {
+        /// The frame's answer.
+        value: SceneValue,
+        /// The milliseconds the call leaves asleep; 0 leaves the script alone.
+        sleep_ms: u32,
+        /// The shout the call runs, cut and prefixed as the pin cuts and
+        /// prefixes it; `None` runs no shout.
+        shout: Option<String>,
+    },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
 }
@@ -556,6 +585,45 @@ pub(crate) fn with_scene_context<T>(
     ))
 }
 
+// ── The thread's accounting runtime (Q772) ────────────────────────────────
+
+thread_local! {
+    /// The script thread's accounting runtime, installed once at the
+    /// thread's start by [`install_accounting`]. The four object-detail
+    /// accounting codes read their per-session figures through it, and the
+    /// scene-call entry publishes each call's live VM memory sample
+    /// through it ([`note_call_memory`]). A thread-local and not a field
+    /// of [`SceneContext`]: the context is installed and restored per
+    /// drive and its helpers carry the runtime as a borrow, while the
+    /// runtime is the thread's for its whole life and the entry that
+    /// publishes through it is a free function the shim calls.
+    static ACCOUNTING: RefCell<Option<Arc<SharedRuntime>>> = const { RefCell::new(None) };
+}
+
+/// Installs the thread's accounting runtime (Q772). The script thread
+/// calls it once at its start; a thread that installs another replaces
+/// the first, as a test worker restarted on its own runtime does.
+pub(crate) fn install_accounting(runtime: &Arc<SharedRuntime>) {
+    ACCOUNTING.with(|cell| {
+        *cell.borrow_mut() = Some(Arc::clone(runtime));
+    });
+}
+
+/// Publishes one scene call's live VM memory sample for the session
+/// (Q772): the shim sampled `Script::getUsedMemory` at the call and the
+/// entry hands it here, the way the pin's `ScriptTotal` reads
+/// `ScriptState.MemInfo.MemoryUsed` at the call it answers
+/// (`PhloxEngine.cs` 2278-2290). A thread that installed no runtime — a
+/// test driving a script directly — publishes nothing: the four codes
+/// read only a live region's sessions, and an id the thread published no
+/// mark under is nothing to update.
+pub(crate) fn note_call_memory(session: SessionId, used_memory: i32) {
+    let runtime = ACCOUNTING.with(|cell| cell.borrow().clone());
+    if let Some(runtime) = runtime {
+        runtime.note_memory(session, used_memory);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,6 +733,38 @@ mod tests {
         let short = vec![RawElement::Int(1)];
         // One slot but two children named: truncated.
         assert!(decode_list(&short, 2).is_err());
+    }
+
+    /// The decoder's half of the depth bound: an argument tree nested past
+    /// it is refused here, and the walks the frame's handlers run — the
+    /// notecard list spelling's recursion included — only ever see the
+    /// trees that passed this refusal and the shim's charged walk before
+    /// it, so their recursion depth is bounded by the bound and not by the
+    /// script. The mutation that dropped the decoder's depth check
+    /// reddens it.
+    #[test]
+    fn a_list_argument_nested_past_the_depth_is_refused() {
+        // The refused shape: the argument list's one element is a chain of
+        // seventeen nested lists over an integer — the wrappers in preorder,
+        // each naming its child span, the innermost last.
+        let past: Vec<RawElement<'static>> = (0..=SCENE_LIST_DEPTH)
+            .map(|i| RawElement::List {
+                child_count: 1,
+                child_span: (SCENE_LIST_DEPTH + 1 - i) as usize,
+            })
+            .chain([RawElement::Int(1)])
+            .collect();
+        let error = decode_list(&past, 1).expect_err("the nesting is past the depth");
+        assert!(error.contains("depth"), "{error}");
+        // Inside the bound the same shape answers: sixteen wrappers.
+        let inside: Vec<RawElement<'static>> = (0..SCENE_LIST_DEPTH)
+            .map(|i| RawElement::List {
+                child_count: 1,
+                child_span: (SCENE_LIST_DEPTH - i) as usize,
+            })
+            .chain([RawElement::Int(1)])
+            .collect();
+        assert!(decode_list(&inside, 1).is_ok());
     }
 
     /// The charging's arithmetic: the block charge plus the text charge,

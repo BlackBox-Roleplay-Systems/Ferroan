@@ -308,10 +308,39 @@ pub enum RanEvent {
     /// A posted `remote_data` event ran to completion (Q443): the module's
     /// drained inbound request or send answer, or the open's own channel.
     RemoteData,
-    /// A posted touch of the region ran to completion (P4.10): the
-    /// minimum event delay's held `touch_start`, delivered by the row's own
-    /// post entry with the detected count the pin posts.
+    /// A `touch_start` ran to completion: Q272's posted event, or the
+    /// minimum event delay's held stimulus (P4.10), whose post entry
+    /// delivers it with the detected count the pin posts and the same code.
+    TouchStart,
+    /// A posted `touch` ran to completion (Q272).
     Touch,
+    /// A posted `touch_end` ran to completion (Q272).
+    TouchEnd,
+    /// A posted `collision_start` ran to completion (Q272).
+    CollisionStart,
+    /// A posted `collision` ran to completion (Q272).
+    Collision,
+    /// A posted `collision_end` ran to completion (Q272).
+    CollisionEnd,
+    /// A posted `land_collision_start` ran to completion (Q272).
+    LandCollisionStart,
+    /// A posted `land_collision` ran to completion (Q272).
+    LandCollision,
+    /// A posted `land_collision_end` ran to completion (Q272).
+    LandCollisionEnd,
+    /// A posted `dataserver` event ran to completion (Q375): the fetch
+    /// answer the region's notecard fan-out posted, the asker's own copy or
+    /// another script's marked one alike.
+    Dataserver,
+    /// A posted `email` event ran to completion (Q273a): the mail one script
+    /// took off the prim's queue, posted to every script of that prim.
+    Email,
+    /// The rez's `on_rez` ran to completion (Q450b): the post the load
+    /// raised with it (`PhloxExecutionScheduler.cs` 542-549 at Pin10), in
+    /// the pin's order between `state_entry` and the arrival changed. A
+    /// dropped post — no handler, or a state change took it — leaves no ran
+    /// entry, as the pin's trace never runs a dropped event.
+    OnRez,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -323,9 +352,36 @@ pub const RAN_TOUCH_START: i32 = 7;
 pub const RAN_CHANGED: i32 = 3;
 
 impl RanEvent {
+    /// The object event this ran event is, when it is one of the nine the
+    /// touch and collision posts carry (Q272): the script thread matches a
+    /// delivered head against the drive's ran list with it, to log what the
+    /// posted event became.
+    pub fn object_event(self) -> Option<crate::events::ObjectEvent> {
+        Some(match self {
+            Self::TouchStart => crate::events::ObjectEvent::TouchStart,
+            Self::Touch => crate::events::ObjectEvent::Touch,
+            Self::TouchEnd => crate::events::ObjectEvent::TouchEnd,
+            Self::CollisionStart => crate::events::ObjectEvent::CollisionStart,
+            Self::Collision => crate::events::ObjectEvent::Collision,
+            Self::CollisionEnd => crate::events::ObjectEvent::CollisionEnd,
+            Self::LandCollisionStart => crate::events::ObjectEvent::LandCollisionStart,
+            Self::LandCollision => crate::events::ObjectEvent::LandCollision,
+            Self::LandCollisionEnd => crate::events::ObjectEvent::LandCollisionEnd,
+            Self::StateEntry
+            | Self::StateExit
+            | Self::Changed
+            | Self::Timer
+            | Self::Listen
+            | Self::RemoteData
+            | Self::Dataserver
+            | Self::Email
+            | Self::OnRez => return None,
+        })
+    }
+
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these seven). The codes
-    /// are `ferroan_executor.h`'s ran-event codes.
+    /// (the drive's own completion list only carries these eighteen). The
+    /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -334,7 +390,18 @@ impl RanEvent {
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
             6 => Some(Self::RemoteData),
-            7 => Some(Self::Touch),
+            7 => Some(Self::TouchStart),
+            8 => Some(Self::Touch),
+            9 => Some(Self::TouchEnd),
+            10 => Some(Self::CollisionStart),
+            11 => Some(Self::Collision),
+            12 => Some(Self::CollisionEnd),
+            13 => Some(Self::LandCollisionStart),
+            14 => Some(Self::LandCollision),
+            15 => Some(Self::LandCollisionEnd),
+            16 => Some(Self::Dataserver),
+            17 => Some(Self::Email),
+            18 => Some(Self::OnRez),
             _ => None,
         }
     }
@@ -349,7 +416,18 @@ impl fmt::Display for RanEvent {
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
             Self::RemoteData => "REMOTE_DATA",
-            Self::Touch => "TOUCH_START",
+            Self::TouchStart => "TOUCH_START",
+            Self::Touch => "TOUCH",
+            Self::TouchEnd => "TOUCH_END",
+            Self::CollisionStart => "COLLISION_START",
+            Self::Collision => "COLLISION",
+            Self::CollisionEnd => "COLLISION_END",
+            Self::LandCollisionStart => "LAND_COLLISION_START",
+            Self::LandCollision => "LAND_COLLISION",
+            Self::LandCollisionEnd => "LAND_COLLISION_END",
+            Self::Dataserver => "DATASERVER",
+            Self::Email => "EMAIL",
+            Self::OnRez => "ON_REZ",
         })
     }
 }
@@ -377,8 +455,10 @@ pub enum HeadOutcome {
 /// One fresh region start of a loaded prim's LSL item, and the session that
 /// keeps it.
 ///
-/// The queued events are what the start posts: `state_entry` always, and
-/// `changed` only when the state has `changed()`. The ran events are the
+/// The queued events are what the start posts: `state_entry` always,
+/// `changed` only when the start brings an arrival change and the state has
+/// `changed()`, and `on_rez` only when the load posted one (a rez's; a
+/// region start's never does — Q450b). The ran events are the
 /// subset that ran to completion; a parcel-paused start ran nothing. The
 /// says are the `llSay` messages of the drive that wrote this record, in
 /// order, and `says_truncated` is [`START_SAYS`] or [`START_SAY_BYTES`]
@@ -391,12 +471,27 @@ pub enum HeadOutcome {
 pub struct RegionStart {
     /// The start posts `state_entry`. Always true for a fresh start.
     pub queued_state_entry: bool,
-    /// The start posts `changed(CHANGED_REGION_START)`: the state has `changed()`.
+    /// The start posts `changed`: the start brings an arrival change (a
+    /// non-zero `change`) and the state has `changed()`. A region start's
+    /// change is `CHANGED_REGION_START`; a rez's is 0 (`ArrivalChange`'s
+    /// default for a rez's state source), so a rez posts no changed even
+    /// when the state has the handler.
     pub queued_changed: bool,
+    /// The load posted `on_rez` (Q450b): the request's `PostOnRez`, which
+    /// the pin posts whether or not the state has the handler
+    /// (`PhloxExecutionScheduler.cs` 542-549 at Pin10). A region start
+    /// never posts one.
+    pub queued_on_rez: bool,
     /// `state_entry` ran to completion.
     pub ran_state_entry: bool,
-    /// `changed(CHANGED_REGION_START)` ran to completion.
+    /// `changed` ran to completion — the arrival change the start posted
+    /// (`CHANGED_REGION_START` for a region start; a rez posts none).
     pub ran_changed: bool,
+    /// `on_rez` ran to completion (Q450b). False with `queued_on_rez` true
+    /// is the pin's drop: the post went out and no handler took it
+    /// (ProcessEventQueue's FindEventHandler null), or a state change took
+    /// the pending post with it.
+    pub ran_on_rez: bool,
     /// This drive's `llSay` messages, in order.
     pub says: Vec<HostSay>,
     /// This drive's say outbox stopped at a cap.
@@ -1118,6 +1213,61 @@ impl Drop for RegionSession {
     }
 }
 
+/// The handler mask the session's script declares (Q272): one bit per LSL
+/// event, `1 << (index - 1)` for the event registry's indices, zero for a
+/// script that declares nothing. The mask comes from the engine's
+/// `Script::getEventHandlers` (`Script.h` 150 at `a02d459aa0cb`), which the
+/// compiler sets from the handler declarations it saw.
+pub(crate) fn session_event_handlers(session: &RegionSession) -> u64 {
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call neither frees it nor keeps it. The returned
+    // mask is a value the engine computed from the script it owns.
+    // Lifetime: no borrow of the session outlives the call, and the mask
+    // borrows nothing.
+    // Threading: the script thread is the caller and owns the session; the
+    // type is not `Send`, so no other thread calls through this handle while
+    // a drive runs.
+    // Bounds: the call takes that one pointer and returns one `u64`; no
+    // buffer crosses the boundary.
+    unsafe { ferroan_executor_region_event_handlers(session.raw) }
+}
+
+/// Whether the session has a handler in flight (Q494): the engine's own
+/// `Script::isHandlerActive`, which the drive's delivery point tests at the
+/// top of every slice — a drive that finds a handler active resumes it
+/// instead of delivering the posted head. The scheduler reads it between
+/// drives so the detect-array publication keys off the drive it is about to
+/// run: a resume drive delivers no head, and the pin's `RunningEvent`
+/// (`RuntimeState.cs` 468, set when a handler starts and left standing
+/// across the sleep's park and resume) still carries the parked event's
+/// records, so the publication must leave the parked event's array standing.
+pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call neither frees it nor keeps it. The answer
+    // is one int the engine computed from the session it owns.
+    // Lifetime: no borrow of the session outlives the call, and the answer
+    // borrows nothing.
+    // Threading: the script thread is the caller and owns the session; the
+    // type is not `Send`, so no other thread calls through this handle while
+    // a drive runs.
+    // Bounds: the call takes that one pointer and returns one int; no buffer
+    // crosses the boundary.
+    unsafe { ferroan_executor_region_handler_active(session.raw) != 0 }
+}
+
+/// Whether the session's script declares a `touch` handler, the pin's
+/// `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631, which asks the
+/// engine's `FindEvent(TOUCH)` for the same handler set). The touch event is
+/// index 4 in the engine's registry (`LSLBuiltins.h` `LUAU_LSL_EVENTS` at
+/// `a02d459aa0cb`), so its bit is `1 << 3` — the same bit the C++ side of
+/// this crate tests when it delivers a touch event (Q272).
+pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
+    const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
+    session_event_handlers(session) & TOUCH_BIT != 0
+}
+
 /// The script text the pin's asset boundary produces.
 ///
 /// `SceneObjectPartInventory.CreateScriptInstance` hands the engine
@@ -1129,7 +1279,7 @@ impl Drop for RegionSession {
 /// .NET's `Encoding.UTF8.GetString` makes. The engine compiles that text,
 /// not the raw asset bytes, so a quoted message carrying byte `FF` reaches
 /// the script as U+FFFD.
-fn asset_text(source: &[u8]) -> Vec<u8> {
+pub(crate) fn asset_text(source: &[u8]) -> Vec<u8> {
     let stripped = match source.last() {
         Some(0) => &source[..source.len() - 1],
         _ => source,
@@ -1188,8 +1338,10 @@ fn read_start(
     trunc_observed: usize,
     queued_state_entry: i32,
     queued_changed: i32,
+    queued_on_rez: i32,
     ran_state_entry: i32,
     ran_changed: i32,
+    ran_on_rez: i32,
     sleep: f32,
     finished: i32,
     timer_requested: i32,
@@ -1201,7 +1353,7 @@ fn read_start(
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
     for &code in ran_codes {
-        // The shim writes only the six codes it has; a code outside them is
+        // The shim writes only the codes it has; a code outside them is
         // the boundary's own bound being crossed, and the event is skipped
         // rather than guessed.
         if let Some(event) = RanEvent::from_code(code) {
@@ -1211,8 +1363,10 @@ fn read_start(
     Ok(RegionStart {
         queued_state_entry: queued_state_entry != 0,
         queued_changed: queued_changed != 0,
+        queued_on_rez: queued_on_rez != 0,
         ran_state_entry: ran_state_entry != 0,
         ran_changed: ran_changed != 0,
+        ran_on_rez: ran_on_rez != 0,
         says: read_says(&says[..says_len.min(says.len())])?,
         says_truncated: truncated != 0,
         sleep,
@@ -1507,14 +1661,21 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// and keep it.
 ///
 /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a region
-/// start). `run` false is the parcel-paused start: the source is compiled and
-/// the queued events reported, and nothing runs. `url` is the region's URL
-/// module for the session's four URL calls (P4.F3.9, Q373); `None` is the
-/// missing module, and the calls answer the pin's no-module returns
-/// (`LSLSystemAPI.cs` 15393-15422). The script thread is the
-/// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
-/// through the reference asset text conversion ([`asset_text`]) before it is
-/// compiled. A first drive that faults reports the says it made before the
+/// start). `post_on_rez` and `start_parameter` are the rez's two load facts
+/// (Q450b): a non-zero `post_on_rez` posts `on_rez` with the load — after
+/// `state_entry` and before the arrival changed, the pin's post order
+/// (`PhloxExecutionScheduler.cs` 536-549 at Pin10) — carrying
+/// `start_parameter`, which the instance keeps for `llGetStartParameter`
+/// (Q508's read; the pin does not persist it, SVC-2251). The agent-inventory
+/// rez door passes `0` and true (`InventoryAccessModule.cs` 1114); a region
+/// start passes false and 0. `run` false is the parcel-paused start: the
+/// source is compiled and the queued events reported, and nothing runs.
+/// `url` is the region's URL module for the session's four URL calls
+/// (P4.F3.9, Q373); `None` is the missing module, and the calls answer the
+/// pin's no-module returns (`LSLSystemAPI.cs` 15393-15422). The script thread
+/// is the caller. The source is bounded by [`CHUNK_BYTES`] before the call and
+/// goes through the reference asset text conversion ([`asset_text`]) before it
+/// is compiled. A first drive that faults reports the says it made before the
 /// fault with it ([`RegionFault`]), and a kill reports itself as one.
 ///
 /// `facts` are the session's OSSL gate facts (Q347), in place for the drives
@@ -1522,16 +1683,27 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// session's must not read a stale session's host. The reply carries the
 /// start drive's minimum event delay observations beside the record
 /// ([`RegionDrive`], P4.10).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn region_open(
     source: &[u8],
     change: i32,
+    post_on_rez: bool,
+    start_parameter: i32,
     run: bool,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
     set_drive_facts(facts);
-    let result = region_open_inner(source, change, run, clock, url);
+    let result = region_open_inner(
+        source,
+        change,
+        post_on_rez,
+        start_parameter,
+        run,
+        clock,
+        url,
+    );
     set_drive_facts(None);
     result
 }
@@ -1539,6 +1711,8 @@ pub(crate) fn region_open(
 fn region_open_inner(
     source: &[u8],
     change: i32,
+    post_on_rez: bool,
+    start_parameter: i32,
     run: bool,
     clock: crate::stats::RegionClock,
     url: Option<Arc<dyn UrlHost>>,
@@ -1554,8 +1728,10 @@ fn region_open_inner(
     let mut trunc_observed = 0usize;
     let mut queued_state_entry = 0i32;
     let mut queued_changed = 0i32;
+    let mut queued_on_rez = 0i32;
     let mut ran_state_entry = 0i32;
     let mut ran_changed = 0i32;
+    let mut ran_on_rez = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
@@ -1627,6 +1803,8 @@ fn region_open_inner(
             text.as_ptr(),
             text.len(),
             change,
+            start_parameter,
+            c_int::from(post_on_rez),
             c_int::from(run),
             clock.sim_fps,
             clock.time_dilation,
@@ -1639,8 +1817,10 @@ fn region_open_inner(
             &mut trunc_observed,
             &mut queued_state_entry,
             &mut queued_changed,
+            &mut queued_on_rez,
             &mut ran_state_entry,
             &mut ran_changed,
+            &mut ran_on_rez,
             &mut sleep,
             &mut finished,
             &mut killed,
@@ -1692,8 +1872,10 @@ fn region_open_inner(
         trunc_observed,
         queued_state_entry,
         queued_changed,
+        queued_on_rez,
         ran_state_entry,
         ran_changed,
+        ran_on_rez,
         sleep,
         finished,
         timer_requested,
@@ -1718,6 +1900,323 @@ fn region_open_inner(
             },
             start,
             drive,
+        )),
+        Err(error) => {
+            // The session owns both frees now: closing the handle ends the
+            // engine's calls through the bridge, and the box goes with it.
+            drop(RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            });
+            Err(error.into())
+        }
+    }
+}
+
+/// One region start that carries an imported state (Q247): the record the
+/// drive produced, the drive's minimum event delay observations, the engine's
+/// state register after the import and the drive, and whether the engine
+/// took the import.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocumentRestore {
+    /// The record [`region_open`] would have produced for the same source:
+    /// says, ran events, sleep and finished readouts. `queued_state_entry`
+    /// is always false — the import posts none — and `queued_changed` is
+    /// the document's Running flag conjoined with the imported state
+    /// handling `changed()`.
+    pub start: RegionStart,
+    /// The drive's minimum event delay observations (P4.10), as
+    /// [`region_open`]'s third reply element is: the floor the imported
+    /// state's `llMinEventDelay` left, the deadline its handler starts
+    /// armed and the trace's lines.
+    pub drive: RegionDrive,
+    /// The engine's `mCurrentState` after the import and the drive: the
+    /// index the recording's `state` line resolves through the name table.
+    pub current_state: i32,
+    /// `importState` took the index. The refusal is the host-bug net — the
+    /// index comes from the same name table the plan resolved — and it
+    /// faults the script, so a false here never reaches a held session.
+    pub imported: bool,
+}
+
+/// One region start of an LSL script with its imported state document
+/// applied (P4.13a, Q247).
+///
+/// `blob` is the encoded globals [`crate::plan_document`] placed, `state`
+/// the index its plan resolved and `running` the document's flag; everything
+/// else is [`region_open`]'s. The blob parse's budget and depth crossings
+/// report through their snapshot limit ids, as the snapshot path's do, and
+/// the script thread answers them with the fresh default start the pin's
+/// reader answers a failed read with.
+///
+/// # Errors
+///
+/// Returns [`RegionFault`] for every way the open or the drive fails, with
+/// the says the drive made before the fault and the kill flag as
+/// [`region_open`] does; [`ExecError::SnapshotParse`] and
+/// [`ExecError::SnapshotDepth`] mark the blob's bound crossings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn region_open_document(
+    source: &[u8],
+    blob: &[u8],
+    state: i32,
+    running: bool,
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, DocumentRestore), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_open_document_inner(source, blob, state, running, change, run, clock, url);
+    set_drive_facts(None);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn region_open_document_inner(
+    source: &[u8],
+    blob: &[u8],
+    state: i32,
+    running: bool,
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, DocumentRestore), RegionFault> {
+    install_limit_report();
+    admit_source_len(source.len())?;
+    let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+    if blob_len > crate::snapshot::SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            crate::snapshot::SNAPSHOT_BYTES,
+            blob_len,
+            "script.snapshot",
+        );
+        return Err(ExecError::Snapshot.into());
+    }
+    let text = asset_text(source);
+    let mut says = says_buffer();
+    let mut says_len = 0usize;
+    let mut truncated = 0i32;
+    let mut trunc_says = 0i32;
+    let mut trunc_bytes = 0i32;
+    let mut trunc_observed = 0usize;
+    let mut queued_state_entry = 0i32;
+    let mut queued_changed = 0i32;
+    let mut ran_state_entry = 0i32;
+    let mut ran_changed = 0i32;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut killed = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
+    let mut compile_refused = 0i32;
+    let mut lane_parked = 0i32;
+    let mut current_state = 0i32;
+    let mut imported = 0i32;
+    let mut parse_fault = 0i32;
+    let mut parse_observed = 0usize;
+    let mut url_dropped = 0u64;
+    let mut err = [0u8; ERR_BYTES];
+    // The bridge's box: the engine's record copies the struct, and the box
+    // rides the session until its handle closes, as in region_open.
+    let box_ptr = url.map(|host| Box::into_raw(Box::new(UrlBridgeBox { host })));
+    let mut bridge = FerroanUrlBridge {
+        user: ptr::null_mut(),
+        request: Some(url_request_tramp),
+        free_urls: Some(url_free_tramp),
+        release: Some(url_release_tramp),
+    };
+    if let Some(boxed) = box_ptr {
+        bridge.user = boxed.cast();
+    }
+    let bridge_arg = if box_ptr.is_some() {
+        &bridge as *const FerroanUrlBridge
+    } else {
+        ptr::null()
+    };
+    // SAFETY:
+    // Ownership: the call returns the one handle of this session. This
+    // value frees it through `ferroan_executor_region_close` in `Drop`, and
+    // nothing else frees it. The bridge box belongs to the returned
+    // `RegionSession`, which frees it after the handle closes; a refused
+    // open frees it here. `source`, `blob`, `says` and `err` are borrowed
+    // for the call: the shim compiles and copies what it reads.
+    // Lifetime: the shim keeps `says`, `err`, `current_state`, `imported`,
+    // `parse_fault`, `parse_observed` and the integer outs for the call
+    // only, and the record keeps a copy of the bridge struct; the struct's
+    // `user` points at the box, which outlives the handle. The record's
+    // host context points into the session itself, never into anything the
+    // caller owns.
+    // Threading: the script thread is the caller; the handle is opened,
+    // driven and closed on this thread, and `RegionSession` is not `Send`.
+    // A say callback and the bridge entries run on this same thread, and
+    // the shim flags a say from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
+    // `text` is no longer than `source`. `blob.len()` is at most
+    // `SNAPSHOT_BYTES`, checked above. `says.len()` is `SAYS_BUFFER`, the
+    // outbox cap the shim packs into. `err.len()` is the capacity the shim
+    // writes. `ran_codes` is the ran-event array, and its length crosses
+    // the boundary as the fill capacity (`ran_count`), the way `says_cap`
+    // and `err_cap` do. The two event arrays are `REGION_START_SLICES`
+    // entries each, and their lengths cross the boundary as the fill
+    // capacity (`start_count`), the way `ran_count`'s does; the shim bounds
+    // its list to that and to the constant (one handler start per slice);
+    // `read_drive` clamps the copied count again.
+    let raw = unsafe {
+        ferroan_executor_region_open_document(
+            text.as_ptr(),
+            text.len(),
+            blob.as_ptr(),
+            blob.len(),
+            c_int::from(state),
+            c_int::from(running),
+            change,
+            c_int::from(run),
+            clock.sim_fps,
+            clock.time_dilation,
+            says.as_mut_ptr(),
+            says.len(),
+            &mut says_len,
+            &mut truncated,
+            &mut trunc_says,
+            &mut trunc_bytes,
+            &mut trunc_observed,
+            &mut queued_state_entry,
+            &mut queued_changed,
+            &mut ran_state_entry,
+            &mut ran_changed,
+            &mut sleep,
+            &mut finished,
+            &mut killed,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
+            &mut compile_refused,
+            &mut lane_parked,
+            &mut current_state,
+            &mut imported,
+            &mut parse_fault,
+            &mut parse_observed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            bridge_arg,
+            &mut url_dropped,
+        )
+    };
+    report_url_dropped(url_dropped);
+    if raw.is_null() {
+        if let Some(boxed) = box_ptr {
+            // SAFETY: the box this call allocated and nothing else holds;
+            // the open was refused, so no session owns it.
+            unsafe { drop(Box::from_raw(boxed)) };
+        }
+        // The blob parse's crossings report through their snapshot limit
+        // ids, as the snapshot path's do, and the script thread answers
+        // them with the fresh default start. The compile refusal is the
+        // compile phase, flagged so the thread turns a YEngine-routed one
+        // into the refusal; anything else is ordinary.
+        if parse_fault == 2 {
+            let budget = u64::try_from(SNAPSHOT_PARSE_BUDGET).unwrap_or(u64::MAX);
+            let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_SNAPSHOT_PARSE_BYTES,
+                Kind::Hard,
+                budget,
+                observed,
+                "script.snapshot",
+            );
+            return Err(ExecError::SnapshotParse.into());
+        }
+        if parse_fault == 3 {
+            let bound = u64::try_from(SNAPSHOT_DEPTH).unwrap_or(u64::MAX);
+            let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_SNAPSHOT_DEPTH,
+                Kind::Hard,
+                bound,
+                observed,
+                "script.snapshot",
+            );
+            return Err(ExecError::SnapshotDepth.into());
+        }
+        let error = if compile_refused != 0 {
+            ExecError::Compile(message_from(&err))
+        } else {
+            ExecError::Engine(message_from(&err))
+        };
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error,
+            killed: killed != 0,
+        });
+    }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
+    let start = read_start(
+        &says,
+        says_len,
+        truncated,
+        trunc_says,
+        trunc_bytes,
+        trunc_observed,
+        queued_state_entry,
+        queued_changed,
+        // The document door's request carries no PostOnRez fact and its
+        // out set has no on_rez scalars, so the record reports no on_rez
+        // post, as a region start never posts one.
+        0,
+        ran_state_entry,
+        ran_changed,
+        0,
+        sleep,
+        finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        0,
+        lane_parked,
+    );
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    match start {
+        Ok(start) => Ok((
+            RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            },
+            DocumentRestore {
+                start,
+                drive,
+                current_state,
+                imported: imported != 0,
+            },
         )),
         Err(error) => {
             // The session owns both frees now: closing the handle ends the
@@ -1773,8 +2272,10 @@ fn region_continue_inner(
     let mut trunc_observed = 0usize;
     let mut queued_state_entry = 0i32;
     let mut queued_changed = 0i32;
+    let mut queued_on_rez = 0i32;
     let mut ran_state_entry = 0i32;
     let mut ran_changed = 0i32;
+    let mut ran_on_rez = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut min_delay_ms = 0i32;
@@ -1795,9 +2296,9 @@ fn region_continue_inner(
     let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
-    // to deliver. The listen and remote_data payloads stay in the queue for
-    // the call's duration; the shim reads them only while the engine sets up
-    // the handler's arguments.
+    // to deliver. The listen, remote_data and dataserver payloads stay in
+    // the queue for the call's duration; the shim reads them only while the
+    // engine sets up the handler's arguments.
     let (
         head_kind,
         head_channel,
@@ -1814,6 +2315,14 @@ fn region_continue_inner(
         head_rd_idata,
         head_rd_sdata,
         head_rd_sdata_len,
+        head_event,
+        head_count,
+        head_pos_x,
+        head_pos_y,
+        head_pos_z,
+        head_ds_key,
+        head_ds_data,
+        head_ds_data_len,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1832,6 +2341,14 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1849,6 +2366,14 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -1866,6 +2391,97 @@ fn region_continue_inner(
             head_rd_idata = remote.idata;
             head_rd_sdata = remote.sdata.as_ptr();
             head_rd_sdata_len = remote.sdata.len();
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+        }
+        // The touch and collision events carry the engine event index, the
+        // integer argument (`num_detected`, the detect record count) and the
+        // vector argument (the land collision position) (Q272).
+        Some(crate::events::PostRef::Object(object)) => {
+            head_kind = 4;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = object.event.index();
+            head_count = object.count();
+            head_pos_x = object.pos[0];
+            head_pos_y = object.pos[1];
+            head_pos_z = object.pos[2];
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+        }
+        Some(crate::events::PostRef::Dataserver(ds)) => {
+            head_kind = 5;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_ds_key = ds.key.as_ptr();
+            head_ds_data = ds.data.as_ptr();
+            head_ds_data_len = ds.data.len();
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+        }
+        // An email head (Q273a) carries none of the listen, remote_data,
+        // object or dataserver payload: its five values ride the packed
+        // buffer below, which the boundary checks for its own kind
+        // (FERROAN_HEAD_EMAIL in `ferroan_executor.h`, kind 6 — Q375's
+        // dataserver event holds 5, and Q272's object event holds 4).
+        Some(crate::events::PostRef::Email(_)) => {
+            head_kind = 6;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
         }
         None => {
             head_kind = 0;
@@ -1883,7 +2499,45 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
+    }
+    // The `email` head's packed mail (Q273a). The four texts are not one
+    // contiguous run in the queue's payload, so this is the one head whose
+    // payload is packed rather than borrowed: four
+    // `[u32 little-endian length][bytes]` runs in the event's own order, then
+    // one `i32 little-endian` `numLeft`, the shape `push_email_args` in
+    // executor.cpp walks. The pack cannot overflow: the four texts together are
+    // bounded at `EMAIL_POST_BYTES` before the event is posted
+    // (`admit_email_post`), and the overhead is four lengths and one integer,
+    // which is the cap the shim checks the buffer at
+    // (`FERROAN_EXECUTOR_EMAIL_POST_BYTES + 20`). A non-email head passes a
+    // null buffer and no length, as the boundary refuses one for its kind.
+    let mut email_wire: Vec<u8> = Vec::new();
+    let (head_email, head_email_len);
+    if let Some(crate::events::PostRef::Email(mail)) = head {
+        for text in [
+            &mail.time[..],
+            &mail.sender[..],
+            &mail.subject[..],
+            &mail.message[..],
+        ] {
+            email_wire.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            email_wire.extend_from_slice(text);
+        }
+        email_wire.extend_from_slice(&mail.num_left.to_le_bytes());
+        head_email = email_wire.as_ptr();
+        head_email_len = email_wire.len();
+    } else {
+        head_email = core::ptr::null();
+        head_email_len = 0;
     }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
@@ -1902,8 +2556,16 @@ fn region_continue_inner(
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
-    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
-    // checked when the event was posted. `ran_codes` is the ran-event array,
+    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
+    // `POST_DATASERVER_BYTES` for a dataserver, Q375), checked when the
+    // event was posted, and `EMAIL_POST_BYTES` plus its twenty bytes of
+    // headers for an email, Q273a, checked when the event was posted and
+    // again at the boundary. An object head's `head_count` is the
+    // detect record count (bounded by `POST_DETECT_RECORDS` when posted,
+    // Q272) and `head_event` is one the shim checks against the engine's
+    // touch-to-land-collision range; the three `head_pos_*` floats are the
+    // post's vector argument and hold finite values the post checked.
+    // `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
     // arrays are `REGION_START_SLICES` entries each, and their lengths
@@ -1930,6 +2592,16 @@ fn region_continue_inner(
             head_rd_idata,
             head_rd_sdata,
             head_rd_sdata_len,
+            head_event,
+            head_count,
+            head_pos_x,
+            head_pos_y,
+            head_pos_z,
+            head_ds_key,
+            head_ds_data,
+            head_ds_data_len,
+            head_email,
+            head_email_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -1939,8 +2611,10 @@ fn region_continue_inner(
             &mut trunc_observed,
             &mut queued_state_entry,
             &mut queued_changed,
+            &mut queued_on_rez,
             &mut ran_state_entry,
             &mut ran_changed,
+            &mut ran_on_rez,
             &mut sleep,
             &mut finished,
             &mut min_delay_ms,
@@ -1982,8 +2656,10 @@ fn region_continue_inner(
         trunc_observed,
         queued_state_entry,
         queued_changed,
+        queued_on_rez,
         ran_state_entry,
         ran_changed,
+        ran_on_rez,
         sleep,
         finished,
         timer_requested,
@@ -2043,8 +2719,10 @@ fn region_post_inner(
     let mut trunc_observed = 0usize;
     let mut queued_state_entry = 0i32;
     let mut queued_changed = 0i32;
+    let mut queued_on_rez = 0i32;
     let mut ran_state_entry = 0i32;
     let mut ran_changed = 0i32;
+    let mut ran_on_rez = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut min_delay_ms = 0i32;
@@ -2097,8 +2775,10 @@ fn region_post_inner(
             &mut trunc_observed,
             &mut queued_state_entry,
             &mut queued_changed,
+            &mut queued_on_rez,
             &mut ran_state_entry,
             &mut ran_changed,
+            &mut ran_on_rez,
             &mut sleep,
             &mut finished,
             &mut min_delay_ms,
@@ -2139,8 +2819,10 @@ fn region_post_inner(
         trunc_observed,
         queued_state_entry,
         queued_changed,
+        queued_on_rez,
         ran_state_entry,
         ran_changed,
+        ran_on_rez,
         sleep,
         finished,
         timer_requested,
@@ -2354,15 +3036,19 @@ pub(crate) fn region_restore(
         });
     }
     // A restored session posts nothing and has run nothing: the queued and
-    // ran flags stay false, and the says are empty until a drive makes them.
-    // The posted queue and the timer are host state, which the payload does
-    // not carry (P4.27b), so a restore opens with neither: no event has run,
-    // no posted event was delivered and no request was recorded.
+    // ran flags stay false — including the rez's `on_rez` pair (Q450b),
+    // whose post the load request carries and the payload does not — and
+    // the says are empty until a drive makes them. The posted queue and the
+    // timer are host state, which the payload does not carry (P4.27b), so a
+    // restore opens with neither: no event has run, no posted event was
+    // delivered and no request was recorded.
     let start = RegionStart {
         queued_state_entry: false,
         queued_changed: false,
+        queued_on_rez: false,
         ran_state_entry: false,
         ran_changed: false,
+        ran_on_rez: false,
         says: Vec::new(),
         says_truncated: false,
         sleep,
@@ -4217,6 +4903,51 @@ unsafe extern "C" {
         source: *const u8,
         len: usize,
         change: i32,
+        start_parameter: i32,
+        post_on_rez: c_int,
+        run: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
+        says: *mut u8,
+        says_cap: usize,
+        says_len: *mut usize,
+        truncated: *mut i32,
+        trunc_says: *mut i32,
+        trunc_bytes: *mut i32,
+        trunc_observed: *mut usize,
+        queued_state_entry: *mut i32,
+        queued_changed: *mut i32,
+        queued_on_rez: *mut i32,
+        ran_state_entry: *mut i32,
+        ran_changed: *mut i32,
+        ran_on_rez: *mut i32,
+        sleep: *mut f32,
+        finished: *mut i32,
+        killed: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
+        compile_refused: *mut i32,
+        lane_parked: *mut i32,
+        err: *mut c_char,
+        err_cap: usize,
+        bridge: *const FerroanUrlBridge,
+        url_dropped: *mut u64,
+    ) -> *mut FerroanRegion;
+    fn ferroan_executor_region_open_document(
+        source: *const u8,
+        len: usize,
+        blob: *const u8,
+        blob_len: usize,
+        state: c_int,
+        running: c_int,
+        change: i32,
         run: c_int,
         sim_fps: f32,
         time_dilation: f32,
@@ -4245,6 +4976,10 @@ unsafe extern "C" {
         ran_kinds: *mut i32,
         compile_refused: *mut i32,
         lane_parked: *mut i32,
+        current_state: *mut i32,
+        imported: *mut i32,
+        parse_fault: *mut i32,
+        parse_observed: *mut usize,
         err: *mut c_char,
         err_cap: usize,
         bridge: *const FerroanUrlBridge,
@@ -4269,6 +5004,16 @@ unsafe extern "C" {
         head_rd_idata: i32,
         head_rd_sdata: *const u8,
         head_rd_sdata_len: usize,
+        head_event: c_int,
+        head_count: i32,
+        head_pos_x: f32,
+        head_pos_y: f32,
+        head_pos_z: f32,
+        head_ds_key: *const u8,
+        head_ds_data: *const u8,
+        head_ds_data_len: usize,
+        head_email: *const u8,
+        head_email_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -4278,8 +5023,10 @@ unsafe extern "C" {
         trunc_observed: *mut usize,
         queued_state_entry: *mut i32,
         queued_changed: *mut i32,
+        queued_on_rez: *mut i32,
         ran_state_entry: *mut i32,
         ran_changed: *mut i32,
+        ran_on_rez: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
         min_delay_ms: *mut i32,
@@ -4312,8 +5059,10 @@ unsafe extern "C" {
         trunc_observed: *mut usize,
         queued_state_entry: *mut i32,
         queued_changed: *mut i32,
+        queued_on_rez: *mut i32,
         ran_state_entry: *mut i32,
         ran_changed: *mut i32,
+        ran_on_rez: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
         min_delay_ms: *mut i32,
@@ -4332,6 +5081,9 @@ unsafe extern "C" {
     ) -> c_int;
     fn ferroan_executor_region_handles(region: *mut FerroanRegion, kind: i32) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+
+    fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
+    fn ferroan_executor_region_handler_active(region: *const FerroanRegion) -> c_int;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,
@@ -4624,12 +5376,15 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind. The ids know the layout.
+/// four string arguments and up to two integer arguments, in call order
+/// within each kind. The ids know the layout, and `checked` refuses a call
+/// whose counts do not match the id's own, so a slot past the count is never
+/// read. Q344 raised the string count from three to four for `llVerifyRSA`,
+/// which takes `(data, signature, publicKeyPem, algorithm)`.
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
-    pub(crate) str_ptr: [*const u8; 3],
-    pub(crate) str_len: [usize; 3],
+    pub(crate) str_ptr: [*const u8; 4],
+    pub(crate) str_len: [usize; 4],
     pub(crate) str_count: c_int,
     pub(crate) ints: [c_int; 2],
     pub(crate) int_count: c_int,
@@ -5321,7 +6076,12 @@ pub(crate) struct FerroanSceneList {
 
 /// The result slot [`ferroan_scene_call`] writes, mirroring
 /// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
-/// status the call returns says which fields carry the answer.
+/// status the call returns says which fields carry the answer. The pause
+/// fields (Q375) ride every value status: `sleep_ms` the milliseconds the
+/// pin's `ScriptSleep` leaves on the script — 0 leaves it alone — and the
+/// `shout` block the pin's `ShoutError` runs inside the call, already cut
+/// and prefixed as the pin cuts and prefixes it; the shim frees it with
+/// [`ferroan_scene_free_result`] after it spoke it, the way the text block.
 #[repr(C)]
 pub(crate) struct FerroanSceneResult {
     pub integer: c_int,
@@ -5332,6 +6092,10 @@ pub(crate) struct FerroanSceneResult {
     pub text_len: usize,
     pub text_cap: usize,
     pub list: *mut FerroanSceneList,
+    pub sleep_ms: c_int,
+    pub shout_ptr: *mut u8,
+    pub shout_len: usize,
+    pub shout_cap: usize,
 }
 
 /// The status codes [`ferroan_scene_call`] returns. A text, key or list
@@ -5384,6 +6148,24 @@ thread_local! {
     static SCENE_BLOCKS_IN_FLIGHT: Cell<u64> = const { Cell::new(0) };
 }
 
+/// The pause a [`SceneAnswer::ValueDelayed`] answer carried (Q375): the
+/// sleep's milliseconds and the shout's bytes. The generated arm is a
+/// pass-through expression with no room to answer twice, so the slot the
+/// [`scene_arm`] sets carries the pause to [`ferroan_scene_call`], which
+/// reads it back into the result slot right after the dispatch — the
+/// thread's own, as [`SCENE_BLOCKS_IN_FLIGHT`] is, and safe on the same
+/// rule: one call is in flight per thread ([`SceneBridge`] refuses a
+/// second concurrent caller), and the drive-facts pattern
+/// ([`set_drive_facts`]) covers the same shape.
+struct ScenePause {
+    sleep_ms: u32,
+    shout: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static SCENE_PAUSE: RefCell<Option<ScenePause>> = const { RefCell::new(None) };
+}
+
 /// Test-only: the blocks this thread handed to the shim and not yet freed,
 /// as [`pure_blocks_in_flight`] is for the pure path. The count is the
 /// reading thread's own, so a test running in parallel with another's scene
@@ -5418,7 +6200,9 @@ pub(crate) fn scene_arenas_in_flight() -> usize {
 
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
 /// id; the argument block, the result slot and the error text follow the
-/// contract in `executor.cpp`.
+/// contract in `executor.cpp`. `used_memory` is the calling script's VM
+/// memory figure the shim sampled at the call (Q772), which the thread's
+/// accounting runtime publishes for the session before the answer crosses.
 ///
 /// # Safety
 ///
@@ -5432,6 +6216,7 @@ pub(crate) fn scene_arenas_in_flight() -> usize {
 pub unsafe extern "C" fn ferroan_scene_call(
     func: c_int,
     args: *const FerroanSceneArgs,
+    used_memory: c_int,
     result: *mut FerroanSceneResult,
     err: *mut c_char,
     err_cap: usize,
@@ -5445,12 +6230,22 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // readers produced. The shim calls this on the script thread and blocks
     // in it, so no other thread writes the block while this reads it.
     let args = unsafe { &*args };
+    // The pause slot belongs to the call in flight: a previous call on this
+    // thread left nothing in it, and the arm below sets it only for a
+    // `ValueDelayed` answer this call reads back below.
+    SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
     // start on a part — an eval, a quanta session, a restored script until
     // P4.27c wires its routing — runs without one, and its scene calls are
     // refused here with the text below rather than answered from nowhere.
     let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
+        // The live VM memory sample rides ahead of the answer (Q772): the
+        // pin's `ScriptTotal` reads `MemInfo.MemoryUsed` at the call it
+        // answers, so the session's published figure is this call's
+        // reading. An id with no published mark — a rezzed or unowned
+        // session — takes the sample as nothing to update.
+        crate::scene::note_call_memory(session, used_memory);
         // The dispatch, generated from the same marker scan as the ids
         // (Q432c): one arm per scene binding id, in id order. An arm checks
         // the block's counts against the marker's `args`, decodes it, hands
@@ -5469,7 +6264,19 @@ pub unsafe extern "C" fn ferroan_scene_call(
         return SCENE_INTERNAL;
     };
     match answer {
-        Ok(value) => encode_scene_result(value, result, err, err_cap),
+        Ok(value) => {
+            let status = encode_scene_result(value, result, err, err_cap);
+            // A value status carries the answer's pause when the bridge's
+            // answer set one (Q375): the sleep's milliseconds and the shout's
+            // block into the slot the shim reads next. A refusal — the key
+            // cap, the malformed argument — fails the call loudly and leaves
+            // the pause behind: the pin's call did not return a key to pause
+            // for either.
+            if (SCENE_VOID..=SCENE_LIST).contains(&status) {
+                write_scene_pause(result);
+            }
+            status
+        }
         Err(status) => status,
     }
 }
@@ -5524,6 +6331,33 @@ fn scene_arm(
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
         SceneAnswer::Value(_) => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        // Q375's notecard answers: the value rides as its own kind does, and
+        // the pause the pin's body runs inside the call — its `ScriptSleep`
+        // and its `ShoutError` — goes to the thread's slot, which
+        // [`ferroan_scene_call`] reads back into the result slot right after
+        // the dispatch. A value the binding does not name is the refusal
+        // below's, pause and all: nothing of it reaches the script.
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout,
+        } if value.expect() == expect => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms,
+                    shout: shout.map(String::into_bytes),
+                });
+            });
+            Ok(value)
+        }
+        SceneAnswer::ValueDelayed { .. } => {
             write_err(
                 err,
                 err_cap,
@@ -5758,6 +6592,43 @@ fn encode_scene_result(
     }
 }
 
+/// Fills the result slot with the pause the call's answer carried (Q375):
+/// the sleep's milliseconds and, when the answer had one, the shout's heap
+/// block — written the way [`write_scene_text`] writes a text answer's, and
+/// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
+/// shout. The slot the thread's arm set is taken here, so a second read of
+/// it finds nothing. The result slot is the one [`encode_scene_result`]
+/// just wrote a value status into: it checked the null itself, and a null
+/// slot answered [`SCENE_INTERNAL`], outside the range this runs for.
+fn write_scene_pause(result: *mut FerroanSceneResult) {
+    let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    let sleep_ms = i32::try_from(pause.sleep_ms).unwrap_or(i32::MAX);
+    // SAFETY: the caller passes the writable result slot of the call that is
+    // in flight, and the shim reads the slot and frees the shout block with
+    // `ferroan_scene_free_result` on this same thread. The call runs on the
+    // script thread alone, so no other thread reads or frees the slot while
+    // this writes it.
+    unsafe {
+        (*result).sleep_ms = sleep_ms;
+        if let Some(shout) = pause.shout {
+            let mut block = std::mem::ManuallyDrop::new(shout);
+            // The free rebuilds a Vec from the recorded pointer, so an empty
+            // shout reserves a byte the way an empty text answer does; the
+            // pin's shout texts are never empty, and the reservation keeps
+            // the empty case from crossing a dangling pointer either way.
+            if block.is_empty() {
+                block.reserve(1);
+            }
+            (*result).shout_ptr = block.as_mut_ptr();
+            (*result).shout_len = block.len();
+            (*result).shout_cap = block.capacity();
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
+        }
+    }
+}
+
 /// Writes a text or key answer as the heap block the shim frees with
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
@@ -5915,6 +6786,17 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
             slot.text_ptr = ptr::null_mut();
             slot.text_len = 0;
             slot.text_cap = 0;
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
+        }
+        if !slot.shout_ptr.is_null() {
+            drop(Vec::from_raw_parts(
+                slot.shout_ptr,
+                slot.shout_len,
+                slot.shout_cap,
+            ));
+            slot.shout_ptr = ptr::null_mut();
+            slot.shout_len = 0;
+            slot.shout_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
         if !slot.list.is_null() {
@@ -6436,6 +7318,366 @@ pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
             list.strings as *mut u8,
             list.strings_len,
             list.strings_cap,
+        ));
+    }
+}
+
+// ── The list sort boundary (P4.F2.4, Q357) ──────────────────────────────────
+//
+// `llListSort`, `llSortListStrided` and `llListSortStrided` are Rust in
+// `crate::functions::list_sort` and the shim's declarations and trampolines are the
+// D123 boundary that marshals the Lua values, the same split the JSON functions
+// of P4.F2.6 and P4.F2.7 use. The bodies follow Phlox's LSLSystemAPI.cs at the
+// OpenSim-Tranquillity pin in REFERENCES.md
+// (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llListSort at 16159-16188,
+// llSortListStrided at 16323-16362 and the llListSortStrided forward at
+// 21554-21555. The C# sources are not copied.
+//
+// A list crosses as the flat block below, read the way the engine's own list
+// functions read one (lll.cpp): `lua_objlen` is the public form of the
+// `luaH_getn` that `GetListLength` uses, and `lua_rawgeti` moves array elements
+// without touching the rest of the table. `luaSL_lsl_type` names the element
+// kind: an integer is read with `lua_tointegerx`, a string with `lua_tolstring`,
+// a float with `lua_tonumberx` narrowed to f32, a vector with `luaL_checkvector`
+// and a rotation with `luaSL_checkquaternion`.
+//
+// A kind the pin's lists cannot hold — a null, a nested list, an error element —
+// is `FERROAN_LIST_OTHER`, and the shim raises a Lua error for it rather than
+// handing the call a value the port cannot compare. Phlox would compare the
+// element's own `ToString()`: both comparators read `a[0]?.ToString() ??
+// string.Empty` (LSLSystemAPI.cs 16175-16176) and `va?.ToString() ?? ""`
+// (16355), so a null answers the empty string and anything else answers its own
+// type's override. That is not `GetLSLStringItem` (LSLList.cs 437-464), the cast
+// reader the `llList2*` family uses; the two part company on a float, which the
+// cast writes at six fractional digits and `ToString` writes shortest-round-trip.
+// No LSL script can build such an element, so the recording carries none and the
+// divergence is recorded in docs/found/Q357.md rather than reproduced.
+//
+// The bound is the port's own: `script.sort-items` is charged inside the Rust
+// call before the chunk index vector or the result is allocated, and the shim
+// hands over exactly the elements it read, so the length it names describes the
+// block it names.
+
+/// The element kinds a list carries across the boundary, matching
+/// `FERROAN_LIST_*` in executor.cpp. The shim's `FERROAN_LIST_OTHER` (5) is the
+/// kind a list element the pin cannot hold carries, and the shim refuses the
+/// call before it sends one, so no entry below reads it.
+const LIST_INT: c_int = 0;
+const LIST_FLOAT: c_int = 1;
+const LIST_STR: c_int = 2;
+const LIST_VECTOR: c_int = 3;
+const LIST_ROTATION: c_int = 4;
+
+/// The statuses the sort entries return, matching `FERROAN_LIST_SORT_*` in
+/// executor.cpp.
+const LIST_SORT_OK: c_int = 0;
+const LIST_SORT_THROW: c_int = 1;
+const LIST_SORT_INTERNAL: c_int = 2;
+
+/// One element of an LSL list, mirroring `FerroanListElement` in executor.cpp.
+/// `int_value` carries a [`LIST_INT`] element, `float_value` a [`LIST_FLOAT`]
+/// one, `components` a [`LIST_VECTOR`] element (its first three) or a
+/// [`LIST_ROTATION`] element (all four), and a [`LIST_STR`] element's `str_ptr`
+/// and `str_len` name the bytes the shim read off the Lua stack; they are valid
+/// for the call.
+#[repr(C)]
+pub struct FerroanListElement {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+/// The list block a sort entry returns, mirroring `FerroanListBlock` in
+/// executor.cpp. The shim reads the elements, pushes them and frees the whole
+/// block with [`ferroan_list_block_free`].
+#[repr(C)]
+pub struct FerroanListBlock {
+    pub elements: *const FerroanListElement,
+    pub element_count: usize,
+    pub element_cap: usize,
+    pub strings: *const u8,
+    pub strings_len: usize,
+    pub strings_cap: usize,
+}
+
+/// One element as [`crate::functions::LslValue`], or `None` for a kind the
+/// pin's lists cannot hold.
+fn list_value_of(element: &FerroanListElement) -> Option<crate::functions::LslValue> {
+    use crate::functions::LslValue;
+    match element.tag {
+        LIST_INT => Some(LslValue::Int(element.int_value)),
+        LIST_FLOAT => Some(LslValue::Float(element.float_value)),
+        LIST_STR => Some(LslValue::Str(list_text(element))),
+        LIST_VECTOR => Some(LslValue::Vector([
+            element.components[0],
+            element.components[1],
+            element.components[2],
+        ])),
+        LIST_ROTATION => Some(LslValue::Rotation(element.components)),
+        // Tag 5, `FERROAN_LIST_OTHER` in executor.cpp: a kind the pin's lists
+        // cannot hold — a null, a nested list, an error element. The shim
+        // refuses the call before it hands one over, and this is the backstop
+        // for a caller that did not. It has no Rust constant because nothing on
+        // this side ever writes one.
+        _ => None,
+    }
+}
+
+/// The bytes of a [`LIST_STR`] element as text. A string the script built from
+/// raw UTF-16 arrives as the invalid UTF-8 those code units encode to, and
+/// `String::from_utf8_lossy` decodes it back the way the runtime's transcode
+/// does, which is what [`crate::json::transcode`] does for the JSON boundary.
+fn list_text(element: &FerroanListElement) -> String {
+    if element.str_ptr.is_null() || element.str_len == 0 {
+        return String::new();
+    }
+    // SAFETY: the shim's contract names `str_len` bytes at `str_ptr`, valid for
+    // the call, and a null pointer never carries a length.
+    let bytes = unsafe { std::slice::from_raw_parts(element.str_ptr, element.str_len) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Read the block the shim handed over into the values the port sorts.
+///
+/// Returns `None` when an element carries a kind the pin's lists cannot hold,
+/// so the caller can name it in the refusal instead of comparing it.
+fn list_values_of(
+    src: *const FerroanListElement,
+    src_len: usize,
+) -> Option<Vec<crate::functions::LslValue>> {
+    if src.is_null() {
+        return Some(Vec::new());
+    }
+    // SAFETY: the caller guarantees the pointer names `src_len` elements the
+    // shim built for this call, valid for the call, and a null pointer is only
+    // allowed with a zero length.
+    let elements: &[FerroanListElement] = unsafe { std::slice::from_raw_parts(src, src_len) };
+    let mut values = Vec::with_capacity(elements.len());
+    for element in elements {
+        values.push(list_value_of(element)?);
+    }
+    Some(values)
+}
+
+/// Write the sorted values back as the heap block the shim frees with
+/// [`ferroan_list_block_free`]: the strings one concatenation, then the elements
+/// pointing into it, exactly as [`ferroan_json_2_list`] writes its list.
+fn write_list_block(
+    values: Vec<crate::functions::LslValue>,
+    out: *mut *mut FerroanListBlock,
+) -> c_int {
+    use crate::functions::LslValue;
+    let mut strings: Vec<u8> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(values.len());
+    for value in &values {
+        match value {
+            LslValue::Str(text) => {
+                spans.push((strings.len(), text.len()));
+                strings.extend_from_slice(text.as_bytes());
+            }
+            _ => spans.push((0, 0)),
+        }
+    }
+    let base = strings.as_ptr();
+    let mut block: Vec<FerroanListElement> = Vec::with_capacity(values.len());
+    for (value, (offset, len)) in values.iter().zip(spans) {
+        block.push(match value {
+            LslValue::Int(int) => FerroanListElement {
+                tag: LIST_INT,
+                int_value: *int,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            LslValue::Float(float) => FerroanListElement {
+                tag: LIST_FLOAT,
+                int_value: 0,
+                float_value: *float,
+                components: [0.0; 4],
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            LslValue::Str(_) => FerroanListElement {
+                tag: LIST_STR,
+                int_value: 0,
+                float_value: 0.0,
+                components: [0.0; 4],
+                // The pointer names `offset` bytes of the strings block below,
+                // which outlives the element block's life. The shim reads the
+                // bytes before it frees the block, and an empty element never
+                // dereferences the pointer.
+                str_ptr: base.wrapping_add(offset),
+                str_len: len,
+            },
+            LslValue::Vector(vector) => FerroanListElement {
+                tag: LIST_VECTOR,
+                int_value: 0,
+                float_value: 0.0,
+                components: [vector[0], vector[1], vector[2], 0.0],
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            LslValue::Rotation(quaternion) => FerroanListElement {
+                tag: LIST_ROTATION,
+                int_value: 0,
+                float_value: 0.0,
+                components: *quaternion,
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+        });
+    }
+    let strings = std::mem::ManuallyDrop::new(strings);
+    let block = std::mem::ManuallyDrop::new(block);
+    let list = FerroanListBlock {
+        elements: block.as_ptr(),
+        element_count: block.len(),
+        element_cap: block.capacity(),
+        strings: strings.as_ptr(),
+        strings_len: strings.len(),
+        strings_cap: strings.capacity(),
+    };
+    // SAFETY: the caller receives the one block and frees it with
+    // `ferroan_list_block_free` using the counts and capacities this writes.
+    unsafe { *out = Box::into_raw(Box::new(list)) };
+    LIST_SORT_OK
+}
+
+/// Whether a list's entry count is inside the port's bound, reporting the
+/// refusal through `script.sort-items` when it is not.
+///
+/// The shim charges the length a Lua table reports before it resizes the block
+/// it builds, so an over-budget list never reaches [`ferroan_list_sort`] and the
+/// crossing is reported once, here. The same count the port charges inside the
+/// two sorts is the backstop for a Rust caller that did not come through the
+/// shim.
+///
+/// The answer is a `c_int` and not a `bool`, which is what
+/// [`ferroan_json_entries_ok`] does for the same reason and what every other
+/// entry in this boundary does: the shim declares the symbol `int32_t` and tests
+/// it with `!`, and a Rust `bool` returned across `extern "C"` carries no
+/// guarantee about the upper bits of EAX. Measured on this host's rustc with an
+/// opaque call in the body, the `bool` form emits `setae %al` and nothing that
+/// zeroes EAX first, so the upper three bytes are whatever the call left, while
+/// the `c_int` form emits `xorl %eax, %eax` before the same `setae`. Read as
+/// `int32_t`, a `bool` answer is therefore non-zero either way and `!` is false
+/// either way: the gate would never refuse and the shim would resize past the
+/// bound. The port's own `charge_items` still refuses the call, so the outcome
+/// would be a refusal after the allocation rather than before it.
+#[unsafe(no_mangle)]
+pub extern "C" fn ferroan_list_items_ok(entries: u64) -> c_int {
+    i32::from(crate::functions::sort_items_ok(entries))
+}
+
+/// `llListSort` (`LSLSystemAPI.cs` 16159-16188) through the boundary.
+///
+/// # Safety
+///
+/// `src` names `src_len` [`FerroanListElement`] blocks the shim built for this
+/// call from the Lua table, each filled per the struct's contract, and a
+/// `LIST_STR` block's bytes are valid for the call. A null pointer is only
+/// allowed with a zero length. `out` is writable and `err` names `err_cap`
+/// writable bytes. The block written to `out` is kept until the shim frees it
+/// exactly once with [`ferroan_list_block_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_sort(
+    src: *const FerroanListElement,
+    src_len: usize,
+    stride: c_int,
+    ascending: c_int,
+    out: *mut *mut FerroanListBlock,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_json_err(err, err_cap, "sort call without a result slot");
+        return LIST_SORT_INTERNAL;
+    }
+    let Some(values) = list_values_of(src, src_len) else {
+        write_json_err(
+            err,
+            err_cap,
+            "llListSort: the list holds an element the pin's lists cannot carry",
+        );
+        return LIST_SORT_THROW;
+    };
+    match crate::functions::ll_list_sort(&values, stride, ascending) {
+        Ok(sorted) => write_list_block(sorted, out),
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            LIST_SORT_THROW
+        }
+    }
+}
+
+/// `llSortListStrided` (`LSLSystemAPI.cs` 16323-16362) through the boundary.
+///
+/// # Safety
+///
+/// As [`ferroan_list_sort`], with `stride_index` the fourth argument of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_sort_strided(
+    src: *const FerroanListElement,
+    src_len: usize,
+    stride: c_int,
+    stride_index: c_int,
+    ascending: c_int,
+    out: *mut *mut FerroanListBlock,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_json_err(err, err_cap, "sort call without a result slot");
+        return LIST_SORT_INTERNAL;
+    }
+    let Some(values) = list_values_of(src, src_len) else {
+        write_json_err(
+            err,
+            err_cap,
+            "llSortListStrided: the list holds an element the pin's lists cannot carry",
+        );
+        return LIST_SORT_THROW;
+    };
+    match crate::functions::ll_sort_list_strided(&values, stride, stride_index, ascending) {
+        Ok(sorted) => write_list_block(sorted, out),
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            LIST_SORT_THROW
+        }
+    }
+}
+
+/// Frees the block a sort entry wrote.
+///
+/// # Safety
+///
+/// `block` is exactly the pointer the last sort entry wrote, and it is freed at
+/// most once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_block_free(block: *mut FerroanListBlock) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the capacities
+    // came from one sort entry's return, that the shim finished reading the
+    // elements, and that no other call frees the block. The element and string
+    // vectors are the ones this module pushed; their pointers are plain data
+    // with no drop glue.
+    unsafe {
+        let block = *Box::from_raw(block);
+        drop(Vec::from_raw_parts(
+            block.elements as *mut FerroanListElement,
+            block.element_count,
+            block.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            block.strings as *mut u8,
+            block.strings_len,
+            block.strings_cap,
         ));
     }
 }
@@ -8057,6 +9299,58 @@ mod tests {
     use super::*;
     use crate::ScriptThread;
 
+    /// A kind the pin's lists cannot hold — the shim's `FERROAN_LIST_OTHER`, 5 —
+    /// is refused rather than compared. The shim will not hand one over, so the
+    /// block is built here: this is the backstop for a caller that did, and the
+    /// divergence it stands for is docs/found/Q357.md's.
+    #[test]
+    fn an_element_the_pin_cannot_hold_is_refused() {
+        let text = b"nested";
+        let elements = [
+            FerroanListElement {
+                tag: LIST_INT,
+                int_value: 7,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: std::ptr::null(),
+                str_len: 0,
+            },
+            FerroanListElement {
+                tag: 5,
+                int_value: 0,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+            },
+        ];
+        assert!(list_values_of(elements.as_ptr(), 1).is_some());
+        assert!(
+            list_values_of(elements.as_ptr(), 2).is_none(),
+            "a tag the pin's lists cannot hold stops the call"
+        );
+        assert_eq!(list_values_of(std::ptr::null(), 0), Some(Vec::new()));
+    }
+
+    /// The C entry the shim charges a list against answers 0 or 1 as an
+    /// `int32_t`, which is what `executor.cpp` declares and what its `!` tests.
+    /// These two assertions do not compile against a Rust `bool`, and that is
+    /// the point of them: the upper bits of EAX are unspecified for a `bool`
+    /// across `extern "C"`, so read as `int32_t` the answer is non-zero either
+    /// way, `!` is false either way, and the gate would never refuse — the shim
+    /// would resize past `script.sort-items` and the port's own `charge_items`
+    /// would catch the call after the allocation instead of before it.
+    #[test]
+    fn the_shims_entry_answers_zero_or_one() {
+        // The annotation is half the pin: `bool` does not coerce to `c_int`, so
+        // this does not compile if the entry goes back to one, and neither do
+        // the two comparisons below it.
+        let kept: c_int = ferroan_list_items_ok(1);
+        let refused: c_int = ferroan_list_items_ok(u64::MAX);
+        assert_eq!(kept, 1, "a source inside the bound is kept");
+        assert_eq!(refused, 0, "a source past the bound is refused");
+    }
+
     /// The routing a region-start test hands the script thread: no stored
     /// choice, on a region with the shipped ini's layout (Phlox the default,
     /// both engines loaded, no saved state). Its sources carry no
@@ -8123,8 +9417,13 @@ seen = 1
     /// the text written into `err` up to its first NUL.
     fn drive_regex_kill(subject: &[u8], pattern: &[u8], match_type: c_int) -> (c_int, Vec<u8>) {
         let args = FerroanPureArgs {
-            str_ptr: [subject.as_ptr(), pattern.as_ptr(), std::ptr::null()],
-            str_len: [subject.len(), pattern.len(), 0],
+            str_ptr: [
+                subject.as_ptr(),
+                pattern.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            ],
+            str_len: [subject.len(), pattern.len(), 0, 0],
             str_count: 2,
             ints: [match_type, 0],
             int_count: 1,
@@ -10313,6 +11612,10 @@ seen = 1
                 text_len: 0,
                 text_cap: 0,
                 list: ptr::null_mut(),
+                sleep_ms: 0,
+                shout_ptr: ptr::null_mut(),
+                shout_len: 0,
+                shout_cap: 0,
             };
             let mut err = [0 as c_char; 512];
             let got = encode_scene_result(answer, &mut result, err.as_mut_ptr(), err.len());
@@ -10379,6 +11682,10 @@ seen = 1
             text_len: 0,
             text_cap: 0,
             list: ptr::null_mut(),
+            sleep_ms: 0,
+            shout_ptr: ptr::null_mut(),
+            shout_len: 0,
+            shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
         let over = vec![
@@ -10536,6 +11843,10 @@ seen = 1
             text_len: 0,
             text_cap: 0,
             list: ptr::null_mut(),
+            sleep_ms: 0,
+            shout_ptr: ptr::null_mut(),
+            shout_len: 0,
+            shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
         // SAFETY: this test thread installs no scene context, which is the
@@ -10546,6 +11857,10 @@ seen = 1
             ferroan_scene_call(
                 crate::scene_ids::SCENE_GET_SCALE,
                 &args,
+                // The memory sample the shim reads at the call (Q772); this
+                // test's point is the refused context, so the sample is the
+                // zero a state with no script gives and nothing reads it.
+                0,
                 &mut result,
                 err.as_mut_ptr(),
                 err.len(),

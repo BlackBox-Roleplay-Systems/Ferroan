@@ -68,12 +68,13 @@ use std::collections::{BTreeMap, HashSet};
 
 use uuid::Uuid;
 
+use super::backend::GroupsStoreBackend;
 use super::model::{
     BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData, RoleData,
     RoleMembershipData, omv_uuid_ctor, parse_u64,
 };
 use super::rules::{self, MEMBER_VISIBLE, owner_role_of, powers_of};
-use super::store::{GroupsStore, StoreError};
+use super::store::StoreError;
 use crate::dotnet;
 use crate::griduser::{GridUser, GridUserStore};
 
@@ -287,14 +288,14 @@ impl BanData {
 /// 84-90). The connector loads its own `IGridUserData` plugin instance, so
 /// this is a second pool over the same database, as in Robust.
 pub struct GroupsService {
-    store: GroupsStore,
+    store: GroupsStoreBackend,
     griduser: GridUserStore,
     groups_closer: ferroan_db::PoolCloser,
     user_closer: ferroan_db::PoolCloser,
 }
 
 impl GroupsService {
-    pub fn new(store: GroupsStore, griduser: GridUserStore) -> Self {
+    pub fn new(store: GroupsStoreBackend, griduser: GridUserStore) -> Self {
         let groups_closer = store.closer();
         let user_closer = griduser.closer();
         Self {
@@ -314,7 +315,7 @@ impl GroupsService {
         self.user_closer.clone().close().await;
     }
 
-    pub fn store(&self) -> &GroupsStore {
+    pub fn store(&self) -> &GroupsStoreBackend {
         &self.store
     }
 

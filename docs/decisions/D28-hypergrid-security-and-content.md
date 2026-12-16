@@ -1,0 +1,5 @@
+# D28
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D28 | Hypergrid security and content as separate layers | Who may call (security) and how content moves (content) are settled separately per pair of grids: V1/V1, V2/V1 or V2/V2. V1 security with V2 content is not offered. Over any content version: whether content may leave is decided by the creator's export permission and the grid's export policy, the stricter winning, and the visitor is told when content will not be sent home; content going home is retried until accepted; foreign copies record their origin and are kept while used on this grid. V2 content adds manifests with hashes, unchanged bytes with creator details as signed metadata, existence by hash, and a `remote` record at home for content that stays on another grid | Settled by the maintainer on 21 November 2026, after the Hypergrid content probe (TB26). Proposed for Hypergrid V2 itself in Tranquillity `Docs/feature/hypergrid-v2/` §14. Design: [ASSET_SYSTEM.md](../ASSET_SYSTEM.md) §9 |

@@ -1,0 +1,17 @@
+# IAR save oracle
+
+A .NET 10 console program that runs the pinned `InventoryArchiverModule`'s `save iar` over a seeded inventory tree and records what each case produces into `fixtures/iar-save/save.json`. It has three actions. `generate` and `verify` record and diff the fixture: twenty console lines, each run through `HandleSaveInvConsoleCommand` against an in-process scene in a working directory of its own, recording the log lines with their levels, the saved event, what the handler threw, the file the command left, and that file read back with the pinned `TarArchiveReader` member by member — path, entry type, size, body and SHA-256. Thirty-seven grammar lines ride along, each run twice, once through the handler and once through a copy of the handler's own `NDesk.Options` registrations from `InventoryArchiverModule.cs` 439–458 verbatim, so the parse's answer is recorded beside the command's; the two must agree on the exception and the oracle refuses the recording when they do not. `crosscheck` is the other direction of the row's closing clause: it loads archives Ferroan wrote through the pinned `load iar` and records the tree the pin places from each.
+
+```sh
+cargo xtask iar-save generate
+cargo xtask iar-save verify
+cargo xtask iar-save crosscheck
+```
+
+`generate` builds the program against a task-owned clone of the pin and writes the fixture; `verify` rebuilds it and diffs the run against the committed files; `crosscheck` runs `ferroan-scene`'s crosscheck test to write the archives, loads each of them here, and runs the test again to compare. The commands need the .NET SDK and the pin checkout at `docs/REFERENCES.md`. The scene starts in-process through `SceneHelpers` (the test inventory plugin, `BasicUserManagementModule` for the accounts, the test asset service); no region starts and the live harness is not involved. The `FerroanRef` the task clone is made from has to carry the history Nerdbank.GitVersioning walks: a depth-1 clone fails the build with "Shallow clone lacks the objects required to calculate version height", so point `FERROAN_REF` at a full clone of the pin.
+
+The scene is shared across the whole run, so every case seeds its own ids: each derives from the case index and a slot, which keeps the runs reproducible and stops one case's account from being another's. A root folder seeds as type `None`, not `Root`, for the reason the load oracle gives. `SaveAssets` defaults to true, but the scene's test asset service holds none of the seeded items' assets, so every gathered uuid fails and is ignored, the archives carry no `assets/` members, and the gatherer's three log lines are recorded with the counts that follow from that — [the load oracle](../iar-oracle/README.md) records the same boundary, and Q685 owns it from the save side.
+
+The round trip and the crosscheck both dump the placed tree in the canonical order the load oracle uses, and both fold the ids the pin mints: a seeded id stays literal and a minted one reads `<uuid:N>` in first-appearance order. Without that folding the record differs on every run and `verify` can never pass. The gzip container is the one part of an archive that is not byte-comparable between the pin's `GZipStream` and Ferroan's `flate2`, so the fixture records the gzip file's SHA-256 for information and the tar stream's for comparison.
+
+The program is a C# exception in [D13](../../docs/DECISIONS.md): it has to run Tranquillity's own types. Nothing from that checkout is copied into this repository, and `Program.cs` is new Ferroan code.

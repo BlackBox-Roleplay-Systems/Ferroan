@@ -40,15 +40,19 @@
 //! (`MySQLSimulationData.BuildLandData`, `PGSQLSimulationData.BuildLandData`).
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
+pub mod buy;
+pub mod cap_body;
 pub mod edit;
+pub mod info;
 pub mod oar;
 mod overlay;
 mod properties;
+pub mod returning;
 pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
-pub(crate) use properties::{LivePrim, prim_counts};
+pub(crate) use properties::{LivePrim, forced_select_ids, prim_counts, select_over};
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
 use std::collections::HashMap;
@@ -596,6 +600,138 @@ pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
     map
 }
 
+/// One parcel covering a 256 m region at a `LandData.Dwell`, exported the
+/// way [`test_parcel_cover`] is: the Q654 dwell wire replay (ferroan-client's
+/// circuit test) compiles this crate as a dependency and builds its frame
+/// with it, so `cfg(test)` would hide the constructor. This is a test fixture
+/// builder, not a region input: the live parcel map comes from the parcel
+/// store at startup, and no viewer edit moves `Dwell`.
+#[doc(hidden)]
+pub fn test_parcel_dwell(owner: Uuid, dwell: f32) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let mut parcel = Parcel::estate_land(owner, 1);
+    parcel.local_id = 1;
+    parcel.area = 256 * 256;
+    parcel.simwide_area = parcel.area;
+    parcel.dwell = dwell;
+    map.parcels.push(parcel);
+    Arc::make_mut(&mut map.cells).fill(1);
+    map.set_estate(Some(owner), Vec::new(), false);
+    map
+}
+
+/// One parcel of the Q654 dwell replay: its local id, its `LandData.Dwell`
+/// and the cell rectangles its bitmap marks, in cell coordinates
+/// (inclusive `(x0, y0, x1, y1)` pairs over the 4 m grid).
+#[cfg(test)]
+pub struct DwellCase {
+    /// The parcel's `LocalID`, which the map's cell grid stores.
+    pub local_id: i32,
+    /// The parcel's `LandData.Dwell`, sent in the reply as the packet's
+    /// float.
+    pub dwell: f32,
+    /// The marked cells, as inclusive cell-coordinate rectangles.
+    pub rects: Vec<(i32, i32, i32, i32)>,
+}
+
+/// The Q654 dwell replay's region map: the fixture's case parcels over a
+/// 256 m region, each marking its rectangles and carrying its dwell.
+/// `cfg(test)` like [`test_parcel_bands`]: the replay lives in this crate's
+/// frame tests, and a fixture builder that writes into `map.cells` stays out
+/// of the production library.
+#[cfg(test)]
+pub fn test_dwell_map(parcels: &[DwellCase]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    for case in parcels {
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = case.local_id;
+        parcel.dwell = case.dwell;
+        map.parcels.push(parcel);
+        let width = map.width as i32;
+        let cells = Arc::make_mut(&mut map.cells);
+        for &(x0, y0, x1, y1) in &case.rects {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let index = (y * width + x) as usize;
+                    cells[index] = case.local_id as u32;
+                }
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
+/// One band of parcels for [`test_parcel_bands`]: the integer-metre X range a
+/// parcel covers across every Y, and the `LandData` values its row carries.
+///
+/// `cfg(test)` and not `pub` the way [`test_parcel_cover`] is: that one is
+/// exported because a region's tests compile this crate as a dependency and
+/// build frames with it, and this one's only caller is this crate's own region
+/// identity replay, so gating it keeps a fixture builder that writes into
+/// `map.cells` out of the production library entirely.
+#[cfg(test)]
+pub struct ParcelBand {
+    /// Inclusive lower bound in integer metres.
+    pub min_x: i32,
+    /// Exclusive upper bound in integer metres.
+    pub max_x: i32,
+    /// `LandData.OwnerID`.
+    pub owner: Uuid,
+    /// `LandData.GroupID`.
+    pub group: Uuid,
+    /// `LandData.Flags`.
+    pub flags: u32,
+    /// `LandData.Name`.
+    pub name: String,
+}
+
+/// A test fixture builder, not a region input: a region covered by bands of
+/// parcels, each covering `[min_x, max_x)` in integer metres across every Y,
+/// with nothing outside the bands — so a lookup past the last band answers no
+/// parcel, which is the branch `llScriptDanger`'s `parcel == null` reads
+/// (`LSLSystemAPI.cs` 11102-11103 at Pin10 `7dbaf74dd6`). The live parcel map
+/// comes from the parcel store at startup. This is what the region identity
+/// replay (Q459) builds its parcels from, and unlike [`test_parcel_cover`] its
+/// only caller is inside this crate's own test tree, so it is `cfg(test)` and
+/// is never part of the library a region links.
+#[cfg(test)]
+pub fn test_parcel_bands(bands: &[ParcelBand]) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let rows = map.cells.len() / map.width;
+    for (index, band) in bands.iter().enumerate() {
+        // The cell index the map stores is one past the parcel's position, and
+        // zero means no parcel (`at_cell` subtracts one and refuses zero).
+        let id = (index + 1) as u32;
+        let mut parcel = Parcel::estate_land(Uuid::nil(), 1);
+        parcel.local_id = id as i32;
+        parcel.owner = band.owner;
+        parcel.group = band.group;
+        parcel.flags = band.flags;
+        parcel.name = band.name.clone();
+        map.parcels.push(parcel);
+        let first = (band.min_x / 4).max(0) as usize;
+        let last = ((band.max_x - 1) / 4).clamp(0, map.width as i32 - 1) as usize;
+        // The cells are shared through an `Arc` since Q647's row: write them
+        // through `make_mut`, the way `test_parcel_cover` does, so the builder
+        // works on the unique map it just created and never on a shared copy.
+        let cells = Arc::make_mut(&mut map.cells);
+        for row in 0..rows {
+            for column in first..=last {
+                cells[row * map.width + column] = id;
+            }
+        }
+    }
+    map.set_estate(Some(Uuid::nil()), Vec::new(), false);
+    map
+}
+
 #[cfg(test)]
 impl ParcelMap {
     /// One parcel covering a 256 m region. `flags` replaces the estate defaults.
@@ -607,6 +743,35 @@ impl ParcelMap {
     pub(crate) fn set_group(&mut self, group: Uuid) {
         if let Some(parcel) = self.parcels.first_mut() {
             parcel.group = group;
+        }
+    }
+
+    /// A 256 m region whose east half holds no parcel: local id 1 covers
+    /// x < 128 and the east cells are unmarked. The `ParcelInfoRequest`
+    /// gap-cell path (Q701b) needs it: the pin's clipped lookup throws on an
+    /// unmarked cell (`m_landList[0]`, a `KeyNotFoundException` its catch does
+    /// not take), so a request for the east half answers nothing and caches
+    /// nothing.
+    pub(crate) fn test_west_only(owner: Uuid) -> Self {
+        let mut map = Self::test_east_west(owner, 0);
+        let width = map.width;
+        let height = map.cells.len() / width;
+        let cells = Arc::make_mut(&mut map.cells);
+        for y in 0..height {
+            for x in width / 2..width {
+                cells[y * width + x] = 0;
+            }
+        }
+        map
+    }
+
+    /// `AnyAVSounds` and `GroupAVSounds` on the single parcel from
+    /// [`Self::test_cover`], which `LandData` loads as true and true
+    /// (`ScenePresence.ParcelAllowThisAvatarSounds` reads both).
+    pub(crate) fn set_avatar_sounds(&mut self, any: bool, group: bool) {
+        if let Some(parcel) = self.parcels.first_mut() {
+            parcel.any_av_sounds = any;
+            parcel.group_av_sounds = group;
         }
     }
 
