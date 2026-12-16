@@ -29,10 +29,13 @@
 //      gate 78–82, the cap test inside `CreateNPC` 162–166, `CreateNPC`'s
 //      body 151–244 with the avatar-id collision refusal 171–176,
 //      `SetNPCAppearance` 121–149, `DeleteNPC` 417–449, `IsNPC` 108–119,
-//      `GetNPC` 406–415 and `GetOwner` 394–404)
+//      `GetNPC` 406–415, `GetOwner` 394–404, `Say`'s two overloads
+//      294–312, `Shout` 314–327 and `Whisper` 348–362)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs
 //     (the two constructors 74–99, `AgentId` 571–575, `Name` 597–600,
-//      `Born`/`ActiveGroupId`/`CircuitCode`/`OwnerID`/`SenseAsAgent`)
+//      `Born`/`ActiveGroupId`/`CircuitCode`/`OwnerID`/`SenseAsAgent`, the
+//      five chat methods 138–161, `Position` 242–246,
+//      `SendOnChatFromClient` 255–278 and the `OnChatFromClient` event 294)
 //   Source/OpenSim.Region.Framework/Scenes/AgentCircuitData.cs and
 //     Source/OpenSim.Framework/AgentCircuitManager.cs (`AddNewCircuit` 85–96,
 //      `GetAgentCircuitData` 142–157, `RemoveCircuit` 111–140)
@@ -42,7 +45,8 @@
 //     (`CompleteMovement` 2325, the NPC attachment rez 2531–2546,
 //      `LocalId = m_scene.AllocateLocalId()` 1204, `Grouptitle` 704–709)
 //   Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs
-//     (`NPCOptionsFlags` 35–43, the `INPCModule` surface 100–200)
+//     (`NPCOptionsFlags` 35–43, the `INPCModule` surface 100–200, `Say`
+//      216 and 229, `Shout` 242 and `Whisper` 255)
 //   Source/OpenSim.Region.Framework/Interfaces/IAttachmentsModule.cs
 //     (`RezAttachments` 60, `DeleteAttachmentsFromScene`)
 //   Source/OpenSim.Framework/PresenceType.cs (`PresenceType` 32–36)
@@ -51,8 +55,9 @@
 //   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini
 //     (the shipped `[NPC]` section 2829–2850, every key commented)
 //   KanikaBreed/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The bot module's session is P5.45, and the NPC's move, sit, chat and
-// permissions are P5.42 to P5.44; none of those is ported here. The presence's
+// The bot module's session is P5.45 and the NPC's permissions are P5.44;
+// neither is ported here. The move, sit and stand are (P5.42, Q629) and the
+// say, shout, whisper and broadcast chat is (P5.43, Q630). The presence's
 // absence from the grid presence and grid-user reports is structural in
 // Ferroan: a seated NPC gets no viewer circuit, so neither detector's
 // `OnMakeRootAgent` path is reached (`PresenceDetector.cs` 64–87 and
@@ -61,8 +66,9 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's NPC module: which `[NPC]` section enables it, the per-scene
-//! creation cap, the presence kind an NPC seats as (Q627), and the create,
-//! appearance-change and delete paths an NPC's life runs through (Q628).
+//! creation cap, the presence kind an NPC seats as (Q627), the create,
+//! appearance-change and delete paths an NPC's life runs through (Q628), and
+//! the say, shout, whisper and broadcast line an NPC sends (Q630).
 //!
 //! Tranquillity's [`NPCModule`] turns on only when a `[NPC]` section exists
 //! and its `Enabled` key is true, and that key defaults to true
@@ -92,6 +98,39 @@
 //! goes to the region store: the pin's `CreateNPC`, `DeleteNPC`, `CloseAgent`
 //! and `RemoveClient` contain no persistence call, and the frame's create and
 //! delete touch no store channel.
+//!
+//! The chat doors are Q630's. `Say`'s two overloads (294–312), `Shout` (314–327)
+//! and `Whisper` (348–362) each read the `m_avatars` record and nothing else —
+//! none of the three has a `TryGetScenePresence`, unlike the move (251, 254),
+//! the sit (333–336) and the stand (366–371) — so an id the record holds
+//! answers `true` and hands the avatar its channel and text even when the
+//! presence is gone, and that asymmetry is what `fixtures/npc/say.txt`'s
+//! `say-record-without-presence` records. What the avatar then runs is
+//! `SendOnChatFromClient` (255–278): the trim (260), the empty channel-0 drop
+//! (261–262) and the line's fields, the channel, the NPC's name (597–600), the
+//! trimmed text, its agent id (`SenderUUID`, 273) and its position (242–246).
+//! `NPCAvatar.cs` is compiled by no oracle here, so those three are cited lines
+//! and not recordings, pinned by `send_on_chat_from_client` and the tests
+//! beside it. [`NpcChatKind`] is the `ChatTypeEnum` byte each of the four
+//! avatar methods names (138–161); `Broadcast` (158–161) has no module route,
+//! and neither compiled pin type declares one, which the fixture records by
+//! reflection. What the raised line does next is the caller's step,
+//! `ferroan_client::deliver_npc_chat`: Ferroan holds no event fan-out, and the
+//! pin's handler is `ChatModule`'s subscription installed through
+//! `Scene.AddNewAgent` (`Scene.cs` 3466, `ChatModule.cs` 155–158). The one bound
+//! is `region.npc-chat-bytes`, 4,096 bytes
+//! ([LIMITS.md](../../../docs/LIMITS.md)), charged in the door on the caller's
+//! thread before the text is copied into the request. It sits above the longest
+//! line the pin can deliver. The module reads no cap and its cut keeps the
+//! first 1000 UTF-16 code units past 1100 (`ChatModule.cs` 260–261), and the
+//! cut only runs past 1100, so what it emits is at most 1100 code units — a
+//! line of 1100 or fewer arrives whole — and one code unit carries at most
+//! three UTF-8 bytes (a BMP code point above U+07FF is three; an astral pair
+//! is two units for four), so at most 3300. The viewer's packet writer
+//! truncates further still, to 1024 bytes (`LLClientView.cs` 1137). 4096 sits
+//! above all of it, so the bound never shortens a line it admits. A line past
+//! it is one the pin would have cut and delivered, and refusing it is the
+//! divergence [`NpcChatRaised::PastBound`] records.
 
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;
@@ -425,6 +464,209 @@ pub(crate) fn names_within_bound(
     true
 }
 
+/// `ChatTypeEnum` (`ChatTypeEnum.cs` 30–43): the four types an NPC's chat
+/// raises, one per `NPCAvatar` method — `Say` with `ChatTypeEnum.Say`
+/// (`NPCAvatar.cs` 143–146), `Shout` with `Shout` (148–151), `Whisper` with
+/// `Whisper` (153–156) and `Broadcast` with `ChatTypeEnum.Broadcast` (158–161)
+/// — carried on the message `SendOnChatFromClient` raises (274).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NpcChatKind {
+    /// `ChatTypeEnum.Whisper`, 0.
+    Whisper,
+    /// `ChatTypeEnum.Say`, 1.
+    Say,
+    /// `ChatTypeEnum.Shout`, 2.
+    Shout,
+    /// `ChatTypeEnum.Broadcast`, 0xFF (255). Neither distance switch has a case
+    /// for it: `ChatModule`'s leaves `maxDistSQ` at `-1f` (440–443), so the line
+    /// reaches every viewer with no distance test, and `PhloxListenManager`'s
+    /// `default: return` (508) means no listen hears it either.
+    Broadcast,
+}
+
+impl NpcChatKind {
+    /// The byte the type travels as. The viewer packet's `chat_type` and the
+    /// listen manager's [`Chat`](ferroan_scripting::Chat)'s `kind` both read a
+    /// `ChatTypeEnum` value, so this is the byte both take.
+    pub const fn chat_type(self) -> u8 {
+        match self {
+            Self::Whisper => 0,
+            Self::Say => 1,
+            Self::Shout => 2,
+            Self::Broadcast => 0xFF,
+        }
+    }
+}
+
+/// The tie so the three types both crates read cannot drift
+/// (`ChatTypeEnum.cs` 32–34). `Broadcast` has no twin: no listen hears it, so
+/// `listens.rs`'s `default: return` is its whole counterpart.
+const _: () = assert!(
+    NpcChatKind::Whisper.chat_type() == ferroan_scripting::CHAT_WHISPER
+        && NpcChatKind::Say.chat_type() == ferroan_scripting::CHAT_SAY
+        && NpcChatKind::Shout.chat_type() == ferroan_scripting::CHAT_SHOUT
+);
+
+/// The bytes one NPC chat line may carry at a chat door (Q630,
+/// `region.npc-chat-bytes`).
+pub(crate) const CHAT_BYTES: usize = 4096;
+
+/// The bound's two ties, compile-time so neither can lapse silently, beside the
+/// `NpcChatKind` tie above. The first is the value `docs/LIMITS.md`'s
+/// `region.npc-chat-bytes` row documents: the bound test and the door test both
+/// size their lines from `CHAT_BYTES` itself, so both stay green if the
+/// constant drifts from the row, and this is what does not. The second is the
+/// arithmetic that row is justified by — the pin's cut leaves at most 1100
+/// UTF-16 code units (`ChatModule.cs` 260–261 cuts past 1100 to 1000, and a
+/// line of 1100 or fewer arrives whole) and one code unit carries at most three
+/// UTF-8 bytes, so at most 3300. Every line of 1100 units or fewer is one the
+/// pin delivers without cutting, so a bound under that refuses a line the pin
+/// delivers whole and not merely one it cuts; equality still admits it, hence
+/// `>=`. Neither clause is redundant: the first makes a change of the bound be
+/// made against the row, and the second still bites once that change has been
+/// written into both, refusing a row rewritten below the pin's ceiling.
+const _: () = assert!(
+    CHAT_BYTES == 4096 && CHAT_BYTES >= 3 * 1100,
+    "CHAT_BYTES must stay the documented 4096 and not below the pin's 3300"
+);
+
+/// The route the four chat doors report under (Q630).
+pub(crate) const CHAT_ROUTE: &str = "npc.chat";
+
+/// The line `NPCAvatar.SendOnChatFromClient` raises
+/// (`NPCAvatar.cs` 264–277), as the `OSChatMessage` it builds carries it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NpcChat {
+    /// `OSChatMessage.Channel` (266): the channel the module was called with.
+    /// `NPCModule.Say`'s three-argument overload passes 0 (294–297).
+    pub channel: i32,
+    /// `OSChatMessage.Message` (268): the text after `message.Trim()` (260).
+    pub message: String,
+    /// `OSChatMessage.Type` (274).
+    pub kind: NpcChatKind,
+    /// `OSChatMessage.From` (267): `NPCAvatar.Name`, which is
+    /// `FirstName + " " + LastName` (`NPCAvatar.cs` 597–600) — the same
+    /// spelling the pin's `ScenePresence.Name` carries
+    /// (`ScenePresence.cs` 1202), so the viewer's `from_name` and the listen's
+    /// speaker name read alike.
+    pub name: String,
+    /// `OSChatMessage.SenderUUID` (273): `NPCAvatar.AgentId` (571–575). A
+    /// script listen reads it as the speaker's key, and `DeliverSceneChat`
+    /// falls back to `Sender.AgentId` only when it is zero
+    /// (`PhloxEngine.cs` 1064–1066), which an NPC's never is.
+    pub agent: Uuid,
+    /// `OSChatMessage.Position` (270): `NPCAvatar.Position` (242–246), the
+    /// presence's absolute position.
+    pub position: [f32; 3],
+}
+
+/// What a chat door answers: the module's own verdict, and what
+/// `SendOnChatFromClient` raised.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NpcChatVerdict {
+    /// `m_avatars` holds no record for the id (`NPCModule.cs` 303, 318, 353):
+    /// the module answers `false` and calls nothing. Unlike the move, the sit
+    /// and the stand, the three chat methods read the dictionary alone and
+    /// never the scene.
+    Unknown,
+    /// The record exists, so the module answers `true` (307, 322, 357) whatever
+    /// the send decided. [`NpcChatRaised::PastBound`] is the one variant the
+    /// frame thread never raises: the door refuses a past-bound line before it
+    /// reads the record, so that answer carries no verdict about the id.
+    Raised(NpcChatRaised),
+}
+
+/// What `SendOnChatFromClient` (`NPCAvatar.cs` 255–278) did with the line.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NpcChatRaised {
+    /// 261–262: channel 0 and a message that is empty after the trim. The pin
+    /// returns and raises nothing; the module still answers `true`. A non-zero
+    /// channel is never dropped for being empty (261 tests the channel first).
+    EmptyChannelZero,
+    /// The line is past `CHAT_BYTES` (Q630, `region.npc-chat-bytes`), so the
+    /// door refused it on the caller's thread before the text was copied and
+    /// the frame thread never ran. The pin reads no cap: past 1100 UTF-16 code
+    /// units it cuts the line to its first 1000 (`ChatModule.cs` 260–261) and
+    /// delivers that, so refusing is a divergence — and a line past 4096 bytes
+    /// is past 1100 code units too, so the cut always runs here. The bound sits
+    /// above what the cut can leave: 1100 code units arrive uncut at most, one
+    /// code unit carries at most three UTF-8 bytes, so at most 3300 — a line
+    /// the bound admits is never shortened by it. The refusal happens before
+    /// the record is read, so this carries neither the module's `true` nor its
+    /// `false`. Recorded, not reproduced
+    /// ([docs/found/Q630.md](../../../docs/found/Q630.md)).
+    PastBound,
+    /// 242–246 with 270: `Position` reads `m_scene.Entities[m_uuid]`, and
+    /// Ferroan holds no entity for an id whose presence the frame has already
+    /// removed. The pin throws `KeyNotFoundException` there, so its `true` never
+    /// comes back; Ferroan raises nothing and still answers `true`. Recorded,
+    /// not reproduced ([docs/found/Q630.md](../../../docs/found/Q630.md)).
+    NoEntity,
+    /// 264–277: the line, trimmed and ready to raise.
+    Line(NpcChat),
+}
+
+/// Charge the chat bound before any of `text` is trimmed, copied or kept
+/// (Q630, `region.npc-chat-bytes`).
+pub(crate) fn chat_within_bound(text: &str, route: &str) -> bool {
+    // The length fits a u64; the saturating add is not needed for one string,
+    // but the conversion keeps the comparison free of a cast that could wrap.
+    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    if len > CHAT_BYTES as u64 {
+        ferroan_diag::refuse(
+            ferroan_diag::NPC_CHAT_BYTES,
+            Kind::Hard,
+            CHAT_BYTES as u64,
+            len,
+            route,
+        );
+        return false;
+    }
+    true
+}
+
+/// `NPCAvatar.SendOnChatFromClient` (`NPCAvatar.cs` 255–278), with the trim
+/// and the two returns the row names.
+///
+/// The pin's first line, `if (OnChatFromClient == null) return;` (257–258), has
+/// no Ferroan counterpart and is recorded rather than reproduced: at the pin the
+/// handler is `ChatModule`'s subscription, installed through
+/// `Scene.AddNewAgent`'s `TriggerOnNewClient` (`Scene.cs` 3466) into
+/// `ChatModule.OnNewClient` (`ChatModule.cs` 155–158), and Ferroan holds no
+/// event fan-out — the delivery is the caller's step, the shape
+/// `ferroan_client::deliver_npc_chat` takes (Q630). A region with no audience
+/// and no listens delivers nothing and the door still answers `true`, which is
+/// the same observable outcome the pin's null return has.
+pub(crate) fn send_on_chat_from_client(
+    channel: i32,
+    text: &str,
+    kind: NpcChatKind,
+    name: &str,
+    agent: Uuid,
+    position: [f32; 3],
+) -> NpcChatRaised {
+    // 260: `message = message.Trim()`. C# `String.Trim` and Rust `str::trim`
+    // both remove every code point with the Unicode `White_Space` property, so
+    // the two agree on the set; they differ only on what each counts as one
+    // code point, and neither counts a byte.
+    let message = text.trim();
+    // 261–262: `if (channel == 0 && message.Length == 0) return;`. The channel
+    // is tested first, so an empty message on a non-zero channel is kept and
+    // raised — `PhloxListenManager.DeliverChat` delivers an empty line too
+    // (`PhloxListenManager.cs` 488–490).
+    if channel == 0 && message.is_empty() {
+        return NpcChatRaised::EmptyChannelZero;
+    }
+    NpcChatRaised::Line(NpcChat {
+        channel,
+        message: message.to_owned(),
+        kind,
+        name: name.to_owned(),
+        agent,
+        position,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +753,163 @@ mod tests {
             }
         }
         0
+    }
+
+    /// The id and position every chat line this module's tests carries:
+    /// `NPCAvatar.Name` and `NPCAvatar.AgentId` (`NPCAvatar.cs` 597–600,
+    /// 571–575) and `NPCAvatar.Position` (242–246).
+    const CHAT_AGENT: Uuid = Uuid::from_u128(63020);
+    const CHAT_NAME: &str = "Speaker Npc";
+    const CHAT_POSITION: [f32; 3] = [128.0, 128.0, 25.0];
+
+    fn raised(channel: i32, text: &str, kind: NpcChatKind) -> NpcChatRaised {
+        send_on_chat_from_client(channel, text, kind, CHAT_NAME, CHAT_AGENT, CHAT_POSITION)
+    }
+
+    /// `NPCAvatar.cs` 260: `message = message.Trim()`. Both languages trim the
+    /// Unicode whitespace set, so the leading and trailing spaces, tabs and
+    /// newlines the pin removes are the ones Rust removes, and the interior is
+    /// untouched.
+    #[test]
+    fn the_line_is_trimmed_at_both_ends() {
+        let NpcChatRaised::Line(line) = raised(1, "  hello  ", NpcChatKind::Say) else {
+            panic!("a non-empty line is raised");
+        };
+        assert_eq!(line.message, "hello");
+        // Tabs and newlines are whitespace to `String.Trim` too.
+        let NpcChatRaised::Line(line) = raised(1, "\t\nhello\r\n", NpcChatKind::Say) else {
+            panic!("a non-empty line is raised");
+        };
+        assert_eq!(line.message, "hello");
+        // The interior is kept: only the ends are trimmed.
+        let NpcChatRaised::Line(line) = raised(1, " a  b ", NpcChatKind::Say) else {
+            panic!("a non-empty line is raised");
+        };
+        assert_eq!(line.message, "a  b");
+        // A non-breaking space is whitespace to both languages: `Char.IsWhiteSpace`
+        // answers true for U+00A0, whose Unicode category is `SpaceSeparator`,
+        // and `char::is_whitespace` reads the same `White_Space` property. So
+        // the pin's `Trim` removes it and so does this, and the test pins Rust's
+        // side of that agreement — the one place the two languages could
+        // part, since neither counts a byte and both count a code point.
+        let NpcChatRaised::Line(line) = raised(1, "\u{a0}hello\u{a0}", NpcChatKind::Say) else {
+            panic!("a non-empty line is raised");
+        };
+        assert_eq!(line.message, "hello", "U+00A0 is whitespace to both");
+        // An interior non-breaking space is not at an end, so it stays.
+        let NpcChatRaised::Line(line) = raised(1, "a\u{a0}b", NpcChatKind::Say) else {
+            panic!("a non-empty line is raised");
+        };
+        assert_eq!(line.message, "a\u{a0}b");
+    }
+
+    /// `NPCAvatar.cs` 261–262: `if (channel == 0 && message.Length == 0)
+    /// return;`. The channel is tested first, so an empty message on a non-zero
+    /// channel is kept and raised, and a whitespace-only message on channel 0 is
+    /// dropped once the trim has emptied it.
+    #[test]
+    fn an_empty_channel_zero_message_is_dropped_and_no_other_channel_is() {
+        assert_eq!(
+            raised(0, "", NpcChatKind::Say),
+            NpcChatRaised::EmptyChannelZero,
+            "an empty channel-0 message is dropped"
+        );
+        assert_eq!(
+            raised(0, "   ", NpcChatKind::Say),
+            NpcChatRaised::EmptyChannelZero,
+            "a whitespace-only channel-0 message trims to empty and is dropped"
+        );
+        // Every type drops on channel 0: the test is the channel, not the type.
+        for kind in [
+            NpcChatKind::Whisper,
+            NpcChatKind::Say,
+            NpcChatKind::Shout,
+            NpcChatKind::Broadcast,
+        ] {
+            assert_eq!(
+                raised(0, "", kind),
+                NpcChatRaised::EmptyChannelZero,
+                "{kind:?} drops on channel 0"
+            );
+        }
+        // A non-zero channel is never dropped for being empty (261), and
+        // `PhloxListenManager.DeliverChat` delivers an empty line too
+        // (`PhloxListenManager.cs` 488–490).
+        for channel in [1, -1, i32::MAX] {
+            let NpcChatRaised::Line(line) = raised(channel, "", NpcChatKind::Say) else {
+                panic!("channel {channel} keeps an empty message");
+            };
+            assert_eq!(line.message, "");
+            assert_eq!(line.channel, channel);
+        }
+    }
+
+    /// The raised line carries the five fields `SendOnChatFromClient` sets
+    /// (`NPCAvatar.cs` 264–277), and the type byte is the `ChatTypeEnum` value
+    /// (`ChatTypeEnum.cs` 32–34, 42).
+    #[test]
+    fn the_raised_line_carries_the_message_fields() {
+        let NpcChatRaised::Line(line) = raised(7, "loud", NpcChatKind::Shout) else {
+            panic!("the line is raised");
+        };
+        assert_eq!(line.channel, 7, "OSChatMessage.Channel (266)");
+        assert_eq!(line.message, "loud", "OSChatMessage.Message (268)");
+        assert_eq!(line.kind, NpcChatKind::Shout, "OSChatMessage.Type (274)");
+        assert_eq!(line.name, CHAT_NAME, "OSChatMessage.From (267)");
+        assert_eq!(line.agent, CHAT_AGENT, "OSChatMessage.SenderUUID (273)");
+        assert_eq!(line.position, CHAT_POSITION, "OSChatMessage.Position (270)");
+        assert_eq!(NpcChatKind::Whisper.chat_type(), 0);
+        assert_eq!(NpcChatKind::Say.chat_type(), 1);
+        assert_eq!(NpcChatKind::Shout.chat_type(), 2);
+        assert_eq!(NpcChatKind::Broadcast.chat_type(), 0xFF);
+    }
+
+    /// `region.npc-chat-bytes`: the bound is charged before the text is trimmed,
+    /// copied or kept, at 4096 bytes — above the 3300 UTF-8 bytes the pin's own
+    /// cut can leave (`ChatModule.cs` 260–261 cuts past 1100 UTF-16 code units
+    /// to 1000, a line of 1100 or fewer arrives whole, and one code unit
+    /// carries at most three UTF-8 bytes), so the two agree on every line the
+    /// pin can deliver — and it reports the size that breached it. The counter
+    /// is process-global, so the readings hold the lock every counter-reading
+    /// test takes (`crate::parcels::limits_lock`).
+    #[test]
+    fn the_chat_bound_refuses_past_4096_bytes_and_reports_it() {
+        let _lock = crate::parcels::limits_lock();
+        let before = limit_hits(ferroan_diag::NPC_CHAT_BYTES);
+
+        // One byte under is admitted, and reports nothing.
+        assert!(chat_within_bound(&"a".repeat(CHAT_BYTES - 1), CHAT_ROUTE));
+        assert_eq!(limit_hits(ferroan_diag::NPC_CHAT_BYTES), before);
+        // The bound itself is admitted: the test is `> CHAT_BYTES`.
+        assert!(chat_within_bound(&"a".repeat(CHAT_BYTES), CHAT_ROUTE));
+        assert_eq!(limit_hits(ferroan_diag::NPC_CHAT_BYTES), before);
+        // One byte over refuses, once.
+        assert!(!chat_within_bound(&"a".repeat(CHAT_BYTES + 1), CHAT_ROUTE));
+        assert_eq!(
+            limit_hits(ferroan_diag::NPC_CHAT_BYTES),
+            before + 1,
+            "the refusal reports once"
+        );
+
+        // Bytes, not characters: a multibyte line is charged in UTF-8 bytes,
+        // so 4096 two-byte characters are 8192 bytes and refuse.
+        assert!(!chat_within_bound(&"é".repeat(2049), CHAT_ROUTE));
+        assert!(chat_within_bound(&"é".repeat(2048), CHAT_ROUTE));
+        assert_eq!(
+            limit_hits(ferroan_diag::NPC_CHAT_BYTES),
+            before + 2,
+            "each refusal reports once"
+        );
+
+        // The trim cannot rescue an over-bound line: the bound is charged
+        // before it, so padding past the bound refuses even when the trimmed
+        // text would fit.
+        let padded = format!("{}{}", "a".repeat(CHAT_BYTES - 1), " ".repeat(64));
+        assert!(!chat_within_bound(&padded, CHAT_ROUTE));
+        assert_eq!(
+            limit_hits(ferroan_diag::NPC_CHAT_BYTES),
+            before + 3,
+            "the padded line refuses before the trim"
+        );
     }
 }
