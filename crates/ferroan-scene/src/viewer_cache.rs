@@ -203,6 +203,15 @@ mod tests {
     /// tests caught — and every restored box reads as eons old.
     #[test]
     fn a_region_start_reads_back_on_the_utc_ticks_clock() {
+        // The two constants anchored to the reference, not to themselves: the
+        // ticks from `DateTime(1,1,1)` to the Unix epoch (719162 days of
+        // 10_000_000 ticks) and the ticks in one second. The assertions below
+        // take their expected values from the module's own constants, so a
+        // wrong constant would move every ticks value in the crate and leave
+        // them green — these two literals are what reddens it.
+        assert_eq!(EPOCH_TICKS, 621_355_968_000_000_000);
+        assert_eq!(TICKS_PER_SECOND, 10_000_000);
+
         let secs = 1_700_000_000;
         assert_eq!(
             unix_secs_ticks(secs) - EPOCH_TICKS,
