@@ -44,9 +44,11 @@
 //                                     the motors-off-above-height rule, InWorldz's hover
 //                                     law and BoatLeadingEdgeOnGround
 //   VehicleSpring.cs 12-82            the damped spring the hover cases ride on
-//   Harness.cs 385-389                the course's own Course.Ground 25 m and
+//   Harness.cs 385-389 599-603         the course's own Course.Ground 25 m and
 //                                     Course.Water 20 m, the unequal water and land
-//                                     Q163's hover-flag cases inject
+//                                     Q163's hover-flag cases inject, and the box
+//                                     centre AddBoxOnGround puts the named critically
+//                                     damped settle's 1 m body at, Ground + 0.5 + 0.02
 //
 // Q163 (P3.21a) adds the hover-flag cases 12a-12k. The row's own cited test,
 // VehicleHoverTests.cs, is byte-identical at both pins (212 lines at each): the flags
@@ -110,7 +112,7 @@ static class VehicleStepOracle
         text.Append("source VehicleStepSplitTests.cs 24-156\n");
         text.Append("source VehicleBehaviourRig.cs 19-137\n");
         text.Append("source IVehicleBody.cs 42-100\n");
-        text.Append("source Harness.cs 385-389\n");
+        text.Append("source Harness.cs 385-389 599-603\n");
         text.Append("clock 2000-01-01T00:00:00Z\n");
         text.Append("ticks_per_second 10000000\n");
         text.Append("update ").Append(Fx(Update)).Append('\n');

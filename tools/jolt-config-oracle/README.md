@@ -54,7 +54,9 @@ the controller's own processors, and record the target the pin's private
 port's own choice of height with the pin's and not with a transcribed number.
 They are the four flags, the both-set pair, the global height winning over both,
 `HOVER_UP_ONLY` above and below its height, the row's named critically damped
-settle at the pin's own numbers, and InWorldz's two. Every case keeps its body
+settle at the pin's own numbers — its 25.52 m start is `AddBoxOnGround`'s box
+centre, `Harness.cs` 599-603, which the fixture's `source` line records beside
+385-389 — and InWorldz's two. Every case keeps its body
 above the injected terrain: the pin's `BeginUpdate` ground-penetration lift
 (`VehicleController.cs` 1062-1088) samples it before the hover does and answers
 for the hover when a body is under it. The provider path

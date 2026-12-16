@@ -8,7 +8,7 @@ source JoltPrim.cs 2663-2678
 source VehicleStepSplitTests.cs 24-156
 source VehicleBehaviourRig.cs 19-137
 source IVehicleBody.cs 42-100
-source Harness.cs 385-389
+source Harness.cs 385-389 599-603
 clock 2000-01-01T00:00:00Z
 ticks_per_second 10000000
 update 3CB60B61
