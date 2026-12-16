@@ -472,6 +472,17 @@ static class Program
         // ceiling, and `???` at 16, `---` at 18 and `UUU` at 28 each land on a
         // 26.6 value whose 64th is exactly a half pixel, which rounds up and
         // not to even.
+        //
+        // Then the four runs over the hinted threshold: 158-175 takes an
+        // `int fontSize` with no clamp, and the review of 15 December 2026
+        // measured that past size 256 the same `SKFont`'s hinted
+        // `MeasureText` answers the unhinted linear advance, so the two-step
+        // rule the sizes above carry is not the pin's answer there and the
+        // `(int)` cast applies to that sum. `wide-256` holds the rule at the
+        // threshold (sixteen W are 4048 on both sides), `wide-257` is the
+        // first size past it, and `www-300` and `www-512` carry the review's
+        // own counts: eight W at 300 answer 2373 against the two-step rule's
+        // 2376, and sixteen W at 512 answer 8100 against its 8096.
         var cases = new List<object>
         {
             StringSizeCase(module, fileFace, "hello-14", "Hello", FontFamily, 14),
@@ -492,6 +503,10 @@ static class Program
             StringSizeCase(module, fileFace, "quote-20", "'''", FontFamily, 20),
             StringSizeCase(module, fileFace, "lettered-hyphens-18", "A-B-C-D-E", FontFamily, 18),
             StringSizeCase(module, fileFace, "eeee-72", "EEEE", FontFamily, 72),
+            StringSizeCase(module, fileFace, "wide-256", "WWWWWWWWWWWWWWWW", FontFamily, 256),
+            StringSizeCase(module, fileFace, "wide-257", "WWWWWWWWWWWWWWWW", FontFamily, 257),
+            StringSizeCase(module, fileFace, "www-300", "WWWWWWWW", FontFamily, 300),
+            StringSizeCase(module, fileFace, "www-512", "WWWWWWWWWWWWWWWW", FontFamily, 512),
         };
 
         // The metrics the y size is built from, at every size the cases use,
@@ -627,6 +642,40 @@ static class Program
             ["pairs"] = kerningDiffering,
         };
 
+        // The advance rule past the hinted threshold, recorded as the flip it
+        // is: the per-glyph hinted and unhinted `MeasureText` widths at the
+        // threshold, the first sizes past it, and the two sizes the cases
+        // above carry. The review of 15 December 2026 measured that from 257
+        // up the hinted measurement equals the unhinted linear advance, so
+        // this section is the recording that says so glyph by glyph: the rule
+        // string_size runs past the threshold is read off the pin's own two
+        // columns and not off a comment. The glyphs are the cases' own plus a
+        // narrow and a round one, so a flip that were W-specific would show.
+        var beyondSizes = new[] { 256, 257, 300, 512 };
+        var beyondGlyphs = "Wiw".Distinct().ToList();
+        var beyondPerGlyph = new List<object>();
+        foreach (int size in beyondSizes)
+        {
+            using var hinted = new SKFont(fileFace, size);
+            using var unhinted = new SKFont(fileFace, size) { Hinting = SKFontHinting.None };
+            foreach (char glyph in beyondGlyphs)
+            {
+                string text = glyph.ToString();
+                beyondPerGlyph.Add(new Dictionary<string, object>
+                {
+                    ["char"] = text,
+                    ["font_size"] = size,
+                    ["width"] = (double)hinted.MeasureText(text),
+                    ["unhinted_width"] = (double)unhinted.MeasureText(text),
+                });
+            }
+        }
+        var beyond = new Dictionary<string, object>
+        {
+            ["sizes"] = beyondSizes,
+            ["per_glyph"] = beyondPerGlyph,
+        };
+
         return new Dictionary<string, object>
         {
             ["module_family"] = moduleFamily,
@@ -636,6 +685,7 @@ static class Program
             ["measure_text"] = measure,
             ["per_glyph"] = perGlyph,
             ["kerning"] = kerning,
+            ["beyond"] = beyond,
         };
     }
 

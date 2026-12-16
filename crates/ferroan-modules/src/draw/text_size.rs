@@ -28,7 +28,8 @@
 //!   `usWinAscent`/`usWinDescent` are the same 1901/483, so the recording
 //!   cannot tell hhea from the Windows metrics, and this side names hhea.
 //!   `SKFont.Spacing` is `Descent − Ascent` exactly, at every recorded size.
-//! * **The advances are hinted, and hinted means two roundings.**
+//! * **The advances are hinted: two roundings up to size 256, the linear
+//!   advance past it.**
 //!   `SKFont.MeasureText` at the default hinting answers the sum of per-glyph
 //!   grid-fitted advances, which are integers: "Hello" at 14 answers 37 where
 //!   the unhinted sum is 35.48535. On the FreeType path a hinted glyph's
@@ -42,9 +43,15 @@
 //!   and answers 6, where rounding 5.498046875 once answers 5. Four `c`s at
 //!   10 are therefore 24 pixels and not 20, and the four pixels are past the
 //!   row's 2-pixel budget; the misses add, so a rule that is a pixel short per
-//!   glyph is not a rule that is a pixel short per string. The recording's
-//!   `per_glyph` section measures every glyph the recorded texts name at all
-//!   ten sizes the cases use, and [`string_size`] answers each one exactly.
+//!   glyph is not a rule that is a pixel short per string. The rule holds to
+//!   [`HINTED_MAX_SIZE`] and not past it: the pin takes an `int fontSize` with
+//!   no clamp, and the recording's `beyond` section measures that from 257 up
+//!   Skia's hinted `MeasureText` answers the unhinted linear advance — eight
+//!   `W`s at 300 answer 2373, not the 2376 a rounded 297 each gives — so past
+//!   the threshold [`hinted_advance`] rounds nothing and the `(int)` cast
+//!   applies to the summed line. The recording's `per_glyph` section measures
+//!   every glyph the recorded texts name at all ten sizes the cases use, and
+//!   [`string_size`] answers each one exactly.
 //! * **No kerning pair carries any.** The recording's `kerning` section holds
 //!   the scan: every ordered pair of the 52 letters of DejaVu Sans measured
 //!   unhinted at 14, and none whose pair advance differs from the sum of its
@@ -130,10 +137,23 @@ impl TextFont {
     }
 }
 
-/// The pin's hinted advance for one glyph, in whole pixels.
+/// The largest integral font size at which the pin's hinted advance is the
+/// two-step rounding below. `VectorRenderModule.cs:158` takes an `int
+/// fontSize` with no clamp, and the recording's `beyond` section measures
+/// that SkiaSharp's hinted `MeasureText` stops grid-fitting past it: from 257
+/// up the hinted answer is the unhinted linear advance, so the only rounding
+/// past the threshold is the pin's `(int)` cast on the summed line (172),
+/// which [`string_size`] applies and not a per-glyph one. The review of 15
+/// December 2026 found the two-step rule stated for every integral size;
+/// these are the sizes that corrected it.
+pub(crate) const HINTED_MAX_SIZE: f32 = 256.0;
+
+/// The pin's hinted advance for one glyph: the two-step rounding at or below
+/// [`HINTED_MAX_SIZE`], and the unhinted linear advance past it.
 ///
-/// Skia's hinted `MeasureText` sums per-glyph grid-fitted advances, and on the
-/// FreeType path a hinted glyph's advance is the 26.6 value `FT_MulFix` rounds
+/// Skia's hinted `MeasureText` at or below the threshold sums per-glyph
+/// grid-fitted advances, and on the FreeType path a hinted glyph's advance is
+/// the 26.6 value `FT_MulFix` rounds
 /// and then Skia's rounding of that value to a whole pixel. Both steps round a
 /// half upward, which is also half away from zero here, because nothing
 /// negative reaches them: the advance is the font's `hmtx` `advanceWidth`, a
@@ -158,19 +178,38 @@ impl TextFont {
 /// rounds to 352 — exactly 5.5 pixels — and answers 6, where 5.498046875
 /// rounded once answers 5.
 ///
-/// The two steps are exact in `f64` for every integral size whose
-/// `advance × size × 64` is representable, which is every size the pin's
-/// `fontSize` parameter at `VectorRenderModule.cs:158` — an `int` — carries for
-/// an advance this font's `hmtx` table holds. A scaled value landing exactly on
-/// a half is then representable too and rounds up rather than to even, and one
-/// merely near a half is at least `1 / (2 × units_per_em)` away from it, a gap
-/// no rounding of the division crosses. A fractional size is outside the pin's
-/// domain and outside the recording, and measured, Skia's hinted advance there
-/// does not follow these two roundings.
+/// The two steps are exact in `f64` for every integral size at or below
+/// [`HINTED_MAX_SIZE`] whose `advance × size × 64` is representable, which is
+/// every size the pin's `fontSize` parameter at `VectorRenderModule.cs:158` —
+/// an `int` — carries up to there for an advance this font's `hmtx` table
+/// holds. A scaled value landing exactly on a half is then representable too
+/// and rounds up rather than to even, and one merely near a half is at least
+/// `1 / (2 × units_per_em)` away from it, a gap no rounding of the division
+/// crosses.
 ///
-/// A size at or below zero, and a non-finite one, never reach this:
-/// [`string_size`] measures zero wide for both.
+/// Past the threshold there is no rounding to do, and doing it anyway is what
+/// the review measured: the per-glyph gap stays under a pixel but the gaps
+/// add, so eight `W`s at 300 answer 2373 from the linear sum against 2376 from
+/// a rounded 297 each, and sixteen at 512 answer 8100 against 8096 — three and
+/// four pixels past the row's budget. The recording's `beyond` section holds
+/// the per-glyph columns either side of it, hinted equal to unhinted at 257,
+/// 300 and 512, so this returns the scaled advance itself and leaves the
+/// truncation to [`string_size`]'s `(int)` cast on the summed line, which is
+/// where the pin applies it (172).
+///
+/// A fractional size is outside the pin's domain and outside the recording,
+/// and measured, Skia's hinted advance there does not follow these two
+/// roundings; the threshold comparison is this code's, and a fractional size
+/// above it takes the linear branch. A size at or below zero, and a
+/// non-finite one, never reach this: [`string_size`] measures zero wide for
+/// both.
 fn hinted_advance(advance: f32, size: f32, units_per_em: f32) -> f64 {
+    if size > HINTED_MAX_SIZE {
+        // Past the threshold the pin's hinted measurement is the unhinted
+        // linear advance: no 26.6 step, no pixel step, and the pin's `(int)`
+        // cast applies to the summed line in `string_size`, as at 172.
+        return f64::from(advance) * f64::from(size) / f64::from(units_per_em);
+    }
     let scaled = f64::from(advance) * f64::from(size) * 64.0 / f64::from(units_per_em);
     let fixed = (scaled + 0.5).floor();
     (fixed / 64.0 + 0.5).floor()
@@ -202,10 +241,12 @@ pub fn string_size(font: &TextFont, text: &str, size: f32) -> (f64, f64) {
     let line_count = lines.len() as f32;
 
     // The width: Skia's hinted per-glyph advances, [`hinted_advance`]' two
-    // roundings of the scaled advance. The test is `size > 0.0` rather than
-    // `!(size <= 0.0)` so a non-finite size takes this same zero-width path
-    // instead of reaching the sum; the recording's negative-size and zero-size
-    // cases answer zero wide.
+    // roundings of the scaled advance up to [`HINTED_MAX_SIZE`] and the linear
+    // advance past it, summed per line and truncated here the way the pin's
+    // `(int)` cast truncates the widest line's measured width (172). The test
+    // is `size > 0.0` rather than `!(size <= 0.0)` so a non-finite size takes
+    // this same zero-width path instead of reaching the sum; the recording's
+    // negative-size and zero-size cases answer zero wide.
     let width = if size > 0.0 {
         let mut widest = 0.0f64;
         for line in &lines {
@@ -333,6 +374,25 @@ mod tests {
         // 10.52734375, whose floor is 10 and whose two-step answer is 11.
         assert_eq!(hinted_advance(1612.0, 14.0, 2048.0), 11.0);
         assert_eq!(hinted_advance(1540.0, 14.0, 2048.0), 11.0);
+    }
+
+    #[test]
+    fn the_advance_past_the_threshold_is_the_linear_one() {
+        // The rule holds to [`HINTED_MAX_SIZE`] and not past it. `W`'s 2025-unit
+        // advance is the glyph the review's wide rows are built from, and these
+        // three sizes are the two sides of the threshold and a size further out:
+        // a threshold that moved either way, or a linear branch that were
+        // dropped, fails here on the same glyph.
+        // 256 is the threshold itself and still rounds: 253.125 scales to the
+        // 26.6 value 16200, which is exactly 253.125 pixels and rounds to 253.
+        assert_eq!(hinted_advance(2025.0, 256.0, 2048.0), 253.0);
+        // 257 is the first size past it and answers the linear advance itself,
+        // 520425/2048, not the 254 a per-glyph rounding would give.
+        assert_eq!(hinted_advance(2025.0, 257.0, 2048.0), 254.11376953125);
+        // 300 is the review's eight-`W` row: linear 151875/512 against the 297 a
+        // rounding gives, the pixel each glyph drops and eight of which add to
+        // the three past the pin's `(int)` cast.
+        assert_eq!(hinted_advance(2025.0, 300.0, 2048.0), 296.630859375);
     }
 
     #[test]

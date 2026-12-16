@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::draw::recordings::pinned_revision;
-use crate::draw::{TextFont, load_text_font, string_size};
+use crate::draw::{HINTED_MAX_SIZE, TextFont, load_text_font, string_size};
 
 const FIXTURE: &str = include_str!("../../../../fixtures/vector-render/reuse.json");
 
@@ -464,6 +464,88 @@ fn the_per_glyph_and_kerning_probes_hold_the_rules() {
     assert!(
         kerning["pairs"].as_array().expect("the pairs").is_empty(),
         "the recorded differing pairs are not empty"
+    );
+}
+
+/// The advance rule past the hinted threshold, from the recording's own two
+/// columns. The two-step rule the sizes below carry rounds each glyph's scaled
+/// advance to a 26.6 value and then to a whole pixel; from [`HINTED_MAX_SIZE`]
+/// up the pin's hinted `MeasureText` stops hinting and answers the unhinted
+/// linear advance instead, so a per-glyph two-step rounding leaves a wide row's
+/// width several pixels past the pin's `(int)` cast. This section measures the
+/// flip glyph by glyph: at the threshold the hinted advance is still the two-step
+/// rounding, and one size past it the two recorded columns are equal.
+#[test]
+fn the_advance_rule_flips_past_the_threshold() {
+    let value = fixture();
+    let font = committed_font(&value);
+    let beyond = &value["string_sizes"]["beyond"];
+    let glyphs = beyond["per_glyph"]
+        .as_array()
+        .expect("the beyond-threshold per-glyph probes");
+    assert!(!glyphs.is_empty());
+    let mut at_threshold = 0;
+    let mut past = 0;
+    let mut differs_at_threshold = 0;
+    for probe in glyphs {
+        let text = probe["char"].as_str().expect("the glyph");
+        assert_eq!(text.chars().count(), 1, "{text:?} is not one glyph");
+        let size = probe["font_size"].as_i64().expect("a size");
+        let hinted = probe["width"].as_f64().expect("the hinted width");
+        let unhinted = probe["unhinted_width"]
+            .as_f64()
+            .expect("the unhinted width");
+        // The production path answers the pin's measured width at every one of
+        // these sizes: the two-step rounding's whole pixel at or below the
+        // threshold, and the linear advance's truncation past it.
+        let (x, _) = string_size(&font, text, size as f32);
+        if size as f32 <= HINTED_MAX_SIZE {
+            // The rule the recorded sizes below the threshold carry, measured
+            // here at the threshold itself: the 26.6 rounding of the scaled
+            // advance and then the whole-pixel rounding of that. The recorded
+            // unhinted width is `advance × size / units_per_em` exactly, as the
+            // per-glyph section records, so both steps are exact here too.
+            let fixed = (unhinted * 64.0 + 0.5).floor();
+            assert_eq!(
+                hinted,
+                (fixed / 64.0 + 0.5).floor(),
+                "the hinted width of {text:?} at {size} is not the two-step rounding of its scaled advance"
+            );
+            assert_eq!(
+                x, hinted,
+                "string_size's width for {text:?} at {size} is not the pin's hinted width"
+            );
+            if (hinted - unhinted).abs() > f64::EPSILON {
+                differs_at_threshold += 1;
+            }
+            at_threshold += 1;
+        } else {
+            // Past it the pin's hinted measurement IS the unhinted linear
+            // advance: the two recorded columns are one number, and
+            // `string_size` truncates the summed line the way 158–175's `(int)`
+            // cast does.
+            assert_eq!(
+                hinted, unhinted,
+                "the hinted width of {text:?} at {size} is not the unhinted linear advance"
+            );
+            assert_eq!(
+                x,
+                hinted.floor(),
+                "string_size's width for {text:?} at {size} is not the truncation of the linear advance"
+            );
+            past += 1;
+        }
+    }
+    // The section earns its keep: sizes on both sides of the threshold, and at
+    // the threshold at least one glyph whose hinted advance is not its unhinted
+    // one, so the flip is measured here and not assumed from the sizes below.
+    assert!(
+        at_threshold > 0 && past > 0,
+        "the beyond probes do not carry sizes on both sides of the threshold"
+    );
+    assert!(
+        differs_at_threshold > 0,
+        "no glyph at the threshold differs from its unhinted width, so the flip is untested"
     );
 }
 

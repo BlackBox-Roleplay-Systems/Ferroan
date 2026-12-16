@@ -255,6 +255,38 @@
         "font_size": 72,
         "x": 184,
         "y": 83
+      },
+      {
+        "name": "wide-256",
+        "text": "WWWWWWWWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 256,
+        "x": 4048,
+        "y": 298
+      },
+      {
+        "name": "wide-257",
+        "text": "WWWWWWWWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 257,
+        "x": 4065,
+        "y": 299
+      },
+      {
+        "name": "www-300",
+        "text": "WWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 300,
+        "x": 2373,
+        "y": 349
+      },
+      {
+        "name": "www-512",
+        "text": "WWWWWWWWWWWWWWWW",
+        "font_name": "DejaVu Sans",
+        "font_size": 512,
+        "x": 8100,
+        "y": 596
       }
     ],
     "metrics": [
@@ -2089,6 +2121,88 @@
       "checked": 2704,
       "differing": 0,
       "pairs": []
+    },
+    "beyond": {
+      "sizes": [
+        256,
+        257,
+        300,
+        512
+      ],
+      "per_glyph": [
+        {
+          "char": "W",
+          "font_size": 256,
+          "width": 253,
+          "unhinted_width": 253.125
+        },
+        {
+          "char": "i",
+          "font_size": 256,
+          "width": 71,
+          "unhinted_width": 71.125
+        },
+        {
+          "char": "w",
+          "font_size": 256,
+          "width": 209,
+          "unhinted_width": 209.375
+        },
+        {
+          "char": "W",
+          "font_size": 257,
+          "width": 254.11376953125,
+          "unhinted_width": 254.11376953125
+        },
+        {
+          "char": "i",
+          "font_size": 257,
+          "width": 71.40283203125,
+          "unhinted_width": 71.40283203125
+        },
+        {
+          "char": "w",
+          "font_size": 257,
+          "width": 210.19287109375,
+          "unhinted_width": 210.19287109375
+        },
+        {
+          "char": "W",
+          "font_size": 300,
+          "width": 296.630859375,
+          "unhinted_width": 296.630859375
+        },
+        {
+          "char": "i",
+          "font_size": 300,
+          "width": 83.349609375,
+          "unhinted_width": 83.349609375
+        },
+        {
+          "char": "w",
+          "font_size": 300,
+          "width": 245.361328125,
+          "unhinted_width": 245.361328125
+        },
+        {
+          "char": "W",
+          "font_size": 512,
+          "width": 506.25,
+          "unhinted_width": 506.25
+        },
+        {
+          "char": "i",
+          "font_size": 512,
+          "width": 142.25,
+          "unhinted_width": 142.25
+        },
+        {
+          "char": "w",
+          "font_size": 512,
+          "width": 418.75,
+          "unhinted_width": 418.75
+        }
+      ]
     }
   },
   "manager_get_draw_string_size": {
