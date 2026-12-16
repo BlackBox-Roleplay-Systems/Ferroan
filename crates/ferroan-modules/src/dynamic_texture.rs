@@ -507,12 +507,17 @@ pub enum StoreGate {
     ReuseOff,
     /// The request blends with the old texture (126): "We cannot reuse a
     /// dynamic texture if the data is going to be blended with something
-    /// already there." On the pin this arm is unreachable in practice — the
-    /// blend path throws before `ReturnData` runs, because `BlendTextures`
-    /// (551–554) decodes the JPEG 2000 codestream `Draw` just produced with a
-    /// SkiaSharp that carries no JPEG2000 decoder (TB390, and the recording's
-    /// `reuse-on-blend` case holds the exception) — so this decline is the
-    /// cache-side truth a Ferroan blend request gets either way.
+    /// already there." The pin reaches this arm on the blend calls whose face
+    /// resolves to no asset: the `oldAsset != null` guard (509–510) skips the
+    /// blend, `ReturnData` runs and the gate declines. The recording's
+    /// `reuse-on-blend` call 0 is that call — it answers, and it stores
+    /// nothing (`cache_count: 0`), which the replay holds the case to as no
+    /// cache key at all. Its call 1, whose face resolves to call 0's asset,
+    /// takes the blend instead and throws before `ReturnData` runs, because
+    /// `BlendTextures` (551–554) decodes the JPEG 2000 codestream `Draw` just
+    /// produced with a SkiaSharp that carries no JPEG2000 decoder (TB390). So
+    /// this decline is the cache-side truth a Ferroan blend request gets
+    /// either way.
     Blending,
     /// The draw list holds an `Image` command (127, `VectorRenderModule.cs`
     /// 663–667): the fetched image can change, so the texture is not
