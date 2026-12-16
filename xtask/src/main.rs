@@ -454,6 +454,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask iar generate|verify   (the IAR load oracle; scene in-process)
        cargo xtask iar-save generate|verify|crosscheck   (the IAR save oracle; scene in-process)
        cargo xtask terrain-member generate|verify
+       cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -1019,6 +1020,12 @@ fn main() -> ExitCode {
         }
         ["terrain-member", "verify"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", false)
+        }
+        ["terrain-brush", "generate"] => {
+            access_oracle::run("terrain-brush", "TerrainBrushOracle", true)
+        }
+        ["terrain-brush", "verify"] => {
+            access_oracle::run("terrain-brush", "TerrainBrushOracle", false)
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
