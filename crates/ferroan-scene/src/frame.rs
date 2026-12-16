@@ -19911,6 +19911,29 @@ impl Scene {
             });
         }
         let clients = !self.viewers.is_empty();
+        // The pin's `DelinkFromGroup` hands every part that leaves a group the
+        // old root's `Rezzed` (`SceneObjectGroup.cs` 4633, right after
+        // `new SceneObjectGroup(linkPart)` — and the link-time inheritance at
+        // 4632/4735 that put the value there), so a delinked solo ages from
+        // the group it left and not from the region's start (Q707). Capture
+        // each affected group's old root stamp before the commits retire the
+        // entries — `commit_link` drops a member's and `commit_solo` the part
+        // it installs as a solo's, the old root included — then hand it to
+        // every part the group was made of. A stored group's root carries no
+        // session stamp, so its delink keeps falling back to the region start
+        // like a restored group.
+        let mut carried: HashMap<u32, i64> = HashMap::new();
+        for (root, parts) in &groups {
+            if parts.len() < 2 {
+                continue;
+            }
+            let Some(ticks) = self.objects.rezzed_ticks(*root) else {
+                continue;
+            };
+            for part in parts.iter() {
+                carried.insert(part.local_id, ticks);
+            }
+        }
         let plans = link::plan_delink(&inputs, self.objects.linkset_capacity(), clients);
         for plan in &plans {
             // A remainder keeps the original group's inventory metadata; the
@@ -19921,6 +19944,9 @@ impl Scene {
                 (Uuid::nil(), None)
             };
             self.commit_parts(&plan.parts, &plan.schedules, meta);
+        }
+        for (id, ticks) in carried {
+            self.objects.carry_rezzed(id, ticks);
         }
         for plan in &plans {
             self.offer_scheduled(&plan.parts, &plan.schedules);
@@ -48834,6 +48860,80 @@ mod tests {
         drain_feed(&feed);
     }
 
+    /// A delinked solo keeps the clock of the group it left. The pin's
+    /// `DelinkFromGroup` hands the unlinked part the old root's `Rezzed`
+    /// (`SceneObjectGroup.cs` 4633, right after `new SceneObjectGroup(linkPart)`,
+    /// and the link-time inheritance at 4632/4735 that put it there), so in an
+    /// aged region the box's age reads from its own rez, not from the region's
+    /// whole uptime: a box rezzed minutes ago does not leave on the next due
+    /// backup frame (Q707). Two boxes rezzed this session link and one delinks
+    /// back out; the commits retire both parts' stamps and the frame carries
+    /// the old root's back over them, so the aged sweep takes neither.
+    #[test]
+    fn a_delinked_solo_keeps_the_clock_of_the_group_it_left() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        // One stored box owned by the parcel's own owner: the sweep never
+        // takes it, so every job in the inbox below is the rezzed pair's.
+        let (frame, feed, mut inbox, viewer, _roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, owner, Uuid::nil(), owner)],
+        );
+        // Two boxes rezzed this session, each carrying its own fresh clock.
+        let mut first = crate::rez::tests_request(0.5, 0);
+        first.ray_start = [128.0, 128.0, 40.0];
+        first.ray_end = [128.0, 128.0, 25.0];
+        frame.object_add(viewer, first).unwrap();
+        let mut second = crate::rez::tests_request(0.5, 0);
+        second.ray_start = [131.0, 128.0, 40.0];
+        second.ray_end = [131.0, 128.0, 25.0];
+        frame.object_add(viewer, second).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let mut ids = frame.objects.runtime_ids();
+        ids.sort_unstable();
+        let (parent, child) = (ids[0], ids[1]);
+        // Link the second into the first — the link retires the member's stamp
+        // — then delink it back out, whose commits retire the parts' stamps.
+        frame.object_link(viewer, parent, vec![child]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        frame.object_delink(viewer, vec![child]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![child])
+        });
+        // The region is now an hour old — past the thirty-minute bound — and
+        // the sweep runs every frame.
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert!(
+            jobs.is_empty(),
+            "the delinked solo and the remainder keep the group's clock: {jobs:?}"
+        );
+        assert!(
+            frame.objects.rezzed_for_test(child) > 0
+                && frame.objects.rezzed_for_test(child) == frame.objects.rezzed_for_test(parent),
+            "the delinked solo carries the old root's stamp, not the region start's"
+        );
+        for id in [parent, child] {
+            assert!(
+                frame.objects.describe(id).is_some(),
+                "the box {id} stays under the aged start"
+            );
+        }
+        drain_feed(&feed);
+    }
+
     /// A stored scene of four boxes for the take tests: the owner's own default
     /// box, a stranger's copyable box, a stranger's locked box and a linked
     /// pair. Every feed is drained, and the take inbox is in hand.
@@ -55051,9 +55151,12 @@ mod tests {
 
         // The delinked part leaves on its world pose: its group position is
         // where it stood, its offset and parent clear, the old root's last
-        // owner and rezzer come with it, and it keeps its own creation date
-        // (C# carries the old root's `Rezzed`, which Ferroan does not model,
-        // docs/found/Q71.md).
+        // owner and rezzer come with it, and it keeps its own creation date.
+        // The C# carries the old root's `Rezzed` here (`SceneObjectGroup.cs`
+        // 4633); these parts are stored, so their root carries no session
+        // stamp and the delinked solo falls back to the region start like a
+        // restored group — the stamp's carry lives in
+        // `a_delinked_solo_keeps_the_clock_of_the_group_it_left` (Q707).
         let delinked = frame.objects.view(child_id).expect("delinked").part;
         assert_eq!(delinked.group_position, [130.0, 128.0, 30.0]);
         assert_eq!(delinked.offset, [0.0, 0.0, 0.0]);
