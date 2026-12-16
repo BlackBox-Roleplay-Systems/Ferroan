@@ -54,8 +54,10 @@
 //! split past 64 cells is coarsened. Materialising a split past
 //! `physics.prim-cells` is refused. The cook is P3.71.
 //! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
-//! linear velocity and unparks. Out of bounds clamps Z and zeros both
-//! velocities. A crossing that succeeds is Phase 4.
+//! linear velocity and unparks; P3.84 adds the vehicle's motor stop there
+//! (`_vehicle?.StopMotors()`, queued like every state change the stepping host
+//! defers). Out of bounds clamps Z and zeros both velocities. A crossing that
+//! succeeds is Phase 4.
 //! P3.19 stores a vehicle type, its documented and legacy presets, and script
 //! parameter changes for both behaviour modes. The clamps, the per-axis times,
 //! and flag add and remove are the stored result. No body is stepped. The
@@ -221,7 +223,8 @@ pub use cook_select::{
     select_cook_with_backend, use_hull_list,
 };
 pub use crossing::{
-    BoundsPrim, CrossingError, EdgePrim, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
+    BoundsPrim, CrossingError, CrossingVehicle, EdgePrim, RegionAway, Unpark, crossing_failure,
+    crossing_failure_vehicle, leave_out_of_bounds,
 };
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,

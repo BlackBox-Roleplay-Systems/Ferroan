@@ -115,7 +115,11 @@ sealed class RecordingBackend : IPhysicsBackend
     // only while this is set, so a character compile still fails closed.
     internal bool RecordGravity;
     // Off unless the crossing capture is restoring a parked body or removing one.
-    // Those calls are accepted and not stored as gravity writes.
+    // Those calls are accepted and not stored as gravity writes. A vehicle prim's
+    // restore also applies the vehicle's own body params (JoltPrim.cs 2755-2767):
+    // the friction-min, sleeping, continuous-collision and activation calls are
+    // accepted the same way; the step provider is never attached, because the
+    // capture's prim never steps one.
     internal bool RecordCrossing;
     internal int RebuildRequests;
     internal readonly List<uint> RemovedBodies = new();
@@ -443,7 +447,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyFrictionMin(BodyId body, bool min)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
     }
     public float GetShapeVolume(ShapeId shape)
@@ -504,7 +508,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void ActivateBody(BodyId body)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
         Activates++;
     }
@@ -514,12 +518,12 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyAllowSleeping(BodyId body, bool allow)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
     }
     public void SetBodyContinuousCollision(BodyId body, ContinuousCollision mode)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
     }
     public void SetBodyWantsContactEvents(BodyId body, bool wants)
