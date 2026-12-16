@@ -3561,7 +3561,8 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     // today is the gates and the hold-back, and the report or
                     // its absence is logged inside the wiring.
                     let firing = async {
-                        config
+                        use ferroan_region::hg_arrival::ArrivalOutcome;
+                        let outcome = config
                             .hg_arrival
                             .on_movement_complete(
                                 terrain.as_deref(),
@@ -3569,6 +3570,19 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                                 agent.teleport_flags,
                             )
                             .await;
+                        // The wiring logs the two branches that reach the
+                        // service or would have reached it (`FetchHeld`,
+                        // `FetchFailed`); a firing that stopped before them
+                        // says why here, so a closed gate is told apart from a
+                        // wiring that never ran. The branches do not overlap,
+                        // so one line is logged per firing.
+                        match outcome {
+                            ArrivalOutcome::FetchHeld | ArrivalOutcome::FetchFailed => {}
+                            stopped => tracing::debug!(
+                                "ferroan-region: the Hypergrid arrival ran no handler for {}: {stopped:?}",
+                                agent.expect.agent_id
+                            ),
+                        }
                     };
                     tokio::pin!(firing);
                     let ended = tokio::select! {
@@ -5163,12 +5177,11 @@ mod tests {
         }
     }
 
-    /// Wait, bounded, for the wiring's own line about `agent`, so the
-    /// assertions after it cannot pass on a region whose movement arm never
-    /// ran: the firing is observed, and the row count that follows is the
+    /// Wait, bounded, for `needle` in everything the subscriber has formatted,
+    /// so the assertion after it cannot pass on a region whose movement arm
+    /// never ran: the firing is observed, and the row count that follows is the
     /// wiring's doing rather than an arm that stayed idle.
-    async fn wait_for_hold_back(lines: &CapturedLines, agent: Uuid) -> String {
-        let needle = format!("the Hypergrid arrival for {agent}");
+    async fn wait_for_log_line(lines: &CapturedLines, needle: &str) -> String {
         let start = tokio::time::Instant::now();
         loop {
             let out = String::from_utf8(
@@ -5179,11 +5192,11 @@ mod tests {
                     .clone(),
             )
             .expect("the subscriber formats UTF-8");
-            if out.contains(&needle) {
+            if out.contains(needle) {
                 return out;
             }
             if start.elapsed() > Duration::from_secs(20) {
-                panic!("the wiring never logged the hold-back within 20 s; captured:\n{out}");
+                panic!("the line {needle:?} never appeared within 20 s; captured:\n{out}");
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -5227,7 +5240,11 @@ mod tests {
         let socket = open(&harness, visitor).await;
         movement(&socket, visitor, 2).await;
         wait_arrival(&socket).await;
-        wait_for_hold_back(&lines, visitor.agent_id).await;
+        wait_for_log_line(
+            &lines,
+            &format!("the Hypergrid arrival for {}", visitor.agent_id),
+        )
+        .await;
         assert_eq!(
             stored_message_count(&service, visitor.agent_id).await,
             2,
@@ -5262,13 +5279,23 @@ mod tests {
     /// the listener per circuit, not per login — and the wiring's gate closes
     /// at the pin's bit test (`Constants.cs` 152,
     /// `GroupsServiceHGConnectorModule.cs` 171–172), so the fetch never runs
-    /// and the stored set stays in place for a later HG arrival. The window is
-    /// three seconds past the arrival with the rows still counted. This gate
-    /// closes before the hold-back's own line, so the line the positive test
-    /// above waits for is absent here and the window is the whole proof: a
-    /// wiring that fetched past the bit would drain the rows inside it.
+    /// and the stored set stays in place for a later HG arrival.
+    ///
+    /// The proof is the movement arm's own line for a stopped firing, which
+    /// names the branch: the packet reached the wiring and the gate closed on
+    /// the bit. A row count alone would not do it — under the hold-back every
+    /// gate configuration leaves the rows where they are, which is why
+    /// `hg_arrival.rs`'s closed-gate test asserts the outcome per branch and
+    /// why this one waits for the branch instead of for a window to expire.
     #[tokio::test]
     async fn a_completed_movement_without_the_hg_bit_consumes_nothing() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .finish();
+        // This thread's default, set before the region starts; the
+        // current-thread runtime polls the region's tasks here.
+        let _guard = tracing::subscriber::set_default(subscriber);
         let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
@@ -5280,16 +5307,14 @@ mod tests {
         let socket = open(&harness, visitor).await;
         movement(&socket, visitor, 2).await;
         wait_arrival(&socket).await;
-        let drained = tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if stored_message_count(&service, visitor.agent_id).await == 0 {
-                    panic!("the rows drained without the ViaHGLogin bit");
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
+        wait_for_log_line(
+            &lines,
+            &format!(
+                "the Hypergrid arrival ran no handler for {}: GateClosed",
+                visitor.agent_id
+            ),
+        )
         .await;
-        assert!(drained.is_err(), "the polling loop exited on its own");
         assert_eq!(stored_message_count(&service, visitor.agent_id).await, 2);
         harness.finish().await.unwrap();
         service.stop().await;

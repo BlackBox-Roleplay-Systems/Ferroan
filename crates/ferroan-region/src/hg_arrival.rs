@@ -305,6 +305,38 @@ struct TransferHandle {
     message_key: String,
 }
 
+/// What one movement-complete firing of one circuit did, and where it stopped.
+///
+/// The caller drops the outcome and the wiring logs what an operator needs;
+/// the value exists because a stop is otherwise invisible. Every stopped
+/// firing leaves the stored set in place — a closed gate never reaches the
+/// fetch, and the hold-back ([`FORWARD_DELIVERS`]) stops every firing that
+/// would have reached it — so a row count cannot tell the branches apart, and
+/// the tests read this instead: a wiring that stopped consulting the gates, or
+/// one whose hold-back ran where a gate should have, changes the answer.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ArrivalOutcome {
+    /// The connector's load gate is closed, so the pin's module subscribed no
+    /// client and no handler runs for this circuit (105, 160–163).
+    ConnectorClosed,
+    /// 167: `client.SceneAgent is ScenePresence` fails — the frame carries no
+    /// seat for the agent, there is no frame, or the seat query was refused.
+    NoSeat,
+    /// One of the core's gates (169–173) closed: the NPC test, the circuit or
+    /// its `ViaHGLogin` bit, or either module handle.
+    GateClosed,
+    /// Every gate opened and the fetch was held back, because the forward
+    /// delivers nothing yet. The stored set stays the visitor's copy.
+    FetchHeld,
+    /// The fetch ran and failed: a transport failure, a refused status, a reply
+    /// over the region's bound, or a stored document the parser refuses. The
+    /// service may already have deleted the rows inside the call it did not
+    /// answer, and nothing on this path puts them back.
+    FetchFailed,
+    /// The fetch answered and the core forwarded it; the report is the core's.
+    Fetched(ArrivalReport),
+}
+
 /// The region's Hypergrid arrival wiring, read once at startup.
 #[derive(Clone)]
 pub struct HgArrival {
@@ -408,20 +440,20 @@ impl HgArrival {
     /// `teleport_flags` are the accepted login's, which is what the pin reads
     /// off `GetAgentCircuitData(client.AgentId)` (171).
     ///
-    /// The answer is the core's report, or `None` when a gate closed, the
-    /// fetch was held back because the forward delivers nothing
-    /// ([`FORWARD_DELIVERS`]), the fetch failed or the seat could not be read —
-    /// nothing fetched, nothing forwarded, and the stored set left in place, in
-    /// every one of those cases. The report is logged here; the caller drops it.
+    /// The answer says where the firing stopped, or carries the core's report
+    /// when the fetch ran ([`ArrivalOutcome`]). Every stop leaves the stored set
+    /// in place: a closed gate never reaches the fetch, and the hold-back
+    /// ([`FORWARD_DELIVERS`]) stops every firing that would have reached it.
+    /// The report is logged here; the caller drops the outcome.
     pub async fn on_movement_complete(
         &self,
         frame: Option<&TerrainFrame>,
         agent_id: Uuid,
         teleport_flags: u32,
-    ) -> Option<ArrivalReport> {
+    ) -> ArrivalOutcome {
         // An unloaded connector subscribes nothing (105).
         if !self.connector {
-            return None;
+            return ArrivalOutcome::ConnectorClosed;
         }
         // 167: `client.SceneAgent is ScenePresence sp`. The frame's seat is
         // the region's presence record for the agent.
@@ -443,7 +475,7 @@ impl HgArrival {
         };
         let Some(seat) = seat else {
             // The pin's null `SceneAgent`: no presence, no fetch, no forward.
-            return None;
+            return ArrivalOutcome::NoSeat;
         };
         // 169: the NPC test. A circuit-carrying agent is a viewer agent — a
         // seated NPC gets no viewer circuit — so a live firing cannot carry
@@ -467,7 +499,7 @@ impl HgArrival {
             messages: None,
         };
         if !hg_groups::reaches_fetch(&probe) {
-            return None;
+            return ArrivalOutcome::GateClosed;
         }
         // The hold-back, and the reason it is here rather than at a gate: 175
         // is the pin's destructive step and the only one this path takes. The
@@ -480,7 +512,7 @@ impl HgArrival {
             tracing::debug!(
                 "ferroan-region: the Hypergrid arrival for {agent_id} is held back: its stored messages stay in the offline store because the forward delivers nothing yet"
             );
-            return None;
+            return ArrivalOutcome::FetchHeld;
         }
         // 175: `GetMessages`. The service deletes the rows inside the call,
         // after it has read them (`OfflineIMService.cs` 107–117), so a fetch
@@ -491,7 +523,7 @@ impl HgArrival {
         let Some(client) = self.offline.as_ref() else {
             // Unreachable behind `reaches_fetch`; the binding keeps the types
             // honest without an unwrap on a value the gate just proved.
-            return None;
+            return ArrivalOutcome::GateClosed;
         };
         let messages = match client.get_messages(agent_id).await {
             Ok(messages) => messages,
@@ -499,7 +531,7 @@ impl HgArrival {
                 tracing::error!(
                     "ferroan-region: the Hypergrid arrival fetch for {agent_id} failed: {error}"
                 );
-                return None;
+                return ArrivalOutcome::FetchFailed;
             }
         };
         // 176–178: forward each message, in the answer's order, through a
@@ -507,7 +539,10 @@ impl HgArrival {
         // rows by the recipient, so every answered message is addressed to
         // this visitor; a presence the frame has removed is not returned by
         // the seat query, and the firing's agent has just completed movement.
-        let handle = self.transfer.as_ref()?;
+        let Some(handle) = self.transfer.as_ref() else {
+            // Unreachable behind `reaches_fetch`, which tested this handle.
+            return ArrivalOutcome::GateClosed;
+        };
         let mut transfer = MessageTransfer {
             message_key: handle.message_key.clone(),
             scenes: vec![vec![SceneAgent {
@@ -552,7 +587,7 @@ impl HgArrival {
                 }
             }
         }
-        Some(report)
+        ArrivalOutcome::Fetched(report)
     }
 }
 #[cfg(test)]
@@ -1062,29 +1097,32 @@ mod tests {
 
     /// The row's close held back at its one destructive step, end to end
     /// through the real components: an open gate runs the wiring's gates,
-    /// answers `None` without fetching, and leaves the visitor's two rows where
-    /// they are. The service this world runs is the one that deletes on a
-    /// read (`OfflineIMService.cs` 116–117), and the last two assertions are
-    /// the control that says so: asked directly, its `GET` answers both stored
-    /// documents in order and leaves none behind. So the two rows that survived
-    /// the firing survived because no `GET` ran, not because the store is inert,
-    /// and a wiring that fetched would drain them and fail here.
+    /// answers `ArrivalOutcome::FetchHeld` without fetching, and leaves the
+    /// visitor's two rows where they are. The outcome is what names the branch:
+    /// a hold-back, a closed gate and a failed fetch all leave the set in place,
+    /// so the row count alone cannot tell them apart. The service this world
+    /// runs is the one that deletes on a read (`OfflineIMService.cs` 116–117),
+    /// and the last two assertions are the control that says so: asked directly,
+    /// its `GET` answers both stored documents in order and leaves none behind.
+    /// So the two rows that survived the firing survived because no `GET` ran,
+    /// not because the store is inert, and a wiring that fetched would drain
+    /// them and fail here.
     #[tokio::test]
     async fn an_open_gate_holds_the_fetch_back_and_leaves_the_stored_set() {
         let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
-        assert!(
+        assert_eq!(
             wiring(&world)
                 .on_movement_complete(
                     Some(frame.as_ref()),
                     uuid(VISITOR),
                     crate::hg_groups::VIA_HG_LOGIN,
                 )
-                .await
-                .is_none(),
-            "the hold-back answered the core's report"
+                .await,
+            ArrivalOutcome::FetchHeld,
+            "the open gate did not answer the hold-back"
         );
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
         let answered = world
@@ -1121,15 +1159,15 @@ mod tests {
         let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         let frame = seated_frame(uuid(VISITOR), true).await;
-        assert!(
+        assert_eq!(
             wiring(&world)
                 .on_movement_complete(
                     Some(frame.as_ref()),
                     uuid(VISITOR),
                     crate::hg_groups::VIA_HG_LOGIN,
                 )
-                .await
-                .is_none()
+                .await,
+            ArrivalOutcome::FetchHeld
         );
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 1);
         world.stop().await;
@@ -1137,7 +1175,14 @@ mod tests {
 
     /// Every closed gate — no frame, an unseated agent, a circuit word without
     /// the bit, the connector off, the transfer module off, the offline module
-    /// unselected — forwards nothing and consumes nothing.
+    /// unselected — stops where the pin's handler stops, forwards nothing and
+    /// consumes nothing. The outcome is the part that proves the gate ran: a
+    /// closed gate and the hold-back both leave the stored set in place, so the
+    /// row count at the end is the same either way, and a wiring that stopped
+    /// consulting the gates would answer `FetchHeld` for every configuration
+    /// here and fail. The open gate's test is the other half — it answers
+    /// `FetchHeld` where these answer a stop, so neither branch can stand in
+    /// for the other.
     #[tokio::test]
     async fn a_closed_gate_never_fetches_and_never_consumes() {
         let mut world = world().await;
@@ -1147,42 +1192,42 @@ mod tests {
         let empty = Arc::new(TerrainFrame::start_without_map().expect("the frame"));
         // 167: no scene presence — no frame at all, and a frame without the
         // visitor's seat.
-        assert!(
+        assert_eq!(
             wiring(&world)
                 .on_movement_complete(None, uuid(VISITOR), crate::hg_groups::VIA_HG_LOGIN)
-                .await
-                .is_none()
+                .await,
+            ArrivalOutcome::NoSeat
         );
-        assert!(
+        assert_eq!(
             wiring(&world)
                 .on_movement_complete(
                     Some(empty.as_ref()),
                     uuid(VISITOR),
                     crate::hg_groups::VIA_HG_LOGIN
                 )
-                .await
-                .is_none()
+                .await,
+            ArrivalOutcome::NoSeat
         );
         // 172: the word without the bit.
-        assert!(
+        assert_eq!(
             wiring(&world)
                 .on_movement_complete(Some(frame.as_ref()), uuid(VISITOR), 1 << 7)
-                .await
-                .is_none()
+                .await,
+            ArrivalOutcome::GateClosed
         );
         // The connector's load gate.
         let off =
             HgArrival::from_config(&Config::parse("[Groups]\nEnabled=false\n").expect("the ini"))
                 .expect("the config");
         assert!(!off.active());
-        assert!(
+        assert_eq!(
             off.on_movement_complete(
                 Some(frame.as_ref()),
                 uuid(VISITOR),
                 crate::hg_groups::VIA_HG_LOGIN
             )
-            .await
-            .is_none()
+            .await,
+            ArrivalOutcome::ConnectorClosed
         );
         // 173: the transfer module off.
         let no_transfer = HgArrival::from_config(
@@ -1193,27 +1238,27 @@ mod tests {
             .expect("the ini"),
         )
         .expect("the config");
-        assert!(
+        assert_eq!(
             no_transfer
                 .on_movement_complete(
                     Some(frame.as_ref()),
                     uuid(VISITOR),
                     crate::hg_groups::VIA_HG_LOGIN
                 )
-                .await
-                .is_none()
+                .await,
+            ArrivalOutcome::GateClosed
         );
         // 173: the offline module unselected.
         let no_offline = HgArrival::from_config(&base("")).expect("the config");
-        assert!(
+        assert_eq!(
             no_offline
                 .on_movement_complete(
                     Some(frame.as_ref()),
                     uuid(VISITOR),
                     crate::hg_groups::VIA_HG_LOGIN
                 )
-                .await
-                .is_none()
+                .await,
+            ArrivalOutcome::GateClosed
         );
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
         world.stop().await;
@@ -1234,16 +1279,17 @@ mod tests {
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
-        for _ in 0..2 {
-            assert!(
+        for firing in 1..=2 {
+            assert_eq!(
                 wiring(&world)
                     .on_movement_complete(
                         Some(frame.as_ref()),
                         uuid(VISITOR),
                         crate::hg_groups::VIA_HG_LOGIN,
                     )
-                    .await
-                    .is_none()
+                    .await,
+                ArrivalOutcome::FetchHeld,
+                "firing {firing}"
             );
         }
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
