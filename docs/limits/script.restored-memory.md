@@ -1,0 +1,5 @@
+# `script.restored-memory`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `script.restored-memory` | 131,072 bytes | `crates/ferroan-scripting/src/executor.cpp`, `crates/ferroan-scripting/src/executor.rs` | hard | no | The engine's `restoreState` applies the payload's own memory limit with `setMemoryLimitUnsafe`, refusing only 0 and above `INT32_MAX` (slua `a02d459a` `Executor/src/Script.cpp` 845–847, 887), so a stored or crossing payload — outside input — can give one script a heap of up to 2 GiB. Ferroan's runtime never allows more than the engine default `kDefaultMemoryLimit` (131,072): `ll.SetMemoryLimit` accepts only that value, and the engine's `setMemoryLimit` cannot raise a limit at or below the default (`Script.cpp` 1163–1174). Both restore entries refuse a restored session whose `getMemoryLimit()` is above the default before the handle is handed over, and hand the restored limit back to the caller, whose readout reports the payload's own value. The Rust count is `DEFAULT_MEMORY_LIMIT`. |

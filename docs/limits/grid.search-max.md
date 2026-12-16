@@ -1,0 +1,5 @@
+# `grid.search-max`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `grid.search-max` | 1,024 | `crates/ferroan-services/src/grid/service.rs` (`get_regions_by_uri`, behind `get_regions_by_name`) | hard | no | No matching cap. `GetRegionsByURI`'s `maxNumber` is an `Int32` the pin reads from `MAX` (`GridServerPostHandler.cs` 384–387) and passes straight through. One regions lookup answers at most `regions.results`, 1,024 rows, and `GetRegionsByURI` adds at most one row per row the store returned — a match inserts one and may remove one, a miss adds one only while `count` is below `maxNumber` (`GridService.cs` 672–682) — so a `MAX` past 1,024 cannot answer more rows than 1,024 does, and the reply rows are bounded by `regions.results` with no id of their own. Ferroan refuses a larger `MAX` rather than reading an `Int32` that changes nothing. A negative `MAX` is under the bound rather than over it: `count` starts at 0 and only grows, so neither `count < maxNumber` nor `count == maxNumber` can hold and the pin answers the exact matches alone. A refusal answers the bare failure document. |

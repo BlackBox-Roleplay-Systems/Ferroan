@@ -1,0 +1,1 @@
+Q62's `tools/permissions-oracle` runs Tranquillity's `Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs` through `Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs` at `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. The oracle builds against the pinned framework and loads the pinned server's `data/avataranimations.xml` when it creates a presence.
