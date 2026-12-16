@@ -185,6 +185,13 @@ pub struct ScriptHttpRequestDoor {
     /// `PhloxEngine.cs` 311 reads once at `Initialise`). The door takes the
     /// reading at construction from the same key the frame reads: `false`
     /// caps nothing and sleeps nothing — the sleep side is the frame's own.
+    /// Ferroan's reading of that key is
+    /// `ferroan_scripting::EngineThrottles::http_in_flight_throttle`, which the
+    /// scene takes once per open (`frame.rs` 4011, 4036); whoever mounts this
+    /// door passes that field and not a second reading of the config, so the
+    /// two sides cannot disagree about the switch. Nothing mounts it in
+    /// production until the transport row does (`docs/found/Q372.md`), which is
+    /// why the parameter is still a `bool`.
     enforce_caps: bool,
     /// The pin's `m_Dropped` (166): responses the ownership check dropped.
     dropped: AtomicU64,
