@@ -501,11 +501,14 @@ fn prepared(settings: &RegionSettings) -> RegionSettings {
 /// `OpenMetaverse.Utils` (`OpenMetaverse.Types/Utils.cs` 100-103 at
 /// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`) and
 /// [`clamp_utils`] reproduces. `Util.cs` 644-653 is a different function,
-/// `Util.Clamp<T>`, commented "obsolete use Math.Clamp" in the pin, whose
-/// `Double.CompareTo` ranks −0.0 **above** +0.0 and hands a NaN back. This
-/// function agrees with `Utils.Clamp` on a NaN and with both on every finite
-/// value that is not a signed zero; the pair they part on is left unmeasured
-/// here and [`clamp_utils`] carries it for the path that is.
+/// `Util.Clamp<T>`, commented "obsolete use Math.Clamp" in the pin, which
+/// goes through `Double.CompareTo` — probed on the installed runtime and
+/// recorded in `docs/found/Q622.md`: NaN ranks below every value under it
+/// and −0.0 equals +0.0, so `Util.Clamp` answers the minimum for a NaN and
+/// returns a −0.0 unchanged, where `Utils.Clamp` answers the maximum and
+/// +0.0. This function agrees with `Utils.Clamp` on a NaN and with both on
+/// every finite value that is not a signed zero; the pair they part on is
+/// left unmeasured here and [`clamp_utils`] carries it for the path that is.
 pub(crate) fn clamp_csharp(value: f64, min: f64, max: f64) -> f64 {
     if value.is_nan() {
         return max;
