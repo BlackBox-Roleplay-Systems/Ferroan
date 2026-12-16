@@ -5637,24 +5637,11 @@ mod tests {
             });
         }
         send(&other, &message, 4).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
-        assert!(model.settings.disable_scripts);
-        assert!(
-            !model.settings.disable_collisions,
-            "a refused agent stores nothing"
-        );
-        assert!(model.settings.disable_physics);
-        assert!(!scripts);
-        assert!(
-            !frame
-                .estate_debug(false, false)
-                .unwrap()
-                .wait()
-                .await
-                .unwrap(),
-            "a refused agent leaves the worker alone"
-        );
+        // The refusal is the absence of a write, so the window is polled and
+        // every read inside it has to agree: the stranger's packet travels
+        // through the circuit task and could otherwise land behind this read,
+        // the race `physics_flag_held` was added for.
+        region_debug_held(&frame, Duration::from_millis(500)).await;
         harness.finish().await.unwrap();
     }
 
@@ -5801,6 +5788,49 @@ mod tests {
                     .await
                     .unwrap(),
                 "the commands module is absent, so the worker kept stepping"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Assert the estate owner's stored values, the scripts value and the
+    /// worker's physics flag all stand for `window`.
+    ///
+    /// A refusal is the absence of a write, and a single read cannot show that:
+    /// the refused packet travels through the circuit task and reaches the
+    /// frame's queue behind this test's read, so a gate that stopped refusing
+    /// could land its write after the one read and leave the block green. This
+    /// is [`physics_flag_held`] for the stored half, for the same reason, and
+    /// the values it holds are the owner request's: `["1", "0", "y"]` stores
+    /// scripts and physics, leaves collisions, and moves `ScriptsEnabled` off.
+    async fn region_debug_held(frame: &Arc<TerrainFrame>, window: Duration) {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+            assert!(
+                model.settings.disable_scripts,
+                "a refused agent stores nothing"
+            );
+            assert!(
+                !model.settings.disable_collisions,
+                "a refused agent stores nothing"
+            );
+            assert!(
+                model.settings.disable_physics,
+                "a refused agent stores nothing"
+            );
+            assert!(!scripts, "a refused agent moves no scripts value");
+            assert!(
+                !frame
+                    .estate_debug(false, false)
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap(),
+                "a refused agent leaves the worker alone"
             );
             if tokio::time::Instant::now() >= deadline {
                 return;
