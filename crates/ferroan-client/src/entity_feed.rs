@@ -685,6 +685,58 @@ mod tests {
         assert!(terse_packets::<[u8; AVATAR_TERSE_LEN], Vec<u8>>(7, &[], 1.0).is_empty());
     }
 
+    /// The last hop that puts a texture section on the wire (Q604): a prim
+    /// block paired with a section emits that section in its own `ObjectData`,
+    /// and the section's bytes are counted in the `MAX_PAYLOAD` split, so the
+    /// boundary lands where the charged bytes put it. Nothing else in the
+    /// crate reaches either half. Every other `terse_packets` call in this file
+    /// is given `block(id)`, a 60-byte avatar block whose texture half is
+    /// empty, which takes the `AVATAR_BLOCK_BYTES` arm and never reads
+    /// `texture.len()`, and the region's end-to-end test stops at
+    /// `TaskPackets.terse`, which is this function's input rather than its
+    /// output. Reverting the copy to `Vec::new()`, or the charge to
+    /// `1 + bytes.len() + 2`, leaves the whole suite green.
+    ///
+    /// The arithmetic: `MAX_PAYLOAD` is 1200 and `FIRST_BLOCK_AT` is 18, so a
+    /// 44-byte block behind a 64-byte section is charged 1 + 44 + 2 + 64 = 111
+    /// and the eleventh crosses the limit, leaving ten in the first packet. The
+    /// flat 47 that dropping the section's bytes would charge reaches only 582
+    /// by the twelfth and keeps all twelve in one packet, so the split below is
+    /// what tells the two apart.
+    #[test]
+    fn a_textured_prim_block_carries_its_section_and_is_charged_for_it() {
+        let section = vec![5u8; 64];
+        let blocks: Vec<([u8; 44], Vec<u8>)> = (0..12u32)
+            .map(|id| {
+                let mut data = [9u8; 44];
+                data[0..4].copy_from_slice(&id.to_le_bytes());
+                (data, section.clone())
+            })
+            .collect();
+
+        let packets = terse_packets(7, &blocks, 1.0);
+        assert_eq!(
+            packets
+                .iter()
+                .map(|packet| packet.object_data.len())
+                .collect::<Vec<_>>(),
+            [10, 2],
+            "the section's bytes are charged, so the boundary moves"
+        );
+        // The ids keep their order across the boundary, and both packets carry
+        // the section into the emitted `ObjectData`.
+        let ids: Vec<u32> = packets
+            .iter()
+            .flat_map(|packet| &packet.object_data)
+            .map(|object| u32::from_le_bytes(object.data[0..4].try_into().unwrap()))
+            .collect();
+        assert_eq!(ids, (0..12).collect::<Vec<_>>());
+        assert_eq!(packets[0].object_data[0].texture_entry, section);
+        assert_eq!(packets[0].object_data[9].texture_entry, section);
+        assert_eq!(packets[1].object_data[0].texture_entry, section);
+        assert_eq!(packets[1].object_data[1].texture_entry, section);
+    }
+
     /// The pin's improved-terse block for the recorded textured prim, written
     /// the way the template writes it, is byte for byte the recording's
     /// (Q604): the `Data` variable writes the size byte and the 44-byte
