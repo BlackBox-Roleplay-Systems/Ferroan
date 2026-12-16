@@ -461,11 +461,15 @@ pub fn prim_block(
 /// The `CreatePartImprovedTerseBlock` texture section (LLClientView.cs
 /// 7262-7279 at Pin10) for a queued word that carries `Textures` (Q604):
 /// the part's stored entry behind its `u32` length, the length masked to
-/// 15 bits as the pin's is. Empty for a word without the bit — the block
-/// then ends with the two zero bytes the pin's else arm writes (7277-7279).
-/// The pin's null check (`part.Shape.TextureEntry != null`) cannot miss
-/// here: the entry's setter turns a null into one byte, and Ferroan's
-/// stored entry is always a buffer.
+/// 15 bits as the pin's is. The pin selects the section with a conjunction,
+/// `includeTexture && part.Shape.TextureEntry != null` (7263), and the
+/// terse call site passes the queued word's own bit as `includeTexture`,
+/// `(eu.Flags & PrimUpdateFlags.Textures) != 0` (`LLClientView.cs` 5635).
+/// The flag is therefore the pin's gate, not a Ferroan addition: a word
+/// without the bit drains none, and the block ends with the two zero bytes
+/// the pin's else arm writes (7274-7278). The null check is the conjunction's
+/// second half and cannot miss here: the entry's setter turns a null into one
+/// byte, and Ferroan's stored entry is always a buffer.
 fn texture_section(part: &crate::ObjectPart, flags: u32) -> Vec<u8> {
     if flags & TEXTURES == 0 {
         return Vec::new();
