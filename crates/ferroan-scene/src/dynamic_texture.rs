@@ -243,7 +243,7 @@ pub struct DynamicTextureChat {
 
 /// What the render produced (VectorRenderModule.cs 430-487): the encoded
 /// codestream — empty when the encode failed, as the pin's caught failure
-/// leaves `imageJ2000` (456, 468-476) — and the size the bitmap carries.
+/// leaves `imageJ2000` (457, 469-476) — and the size the bitmap carries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedTexture {
     pub data: Vec<u8>,
@@ -353,7 +353,7 @@ fn lock<T>(kept: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The "vector" render (VectorRenderModule.cs `Draw` 430-487, reached from
 /// `ConvertData` 132-135): the parameter walk's bitmap, cleared, and
-/// encoded. The encode failure the pin catches (468-476) leaves the
+/// encoded. The encode failure the pin catches (467-476) leaves the
 /// codestream empty, which the manager's `DataReceived` answers with the
 /// error chat and the zero; this returns the empty codestream, and the log
 /// line stands in for the pin's `LogError`.
@@ -367,7 +367,9 @@ pub fn render_vector(params: &DrawParams) -> Result<RenderedTexture, RenderRefus
         return Err(RenderRefusal::NoCanvas);
     };
     bitmap.clear(params.clear_color());
-    // 456 and 468-470: the JPEG 2000 encode, its failure caught.
+    // 457 and 469-476: the JPEG 2000 encode (469) over the empty
+    // codestream's default (457), its failure caught and logged
+    // (471-476).
     match encode(bitmap.data(), params.width, params.height) {
         Ok(data) => Ok(RenderedTexture {
             data,
