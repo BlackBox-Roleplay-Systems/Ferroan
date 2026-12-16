@@ -527,11 +527,11 @@ pub fn checked(
         ));
     }
     // The item name is the one text a caller supplies and the job copies, so
-    // it is bounded before the copy (docs/LIMITS.md,
-    // `region.script-rez-item-bytes`). Past it the answer is the lookup's
-    // miss: no task-inventory row the pin's own column can hold carries a
-    // name that long, and 4096 is the engine's ceiling on one LSL string
-    // (`MAX_STRING_LEN`), so no LSL caller reaches it.
+    // it is bounded before the copy
+    // (`docs/limits/region.script-rez-item-bytes.md`). Past it the answer
+    // is the lookup's miss: no task-inventory row the pin's own column can
+    // hold carries a name that long, and 4096 is the engine's ceiling on one
+    // LSL string (`MAX_STRING_LEN`), so no LSL caller reaches it.
     if request.item.len() as u64 > ITEM_NAME_BYTES {
         refuse(
             REGION_SCRIPT_REZ_ITEM_BYTES,
@@ -592,7 +592,7 @@ pub fn checked(
 }
 
 /// The bytes one call's inventory item name may carry
-/// (docs/LIMITS.md, `region.script-rez-item-bytes`): the engine's own ceiling
+/// (`docs/limits/region.script-rez-item-bytes.md`): the engine's own ceiling
 /// on one LSL string, [`MAX_STRING_LEN`]. The pin caps nothing here.
 pub const ITEM_NAME_BYTES: u64 = MAX_STRING_LEN as u64;
 
@@ -1120,12 +1120,12 @@ mod tests {
     /// the frame's own bound tests take their `before` and their delta together.
     #[test]
     fn the_item_name_bound_reports_past_the_ceiling_and_not_at_it() {
-        // Ferroan's own bound (docs/LIMITS.md, `region.script-rez-item-bytes`),
+        // Ferroan's own bound (`docs/limits/region.script-rez-item-bytes.md`),
         // answered as the lookup's miss so the caller sees one text either way.
         let before = limit_hits(REGION_SCRIPT_REZ_ITEM_BYTES);
 
         // The documented value, so moving the constant leaves this red rather
-        // than green: docs/LIMITS.md's `region.script-rez-item-bytes` says
+        // than green: `docs/limits/region.script-rez-item-bytes.md` says
         // 4096 bytes, and the inputs below are built from the constant.
         assert_eq!(ITEM_NAME_BYTES, 4096);
         // The ceiling itself is not past the bound: a name of exactly

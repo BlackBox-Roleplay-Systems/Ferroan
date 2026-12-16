@@ -990,7 +990,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         // one receiver. A closed queue — no worker holds the receiver, or a
         // missing asset URI — is not the bound: the job drops with its own log
         // line and the caller's answer is the frame's stopped error. Only a
-        // full queue reports `region.script-rez-jobs` (docs/LIMITS.md).
+        // full queue reports `region.script-rez-jobs` in docs/limits/.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()

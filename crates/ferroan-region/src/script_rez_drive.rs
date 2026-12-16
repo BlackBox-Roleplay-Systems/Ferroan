@@ -21,7 +21,7 @@
 //! "The object failed to rez" answer (`LSLSystemAPI.cs` 6490–6495). The bytes
 //! the asset service returns are bounded before they are read: the service's
 //! own reply ceiling (`http.asset-body`) and the object-document ceiling the
-//! plan's reader applies (`object.xml-bytes`, docs/LIMITS.md).
+//! plan's reader applies (`object.xml-bytes`, in docs/limits/).
 //!
 //! Shutdown aborts the task, as it aborts the copy and rez workers: a rez in
 //! flight is abandoned the way the pin's handler thread dies with the process,
