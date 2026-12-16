@@ -619,6 +619,14 @@ pub enum SceneCall {
     /// answer: the frame's `RegionInfo` packet is the reply and goes to this
     /// viewer alone.
     RequestRegionInfo,
+    /// `EstateOwnerMessage` with the method `setregiondebug`, the three words
+    /// converted at the circuit (LLClientView.cs 11207–11209) (Q741). The
+    /// region gates it, stores the three `RegionSettings` disable flags, moves
+    /// `Scene.ScriptsEnabled` and reaches the frame's estate debug request.
+    /// Unlike [`SceneCall::SetRegionInfo`], which queues and answers at once,
+    /// this one is awaited on the circuit's task: the frame owns the three
+    /// flags, so the work *is* the answer. Nothing goes back to the viewer.
+    SetRegionDebug(crate::estate_owner_message::RegionDebugMessage),
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -3331,8 +3339,12 @@ impl State {
             // (11329–11341) logs an unknown method and answers nothing.
             // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
             // blocks; `texturecommit` (11092–11094) is Q623, and `getinfo` and
-            // the access cases are later rows.
+            // the access cases are later rows. `setregiondebug` (11202–11214,
+            // Q741) is the same shape with three parameter blocks and the same
+            // gate, and posts nothing on fewer than three.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
+                // The method names are mutually exclusive, so each conversion
+                // runs only when the previous one did not match.
                 if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
                 }
@@ -3360,6 +3372,12 @@ impl State {
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
+                } else if let Some(debug) = crate::estate_owner_message::set_region_debug(&message)
+                {
+                    // The frame owns the three flags, so this waits for it, as
+                    // the parcel and object forwards above do. `post_scene`
+                    // would drop the answer's future before it ran.
+                    self.forward_region_debug(expect, debug).await?;
                 }
             }
         } else if packet.id == RequestRegionInfo::ID {
@@ -3659,6 +3677,27 @@ impl State {
         {
             self.pending_update = None;
         }
+    }
+
+    /// The (260) `setregiondebug` request (Q741). The frame stores the three
+    /// `RegionSettings` disable flags, moves `Scene.ScriptsEnabled` and takes
+    /// the commands module's physics key
+    /// (`EstateManagementModule.cs` 1637-1656). The pin's delegate returns
+    /// void, so nothing goes back to the viewer and the answer is dropped; a
+    /// refused post is the pin's dropped job, and the connection lives. No
+    /// scene, or a stopped frame, changes nothing.
+    async fn forward_region_debug(
+        &mut self,
+        expect: &CircuitExpect,
+        debug: crate::estate_owner_message::RegionDebugMessage,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let _ = scene(expect.agent_id, SceneCall::SetRegionDebug(debug))
+            .reply()
+            .await;
+        Ok(())
     }
 
     /// `ParcelPropertiesRequest`. The frame queues every element before this
@@ -6261,6 +6300,7 @@ mod tests {
                 | SceneCall::SetRegionTerrain(_)
                 | SceneCall::RefreshMapVisibility
                 | SceneCall::RequestRegionInfo
+                | SceneCall::SetRegionDebug(_)
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
