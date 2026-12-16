@@ -48032,6 +48032,57 @@ mod tests {
         assert!(frame.objects.describe(roots[0]).is_none());
     }
 
+    /// The shutdown batch never sweeps: the pin's autoreturn block sits under
+    /// `!m_scene.ShuttingDown` (3246), so a region winding down leaves
+    /// autoreturn till next restart, and Ferroan's `ForcedBackup` handler —
+    /// the region's shutdown path, `frame.force_backup()` — collects the batch
+    /// without running the sweep. The periodic gate's test above pins the
+    /// other half of the placement; this one pins that half, so moving the
+    /// sweep into the forced path reddens it (Q707).
+    #[test]
+    fn the_shutdown_batch_never_sweeps() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 40);
+        // A policy the periodic gate refuses, so the box's eligibility is the
+        // only thing the forced batch below can act on.
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "the refused periodic gate takes nothing"
+        );
+        // The region's shutdown batch: the forced backup collects the scene
+        // as it stands and answers.
+        let _batch = frame.force_backup().unwrap().blocking_wait().unwrap();
+        wait_frames(&frame, 3);
+
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "the shutdown batch does not sweep"
+        );
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(
+            frame.objects.describe(roots[0]).is_some(),
+            "the aged stranger's box is still in the scene"
+        );
+    }
+
     /// The aged stranger's box leaves on the periodic pass (Q707): the sweep
     /// reads the parcel under the box, finds the stranger's box a day past the
     /// `OtherCleanTime` bound with no sitter on it, and the box leaves the way
