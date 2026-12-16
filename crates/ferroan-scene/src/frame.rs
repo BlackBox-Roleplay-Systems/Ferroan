@@ -36904,8 +36904,8 @@ mod tests {
     /// presence method into one function, so a counter would record the calls
     /// this test drives and not the ones the pin's module made — and the only
     /// state a count could be read against is the stored move, which saturates
-    /// at one while 15 of the fixture's 39 stages record a move count above
-    /// one and 25 a stop count above one. docs/found/Q635.md carries the
+    /// at one while 17 of the fixture's 41 stages record a move count above
+    /// one and 27 a stop count above one. docs/found/Q635.md carries the
     /// measurement, the three places this position is already recorded, and
     /// the path a row would take to reverse it.
     fn compare_move_counts(
@@ -37428,7 +37428,13 @@ mod tests {
         }
 
         // The mode option's type test and range: Fly, the out-of-range Wait
-        // and zero, and the float that fails the type test.
+        // and zero, the float that fails the type test, and the two in-range
+        // integers no other stage boxes — Walk boxed as 1, which the default
+        // already answers but never from that input, and Run as 2. Run is the
+        // one mode whose move reaches the door with `running` true
+        // (`BotManager.cs` 710–711), so before these two stages every
+        // `move_running` line the fixture carried was false and neither arm of
+        // `wander_settings`'s match was read from its own input.
         {
             let s = "wander-mode";
             let mut scene = bare_scene();
@@ -37458,6 +37464,16 @@ mod tests {
                     "float_",
                     crate::bot::BotOptionValue::Float(3.0),
                     crate::bot::TravelMode::Walk,
+                ),
+                (
+                    "walk_",
+                    crate::bot::BotOptionValue::Int(1),
+                    crate::bot::TravelMode::Walk,
+                ),
+                (
+                    "run_",
+                    crate::bot::BotOptionValue::Int(2),
+                    crate::bot::TravelMode::Run,
                 ),
                 (
                     "fly_",

@@ -193,7 +193,12 @@ one of the four that was a rare red rather than a certainty: the arrival leaves
 the bot standing on the first draw, the re-wander draws into the same 20 m box,
 and the two draws meet inside the move window about one run in 500. The seat is
 88 m off the box's nearest corner and nothing the stage records reads the
-position, so the recording is unchanged by the reset. The mode stage's fly
+position, so the recording is unchanged by the reset. The mode stage boxes
+the two in-range integers no other stage reaches — `1`, which the default
+answers but never from that input, and `2`, Run — so the one mode whose move
+carries `running` true (`BotManager.cs` 710–711) is recorded from its own
+input; before those two every `move_running` line in the file was false.
+The mode stage's fly
 scenario runs last
 for the same family of reasons: the fly rule keeps a bot already flying flying
 (3266–3272). The wall-clock stamps are pushed into the past on both sides and

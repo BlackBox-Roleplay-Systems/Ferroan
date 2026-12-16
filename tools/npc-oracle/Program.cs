@@ -4138,6 +4138,22 @@ static class NpcOracle
                 Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 3.0f)), owner));
                 MoveState(run, botSp, "float_");
                 Q635State(run, world, bot, "float_", botSp);
+                // The two in-range integers no stage above boxes: 1, which the
+                // range test (1330) admits and the cast (1331) takes as Walk —
+                // the mode the three stages above answer only as the default
+                // (1327) — and 2, Run. Run is the one mode that reaches the
+                // door with `running` true (710-711: `noFly` is Walk or Run,
+                // `running` is Run alone), so before these two every
+                // `move_running` line the fixture carried was false and
+                // neither arm of Ferroan's match was ever read from its own
+                // input. Both go before `fly_`, which stays last: the fly rule
+                // keeps an already-flying bot flying (3266-3272).
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 1)), owner));
+                MoveState(run, botSp, "walk_");
+                Q635State(run, world, bot, "walk_", botSp);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 2)), owner));
+                MoveState(run, botSp, "run_");
+                Q635State(run, world, bot, "run_", botSp);
                 Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts((1, 3)), owner));
                 MoveState(run, botSp, "fly_");
                 Q635State(run, world, bot, "fly_", botSp);
