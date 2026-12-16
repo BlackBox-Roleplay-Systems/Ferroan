@@ -1,0 +1,1 @@
+The grid parity and root-arrival probes stamp new observations with the full Tranquillity revision from [REFERENCES.md](../../REFERENCES.md). Their fixture extractors check both that revision and the C# commit in the captured arrival channel. A malformed UDP datagram fails the neighbour comparison with the region side, record index, direction and decode error.

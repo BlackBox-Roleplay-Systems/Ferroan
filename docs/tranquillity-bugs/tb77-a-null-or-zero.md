@@ -1,0 +1,5 @@
+# TB77
+
+| # | Found | C# file | What went wrong | Fixed in | Pin that brought it in | Regenerated |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB77 | 24 Nov 2026, QR22 | `Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs` `LoadObjects` (138–175) and `Source/OpenSim.Data.MySQL/MySQLSimulationData.cs` `LoadObjects` (360–409) (`c401bceecd`) | A null or zero scene-group id on PostgreSQL throws and the region gets no objects. The zero id sorts first, and the loader's last group id starts at zero, so that row is not a new linkset. On MySQL a null or zero id is an orphan and that prim is not loaded. On SQLite a null id skips that prim, and a zero id that is not a prim's own id is not attached | [#580](https://github.com/OpenSim-NGC/OpenSim-Tranquillity/pull/580), merged on `develop` (`b50262c31a`) | `7dbaf74dd6` (Pin10, Q395) | A null or zero group id is left out on all three stores, as Ferroan already did (D62). `fixtures/regionstore/objects-postgres.json` still has no zero-group row; the PostgreSQL load test inserts one after the compare |

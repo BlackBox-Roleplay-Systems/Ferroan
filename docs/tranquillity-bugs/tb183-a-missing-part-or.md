@@ -1,0 +1,5 @@
+# TB183
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB183 | 26 Nov 2026, Q208 | `Scene.Inventory.cs` (2896–2908, 2995), `Scene.cs` `SendKillObject` (4058–4070) and `AsyncSceneObjectGroupDeleter.cs` (85–89, 123–135) at `c401bceecd` | A missing part or a null group sends nothing. A root marked deleted but still in the graph sends one kill to every client. `UseTrashOnDelete` is true (`Scene.cs` 271). `DeleteToInventory` calls `DeleteGroupFromScene(false)` at once, and the group stays registered until `InventoryDeQueueAndDelete` finishes `CopyToInventory` and calls `DeleteSceneObject`. The deleter is enabled at `Scene.cs` 881. A second `DeRezObject` for that root in the window goes into `deleteIDs`. `SendKillObject` finds the part, the root equals the part, and `ForEachClient` sends one `KillObject`. Source inspection. | A second delete while the group is still registered. | Ferroan's delete is synchronous and sends neither. | Not filed yet |
