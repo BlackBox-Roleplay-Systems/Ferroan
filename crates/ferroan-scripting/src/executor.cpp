@@ -13303,6 +13303,28 @@ extern "C" uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *
     return session->script->getEventHandlers();
 }
 
+// Whether the session has a handler in flight (Q494): the drive's delivery
+// point runs only when no handler is active, and a drive that finds one
+// active resumes it instead of delivering the posted head. The scheduler
+// reads it between drives so the detect-array publication keys off the
+// drive it is about to run: a resume drive delivers no head, and the pin's
+// `RunningEvent` (`RuntimeState.cs` 468, set when a handler starts) still
+// carries the parked event's records across the park, so the publication
+// must leave the parked event's array standing. `Script::isHandlerActive`
+// (`Script.h`) answers false with no instance, so the null-script guard
+// below is the only one this entry needs; the script thread is the caller,
+// as it is of every region entry, and a null pointer answers 0.
+extern "C" int ferroan_executor_region_handler_active(const FerroanRegion *handle) {
+    if (handle == nullptr) {
+        return 0;
+    }
+    const auto *session = reinterpret_cast<const RegionSession *>(handle);
+    if (!session->script) {
+        return 0;
+    }
+    return session->script->isHandlerActive() ? 1 : 0;
+}
+
 extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
                                             size_t *out_len, size_t *big_len, char *err,
                                             size_t err_cap) {
