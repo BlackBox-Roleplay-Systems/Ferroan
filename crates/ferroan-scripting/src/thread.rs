@@ -908,8 +908,21 @@ enum Command {
         /// The object, flags and engine layout the YEngine-only refusal names
         /// and reads when the compile refuses.
         routing: RezRouting,
+        /// The start parameter the rezzed script keeps for its
+        /// [`Self::rez_start_param`]: a successful run records it beside the
+        /// counted `id`, as the pin's engine gives the fresh instance its
+        /// `StartParameter` (`PhloxExecutionScheduler.cs` 368 at Pin10). The
+        /// drive does not read it — `llGetStartParameter` is a later row's —
+        /// and the record retires with the count at `Derez`.
+        start_param: i32,
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
         done: Box<dyn FnOnce(Result<HostSay, RezError>) + Send>,
+    },
+    /// The start parameter a counted rez `id` keeps, if it is counted. The
+    /// reply runs on this thread's command loop, behind any drive in flight.
+    RezStartParam {
+        id: u64,
+        reply: Sender<Option<i32>>,
     },
     /// Stop counting `id`. `done` runs on this worker with whether it was
     /// counted, as [`Command::RegionStart`]'s does: the frame answers its
@@ -3881,6 +3894,31 @@ impl ScriptThread {
         D: FnOnce(&HostSay) + Send + 'static,
         F: FnOnce(Result<HostSay, RezError>) + Send + 'static,
     {
+        self.rez_script_with_start_param(id, source, lsl, routing, 0, deliver, done)
+    }
+
+    /// [`Self::rez_script`] with the start parameter the rezzed script keeps
+    /// for [`Self::rez_start_param`] (Q452): a remote load's copied item
+    /// rez's with the parameter its `llRemoteLoadScriptPin` carried, as the
+    /// pin's fresh instance takes `req.StartParam`
+    /// (`PhloxExecutionScheduler.cs` 368 at Pin10). The record rides the
+    /// counted `id`: a refused or failed run records nothing, and `Derez`
+    /// retires the record with the count.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rez_script_with_start_param<D, F>(
+        &self,
+        id: u64,
+        source: &[u8],
+        lsl: bool,
+        routing: RezRouting,
+        start_param: i32,
+        deliver: D,
+        done: F,
+    ) -> Result<(), ExecError>
+    where
+        D: FnOnce(&HostSay) + Send + 'static,
+        F: FnOnce(Result<HostSay, RezError>) + Send + 'static,
+    {
         admit_source_len(source.len())?;
         let (body_tx, body_rx) = mpsc::channel();
         self.admit_exec(Command::Rez {
@@ -3888,12 +3926,26 @@ impl ScriptThread {
             source: body_rx,
             lsl,
             routing,
+            start_param,
             deliver: Box::new(deliver),
             done: Box::new(done),
         })?;
         body_tx
             .send(owned_source(source))
             .map_err(|_| ExecError::Open)
+    }
+
+    /// The start parameter the counted rez `id` keeps, if this thread counts
+    /// it (Q452): `Some` for a rezzed script that ran, `None` for an id the
+    /// thread does not count — never rezzed, refused, or retired by
+    /// [`Self::derez`]. The pin's readable is the instance's own
+    /// `ScriptState.StartParameter`; this is Ferroan's record of what the
+    /// rez carried, kept beside the count for the row that reads it back
+    /// (`llGetStartParameter`, Q508).
+    pub fn rez_start_param(&self, id: u64) -> Result<Option<i32>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RezStartParam { id, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
     /// One fresh region start of a loaded prim's LSL item on this thread.
@@ -5003,6 +5055,11 @@ fn script_main(
     let mut sessions = HashMap::new();
     let mut perms_sessions: HashMap<u64, executor::PermsSession> = HashMap::new();
     let mut rezzed: HashSet<u64> = HashSet::new();
+    // The start parameter each counted rez keeps (Q452): inserted beside
+    // `rezzed` on a successful run, retired by `Derez` with the count, and
+    // bounded by the same set — every entry's id is counted in `rezzed` while
+    // it lives.
+    let mut rez_starts: HashMap<u64, i32> = HashMap::new();
     let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
     let mut next_held = 1u64;
     // The scene-call bridge the region frame installed at startup (Q432c):
@@ -5798,6 +5855,7 @@ fn script_main(
                 source,
                 lsl,
                 routing,
+                start_param,
                 deliver,
                 done,
             } => {
@@ -5851,6 +5909,12 @@ fn script_main(
                 match ran_result {
                     Ok(say) => {
                         rezzed.insert(id);
+                        // The start parameter rides the count (Q452): the
+                        // pin's fresh instance keeps `req.StartParam` as its
+                        // `StartParameter` (`PhloxExecutionScheduler.cs` 368),
+                        // and `ScriptThread::rez_start_param` answers what the
+                        // count keeps.
+                        rez_starts.insert(id, start_param);
                         deliver(&say);
                         done(Ok(say));
                     }
@@ -5878,7 +5942,14 @@ fn script_main(
             }
             Command::Derez { id, done } => {
                 note(&ran);
-                done(rezzed.remove(&id));
+                let removed = rezzed.remove(&id);
+                // The start parameter retires with the count (Q452); an id
+                // the thread never counted has no record to take.
+                rez_starts.remove(&id);
+                done(removed);
+            }
+            Command::RezStartParam { id, reply } => {
+                let _ = reply.send(rez_starts.get(&id).copied());
             }
             Command::EndFrame {
                 sim_fps,

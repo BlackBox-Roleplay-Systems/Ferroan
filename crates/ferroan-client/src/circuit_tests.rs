@@ -773,6 +773,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
+            | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -791,6 +792,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetTerrainTextures(_)
             | SceneCall::SetTerrainHeights(_)
             | SceneCall::RefreshMapVisibility
+            | SceneCall::RequestRegionInfo
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -4711,6 +4713,69 @@ fn posted_animations(seen: &[SceneCall]) -> Vec<(u128, bool)> {
     posted
 }
 
+/// `ParcelSelectObjects` (Q705) posts the parcel's local id, the request type
+/// and the returned owner list as `SceneCall::ParcelSelectObjects`, the owner
+/// list in packet order, as `HandleParcelSelectObjects` (LLClientView.cs
+/// 10935-10949) reads them.
+#[tokio::test]
+async fn the_parcel_select_objects_packet_posts_its_ids_and_type() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut select = ferroan_protocol::msgs::ParcelSelectObjects::default();
+    select.agent_data.agent_id = expect.agent_id;
+    select.agent_data.session_id = expect.session_id;
+    select.parcel_data.local_id = 7;
+    select.parcel_data.return_type = 16;
+    select
+        .return_i_ds
+        .push(ferroan_protocol::msgs::parcel_select_objects::ReturnIDs {
+            return_id: Uuid::from_u128(0xa11ce),
+        });
+    select
+        .return_i_ds
+        .push(ferroan_protocol::msgs::parcel_select_objects::ReturnIDs {
+            return_id: Uuid::from_u128(0xb11ce),
+        });
+    let bytes = wire(&select, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1);
+    match &calls[0] {
+        SceneCall::ParcelSelectObjects {
+            local_id,
+            request_type,
+            return_ids,
+        } => {
+            assert_eq!(*local_id, 7);
+            assert_eq!(*request_type, 16);
+            assert_eq!(
+                return_ids,
+                &vec![Uuid::from_u128(0xa11ce), Uuid::from_u128(0xb11ce)],
+                "the owner list travels in packet order"
+            );
+        }
+        other => panic!("expected a select post, got {other:?}"),
+    }
+}
+
 /// A full `region.scene-inbound` keeps every start and stop, oldest first,
 /// and a later maintenance pass posts them in that order. One free slot
 /// takes only the oldest.
@@ -5190,6 +5255,90 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
+}
+
+/// `RequestRegionInfo` (141, Q714) posts the call and carries nothing else.
+///
+/// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts the packet
+/// to reach `AgentData` and then invokes `OnRegionInfoRequest` with the client
+/// alone, so no field of the packet reaches the region and the post is empty.
+/// The template gives this message an `AgentData` block holding both ids, so
+/// `NeedValidateIDs` is true and `LLUDPServer.cs` 1327-1331 drops a packet
+/// whose ids are not this circuit's before the handler runs; the two rows below
+/// are those two halves, agent alone and session alone, and a handler that
+/// read the packet's own ids instead of the circuit's would post on the first
+/// of them.
+#[tokio::test]
+async fn request_region_info_posts_the_call_and_drops_a_mismatch() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::RequestRegionInfo::default();
+
+    // Neither id matches: dropped before the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 1, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The agent matches and the session does not: still dropped.
+    message.agent_data.agent_id = expect.agent_id;
+    let bytes = wire(&message, 2, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a packet whose ids are not this circuit's never reaches the handler"
+    );
+
+    // Both match: the call posts, and it carries no field of the packet.
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 3, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 1, "one post for one request");
+    // The post names the circuit's agent, which is also what the reply is
+    // addressed to: `post_scene` carries `expect.agent_id`, never an id read
+    // from the packet.
+    assert_eq!(seen[0].0, expect.agent_id, "the requesting circuit's agent");
+    assert!(matches!(seen[0].1, SceneCall::RequestRegionInfo));
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
@@ -6686,6 +6835,199 @@ async fn the_parcel_overlay_chunks_leave_the_outbox_whole() {
         assert!(
             wire <= ferroan_protocol::packet::MAX_DATAGRAM,
             "the chunk's datagram is {wire} bytes"
+        );
+    }
+}
+
+/// The scene's `ForceObjectSelect` (Q705) leaves the circuit zero-coded and
+/// reliable on the task outbox with the pin's header: `ResetList` on the packet
+/// and the local ids as data blocks, as `SendForceClientSelectObjects`
+/// (LLClientView.cs 6920-6962) writes it with the runtime
+/// `Header.Zerocoded = true` (6959) the template's "Unencoded" does not carry.
+/// The pin never sets `Header.Reliable`, so the reliable bit is the one the
+/// pinned assembly constructs; `SendPacketData` tests that bit out of the flag
+/// byte to install `ResendUnacked` (LLUDPServer.cs 820-821), and
+/// `the_force_object_select_header_is_reliable_like_the_pins` records the bit
+/// from the pin's own assembly.
+#[tokio::test]
+async fn the_force_object_select_packet_leaves_the_outbox_zero_coded() {
+    use ferroan_protocol::Msg;
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ForceObjectSelect {
+            reset_list: true,
+            local_ids: vec![100, 101, 250],
+        });
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    // Exhaust the task bucket so the packet stays in the outbox for inspection.
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ferroan_protocol::msgs::ForceObjectSelect::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 1, "the select packet left the outbox");
+    let payload = queued[0];
+    assert!(
+        payload.coding == Coding::Zero,
+        "the circuit zero-codes it as the pin's runtime header does"
+    );
+    // Reliable as well: the pin's three lines never clear the constructed
+    // header's reliable bit, and `build_raw` writes `PacketFlags::RELIABLE`
+    // from it, the bit `SendPacketData` tests. An unreliable queueing would
+    // send the ids without the resend the pin gives them.
+    assert!(payload.reliable, "the pin sends it reliable");
+    let (id, id_len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
+    assert_eq!(id, ferroan_protocol::msgs::ForceObjectSelect::ID);
+    let message =
+        ferroan_protocol::msgs::ForceObjectSelect::decode(&payload.bytes[id_len..]).unwrap();
+    assert!(
+        message.header.reset_list,
+        "the packet resets the viewer's list"
+    );
+    let ids: Vec<u32> = message.data.iter().map(|block| block.local_id).collect();
+    assert_eq!(
+        ids,
+        vec![100, 101, 250],
+        "the local ids leave as data blocks"
+    );
+}
+
+/// The header of the packet `SendForceClientSelectObjects` writes, recorded
+/// from the pinned assembly by `cargo xtask parcel-select generate` rather than
+/// read off the call site. The pin sets only `_Header.ResetList` (6932, 6937),
+/// `Data` (6958) and `Header.Zerocoded` (6959) and never touches
+/// `Header.Reliable`, so the reliable bit on the wire is the one
+/// `Packet.BuildPacket` constructs — and `LLUDPServer.SendPacketData` decides
+/// the packet's fate by testing `MSG_RELIABLE` out of the flag byte, installing
+/// `ResendUnacked` when it is set (LLUDPServer.cs 820-821). The packet is never
+/// recycled either: `PacketPool.ReturnPacket` pools four types and
+/// `ForceObjectSelect` is not one of them, so every `GetPacket` cold-builds and
+/// no stale header can arrive (PacketPool.cs 195-231).
+///
+/// `the_force_object_select_packet_leaves_the_outbox_zero_coded` asserts the
+/// same reliable bit on the payload the circuit queues, which `build_raw`
+/// writes as `PacketFlags::RELIABLE` — the bit recorded here.
+#[test]
+fn the_force_object_select_header_is_reliable_like_the_pins() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/parcel-select/observations.json");
+    let text = std::fs::read_to_string(&path).expect("the parcel-select fixture");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&text).expect("the parcel-select fixture is JSON");
+    let header = &fixture["header"];
+    assert!(
+        header["reliableAsBuilt"]
+            .as_bool()
+            .expect("the recorded reliable bit"),
+        "the pinned assembly constructs the packet with the reliable bit set"
+    );
+    assert!(
+        !header["zerocodedAsBuilt"]
+            .as_bool()
+            .expect("the recorded zero-code bit"),
+        "the template is Unencoded; the pin sets the bit at runtime (6959)"
+    );
+    // The recorded packet is Ferroan's own message: the template declares
+    // `ForceObjectSelect Low 205 Trusted Unencoded` under its `// reliable`
+    // line (`crates/ferroan-protocol/message_template.msg` 4683-4687) and the
+    // pin's constructed packet carries id 205 at Low.
+    assert_eq!(header["id"].as_u64().expect("the recorded packet id"), 205);
+    assert_eq!(
+        header["frequency"]
+            .as_str()
+            .expect("the recorded frequency"),
+        "Low"
+    );
+    assert_eq!(
+        <ferroan_protocol::msgs::ForceObjectSelect as ferroan_protocol::Msg>::ID,
+        ferroan_protocol::MsgId::Low(205),
+        "Ferroan writes the message the pin's packet is"
+    );
+    // The pin's constants are the bits Ferroan's wire layer writes, so the
+    // recorded flag byte can be read against `PacketFlags`.
+    assert_eq!(
+        header["msgReliable"]
+            .as_u64()
+            .expect("the recorded MSG_RELIABLE"),
+        u64::from(ferroan_protocol::PacketFlags::RELIABLE)
+    );
+    assert_eq!(
+        header["msgZerocoded"]
+            .as_u64()
+            .expect("the recorded MSG_ZEROCODED"),
+        u64::from(ferroan_protocol::PacketFlags::ZEROCODED)
+    );
+    assert_eq!(
+        header["msgResent"]
+            .as_u64()
+            .expect("the recorded MSG_RESENT"),
+        u64::from(ferroan_protocol::PacketFlags::RESENT)
+    );
+    assert_eq!(
+        header["msgAppendedAcks"]
+            .as_u64()
+            .expect("the recorded MSG_APPENDED_ACKS"),
+        u64::from(ferroan_protocol::PacketFlags::ACK)
+    );
+    // Every chunk shape the pin's loop writes leaves with both bits set and no
+    // resend or appended acks: the pin's three lines are the same on each
+    // chunk, so the reliable bit belongs to the packet's construction and not
+    // to the first chunk alone. A header recorded from one chunk only could not
+    // tell those two apart.
+    let chunks = header["chunks"]
+        .as_array()
+        .expect("the recorded chunk shapes");
+    assert_eq!(chunks.len(), 3, "the first, a rest and a full chunk");
+    for chunk in chunks {
+        let name = chunk["name"].as_str().expect("the chunk name");
+        assert!(
+            chunk["reliable"].as_bool().expect("the chunk reliable bit"),
+            "the {name} chunk is reliable"
+        );
+        assert!(
+            chunk["zerocoded"]
+                .as_bool()
+                .expect("the chunk zero-code bit"),
+            "the {name} chunk sets the zero-code bit at runtime"
+        );
+        assert!(
+            !chunk["resent"].as_bool().expect("the chunk resent bit"),
+            "a fresh {name} chunk is not a resend"
+        );
+        assert!(
+            !chunk["appendedAcks"]
+                .as_bool()
+                .expect("the chunk appended-acks bit"),
+            "a fresh {name} chunk carries no appended acks"
+        );
+        let flags = chunk["flags"].as_u64().expect("the chunk flag byte");
+        assert_ne!(
+            flags & u64::from(ferroan_protocol::PacketFlags::RELIABLE),
+            0,
+            "{name}: the bit SendPacketData tests is set on the wire"
+        );
+        assert_ne!(
+            flags & u64::from(ferroan_protocol::PacketFlags::ZEROCODED),
+            0,
+            "{name}: the pin's runtime zero coding reaches the wire"
         );
     }
 }
