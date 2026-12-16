@@ -166,6 +166,15 @@ pub struct RegionConfig {
     /// `IgnoreEstatePaymentAccessControl`, the same shape for
     /// `DenyAnonymous` (EstateSettings.cs 156-159, 308).
     pub estate_ignore_anonymous: bool,
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
+    /// section's `DwellModule` key. Without the section the module keeps its
+    /// `m_Enabled` field initializer false (40) and answers no
+    /// `ParcelDwellRequest`; with it, the key reads through `GetString` with
+    /// the default `DefaultDwellModule`, so an absent or equal key enables
+    /// the module and any other value disables it. The shipped
+    /// `RegionServerDefaults.ini` 2969-2971 carries the section with
+    /// `DwellModule = DefaultDwellModule`, so a stock region answers.
+    pub dwell_module: bool,
     pub staff_permissions: StaffPermissions,
     /// The region's `Permissions.PropagatePermissions()` for a copy to
     /// inventory: the `propagate_permissions` key (code default true) under
@@ -666,6 +675,7 @@ impl RegionConfig {
             Some(Uuid::nil()),
         )?;
         let (estate_ignore_minors, estate_ignore_anonymous) = estate_access_ignores(server)?;
+        let dwell_module = dwell_module_enabled(server);
         let product_name = regions.get(name, "RegionType").unwrap_or("");
         if product_name.len() > 4096 {
             return Err(value(name, "RegionType", "exceeds 4096 bytes"));
@@ -736,6 +746,7 @@ impl RegionConfig {
             estate_owner,
             estate_ignore_minors,
             estate_ignore_anonymous,
+            dwell_module,
             staff_permissions,
             propagate_permissions,
             allow_grid_gods,
@@ -1722,6 +1733,24 @@ fn estate_ignore_key(config: &Config, key: &'static str) -> Result<bool, RegionC
             "false" => Ok(false),
             _ => Err(value("EstateManagement", key, "expected true or false")),
         },
+    }
+}
+
+/// The `[Dwell]` section's `DwellModule` key, as
+/// `DefaultDwellModule.Initialise` reads it (`DwellModule.cs` 52-63):
+/// without the section the module's `m_Enabled` keeps its field initializer
+/// false (40), and with it the key reads through `GetString("DwellModule",
+/// "DefaultDwellModule")`, so an absent key enables the module and any other
+/// value disables it. A string comparison, so no key value can fail the
+/// parse. The section is read under its own name only, as the pin's
+/// `m_Config.Configs["Dwell"]` does.
+fn dwell_module_enabled(config: &Config) -> bool {
+    if !config.section_names().any(|name| name == "Dwell") {
+        return false;
+    }
+    match config.get("Dwell", "DwellModule") {
+        None => true,
+        Some(text) => text == "DefaultDwellModule",
     }
 }
 
@@ -2783,6 +2812,74 @@ mod tests {
         server.set("InWorldz.Phlox", "AllowGodFunctions", "false");
         server.set("Startup", "AllowGodFunctions", "true");
         assert!(!read(&server).unwrap().allow_god_functions);
+    }
+
+    /// Q654: the `[Dwell]` verdict `DefaultDwellModule.Initialise`
+    /// (`DwellModule.cs` 52-63) reaches — off without the section, on with
+    /// it and the key `DefaultDwellModule` or absent (the `GetString`
+    /// default), and off with any other value. The comparison is a string
+    /// one, so no key value stops startup, as a module's own `Initialise`
+    /// cannot.
+    #[test]
+    fn the_dwell_module_follows_the_dwell_section() {
+        let read = |text: &str| {
+            let server = Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{text}"
+            ))
+            .unwrap();
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .dwell_module
+        };
+        // No section: the module's field initializer, false (DwellModule.cs 40).
+        assert!(!read(""));
+        // The shipped `RegionServerDefaults.ini` 2969-2971.
+        assert!(read(
+            "[Dwell]\n    ;; This enables the built in basic dwell module\n    DwellModule = DefaultDwellModule\n"
+        ));
+        // The section with the key absent reads the `GetString` default.
+        assert!(read("[Dwell]\n"));
+        assert!(read("[Dwell]\n    ;; nothing set\n"));
+        // Any other value disables the module.
+        assert!(!read("[Dwell]\n    DwellModule = SampleDwellModule\n"));
+        // An empty value is the empty string, not the default.
+        assert!(!read("[Dwell]\n    DwellModule =\n"));
+        // The key lives in its own section: a `[Startup]` or `[Modules]`
+        // copy does not answer for it, as `m_Config.Configs["Dwell"]` reads.
+        assert!(!read("[Startup]\n    DwellModule = DefaultDwellModule\n"));
+        assert!(!read("[Modules]\n    DwellModule = DefaultDwellModule\n"));
+    }
+
+    /// Q654: every config the dwell oracle recorded replays through the
+    /// loader — the fixture's `registered` verdict is what the pinned
+    /// `DefaultDwellModule.Initialise` reached, and the region's flag must
+    /// agree with it for the same text.
+    #[test]
+    fn the_dwell_fixture_configs_agree_with_the_pin() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the fixture reads");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert!(!cases.is_empty(), "the fixture carries cases");
+        for case in cases {
+            let name = case["name"].as_str().expect("the case name");
+            let config = Config::parse(case["config"].as_str().expect("the config")).unwrap();
+            let registered = case["observed"]["registered"]
+                .as_bool()
+                .expect("registered");
+            assert_eq!(
+                dwell_module_enabled(&config),
+                registered,
+                "{name}: the loader disagrees with the pin's module"
+            );
+        }
     }
 
     /// `[Startup] LegacySitOffsets` reads true unless the ini says false, the

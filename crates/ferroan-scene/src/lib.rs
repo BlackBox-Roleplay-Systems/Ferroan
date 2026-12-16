@@ -214,6 +214,7 @@ pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
     EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
+    WaterApplied, WaterDone, WaterWrite,
 };
 pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the

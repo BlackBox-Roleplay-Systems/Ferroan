@@ -125,6 +125,7 @@ jobs:
           cargo xtask oar-parcels verify
           cargo xtask parcel-props verify
           cargo xtask parcel-props-cap verify
+          cargo xtask dwell verify
           cargo xtask return verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
