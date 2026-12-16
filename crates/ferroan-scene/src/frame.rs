@@ -61295,9 +61295,10 @@ mod tests {
     /// — the queue emptying, `has_updates` turning false — before offering, so
     /// the offer lands inside the settle window by handoff rather than by a
     /// fixed sleep on any host speed. The wait is bounded (5 s, then it offers
-    /// regardless) so the thread cannot hang. Under the pre-fix early return
-    /// the helper returns at one entry and this assertion is red — mutation M3
-    /// of the round-13 battery.
+    /// regardless) so the thread cannot hang, and the handle is joined before
+    /// the assertion so it cannot outlive the test body on the failure path.
+    /// Under the pre-fix early return the helper returns at one entry and this
+    /// assertion is red — mutation M3 of the round-13 battery.
     #[test]
     fn full_sound_parts_settle_window_observes_a_late_offer() {
         let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_000au64, false, 0.0);
@@ -61319,7 +61320,7 @@ mod tests {
 
         let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
         let late_feed = Arc::clone(&feed);
-        std::thread::spawn(move || {
+        let straggler = std::thread::spawn(move || {
             // The first drain pass consumes the legitimate update; the queue
             // emptying is the handoff signal. Bounded so the thread cannot
             // hang: it offers regardless at 5 s.
@@ -61331,6 +61332,13 @@ mod tests {
         });
 
         let updates = full_sound_parts(&feed, 1);
+        // Joined before the assertion so the thread cannot outlive the test
+        // body on the failure path; on the green path it offered long before
+        // the helper returned, so the join is immediate. A panic inside the
+        // helper unwinds past this join — the thread's own 5 s bound is what
+        // limits the residue there, pushing into a feed its own Arc keeps
+        // alive.
+        straggler.join().expect("the straggler thread finished");
         assert_eq!(
             updates.len(),
             2,
