@@ -130,6 +130,7 @@ jobs:
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
           cargo xtask return verify
+          cargo xtask autoreturn verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
           cargo xtask land-buy verify
@@ -142,6 +143,7 @@ jobs:
           cargo xtask iar-save verify
           cargo xtask iar-save crosscheck
           cargo xtask terrain-member verify
+          cargo xtask terrain-brush verify
           cargo xtask maptile verify
           cargo xtask object-media verify
           cargo xtask wind verify
