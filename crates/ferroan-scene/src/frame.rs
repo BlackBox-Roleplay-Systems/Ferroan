@@ -50846,6 +50846,77 @@ mod tests {
         drain_feed(&feed);
     }
 
+    /// A removal under a session linkset's child stands its sitter up, as the
+    /// pin's `DeleteGroupFromScene` stands every presence a part of the group
+    /// holds (`SceneObjectGroup.cs` 3024-3032, the condition at 3031). This is
+    /// the review's fix read at one of the readers it moves: the stand-up set is
+    /// [`Self::sitters_of_group`], which resolves the part a presence sits on
+    /// through [`StoredScene::root_of_uuid`]. Before the fix that answered the
+    /// rezzed child's own local id, the child was not in the set the root's
+    /// removal stood up, and the sitter's viewer kept the seated block whose
+    /// parent names a part that has gone.
+    ///
+    /// The witness is the viewer's own feed, as the pin's `StandUp` ends its
+    /// sat-on-object branch with `SendAvatarDataToAllAgents()`
+    /// (`ScenePresence.cs` 3426): the seated block goes out with the linkset
+    /// root as its parent, the corrected block with the parent released. The
+    /// presence the stand-up clears lives on the frame thread's `Scene`, which
+    /// this handle does not reach, so the block is the read of it here.
+    #[test]
+    fn a_removal_under_a_session_linkset_child_stands_its_sitter_up() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        // No stored box: the parcel carries CREATE_OBJECTS for the session
+        // linkset, and nothing in the inbox or the feed belongs to the sweep.
+        let (frame, feed, _inbox, viewer, _roots) = autoreturn_scene(30, owner, Uuid::nil(), &[]);
+        let (root, child) = session_linkset(&frame, viewer, [128.0, 128.0], [130.0, 128.0]);
+        // Neither part carries a sit target, so the sit takes the pin's engine
+        // branch and `FindNextAvailableSitTarget` answers the clicked child
+        // (3438-3481), writing the presence's seat on the child whether or not
+        // the part holds one (`SceneObjectPart.cs` 5858).
+        let child_uuid = frame.objects.view(child).expect("the child").part.uuid;
+        frame
+            .sit_request(viewer, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        frame.agent_sit(viewer).unwrap();
+        // The premise: the viewer holds the seated block, its parent the
+        // linkset root the seat wrote. The resolution the stand-up set reads is
+        // asserted in the sibling test above, so that this test's one witness
+        // stays the stand-up itself and not the read that feeds it.
+        wait_until(&frame, |_| drain_avatar_parents(&feed).contains(&root));
+
+        // A plain delete of the root, the trash setting off so the group is
+        // removed here and now rather than riding the copy queue. The viewer
+        // owns both parts, so `CanDeleteObject`'s owner term (1256-1292)
+        // admits it and the refusal path stays out of this test.
+        frame.set_use_trash_on_delete(false).unwrap();
+        frame.derez_delete(viewer, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        assert!(
+            frame.objects.describe(root).is_none(),
+            "the linkset root left"
+        );
+        assert!(
+            frame.objects.describe(child).is_none(),
+            "and its member left with it"
+        );
+
+        // The stand-up, then: the corrected block reaches the sitter's own
+        // viewer with the parent released. Before the fix no block went out at
+        // all, and the loop below names what did.
+        let mut parents = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !parents.contains(&0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-up never sent its corrected block; the viewer's parents were {parents:?}"
+            );
+            parents.extend(drain_avatar_parents(&feed));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drain_feed(&feed);
+    }
+
     /// Two prims rezzed this session at the two given spots and linked into one
     /// runtime linkset, answered `(root, child)`. This is the build the pin's
     /// `LinkObjects` path serves and the one the review names: neither part is

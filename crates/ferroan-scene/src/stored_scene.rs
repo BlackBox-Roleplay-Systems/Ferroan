@@ -10023,6 +10023,120 @@ mod link_runtime_tests {
         assert_eq!(solo.parts.len(), 1);
     }
 
+    /// A rezzed part admitted nowhere: the runtime layer's own prim, carrying
+    /// the uuid and local id a rez gives it, as [`Self::insert_runtime`] leaves
+    /// it while no store row exists for it.
+    fn rezzed_part(uuid: u128, local_id: u32) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.local_id = local_id;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        part
+    }
+
+    /// The link commit member a rez and a link leave behind for a rezzed part:
+    /// the part with the update its own rez wrote.
+    fn rezzed_member(part: &ObjectPart) -> LinkMember {
+        let linkset = LinksetUpdateFlags::from_parts(part, &[]);
+        LinkMember {
+            update: Arc::new(StoredPrimUpdate::from_rez(
+                part,
+                &linkset,
+                part.local_id,
+                false,
+            )),
+            part: part.clone(),
+            flags: FULL_UPDATE,
+        }
+    }
+
+    /// A rezzed part lives only in the runtime layer, so [`Self::root_of_uuid`]
+    /// answers it there: a link child gives its group's root, as the stored map
+    /// gives it through [`Self::describe`], a solo gives its own id, and a child
+    /// delinked out of the set gives its own id again (Q707).
+    ///
+    /// This is the helper's own witness for the runtime branch, the level the
+    /// fix was made at, and the branch six production readers share: the
+    /// autoreturn sitter set, the three removal stand-up walks, the properties
+    /// family's root and the pay-price lookup. Two of those readers are carried
+    /// end to end at the frame — the sitter set by
+    /// `a_sitter_on_a_session_linkset_child_keeps_the_group` and the stand-up by
+    /// `a_removal_under_a_session_linkset_child_stands_its_sitter_up`.
+    #[test]
+    fn a_runtime_link_child_answers_its_group_root() {
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let (root, child, solo) = (
+            rezzed_part(0x7070_0001, 20),
+            rezzed_part(0x7070_0002, 21),
+            rezzed_part(0x7070_0003, 22),
+        );
+        assert!(scene.commit_link(
+            vec![rezzed_member(&root), rezzed_member(&child)],
+            (Uuid::nil(), None)
+        ));
+        scene.insert_runtime(
+            solo.clone(),
+            StoredPrimUpdate::from_rez(
+                &solo,
+                &LinksetUpdateFlags::from_parts(&solo, &[]),
+                solo.local_id,
+                false,
+            ),
+            FULL_UPDATE,
+            false,
+        );
+
+        // The premise of the runtime branch: not one of the three uuids is in
+        // the store's map, whose only insert is the load.
+        for part in [&root, &child, &solo] {
+            assert!(
+                !scene.by_uuid.contains_key(&part.uuid),
+                "the rezzed part {} is runtime-only",
+                part.local_id
+            );
+        }
+
+        assert_eq!(scene.root_of_uuid(root.uuid), Some(20));
+        assert_eq!(
+            scene.root_of_uuid(child.uuid),
+            Some(20),
+            "a rezzed link child answers its group's root"
+        );
+        assert_eq!(
+            scene.describe(21).map(|facts| facts.root_local_id),
+            Some(20),
+            "and the runtime layer's own describe walks link_of the same way"
+        );
+        assert_eq!(
+            scene.root_of_uuid(solo.uuid),
+            Some(22),
+            "a runtime solo with no link_of entry answers its own id"
+        );
+        assert_eq!(scene.root_of_uuid(Uuid::from_u128(9)), None);
+
+        // The delink takes the child out of the set, and it answers its own id
+        // again — the reading [`Self::return_candidates`] takes for a runtime
+        // part with no `link_of` entry.
+        assert!(scene.commit_solo(rezzed_member(&child), (Uuid::nil(), None)));
+        assert_eq!(scene.root_of_uuid(child.uuid), Some(21));
+        assert_eq!(scene.root_of_uuid(root.uuid), Some(20));
+        assert_eq!(scene.group_local_ids(20), Some(vec![20]));
+    }
+
     #[test]
     fn a_link_commit_splits_a_linkset_it_no_longer_holds() {
         let (scene, root_id, child_id, solo_id) = scene_with_linkset_and_solo();
