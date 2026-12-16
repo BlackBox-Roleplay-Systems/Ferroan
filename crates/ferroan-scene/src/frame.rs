@@ -4721,7 +4721,7 @@ impl TerrainFrame {
 
     /// `ChangeWaterHeight` (2313-2325): the water height a script asked for,
     /// with the region's two stored terraforming limits read off the live
-    /// model and cast `(float)` as 2316 and 2318 do. A stored limit outside
+    /// model and cast `(float)` as 2316 and 2317 do. A stored limit outside
     /// the method's 0-to-100 and −100-to-0 ranges is therefore clamped by a
     /// call that meant to move only the water.
     ///
@@ -7522,12 +7522,13 @@ fn answer(
             let _ = reply.send(apply_water(scene, write));
         }
         Request::ChangeWaterHeight { height, reply } => {
-            // 2316 and 2318: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
+            // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
             // and `…TerrainLowerLimit`, read off the live model the same way
-            // 734 reads the water height. The three sun arguments 2317, 2319
-            // and 2324 pass are the settings' and the estate's own, and
-            // 743-745 leave their assignments commented out, so the frame does
-            // not read them.
+            // 734 reads the water height. The sun arguments 2318, 2319, 2320
+            // and 2325 pass are the settings' and the estate's own; 743-745
+            // leave the settings' three assignments commented out and the
+            // method never assigns the estate's, so the frame does not read
+            // them.
             let (raise, lower) = (
                 scene.region_info.settings.terrain_raise_limit,
                 scene.region_info.settings.terrain_lower_limit,
@@ -39846,7 +39847,7 @@ mod tests {
     /// guarded both behind the gate would leave `llWater` reporting the
     /// pre-write height. The second half is the row's other cited method —
     /// `ChangeWaterHeight` forwards the height it was given and the region's two
-    /// stored limits, cast `(float)` at 2316 and 2318, so a stored limit outside
+    /// stored limits, cast `(float)` at 2316 and 2317, so a stored limit outside
     /// the method's range is clamped by a call that meant to move only the
     /// water. That is the fixture's `water260 change stored_limits_out_of_range`
     /// row.
@@ -39912,7 +39913,7 @@ mod tests {
 
         // `ChangeWaterHeight` with physics back on. The two writes above moved
         // the stored limits to 50 and -50, so the seed goes back first: 2316
-        // and 2318 read the stored properties, and the fixture's `change
+        // and 2317 read the stored properties, and the fixture's `change
         // stored_limits_out_of_range` row is the one that reads 111.5 and
         // -111.5 and has 731 and 732 clamp them.
         let mut model = crate::region_info::RegionInfoModel::default();
@@ -39940,7 +39941,7 @@ mod tests {
         );
         assert_eq!(
             done.settings.terrain_lower_limit, -100.0,
-            "2318 read -111.5 and 732 clamped it"
+            "2317 read -111.5 and 732 clamped it"
         );
         assert!(done.water_level, "21.5 became 30.0 with physics on");
         assert_eq!(worker_water(), 30.0);

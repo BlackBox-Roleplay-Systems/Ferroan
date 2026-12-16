@@ -698,7 +698,7 @@ pub struct WaterWrite {
     /// stored property cast `(float)` at 2316.
     pub terrain_raise_limit: f32,
     /// The `TerrainLowerLimit` argument (722): parameter 2 (11108), or the
-    /// stored property cast `(float)` at 2318.
+    /// stored property cast `(float)` at 2317.
     pub terrain_lower_limit: f32,
 }
 
