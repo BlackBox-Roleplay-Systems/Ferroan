@@ -1585,6 +1585,11 @@ impl State {
                 // while leaving `Zerocoded` clear, so `encode_payload`'s
                 // defaults are the pin's.
                 AvatarPacket::TriggeredSound(sound) => encode_payload(sound)?,
+                // `SendAttachedSoundGainChange` (`LLClientView.cs` 3341–3348)
+                // is `OutPacket` on the same task category and sets no header
+                // field either, so the generated packet's defaults are the
+                // wire's and `encode_payload` needs no override.
+                AvatarPacket::AttachedSoundGainChange(change) => encode_payload(change)?,
 
                 // `SendForceClientSelectObjects` (Q705): one chunk of the forced
                 // local ids, `LLClientView.cs` 6920-6962. The pin sets

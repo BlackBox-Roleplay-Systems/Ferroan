@@ -9663,6 +9663,128 @@ async fn a_recorded_sound_trigger_packet_decodes_to_the_frame_post() {
     assert_eq!(*handle, recorded_handle);
 }
 
+/// Every `AttachedSoundGainChangePacket` the sound oracle recorded, each with
+/// its own object id and a gain the sender itself does not refuse. See
+/// `fixtures/sound/README.md`.
+fn gain_change_cases() -> Vec<serde_json::Value> {
+    let document: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/sound/geometry.json"))
+            .expect("sound fixture");
+    let cases = document["gain_change_packet"].as_array().expect("array");
+    assert!(!cases.is_empty(), "the fixture recorded a case");
+    cases.clone()
+}
+
+/// `LLClientView.SendAttachedSoundGainChange` (3341–3348) is the only sender of
+/// an `AttachedSoundGainChange`. The oracle builds the pinned library's own
+/// `AttachedSoundGainChangePacket` and calls `ToBytes`; the recorded
+/// `payload_hex` is everything after the packet header — the message number and
+/// the block — which is exactly what `encode_payload` writes, so this compares
+/// the whole thing the send path puts on the wire.
+///
+/// The method sets no header field, so the generated packet's defaults are the
+/// wire's and both flags below are the pin's own. The seven gains include
+/// `float.MaxValue`, a negative, a NaN and a negative zero: the sender clamps
+/// nothing, and its one caller `SceneObjectPart.AdjustSoundGain`
+/// (`SceneObjectPart.cs` 2209–2220) clamps with its own two `if`s, which leave
+/// a NaN and the negative zero's sign standing. A port that clamped inside the
+/// sender, that wrote the gain as a `double`, or that normalised the sign lands
+/// on different bytes for those four.
+#[test]
+fn the_attached_sound_gain_change_packet_is_the_pinned_bytes() {
+    let mut seen = 0;
+    for case in gain_change_cases() {
+        let name = case["name"].as_str().unwrap_or("?");
+        let object_id: Uuid = Uuid::parse_str(case["object_id"].as_str().expect("uuid"))
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        // The gain's recorded pattern, not its decimal: the block writes four
+        // bytes, and a NaN's payload survives only in the pattern.
+        let gain = f32::from_bits(
+            u32::from_str_radix(case["gain_bits"].as_str().expect("hex"), 16).expect("hex"),
+        );
+        let change = ferroan_scene::avatars::AttachedSoundGainChange { object_id, gain };
+        let payload = encode_payload(&crate::entity_feed::attached_sound_gain_change(&change))
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert!(payload.reliable, "{name}: the packet is reliable");
+        assert_eq!(payload.coding, Coding::Plain, "{name}: not zero-coded");
+        let mut flags = 0u8;
+        if payload.reliable {
+            flags |= ferroan_protocol::PacketFlags::RELIABLE;
+        }
+        if payload.coding == Coding::Zero {
+            flags |= ferroan_protocol::PacketFlags::ZEROCODED;
+        }
+        assert_eq!(
+            flags as i64,
+            case["flags"].as_i64().expect("number"),
+            "{name}: the flag byte differs from the pin's"
+        );
+        assert!(
+            !case["zerocoded"].as_bool().expect("boolean"),
+            "{name}: the recording says zero-coded"
+        );
+        assert_eq!(
+            payload.bytes,
+            hex_bytes(case["payload_hex"].as_str().expect("hex")),
+            "{name}: the payload differs"
+        );
+        assert_eq!(
+            payload.bytes.len() + packet::HEADER_SIZE,
+            case["length"].as_i64().expect("number") as usize,
+            "{name}: the whole packet is as long as the pin's"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 7, "every recorded case was read");
+}
+
+/// The recorded payloads read back through the circuit's own decoder: every
+/// case's bytes must give the object id and the gain the recording carries,
+/// compared by pattern so the NaN and the negative zero cases compare equal to
+/// themselves.
+///
+/// `SendAttachedSoundGainChange` has no inbound handler — the packet only ever
+/// goes simulator to viewer, and `NPCAvatar` (915) and `IRCClientView` (1207)
+/// answer it with an empty body — so the second direction here is the codec's
+/// and not a circuit's.
+#[test]
+fn a_recorded_gain_change_payload_decodes_to_its_fields() {
+    let mut seen = 0;
+    for case in gain_change_cases() {
+        let name = case["name"].as_str().unwrap_or("?");
+        let mut bytes = Vec::new();
+        packet::build_raw(
+            &hex_bytes(case["payload_hex"].as_str().expect("hex")),
+            false,
+            4,
+            true,
+            false,
+            &[],
+            &mut bytes,
+        );
+        let packet = parse_packet(&bytes).unwrap_or_else(|err| panic!("{name}: {err}"));
+        let decoded = packet
+            .decode::<ferroan_protocol::msgs::AttachedSoundGainChange>()
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let recorded: Uuid = Uuid::parse_str(case["object_id"].as_str().expect("uuid"))
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(
+            decoded.data_block.object_id, recorded,
+            "{name}: the object id"
+        );
+        let gain = f32::from_bits(
+            u32::from_str_radix(case["gain_bits"].as_str().expect("hex"), 16).expect("hex"),
+        );
+        assert_eq!(
+            decoded.data_block.gain.to_bits(),
+            gain.to_bits(),
+            "{name}: the gain"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 7, "every recorded case was read");
+}
+
 /// Q198a: the captured sit exchange's inbound datagrams reach the scene as
 /// sit calls. `fixtures/seated-cross/rider-home.cap` keeps the real wire
 /// bytes of the seated-crossing run (Pin9 C# grid,
