@@ -1434,9 +1434,11 @@ fn oracle_stdout(dll: &Path, args: &[&str]) -> Option<String> {
 /// ([docs/found/Q796.md](../../docs/found/Q796.md)); these tests keep it
 /// biting, because a later refactor of `pin_fixture` or `group_file_names` can
 /// drop a refusal with no other CI signal — the missing `flags` pair refusal
-/// is itself a regression this item found only by hand. Every test drives the
-/// real functions on a temporary root shaped like the committed fixture, never
-/// a copy of the gate's logic.
+/// is itself a regression this item found only by hand. The refusal tests
+/// drive the real functions on a temporary root shaped like the committed
+/// fixture, never a copy of the gate's logic; the last two drive them on the
+/// committed tree itself, because on a pull request nothing else exercises
+/// the gate against what is committed.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1665,5 +1667,53 @@ mod tests {
         fs::create_dir_all(&cases).unwrap();
         let error = group_file_names(&cases, "fixtures/region-write/cases").unwrap_err();
         assert!(error.contains("holds no group file"), "{error}");
+    }
+
+    /// The committed tree the gate must accept. Every refusal test above
+    /// builds a synthetic root, so without this one a corrupted, hand-edited
+    /// or half-regenerated committed group file leaves `cargo test` green —
+    /// and on a pull request nothing else looks: the live workflow's
+    /// `region-write verify` step does not run on PRs, and the reopen gate
+    /// runs only when someone runs `cargo xtask regionstore reopen`.
+    #[test]
+    fn the_committed_tree_passes_the_gate() {
+        let result = pin_fixture(&crate::repo_root());
+        assert!(
+            result.is_ok(),
+            "the committed fixtures/region-write tree must pass the reopen gate: {result:?}"
+        );
+    }
+
+    /// The two `flags` rows the reopen proofs consume from the committed
+    /// `cases/flags.txt`: `flags_row` in
+    /// `crates/ferroan-region/src/region_info_write.rs` finds
+    /// `flags cap_write_alt -> ` and `flags reopen_decoy -> ` by prefix and
+    /// refuses a token without `=` rather than truncating a recorded value a
+    /// space split. The proofs skip green without the oracle environment, so
+    /// plain `cargo test` would never read the lines; a row missing, empty or
+    /// carrying a space-split token fails here. The parse mirrors
+    /// `flags_row`, which this crate cannot call — it is test code of
+    /// another crate — so the contract, not the function, is what is copied.
+    #[test]
+    fn the_committed_flags_file_carries_the_rows_the_proofs_consume() {
+        let path = crate::repo_root().join("fixtures/region-write/cases/flags.txt");
+        let text = fs::read_to_string(&path).unwrap();
+        for name in ["cap_write_alt", "reopen_decoy"] {
+            let prefix = format!("flags {name} -> ");
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the committed flags file carries no line starting `{prefix}`, which the reopen proofs read"
+                    )
+                });
+            for token in line[prefix.len()..].split(' ') {
+                assert!(
+                    token.contains('='),
+                    "the `flags {name}` row carries a token without `=`: {token:?}"
+                );
+            }
+        }
     }
 }
