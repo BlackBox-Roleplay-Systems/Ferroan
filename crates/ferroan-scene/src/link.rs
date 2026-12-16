@@ -766,7 +766,7 @@ fn working_index(working: &[(u32, Vec<ObjectPart>)], id: u32) -> Option<usize> {
 /// `DelinkFromGroup`: take one part out of its group and make it the root of
 /// a new group at its world transform. The group's remaining parts renumber.
 /// C# hands the part the old root's `Rezzed` here (`SceneObjectGroup.cs`
-/// 4633); the frame carries that stamp back over the commits with
+/// 4632); the frame carries that stamp back over the commits with
 /// `StoredScene::carry_rezzed` (Q707), and the part keeps its own
 /// `CreationDate` (docs/found/Q71.md).
 /// `AddNewSceneObject(group, true)` schedules the new group's update here;

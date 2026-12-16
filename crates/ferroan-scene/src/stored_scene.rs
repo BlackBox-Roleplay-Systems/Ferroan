@@ -664,7 +664,7 @@ struct RuntimeObjects {
     /// constructor), which the frame answers with its start — the autoreturn
     /// sweep reads the pair. A delinked solo carries the old root's value the
     /// way the pin's `DelinkFromGroup` hands it over (`SceneObjectGroup.cs`
-    /// 4633, via [`Self::carry_rezzed`]); a stored group's root carries no
+    /// 4632, via [`Self::carry_rezzed`]); a stored group's root carries no
     /// session stamp, so its delinked solo falls back to the start like a
     /// restored group (docs/found/Q71.md).
     rezzed: HashMap<u32, i64>,
@@ -5477,13 +5477,13 @@ impl StoredScene {
 
     /// Hands a part the `RootPart.Rezzed` the group it left carried: the
     /// delink's `DelinkFromGroup` writes the old root's value onto the
-    /// unlinked part right after it builds the new group
-    /// (`SceneObjectGroup.cs` 4633, and the link-time inheritance at
-    /// 4632/4735 that put it there), so a delinked solo ages from the group it
-    /// left and not from the region's start (Q707). The delink's commits
-    /// retire the entries first — [`Self::commit_link`] drops a member's and
-    /// [`Self::commit_solo`] the part it installs as a solo's — and the frame
-    /// writes them back with the old root's stamp.
+    /// unlinked part once the scene has stood the new group up around it
+    /// (`SceneObjectGroup.cs` 4632 in the part overload, 4735 in the list
+    /// overload), so a delinked solo ages from the group it left and not from
+    /// the region's start (Q707). The delink's commits retire the entries
+    /// first — [`Self::commit_link`] drops a member's and [`Self::commit_solo`]
+    /// the part it installs as a solo's — and the frame writes them back with
+    /// the old root's stamp.
     pub(crate) fn carry_rezzed(&self, local_id: u32, ticks: i64) {
         self.runtime().rezzed.insert(local_id, ticks);
     }

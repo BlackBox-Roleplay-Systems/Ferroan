@@ -19912,16 +19912,15 @@ impl Scene {
         }
         let clients = !self.viewers.is_empty();
         // The pin's `DelinkFromGroup` hands every part that leaves a group the
-        // old root's `Rezzed` (`SceneObjectGroup.cs` 4633, right after
-        // `new SceneObjectGroup(linkPart)` — and the link-time inheritance at
-        // 4632/4735 that put the value there), so a delinked solo ages from
-        // the group it left and not from the region's start (Q707). Capture
-        // each affected group's old root stamp before the commits retire the
-        // entries — `commit_link` drops a member's and `commit_solo` the part
-        // it installs as a solo's, the old root included — then hand it to
-        // every part the group was made of. A stored group's root carries no
-        // session stamp, so its delink keeps falling back to the region start
-        // like a restored group.
+        // old root's `Rezzed` (`SceneObjectGroup.cs` 4632 in the part overload,
+        // 4735 in the list overload, each after `AddNewSceneObject` stood the
+        // new group up), so a delinked solo ages from the group it left and
+        // not from the region's start (Q707). Capture each affected group's
+        // old root stamp before the commits retire the entries — `commit_link`
+        // drops a member's and `commit_solo` the part it installs as a solo's,
+        // the old root included — then hand it to every part the group was
+        // made of. A stored group's root carries no session stamp, so its
+        // delink keeps falling back to the region start like a restored group.
         let mut carried: HashMap<u32, i64> = HashMap::new();
         for (root, parts) in &groups {
             if parts.len() < 2 {
@@ -48913,13 +48912,14 @@ mod tests {
 
     /// A delinked solo keeps the clock of the group it left. The pin's
     /// `DelinkFromGroup` hands the unlinked part the old root's `Rezzed`
-    /// (`SceneObjectGroup.cs` 4633, right after `new SceneObjectGroup(linkPart)`,
-    /// and the link-time inheritance at 4632/4735 that put it there), so in an
-    /// aged region the box's age reads from its own rez, not from the region's
-    /// whole uptime: a box rezzed minutes ago does not leave on the next due
-    /// backup frame (Q707). Two boxes rezzed this session link and one delinks
-    /// back out; the commits retire both parts' stamps and the frame carries
-    /// the old root's back over them, so the aged sweep takes neither.
+    /// (`SceneObjectGroup.cs` 4632 in the part overload, 4735 in the list
+    /// overload, each after `AddNewSceneObject` stood the new group up), so
+    /// in an aged region the box's age reads from its own rez, not from the
+    /// region's whole uptime: a box rezzed minutes ago does not leave on the
+    /// next due backup frame (Q707). Two boxes rezzed this session link and
+    /// one delinks back out; the commits retire both parts' stamps and the
+    /// frame carries the old root's back over them, so the aged sweep takes
+    /// neither.
     #[test]
     fn a_delinked_solo_keeps_the_clock_of_the_group_it_left() {
         let _limits = crate::parcels::limits_lock();
@@ -55204,7 +55204,7 @@ mod tests {
         // where it stood, its offset and parent clear, the old root's last
         // owner and rezzer come with it, and it keeps its own creation date.
         // The C# carries the old root's `Rezzed` here (`SceneObjectGroup.cs`
-        // 4633); these parts are stored, so their root carries no session
+        // 4632); these parts are stored, so their root carries no session
         // stamp and the delinked solo falls back to the region start like a
         // restored group — the stamp's carry lives in
         // `a_delinked_solo_keeps_the_clock_of_the_group_it_left` (Q707).
