@@ -48,6 +48,7 @@ pub mod remote_admin;
 pub mod remote_asset;
 pub mod rez_drive;
 pub mod script_http;
+pub mod service_door;
 pub mod settings;
 pub mod simulation;
 pub mod simulation_client;
