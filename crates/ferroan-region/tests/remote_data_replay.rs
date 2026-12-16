@@ -754,48 +754,12 @@ fn the_nomodule_section_matches_the_pin_recording() {
         .unwrap()
         .blocking_wait()
         .unwrap();
-    // The open returns without sleeping (15490), so the park the drive
-    // answers is the send's three seconds (15517, 15523), and a handler or
-    // trampoline that sleeps where the pin returns moves this number. It is
-    // not, however, a number the host always answers, so the check is against
-    // the set this section's own sleeps leave rather than against one of them.
-    //
-    // The drive's slices each run the handler under the engine's timed window
-    // (`kRegionStartQuanta`, 2.5 ms, in executor.cpp; eight slices to a
-    // drive). A runner that stalls inside one overruns it, the engine breaks
-    // the handler at the next safepoint and, past three times the quanta,
-    // adds a punishment sleep of five times the overrun (`Script.cpp`
-    // `tryYield`, `calculate_slowness_punishment`), and the start is answered
-    // at that break with the engine's park instead of the row's. PR #819's
-    // Windows check answered exactly that — 0.030583037, five times an 8.6 ms
-    // charge over the 2.5 ms quanta, with the two says the handler had made
-    // and the send not yet run — and docs/found/Q610.md records the same
-    // shape on ubuntu-latest at 0.6583549.
-    //
-    // The section's four calls sleep 0, 3, 3 and 1 seconds (LSLSystemAPI.cs
-    // 15490 returns, 15517, 15548 and 15563, the last two outside their
-    // catches and so on every path), in the script's order, so a drive broken
-    // at any safepoint answers 0, 3, 6 or 7 and the engine's punishment sits
-    // on top of whichever it was. A trampoline that sleeps where the pin
-    // returns — the open's one second (15509) — answers 1, 4, 7 or 8 instead.
-    // The two sets meet at 7 alone, so 1, 4 and 8 are refused whatever the
-    // host did, and 3 is the recording's answer: a drive that ran to the send.
-    // The punishment is a computed float, so an exact comparison against those
-    // three cannot collide with a correct run short of a stall of exactly
-    // 202.5, 802.5 or 1602.5 ms.
-    let (park, finished) = match &started {
-        RegionScriptOutcome::Started {
-            sleep, finished, ..
-        } => (*sleep, *finished),
-        other => panic!("the no-module section did not start: {other:?}"),
-    };
+    // The open returns without sleeping (15490), so the park is the send's
+    // three seconds (15523): a handler or trampoline that sleeps where the
+    // pin returns moves this number.
     assert!(
-        !(park == 1.0 || park == 4.0 || park == 8.0),
-        "the no-module section started with a park only a trampoline that sleeps where the pin returns leaves: {started:?}"
-    );
-    assert!(
-        park == 3.0 || !finished,
-        "the no-module section neither answered the send's three-second park nor was broken inside its window: {started:?}"
+        matches!(started, RegionScriptOutcome::Started { sleep, .. } if sleep == 3.0),
+        "the no-module section did not start with the send's three-second park: {started:?}"
     );
 
     let mut all = Notes::default();
