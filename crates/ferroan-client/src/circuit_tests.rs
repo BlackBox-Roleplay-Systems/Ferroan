@@ -792,6 +792,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionInfo(_)
             | SceneCall::SetTerrainTextures(_)
             | SceneCall::SetTerrainHeights(_)
+            | SceneCall::SetRegionTerrain(_)
             | SceneCall::RefreshMapVisibility
             | SceneCall::RequestRegionInfo
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
@@ -3017,6 +3018,7 @@ async fn complete_movement_send_path_matches_captured_csharp_arrival() {
         teleport: None,
         source_hop: None,
         return_slot: None,
+        movement: None,
         updates: None,
         bake: None,
     };

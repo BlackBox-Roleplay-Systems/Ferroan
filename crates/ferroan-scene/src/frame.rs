@@ -110,21 +110,22 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_UNIX_TIME, SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK, SCENE_GROUND,
     SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE,
     SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE,
-    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD,
+    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
     SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
     SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_VEHICLE_FLAGS, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
-    SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
-    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
-    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES,
-    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM,
-    SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM, SCENE_SET_VEHICLE_ROTATION_PARAM,
+    SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM, SCENE_START_ANIMATION,
+    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -189,7 +190,7 @@ use crate::set_appearance::{
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
-    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
+    LinkMember, MediaFacts, PartFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
 };
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -1745,6 +1746,23 @@ pub(crate) enum Request {
         terrain: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<usize>,
     },
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756) assigns the water height and the
+    /// two terraforming limits of `RegionSettings`, runs `SetWaterLevel` when
+    /// physics is on and the height changed (747-748), and then hands the tail
+    /// to the region's worker. The reply is `Refused` on the non-finite return
+    /// at 728-729, where nothing was assigned and no tail step runs.
+    WriteWater {
+        write: crate::region_info::WaterWrite,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
+    /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
+    /// the frame reads the region's two stored terraforming limits and runs the
+    /// same write. The reply is the same as [`Request::WriteWater`]'s.
+    ChangeWaterHeight {
+        height: f32,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -2054,6 +2072,13 @@ pub(crate) enum Request {
     PartKeyframe {
         local_id: u32,
         reply: oneshot::Sender<Option<KeyframeMotion>>,
+    },
+    /// The rotation, spin and look-at state one part carries, for the Q467
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartLookAtState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartLookAtState>>,
     },
     /// The vehicle parameter store one part carries, for the Q472 scene-call
     /// replay test. Test-only. The outer `None` is a part the scene does not
@@ -4864,6 +4889,45 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756)'s assignment of the water height
+    /// and the two terraforming limits, with its `SetWaterLevel` when physics
+    /// is on and the height changed (747-748).
+    ///
+    /// The answer is [`WaterApplied::Refused`](crate::region_info::WaterApplied::Refused)
+    /// on the non-finite return at 728-729, where nothing was assigned and the
+    /// region's worker runs none of the tail steps (753-755); otherwise it
+    /// carries the post-write model, which the worker persists, and whether the
+    /// level reached the physics hand-off.
+    pub fn write_water(
+        &self,
+        write: crate::region_info::WaterWrite,
+    ) -> Result<Pending<crate::region_info::WaterApplied>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteWater { write, reply })?;
+        Ok(answer)
+    }
+
+    /// `ChangeWaterHeight` (2313-2325): the water height a script asked for,
+    /// with the region's two stored terraforming limits read off the live
+    /// model and cast `(float)` as 2316 and 2317 do. A stored limit outside
+    /// the method's 0-to-100 and −100-to-0 ranges is therefore clamped by a
+    /// call that meant to move only the water.
+    ///
+    /// The pin reaches this through `OnRequestChangeWaterHeight`
+    /// (`OSSL_Api.cs` 1488-1492 for `osSetRegionWaterHeight`, subscribed at
+    /// `EstateManagementModule.cs` 104). The function body is P4.G15.2 (Q518),
+    /// which is gated on this row, so no caller installs it yet and this is the
+    /// seam that row calls.
+    pub fn change_water_height(
+        &self,
+        height: f32,
+    ) -> Result<Pending<crate::region_info::WaterApplied>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ChangeWaterHeight { height, reply })?;
+        Ok(answer)
+    }
+
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
     pub fn parcel_request(
         &self,
@@ -6758,6 +6822,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The rotation, spin and look-at state one part carries, for the Q467
+    /// replay: the stored scene's own read, on the frame thread, after the
+    /// writes the script made landed in frame order. `None` is a part the
+    /// scene does not carry, which the replay tells apart by the local id it
+    /// resolved first.
+    #[cfg(test)]
+    pub(crate) fn part_look_at_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<crate::stored_scene::PartLookAtState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartLookAtState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// The vehicle parameter store one part carries, for the Q472 scene-call
     /// replay: the stored scene's own read, on the frame thread, after the
     /// write the script made landed in frame order. The outer `None` is a part
@@ -7803,6 +7882,30 @@ fn answer(
         Request::SendRegionHandshake { terrain, reply } => {
             let _ = reply.send(scene.send_region_handshake_to_all(&terrain));
         }
+        Request::WriteWater { write, reply } => {
+            let _ = reply.send(apply_water(scene, write));
+        }
+        Request::ChangeWaterHeight { height, reply } => {
+            // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
+            // and `…TerrainLowerLimit`, read off the live model the same way
+            // 734 reads the water height. The sun arguments 2318, 2319, 2320
+            // and 2325 pass are the settings' and the estate's own; 743-745
+            // leave the settings' three assignments commented out and the
+            // method never assigns the estate's, so the frame does not read
+            // them.
+            let (raise, lower) = (
+                scene.region_info.settings.terrain_raise_limit,
+                scene.region_info.settings.terrain_lower_limit,
+            );
+            let _ = reply.send(apply_water(
+                scene,
+                crate::region_info::WaterWrite {
+                    water_height: height,
+                    terrain_raise_limit: raise as f32,
+                    terrain_lower_limit: lower as f32,
+                },
+            ));
+        }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
@@ -8245,6 +8348,11 @@ fn answer(
         Request::PartKeyframe { local_id, reply } => {
             let motion = scene.objects.part_keyframe(local_id);
             let _ = reply.send(motion);
+        }
+        #[cfg(test)]
+        Request::PartLookAtState { local_id, reply } => {
+            let state = scene.objects.part_look_at_state(local_id);
+            let _ = reply.send(state);
         }
         #[cfg(test)]
         Request::PartVehicle { local_id, reply } => {
@@ -9487,6 +9595,34 @@ fn apply_complexity_refusals(physics: &Physics, scene: &mut Scene) {
         // cleared flags make them.
         sync_prim_bodies(physics, scene, false);
     }
+}
+
+/// `SetRegionTerrainSettings`'s write onto the live model and its
+/// `SetWaterLevel` decision (Q622), shared by the (260) packet's three
+/// arguments and `ChangeWaterHeight`'s stored ones.
+///
+/// 736, 739 and 740 assign the model, which is what
+/// [`TerrainFrame::send_region_info_to_all`] builds the `RegionInfo` packet
+/// from and what the region's worker persists. The gate at 747-748 decides
+/// only the push: 736 assigns `RegionSettings.WaterHeight` whatever it says,
+/// and Ferroan's `water_height` is that setting — `llWater`
+/// (`LSLSystemAPI.cs` 10253-10256) and `GetNewRezLocation` read it, not the
+/// physics scene's copy — so the setting moves here and `water_pending`,
+/// which the hand-off pushes as `SetWaterLevel` pushes the backend, only when
+/// physics is on and the height changed.
+fn apply_water(
+    scene: &mut Scene,
+    write: crate::region_info::WaterWrite,
+) -> crate::region_info::WaterApplied {
+    let applied = write.apply(&mut scene.region_info.settings, scene.physics_enabled);
+    if let crate::region_info::WaterApplied::Done(done) = &applied {
+        scene.water_height = done.settings.water_height as f32;
+        if done.water_level {
+            // 748 passes the method's own clamped float, not the property's.
+            scene.water_pending = Some(done.water_height);
+        }
+    }
+    applied
 }
 
 /// Push the water height a `WaterHeight` request stored to the worker, as
@@ -15622,6 +15758,10 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_LOOK_AT => self.scene_look_at(call),
+            SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
+            SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
+            SCENE_TARGET_OMEGA => self.scene_target_omega(call),
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
@@ -16054,6 +16194,233 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
+    /// Pin10 `7dbaf74dd6` — the levelling rotation, then `llRotLookAt`. The
+    /// null host returns (11268); a target whose squared distance from the
+    /// group's position is below `0.0001` returns before anything runs
+    /// (11276-11277). `from` is the group's absolute position, the root's
+    /// `GroupPosition` (`SceneObjectGroup.cs` 931-934), and `current` the
+    /// group rotation the `GroupRotation` getter answers (634-637): the
+    /// root's stored rotation. Ferroan holds no actors, so the pin getter's
+    /// actor refresh (999-1009) has no counterpart here; the harness's inert
+    /// actor answers the identity over it, which is why the recording reads
+    /// the stored offset by reflection and levels its chains on the phantom
+    /// roots, which hold no actor. The arithmetic is
+    /// [`crate::look_at::levelled_rotation`], the pin's library to the bit.
+    fn scene_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and the gone part: nothing runs.
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vector is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llLookAt arrived without its vector".into());
+        };
+        let Some(strength) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llLookAt arrived without its strength".into());
+        };
+        let Some(damping) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llLookAt arrived without its damping".into());
+        };
+        let Some((from, _)) = self.objects.part_positions(facts.root_local_id) else {
+            return gone;
+        };
+        // The describe above resolved the root through the same runtime map and
+        // by_local_id index this read resolves, so within the frame loop the two
+        // cannot disagree; should they ever, the pin's gone-part answer is the
+        // void — not a levelling built on an identity the part does not hold.
+        let Some(current) = self
+            .objects
+            .script_part(facts.root_local_id)
+            .map(|part| part.rotation)
+        else {
+            return gone;
+        };
+        let Some(rotation) = crate::look_at::levelled_rotation(from, current, [*x, *y, *z]) else {
+            // The zero-distance refusal (11276-11277).
+            return gone;
+        };
+        self.apply_rot_look_at(local_id, &facts, physical, rotation, *strength, *damping)
+    }
+
+    /// `llStopLookAt` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11302-11306 — the null host returns, and the group's `StopLookAt`
+    /// (`SceneObjectGroup.cs` 3846-3859) switches the root's look-at off.
+    /// The group-level actor switch (3852-3855) is inert this turn: no actor
+    /// holds a rotation target. The part-level body (3377-3394) lowers the
+    /// flag and zeroes the root's angular velocity only when it was active,
+    /// no rotate-drag holds a spin and no actor-held target was released —
+    /// the drag never exists here and the release always answers false, so
+    /// the active flag is the whole condition.
+    fn scene_stop_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        if self.objects.stop_look_at(facts.root_local_id) {
+            self.objects
+                .zero_angular_velocity_silent(facts.root_local_id);
+        }
+        gone
+    }
+
+    /// `llRotLookAt` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11308-11327. The physical branch hands the group the quaternion
+    /// (`SceneObjectGroup.RotLookAt` 3808-3832, which refuses an attachment
+    /// and delegates a child to the root, arming the root's APID fields —
+    /// `SceneObjectPart.RotLookAt` 3329-3359); the non-physical branch stops
+    /// any running look-at first, then writes the rotation: the root through
+    /// `UpdateGroupRotationR` (5973-5976) and a child through its own
+    /// `UpdateRotation`, the split `m_host.LinkNum < 2` draws (the root is 0
+    /// solo and 1 linked; children start at 2, `SceneObjectGroup.cs`
+    /// 2898/2912-2915). [`Self::apply_rot_look_at`] runs both branches.
+    fn scene_rot_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return gone;
+        };
+        let Some(target) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its rotation".into());
+        };
+        let Some(strength) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its strength".into());
+        };
+        let Some(damping) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its damping".into());
+        };
+        self.apply_rot_look_at(local_id, &facts, physical, *target, *strength, *damping)
+    }
+
+    /// The `llRotLookAt` body applied to a resolved quaternion: the physical
+    /// branch arms the root, the non-physical branch stops and writes. The
+    /// guards the pin runs before them — the null host, the gone part,
+    /// `UsesPhysics` — belong to the callers, which read the root's flags.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_rot_look_at(
+        &self,
+        local_id: u32,
+        facts: &PartFacts,
+        physical: bool,
+        target: [f32; 4],
+        strength: f32,
+        damping: f32,
+    ) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        if physical {
+            // The group refuses an attachment (3814-3815); the pin's own
+            // actor writes are commented out (3820-3828) and the queue feeds
+            // a pump this turn does not run.
+            if facts.attachment {
+                return gone;
+            }
+            self.objects
+                .arm_look_at(facts.root_local_id, target, strength, damping);
+            return gone;
+        }
+        // The non-physical branch (11317-11326): clear any active look-at on
+        // the root first — which zeroes the root's spin when the root was
+        // armed — then write the rotation.
+        if self.objects.stop_look_at(facts.root_local_id) {
+            self.objects
+                .zero_angular_velocity_silent(facts.root_local_id);
+        }
+        // `LinkNum < 2`: the root rotates the group, a child rotates itself.
+        let addressed = if facts.is_root {
+            facts.root_local_id
+        } else {
+            local_id
+        };
+        if self.objects.script_update_rotation(addressed, target) {
+            // `UpdateRotation`'s `ScheduleTerseUpdate` (5192-5196, 3442-
+            // 3469): a terse offer for the written part, which an attachment
+            // rides as a full (3457-3463).
+            let offer = if facts.attachment {
+                Offer::Full(addressed)
+            } else {
+                Offer::Terse(addressed)
+            };
+            self.offer_edit(&[offer]);
+        }
+        gone
+    }
+
+    /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
+    /// returns; the prim the script names spins, so a child writes its own
+    /// angular velocity, not the root's. The physical-actor branch
+    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
+    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
+    /// exists — and every harness recording takes the else branch: a gain of
+    /// zero stops the spin, and otherwise the axis times the spin rate, the
+    /// axis not normalized (the pin's doc at 11210-11217).
+    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
+    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
+    /// `!=` — a NaN omega differs from the stored one — and the drag's
+    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
+    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
+    /// setter's NaN/infinity guard, the revised block, the stamp and the
+    /// terse offer.
+    fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its axis".into());
+        };
+        let Some(spinrate) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its spin rate".into());
+        };
+        let Some(gain) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
+        };
+        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
+        // The describe above resolved the addressed part through the same
+        // runtime map and by_local_id index this read resolves, so within the
+        // frame loop the two cannot disagree; should they ever, the pin's
+        // gone-part answer is the void — not a gate read against a zero the
+        // part does not hold.
+        let Some(current) = self
+            .objects
+            .script_part(local_id)
+            .map(|part| part.angular_velocity)
+        else {
+            return gone;
+        };
+        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
+            && self.objects.script_angular_velocity(local_id, omega)
+        {
+            let offer = if facts.attachment {
+                Offer::Full(local_id)
+            } else {
+                Offer::Terse(local_id)
+            };
+            self.offer_edit(&[offer]);
+        }
+        gone
     }
 
     /// `llScaleByFactor` (Q498): the pin's body at `LSLSystemAPI.cs`
@@ -23234,6 +23601,7 @@ mod tests {
     mod inertia_replay;
     mod instant_message_replay;
     mod keyframed_replay;
+    mod lookat_replay;
     mod make_notecard_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
@@ -41341,6 +41709,308 @@ mod tests {
                 .blocking_wait()
                 .unwrap(),
             crate::terrain_handshake::TerrainApplied::Ignored
+        );
+    }
+
+    /// One take of a feed, split into the `RegionInfo` packets and the
+    /// `RegionHandshake` packets it holds, each in queue order (Q622).
+    ///
+    /// `take_avatar_packets` is destructive, so a test cannot read the two
+    /// kinds with two calls on one feed: the second sees the empty queue the
+    /// first left behind, and an assertion on it can never fail. A water write
+    /// that reused Q621's `sendRegionHandshakeToAll` tail — the one departure
+    /// the row's criterion forbids — would then pass a test that read the two
+    /// kinds one at a time. Taking the feed once and classifying the whole
+    /// batch is what makes "753-755 send no handshake on this path" a claim
+    /// this test can lose.
+    fn fan_out(
+        feed: &ViewerFeed,
+    ) -> (
+        Vec<ferroan_protocol::msgs::RegionInfo>,
+        Vec<ferroan_protocol::msgs::RegionHandshake>,
+    ) {
+        let mut infos = Vec::new();
+        let mut handshakes = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::RegionInfo(info) => infos.push(*info),
+                AvatarPacket::RegionHandshake(handshake) => handshakes.push(*handshake),
+                _ => {}
+            }
+        }
+        (infos, handshakes)
+    }
+
+    /// The three water arguments of one write, at the values the fixture's
+    /// `water260` rows use.
+    fn water_write(water: f32, raise: f32, lower: f32) -> crate::region_info::WaterWrite {
+        crate::region_info::WaterWrite {
+            water_height: water,
+            terrain_raise_limit: raise,
+            terrain_lower_limit: lower,
+        }
+    }
+
+    /// Q622's water write through the real feed: `WriteWater` moves the
+    /// installed model, the next `SendRegionInfoPacketToAll` (753) is the
+    /// packet every open client gets with the three new values, and **no**
+    /// handshake goes out. That last is the row's own criterion and the one
+    /// thing that tells this path apart from Q621's two terrain methods
+    /// (681-683, 710-712), which resend one — a port that reused their tail
+    /// would pass every settings assertion here and fail this.
+    ///
+    /// Two open viewers and one closed circuit, as Q621's handshake test does:
+    /// 753 is `Scene.ForEachClient` (2202-2209) and one viewer would not tell
+    /// a walk from a single send. The builder is installed so an empty
+    /// `handshakes` feed is the walk having run and sent nothing, and not the
+    /// no-builder case.
+    #[test]
+    fn a_water_write_fans_the_packet_out_and_sends_no_handshake() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let open_one = Uuid::from_u128(6221);
+        let open_two = Uuid::from_u128(6222);
+        let closed = Uuid::from_u128(6223);
+        let (_, feed_one, _) = attach(&frame, open_one);
+        let (_, feed_two, _) = attach(&frame, open_two);
+        let closed_feed = attach_closed(&frame, closed);
+        frame
+            .set_region_info_model(crate::region_info::RegionInfoModel::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &crate::terrain_handshake::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // 250 above the panel's 100 m, so the clamp and the assignment are
+        // told apart: the packet carries 100 and not 250.
+        let written = frame
+            .write_water(water_write(250.0, 20.0, -30.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let crate::region_info::WaterApplied::Done(done) = written else {
+            panic!("the arguments are finite");
+        };
+        assert_eq!(done.water_height, 100.0, "730 clamps to the panel maximum");
+        assert_eq!(done.last_water_height, 20.0, "734 read the stored height");
+        assert!(done.water_level, "physics is on and the height changed");
+
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            2,
+            "the two open circuits, not the closed one"
+        );
+        for feed in [&feed_one, &feed_two] {
+            let (queued, sent) = fan_out(feed);
+            assert_eq!(queued.len(), 1, "one packet per open client");
+            assert_eq!(queued[0].region_info.water_height, 100.0);
+            assert_eq!(queued[0].region_info.terrain_raise_limit, 20.0);
+            assert_eq!(queued[0].region_info.terrain_lower_limit, -30.0);
+            assert!(sent.is_empty(), "753-755 send no handshake on this path");
+        }
+        let (closed_infos, closed_sent) = fan_out(&closed_feed);
+        assert!(closed_infos.is_empty());
+        assert!(closed_sent.is_empty());
+
+        // 728-729: a value that is not a number returns before the first
+        // assignment, so the model keeps what it had and the next fan-out
+        // still carries the written values. The fan-out here is the test's own
+        // because the worker's is not this test's; what the refusal proves is
+        // that nothing was assigned.
+        assert_eq!(
+            frame
+                .write_water(water_write(f32::NAN, 20.0, -30.0))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::region_info::WaterApplied::Refused
+        );
+        let _ = feed_one.take_avatar_packets(usize::MAX);
+        frame
+            .send_region_info_to_all()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let (queued, sent) = fan_out(&feed_one);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued[0].region_info.water_height, 100.0,
+            "the refusal stored nothing"
+        );
+        assert!(
+            sent.is_empty(),
+            "the re-send after the refusal carries no handshake either"
+        );
+    }
+
+    /// `llWater`'s answer through the frame's own request channel, the shape
+    /// `FrameBridge::deliver` uses (Q457). This is the **scene's** stored
+    /// height, `RegionSettings.WaterHeight` at the pin and the field `scene_water`
+    /// answers from; [`TerrainFrame::scene_water_height`] is the physics
+    /// worker's copy, and with 747's gate closed the two part company, which is
+    /// what the test below reads them both for.
+    fn stored_water(frame: &TerrainFrame) -> f32 {
+        use ferroan_scripting::{SceneArgs, SessionId};
+        let (reply, answer) = std::sync::mpsc::channel();
+        frame
+            .request(Request::ScriptScene {
+                call: SceneCall {
+                    func: SCENE_WATER,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner: SceneOwner::Part(Uuid::nil()),
+                    item: None,
+                    args: SceneArgs::default(),
+                },
+                reply,
+            })
+            .expect("the frame is running");
+        match answer.recv().expect("the frame did not answer") {
+            SceneAnswer::Value(SceneValue::Float(height)) => height,
+            other => panic!("llWater answered {other:?}"),
+        }
+    }
+
+    /// 747-748 through the frame, and `ChangeWaterHeight` (2313-2325).
+    ///
+    /// The level is read back twice, because the pin has two objects that move
+    /// apart. [`TerrainFrame::scene_water_height`] reads the physics worker's
+    /// copy, as the Q114 test reads it: the gate decides whether `water_pending`
+    /// is stored at all, and the hand-off is what pushes it. [`stored_water`]
+    /// reads the scene's own, which 736 assigns whatever the gate says and which
+    /// `llWater` answers — so with physics off the two part, and a port that
+    /// guarded both behind the gate would leave `llWater` reporting the
+    /// pre-write height. The second half is the row's other cited method —
+    /// `ChangeWaterHeight` forwards the height it was given and the region's two
+    /// stored limits, cast `(float)` at 2316 and 2317, so a stored limit outside
+    /// the method's range is clamped by a call that meant to move only the
+    /// water. That is the fixture's `water260 change stored_limits_out_of_range`
+    /// row.
+    #[test]
+    fn the_water_level_reaches_the_worker_only_through_the_gate() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let mut model = crate::region_info::RegionInfoModel::default();
+        // The oracle's seed, which the C# fresh defaults are not: raise 111.5
+        // and lower -111.5 sit inside the properties' ranges and outside the
+        // method's, so the clamps below have something to bite on.
+        model.settings.water_height = 21.5;
+        model.settings.terrain_raise_limit = 111.5;
+        model.settings.terrain_lower_limit = -111.5;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let worker_water = || {
+            frame
+                .scene_water_height()
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .unwrap()
+        };
+        // The startup level, which no write has touched yet.
+        assert_eq!(worker_water(), 20.0);
+
+        // Physics on and the height changed: 748 pushes.
+        let written = frame
+            .write_water(water_write(30.0, 50.0, -50.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(matches!(
+            written,
+            crate::region_info::WaterApplied::Done(ref done) if done.water_level
+        ));
+        assert_eq!(worker_water(), 30.0, "the hand-off pushed 748's level");
+
+        // Physics off: 736 still assigns the model and 753 still fans out, but
+        // the worker keeps the level physics stopped at.
+        assert!(!frame.set_physics("False").unwrap().blocking_wait().unwrap());
+        frame
+            .write_water(water_write(40.0, 50.0, -50.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            worker_water(),
+            30.0,
+            "747's first half is off, so SetWaterLevel does not run"
+        );
+        // The scene's own copy still moved: 736 assigns it whatever the gate
+        // says, and `llWater` reads it, so a region with physics off reports the
+        // new height to its scripts while the worker keeps the old level.
+        assert_eq!(
+            stored_water(&frame),
+            40.0,
+            "736 assigned the scene's height with the gate closed"
+        );
+
+        // `ChangeWaterHeight` with physics back on. The two writes above moved
+        // the stored limits to 50 and -50, so the seed goes back first: 2316
+        // and 2317 read the stored properties, and the fixture's `change
+        // stored_limits_out_of_range` row is the one that reads 111.5 and
+        // -111.5 and has 731 and 732 clamp them.
+        let mut model = crate::region_info::RegionInfoModel::default();
+        model.settings.water_height = 21.5;
+        model.settings.terrain_raise_limit = 111.5;
+        model.settings.terrain_lower_limit = -111.5;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(frame.set_physics("True").unwrap().blocking_wait().unwrap());
+        let written = frame
+            .change_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let crate::region_info::WaterApplied::Done(done) = written else {
+            panic!("the arguments are finite");
+        };
+        assert_eq!(done.settings.water_height, 30.0);
+        assert_eq!(
+            done.settings.terrain_raise_limit, 100.0,
+            "2316 read 111.5 and 731 clamped it"
+        );
+        assert_eq!(
+            done.settings.terrain_lower_limit, -100.0,
+            "2317 read -111.5 and 732 clamped it"
+        );
+        assert!(done.water_level, "21.5 became 30.0 with physics on");
+        assert_eq!(worker_water(), 30.0);
+        assert_eq!(
+            stored_water(&frame),
+            30.0,
+            "736 moved the scene's copy back"
+        );
+
+        // A non-finite height is refused the same way, and the stored limits
+        // stay where the last write left them.
+        assert_eq!(
+            frame
+                .change_water_height(f32::NAN)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::region_info::WaterApplied::Refused
+        );
+        assert_eq!(worker_water(), 30.0);
+        assert_eq!(
+            stored_water(&frame),
+            30.0,
+            "728-729 returned before 736, so neither copy moved"
         );
     }
 
