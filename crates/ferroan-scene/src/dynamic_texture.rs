@@ -816,7 +816,16 @@ mod tests {
         let asset = build_asset(owner, "Local image", data.clone(), DISP_TEMP | DISP_EXPIRE);
         assert!(asset.name.starts_with("DynamicImage"));
         let suffix: i32 = asset.name["DynamicImage".len()..].parse().unwrap();
-        assert!((1..NAME_RANDOM_LIMIT).contains(&suffix));
+        // The literal, not the constant: a bound test derived from its own
+        // constant cannot kill the constant. The pin's range is
+        // `Util.RandomClass.Next(1, 10000)` (DynamicTextureModule.cs 525),
+        // and `dynamic_texture_replay.rs` asserts the same literal.
+        const PIN_NAME_LIMIT: i32 = 10000;
+        assert_eq!(
+            NAME_RANDOM_LIMIT, PIN_NAME_LIMIT,
+            "the name bound is the pin's"
+        );
+        assert!((1..PIN_NAME_LIMIT).contains(&suffix));
         assert_eq!(asset.type_code, 0);
         assert!(asset.local);
         assert!(asset.temporary);
@@ -865,10 +874,17 @@ mod tests {
         assert_eq!(rendered.width, params.width);
         assert_eq!(rendered.height, params.height);
         assert!(!rendered.data.is_empty(), "the codestream is not empty");
-        // The pin's JPEG 2000 signature: the JP2 box starts with the
-        // capture rectangle's family — Ferroan's encoder writes the same
-        // codestream family the oracle records.
-        assert!(rendered.data.len() > 8);
+        // The pin's JPEG 2000 signature, the four bytes the recording
+        // carries for every data case (`data_head_hex` ff 4f ff 51): the
+        // start-of-codestream marker and the start-of-header marker every
+        // raw codestream opens with. Ferroan's encoder writes the same
+        // codestream family the oracle records; the replay compares these
+        // against the recording, and this test pins the family here.
+        assert_eq!(
+            rendered.data.get(..4),
+            Some([0xffu8, 0x4f, 0xff, 0x51].as_slice()),
+            "the codestream does not start at the raw markers"
+        );
     }
 
     #[test]
