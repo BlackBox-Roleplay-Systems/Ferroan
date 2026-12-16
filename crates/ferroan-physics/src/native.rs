@@ -21886,8 +21886,9 @@ mod tests {
     }
 
     /// The forwarding: a child's lock goes to its root (2152), on both routes
-    /// the scene knows — the membership `link` recorded (`linked_to`) and the
-    /// root a part carries in its own entry before the drain welds it
+    /// the scene knows — the membership the weld recorded (`linked_to`, the
+    /// only route a welded child has: the absorb left it no entry of its own)
+    /// and the root a part carries in its own entry before the drain welds it
     /// (`link_root`) — and the root's byte replaces, as C#'s store does
     /// (`_rotationLocks = (byte)(axislocks & 0x0E);`, 2153 — core accumulates
     /// in the part's byte and hands the whole thing over).
@@ -21895,19 +21896,26 @@ mod tests {
     fn a_child_forwards_its_lock_to_its_root() {
         let _hold = hold_jolt();
         run_scene(|scene| {
+            // The root and a child the link names; the drain welds them.
             assert_eq!(
                 scene.sync_prims(
                     &[],
                     &[
                         force_test_box(5521, 5521, [128.0, 128.0, 40.0], true),
                         force_test_box(5522, 5521, [132.0, 128.0, 40.0], true),
-                        force_test_box(5523, 5521, [136.0, 128.0, 40.0], true),
                     ],
                 ),
-                3
+                2
             );
             assert!(scene.link_prim(5522, 5521), "the link was refused");
-            // The recorded-membership route.
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&5522),
+                "the weld did not absorb the child's entry"
+            );
+            // The recorded-membership route: the welded child has no entry of
+            // its own, so its lock can only reach the root through the
+            // membership the weld recorded.
             assert!(scene.lock_angular_motion(5522, 0x02).is_ok());
             assert_eq!(
                 scene.prims[&5521].axis_locks, 0x02,
@@ -21917,16 +21925,16 @@ mod tests {
                 scene.prims[&5521].rotation_locks, 1,
                 "the root's record did not take the forwarded lock"
             );
+            // The placed-but-unwelded route: 5523 carries the root in its own
+            // entry and no drain has run since its place. The root's new byte
+            // replaces the old one, and the child's entry keeps zero.
             assert_eq!(
-                scene.prims[&5522].axis_locks, 0,
-                "the child stored a byte of its own"
+                scene.sync_prims(
+                    &[],
+                    &[force_test_box(5523, 5521, [136.0, 128.0, 40.0], true)],
+                ),
+                1
             );
-            assert_eq!(
-                scene.prims[&5522].rotation_locks, 0,
-                "the child's record took the lock"
-            );
-            // The placed-but-unwelded route: 5523 carries the root in its
-            // entry. The root's new byte replaces the old one.
             assert!(scene.lock_angular_motion(5523, 0x04).is_ok());
             assert_eq!(
                 scene.prims[&5521].axis_locks, 0x04,
@@ -21935,6 +21943,10 @@ mod tests {
             assert_eq!(
                 scene.prims[&5521].rotation_locks, 2,
                 "the record did not follow the replacement"
+            );
+            assert_eq!(
+                scene.prims[&5523].axis_locks, 0,
+                "the child stored a byte of its own"
             );
             // A local the scene does not hold is refused.
             assert_eq!(
@@ -21966,7 +21978,11 @@ mod tests {
             );
             assert!(scene.link_prim(5532, 5531), "the link was refused");
             // The drain welds the child into the root's compound.
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&5532),
+                "the weld did not absorb the child's entry"
+            );
             assert!(scene.lock_angular_motion(5531, 0x02).is_ok());
             assert_eq!(
                 scene.prims[&5531].rotation_locks, 1,
@@ -22479,8 +22495,14 @@ mod tests {
                 2
             );
             assert!(scene.link_prim(5622, 5621), "the link was refused");
-            // The drain welds the child into the root's compound.
-            scene.advance(1, 1.0 / 11.0, 6)?;
+            // The drain welds the child into the root's compound, and the
+            // weld is what records the membership the delink's full route
+            // reads.
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&5622),
+                "the weld did not absorb the child's entry"
+            );
             // The child's lock goes to the root (2152).
             assert!(scene.lock_angular_motion(5622, 0x02).is_ok());
             assert_eq!(scene.prims[&5621].axis_locks, 0x02, "the root's byte");
@@ -22517,6 +22539,12 @@ mod tests {
                 scene.prims[&5621].axis_locks, 0x02,
                 "the root's byte moved to the child"
             );
+            // The drain releases the compound the child left, as the pin's
+            // next drain does, so the torque below steps the child's own
+            // body and nothing else — without it the child's new body
+            // interpenetrates the stale compound and the solver separates
+            // them with a spin of its own.
+            scene.drain_dirty_links();
             scene.add_angular_force(5622, [0.0, 100.0, 0.0], true)?;
             scene.advance(1, 1.0 / 11.0, 6)?;
             let state = scene.prim_state(5622).expect("state");
