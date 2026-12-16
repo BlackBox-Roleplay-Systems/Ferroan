@@ -1,0 +1,5 @@
+# D125
+
+| # | Decision | Chosen | Notes |
+| --- | --- | --- | --- |
+| D125 | A script only YEngine can compile | Ferroan refuses it, names the object and the script, and the operator keeps that object on a C# region until it is ported | D10 still leaves YEngine's extensions unsupported. A script counts when Pin8 would route it to YEngine and `slua`'s compile refuses it. The routes are a saved engine choice of YEngine when that engine is loaded, a `//YEngine:` header when that engine is loaded, saved YEngine state (step 4, `Scene.Inventory.cs` 177–188) and a YEngine default engine (step 6, 201). A `yoption` or `yoptions;` body is not a route. The tokenizer match is case-insensitive (`strcasecmp`, `MMRScriptTokenize.cs` 612 and 622). The report calls `log_boundary` with route `script.yengine-only`, naming the object, the item and the reason. The route is not a catalog id, so it has no LIMITS.md row. Settled by the maintainer on 26 November 2026. P4.29. [PHASE4-SCRIPTING.md](../plans/PHASE4-SCRIPTING.md) section 6, Q9 |
