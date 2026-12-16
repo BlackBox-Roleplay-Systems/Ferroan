@@ -37,6 +37,11 @@ pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
 pub const REGION_DISPATCH: &str = "region.dispatch";
 pub const REGION_DISPATCH_CHILDREN: &str = "region.dispatch-children";
 pub const REGION_OVERLAPPING_LOGINS: &str = "region.overlapping-logins";
+/// One circuit's queued movement-complete events for the region's Hypergrid
+/// arrival listener, past whose depth a fired event drops with this readout
+/// (`crates/ferroan-client/src/circuit.rs` fires, `crates/ferroan-region`
+/// arms and drains).
+pub const REGION_MOVEMENT_LISTENER: &str = "region.movement-listener";
 pub const UDP_CIRCUIT_INBOX: &str = "udp.circuit-inbox";
 pub const UDP_PENDING_LOGINS: &str = "udp.pending-logins";
 pub const UDP_PENDING_LOGIN_BURST: &str = "udp.pending-login-burst";
@@ -854,6 +859,9 @@ pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
 
 /// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
 pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
+
+/// Entries the dynamic-texture reuse cache holds.
+pub const DYNAMIC_TEXTURE_CACHE_ENTRIES: &str = "modules.dynamic-texture-cache-entries";
 
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";

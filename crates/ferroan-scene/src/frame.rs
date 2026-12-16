@@ -90,44 +90,47 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
-    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE,
-    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
-    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
-    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
-    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
-    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
-    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB,
+    SCENE_DETECTED_POS, SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL,
+    SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS,
+    SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER,
+    SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI,
+    SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK,
+    SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE,
+    SCENE_GET_LINK_NOTECARD_SEGMENT, SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
+    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
+    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
+    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE,
+    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
+    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
-    SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
+    SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR,
-    SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
-    ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink,
-    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
-    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
-    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
+    ItemFacts, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock,
+    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
+    SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone,
+    ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -136,7 +139,9 @@ use uuid::Uuid;
 use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
 };
-use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation};
+use crate::avatars::{
+    AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation,
+};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -184,7 +189,7 @@ use crate::set_appearance::{
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
-    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
+    LinkMember, MediaFacts, PartFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
 };
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -1740,9 +1745,33 @@ pub(crate) enum Request {
         terrain: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<usize>,
     },
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756) assigns the water height and the
+    /// two terraforming limits of `RegionSettings`, runs `SetWaterLevel` when
+    /// physics is on and the height changed (747-748), and then hands the tail
+    /// to the region's worker. The reply is `Refused` on the non-finite return
+    /// at 728-729, where nothing was assigned and no tail step runs.
+    WriteWater {
+        write: crate::region_info::WaterWrite,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
+    /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
+    /// the frame reads the region's two stored terraforming limits and runs the
+    /// same write. The reply is the same as [`Request::WriteWater`]'s.
+    ChangeWaterHeight {
+        height: f32,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
+    /// The resolved `[Dwell]` section, installed before logins (Q654):
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
+    /// before the first client.
+    DwellModule {
+        enabled: bool,
         reply: oneshot::Sender<()>,
     },
     /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
@@ -2043,6 +2072,13 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<KeyframeMotion>>,
     },
+    /// The rotation, spin and look-at state one part carries, for the Q467
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartLookAtState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartLookAtState>>,
+    },
     /// The stored render-material state of one part, for the scene-call
     /// replay test (Q505). Test-only.
     #[cfg(test)]
@@ -2263,6 +2299,13 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
+    /// parcel, or silence when the parcel is missing, its `LandData` is null
+    /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
+    ParcelDwellRequest {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -2433,6 +2476,18 @@ enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
+    /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
+    /// `osLoopSound`).
+    LoopSound(crate::sound::LoopSound),
+    /// `ISoundModule.SendSound` (`SoundModule.cs` 370–425). The script rows
+    /// that call it are P4.S10 and P4.S20 (`llPlaySounds`, `llTriggerSound`,
+    /// `osPlaySound` and their link forms).
+    SendSound(crate::sound::SendSound),
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
+    /// gain change `llAdjustSoundVolume` and `osAdjustSoundVolume` reach
+    /// (P4.S10 and P4.S20).
+    AdjustSoundGain(crate::sound::GainChange),
     /// The (260) `refreshmapvisibility` estate command (Q740):
     /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
     /// past the estate gate the region's dispatch closure runs. The frame
@@ -2660,6 +2715,36 @@ struct CameraWait {
     reply: mpsc::Receiver<ferroan_physics::CameraReply>,
 }
 
+/// One `PlayAttachedSound` call site's six arguments as the seam receives
+/// them, recorded by [`Scene::play_attached_sound`]'s test-only write into
+/// [`Scene::attached_seam`] and read back through
+/// [`TerrainFrame::attached_sound_seam_records`].
+///
+/// The pin's call at `SoundModule.cs` 396 and 423 is
+/// `PlayAttachedSound(soundID, part.OwnerID, part.UUID, volume, position,
+/// bflags)` into the signature at 122–124 — `(UUID soundID, UUID ownerID,
+/// UUID objectID, double gain, Vector3 position, byte flags)` — and while
+/// the body is Q613's empty seam the record is the only way a test sees
+/// what the call site passed: it is written from the seam's own parameters,
+/// so deleting the call empties the sink and reordering, swapping,
+/// substituting or unclamping any argument shows up here. The sink is
+/// test-only — the production build carries no field and no write — and
+/// its bound is the test's own post count. Q613 replaces the body and the
+/// record with it; its delivery then carries five of the six on the wire
+/// (`SendPlayAttachedSound(soundID, objectID, ownerID, (float)gain,
+/// flags)`, 147–148 and 158–159), and the test that pinned the sixth —
+/// `position`, which the pin's body never reads — hands the pinning over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
+struct AttachedSoundSeamRecord {
+    sound_id: Uuid,
+    owner_id: Uuid,
+    object_id: Uuid,
+    gain: f64,
+    position: [f32; 3],
+    flags: u8,
+}
+
 /// The presences, the attached viewers and the board their blocks read.
 struct Scene {
     presences: HashMap<Uuid, Avatar>,
@@ -2718,6 +2803,33 @@ struct Scene {
     /// values and no buy transfers, price 0 included. The frame's tests stand
     /// in for the module through this list.
     land_buy_listeners: Vec<crate::parcels::buy::LandBuyListener>,
+    /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
+    /// region's config resolved the `[Dwell]` section's `DwellModule` key.
+    /// False until the region installs it before logins, as the pin's
+    /// `Initialise` runs before the first client; while it is false
+    /// `OnNewClient` (92-95) subscribes nobody and a `ParcelDwellRequest`
+    /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
+    /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
+    dwell_module: bool,
+    /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
+    /// packs it with the parcel's last marked cell
+    /// (`LandObject.cs` 1271, 1292 through `Util.BuildFakeParcelID`), and
+    /// `TriggerSoundLimited` writes it into a triggered sound's packet
+    /// (`SoundModule.cs` 451, Q610). Zero until the region installs it
+    /// before logins, as the pin has no region info before the scene loads
+    /// its land. Every install path carries the same `RegionConfig::handle` —
+    /// `set_region_handle` for the dwell reply, the startup install beside
+    /// the region location (Q701b) and `set_sound` for the sound line — so
+    /// the install is idempotent.
+    ///
+    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
+    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
+    /// the region installs from its config at startup — the same word
+    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
+    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
+    /// handle against it (`LandManagementModule.cs` 2316) and derives the
+    /// reply's `GlobalX/Y` from its world metres (Q701b).
+    region_handle: u64,
     /// The world map module's registration on this scene
     /// (`WorldMapModule.AddRegion`, WorldMapModule.cs 156-181), which the
     /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
@@ -3107,18 +3219,6 @@ struct Scene {
     /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
     /// ini value.
     sound_max_distance: f32,
-    /// `RegionInfo.RegionHandle`, which `TriggerSoundLimited` writes into the
-    /// packet's `Handle` (`SoundModule.cs` 451). Zero until the region
-    /// installs it, as a scene with no region info has none.
-    ///
-    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
-    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
-    /// the region installs from its config at startup — the same word
-    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
-    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
-    /// handle against it (`LandManagementModule.cs` 2316) and derives the
-    /// reply's `GlobalX/Y` from its world metres (Q701b).
-    region_handle: u64,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
     /// Remote-load starts bound for the region's remote-load worker (Q452),
@@ -3154,6 +3254,16 @@ struct Scene {
     /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
     /// as `time_dilation` is shared with the region.
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// The attached-sound seam's record sink (Q612's first-pass review,
+    /// check 4): the six arguments [`Self::send_sound`]'s attached branch
+    /// passes to [`Self::play_attached_sound`], recorded by the seam's
+    /// test-only write so [`TerrainFrame::attached_sound_seam_records`] can
+    /// pin them while the body is Q613's. The same [`Arc`] the frame's
+    /// handle holds, as `wall_override` is shared. Tests only: the
+    /// production build carries no field and no write, so nothing bounds
+    /// the sink from outside — its bound is the test's own post count.
+    #[cfg(test)]
+    attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
@@ -3540,6 +3650,17 @@ pub struct TerrainFrame {
     /// handle side exists for the tests alone.
     #[cfg(test)]
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// The attached-sound seam's record sink (Q612's first-pass review,
+    /// check 4), the same [`Arc`] [`Scene::attached_seam`] holds and
+    /// [`Scene::play_attached_sound`]'s test-only write pushes into: the
+    /// six arguments the `SendSound` attached call site passes to
+    /// `PlayAttachedSound` (`SoundModule.cs` 396, 423), in arrival order.
+    /// The frame never writes it and the production code never reads it
+    /// from this side, as [`Self::wall_override`] is; the handle side
+    /// exists for [`Self::attached_sound_seam_records`] and the tests
+    /// alone.
+    #[cfg(test)]
+    attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
     /// The reporter's shared sums, the same [`Arc`] the frame thread holds and
     /// the stats timer publishes into. The region's status layer reads the
     /// last published figures and the last frame's scene counts through it
@@ -3746,6 +3867,12 @@ impl TerrainFrame {
         // The wall-clock verification cell (Q510), shared with the frame's
         // handle so a test injects the pin's `WallclockUtcNow` instant.
         let wall_override = Arc::new(Mutex::new(None));
+        // The attached-sound seam's record sink (Q612's first-pass review,
+        // check 4), shared with the frame's handle so a test reads back the
+        // six arguments the attached call site passed while the body is
+        // Q613's. Tests only: the production build has no field to fill.
+        #[cfg(test)]
+        let attached_seam = Arc::new(Mutex::new(Vec::new()));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -3804,6 +3931,8 @@ impl TerrainFrame {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             land_buy_listeners: Vec::new(),
+            dwell_module: false,
+            region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
@@ -3894,13 +4023,14 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            region_handle: 0,
             script_clock: FrameScriptClock::idle(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
+            #[cfg(test)]
+            attached_seam: Arc::clone(&attached_seam),
             wind,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -3963,6 +4093,8 @@ impl TerrainFrame {
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            #[cfg(test)]
+            attached_seam,
             stats,
         })
     }
@@ -4612,6 +4744,19 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
+    /// section's `DwellModule` key, as the region's config resolved it — on
+    /// when the key is `DefaultDwellModule` or absent with the section
+    /// present, and off without the section, where the module's `m_Enabled`
+    /// keeps its field initializer false (40). The region calls this once at
+    /// startup, before logins, as the pin's `Initialise` runs before the
+    /// first client; false until then.
+    pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
     /// `EconomyDataRequest`: the frame queues the money module's
     /// `EconomyData` when the region registered it, and nothing when it did
     /// not (`SampleMoneyModule.OnNewClient` subscribes only the registered
@@ -4788,6 +4933,45 @@ impl TerrainFrame {
     ) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::SendRegionHandshake { terrain, reply })?;
+        Ok(answer)
+    }
+
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756)'s assignment of the water height
+    /// and the two terraforming limits, with its `SetWaterLevel` when physics
+    /// is on and the height changed (747-748).
+    ///
+    /// The answer is [`WaterApplied::Refused`](crate::region_info::WaterApplied::Refused)
+    /// on the non-finite return at 728-729, where nothing was assigned and the
+    /// region's worker runs none of the tail steps (753-755); otherwise it
+    /// carries the post-write model, which the worker persists, and whether the
+    /// level reached the physics hand-off.
+    pub fn write_water(
+        &self,
+        write: crate::region_info::WaterWrite,
+    ) -> Result<Pending<crate::region_info::WaterApplied>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteWater { write, reply })?;
+        Ok(answer)
+    }
+
+    /// `ChangeWaterHeight` (2313-2325): the water height a script asked for,
+    /// with the region's two stored terraforming limits read off the live
+    /// model and cast `(float)` as 2316 and 2317 do. A stored limit outside
+    /// the method's 0-to-100 and −100-to-0 ranges is therefore clamped by a
+    /// call that meant to move only the water.
+    ///
+    /// The pin reaches this through `OnRequestChangeWaterHeight`
+    /// (`OSSL_Api.cs` 1488-1492 for `osSetRegionWaterHeight`, subscribed at
+    /// `EstateManagementModule.cs` 104). The function body is P4.G15.2 (Q518),
+    /// which is gated on this row, so no caller installs it yet and this is the
+    /// seam that row calls.
+    pub fn change_water_height(
+        &self,
+        height: f32,
+    ) -> Result<Pending<crate::region_info::WaterApplied>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ChangeWaterHeight { height, reply })?;
         Ok(answer)
     }
 
@@ -5314,6 +5498,13 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelDwellRequest` (Q654). One inbound slot; the frame answers the
+    /// seated viewer with the parcel's fake id and dwell, or nothing
+    /// (`DwellModule.cs` 92-106).
+    pub fn parcel_dwell_request(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelDwellRequest { agent, local_id })
+    }
+
     /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
     /// `ParcelInfoReply` on the agent's feed when the lookup finds land.
     pub fn parcel_info_request(&self, agent: Uuid, parcel_id: Uuid) -> Result<(), TerrainError> {
@@ -5431,6 +5622,27 @@ impl TerrainFrame {
         limited: crate::sound::TriggerSoundLimited,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::SoundTriggerLimited(limited))
+    }
+
+    /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
+    /// inbound slot, no answer: the method writes the part and sends a full
+    /// update, so a refused post is lost. Nothing calls it yet — the rows that
+    /// do are P4.S10 and P4.S20, which reach the script engine.
+    pub fn loop_sound(&self, sound: crate::sound::LoopSound) -> Result<(), TerrainError> {
+        self.push(Inbound::LoopSound(sound))
+    }
+
+    /// `ISoundModule.SendSound` (`SoundModule.cs` 370–425). One inbound slot,
+    /// no answer, and nothing calls it yet for the same reason. The pin's
+    /// unused `byte flags` parameter has no field on the request.
+    pub fn send_sound(&self, sound: crate::sound::SendSound) -> Result<(), TerrainError> {
+        self.push(Inbound::SendSound(sound))
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
+    /// attached-sound volume change. One inbound slot, no answer.
+    pub fn adjust_sound_gain(&self, change: crate::sound::GainChange) -> Result<(), TerrainError> {
+        self.push(Inbound::AdjustSoundGain(change))
     }
 
     /// The (260) `refreshmapvisibility` estate command (Q740). One inbound
@@ -6678,6 +6890,21 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The rotation, spin and look-at state one part carries, for the Q467
+    /// replay: the stored scene's own read, on the frame thread, after the
+    /// writes the script made landed in frame order. `None` is a part the
+    /// scene does not carry, which the replay tells apart by the local id it
+    /// resolved first.
+    #[cfg(test)]
+    pub(crate) fn part_look_at_state(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<crate::stored_scene::PartLookAtState>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartLookAtState { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// One part's render-material state, read the way the recording's state
     /// lines carry it (Q505). Tests only: the scene-call replay drives the
     /// script through the real path and reads the part's materials back
@@ -6735,6 +6962,21 @@ impl TerrainFrame {
             .wall_override
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = nanos;
+    }
+
+    /// The `PlayAttachedSound` arguments the frame's attached-sound seam has
+    /// received so far, in arrival order — the six the `SendSound` attached
+    /// call site passed (`SoundModule.cs` 396, 423), each as the seam's own
+    /// parameters carry it. Tests only, and read after the posts have been
+    /// drained: the record is the call site's proof while [`Scene::play_attached_sound`]'s
+    /// body is Q613's, and the shared Mutex is the hand-over, as
+    /// [`Self::wall_override`] is (Q612's first-pass review, check 4).
+    #[cfg(test)]
+    fn attached_sound_seam_records(&self) -> Vec<AttachedSoundSeamRecord> {
+        self.attached_seam
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// One part's flag state, read the way the recording's flags lines carry
@@ -7020,6 +7262,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelDwellRequest { agent, local_id } => {
+            scene.answer_parcel_dwell(agent, local_id)
+        }
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -7062,6 +7307,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::LoopSound(sound) => scene.loop_sound(&sound),
+        Inbound::SendSound(sound) => scene.send_sound(&sound),
+        Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
         Inbound::ObjectLink {
@@ -7688,8 +7936,36 @@ fn answer(
         Request::SendRegionHandshake { terrain, reply } => {
             let _ = reply.send(scene.send_region_handshake_to_all(&terrain));
         }
+        Request::WriteWater { write, reply } => {
+            let _ = reply.send(apply_water(scene, write));
+        }
+        Request::ChangeWaterHeight { height, reply } => {
+            // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
+            // and `…TerrainLowerLimit`, read off the live model the same way
+            // 734 reads the water height. The sun arguments 2318, 2319, 2320
+            // and 2325 pass are the settings' and the estate's own; 743-745
+            // leave the settings' three assignments commented out and the
+            // method never assigns the estate's, so the frame does not read
+            // them.
+            let (raise, lower) = (
+                scene.region_info.settings.terrain_raise_limit,
+                scene.region_info.settings.terrain_lower_limit,
+            );
+            let _ = reply.send(apply_water(
+                scene,
+                crate::region_info::WaterWrite {
+                    water_height: height,
+                    terrain_raise_limit: raise as f32,
+                    terrain_lower_limit: lower as f32,
+                },
+            ));
+        }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::DwellModule { enabled, reply } => {
+            scene.dwell_module = enabled;
             let _ = reply.send(());
         }
         Request::WorldMapModule { module, reply } => {
@@ -8126,6 +8402,11 @@ fn answer(
         Request::PartKeyframe { local_id, reply } => {
             let motion = scene.objects.part_keyframe(local_id);
             let _ = reply.send(motion);
+        }
+        #[cfg(test)]
+        Request::PartLookAtState { local_id, reply } => {
+            let state = scene.objects.part_look_at_state(local_id);
+            let _ = reply.send(state);
         }
         #[cfg(test)]
         Request::PartMaterials { local_id, reply } => {
@@ -9341,6 +9622,34 @@ fn apply_complexity_refusals(physics: &Physics, scene: &mut Scene) {
     }
 }
 
+/// `SetRegionTerrainSettings`'s write onto the live model and its
+/// `SetWaterLevel` decision (Q622), shared by the (260) packet's three
+/// arguments and `ChangeWaterHeight`'s stored ones.
+///
+/// 736, 739 and 740 assign the model, which is what
+/// [`TerrainFrame::send_region_info_to_all`] builds the `RegionInfo` packet
+/// from and what the region's worker persists. The gate at 747-748 decides
+/// only the push: 736 assigns `RegionSettings.WaterHeight` whatever it says,
+/// and Ferroan's `water_height` is that setting — `llWater`
+/// (`LSLSystemAPI.cs` 10253-10256) and `GetNewRezLocation` read it, not the
+/// physics scene's copy — so the setting moves here and `water_pending`,
+/// which the hand-off pushes as `SetWaterLevel` pushes the backend, only when
+/// physics is on and the height changed.
+fn apply_water(
+    scene: &mut Scene,
+    write: crate::region_info::WaterWrite,
+) -> crate::region_info::WaterApplied {
+    let applied = write.apply(&mut scene.region_info.settings, scene.physics_enabled);
+    if let crate::region_info::WaterApplied::Done(done) = &applied {
+        scene.water_height = done.settings.water_height as f32;
+        if done.water_level {
+            // 748 passes the method's own clamped float, not the property's.
+            scene.water_pending = Some(done.water_height);
+        }
+    }
+    applied
+}
+
 /// Push the water height a `WaterHeight` request stored to the worker, as
 /// `JoltScene.SetWaterLevel` pushes the backend (`JoltScene.cs` 3691-3695).
 /// The worker refuses a non-finite height and keeps its own; the frame's copy
@@ -10302,6 +10611,232 @@ impl Scene {
                     handle: self.region_handle,
                     position: target.position,
                     gain: crate::sound::limited_gain(volume, dis, max_distance),
+                }),
+            );
+        }
+    }
+
+    /// `SoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368), both
+    /// overloads. The part overload takes the part instead of the id, so it has
+    /// no lookup to refuse, and its body 351–367 is the first overload's
+    /// 329–345 line for line with `host` written for `m_host` — the same blank
+    /// lines in the same places — so one port serves both.
+    ///
+    /// The method writes four fields and then schedules and sends a full
+    /// update; it sends no sound packet of its own. The gain is stored exactly
+    /// as given (339, 361): `LoopSound` clamps nothing, and the two clamps in
+    /// this feature belong to `SendSound` (380, 407) and `AdjustSoundGain`
+    /// (`SceneObjectPart.cs` 2211–2214), neither of which runs on this path. A
+    /// volume past 1 and a NaN are both stored as they arrive.
+    ///
+    /// `SendFullUpdateToAllClients` (3576–3605) splits on the group: an
+    /// attachment's update rides `SendAttachmentUpdate`
+    /// (`ScenePresence.cs` 6228–6255) — nobody when the wearer does not
+    /// resolve or is a child agent or in transit, the wearer alone when the
+    /// point is private, and the wearer plus every other presence, minus the
+    /// wearer's parcel-hide filter, otherwise — and every other part's goes
+    /// to every presence through `ForEachScenePresence`. Ferroan models no
+    /// `SceneObjectGroup.AttachedAvatar` to look up, so an attachment's full
+    /// update goes to every open viewer here, near or far, with no privacy or
+    /// hide filter: the deviation is recorded in docs/found/Q612.md F9 and
+    /// the audience is proved by
+    /// `a_loop_sound_offers_an_attachment_full_update_to_every_viewer`.
+    /// [`Scene::trigger_sound`] records the same missing model where the pin
+    /// returns instead (docs/found/Q610.md F1).
+    fn loop_sound(&self, request: &crate::sound::LoopSound) {
+        let crate::sound::LoopSound {
+            object_id,
+            sound_id,
+            volume,
+            is_master,
+            is_slave,
+        } = *request;
+        // `TryGetSceneObjectPart` (326–327): an id no part holds writes nothing
+        // and schedules nothing.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 329–336: `byte iflags = 1;` before any test, then the master, slave
+        // and the part's own queueing bits.
+        let flags = crate::sound::loop_sound_flags(is_master, is_slave, target.sound_queueing);
+        // 341–342: a zero `SoundRadius` becomes `MaxDistance` and is written
+        // back onto the part. Any other radius stands, and a radius that is not
+        // a number is not zero, so the pin leaves it and so does this.
+        let radius = crate::sound::loop_sound_radius(target.sound_radius, self.sound_max_distance);
+        // 338–340 write the three fields and 344–345 schedule and send.
+        // [`StoredScene::apply_script_field`] carries the part's new state and
+        // the two `PseudoCRC` increments, and
+        // [`TerrainFrame::offer_script_effect`] — the frame's own half of the
+        // script-write effect — offers the full update to every open viewer.
+        let effect = self.objects.apply_script_field(
+            target.local_id,
+            &ScriptFieldEdit::Sound {
+                sound: sound_id,
+                gain: volume,
+                flags,
+                radius,
+            },
+        );
+        self.offer_script_effect(&effect);
+    }
+
+    /// `SoundModule.SendSound` (`SoundModule.cs` 370–425), both overloads.
+    ///
+    /// The order is the pin's and each step is observable: a zero sound is
+    /// refused before the part is looked up (374–378), the volume is clamped
+    /// (380, 407), the position and the region handle are read off the part and
+    /// the scene (382–383), and only then does `triggered` choose (385–397).
+    /// The pin's `byte flags` parameter (371, 401) is never read by either
+    /// overload, so the request carries no field for it.
+    ///
+    /// The method writes nothing on the part and schedules no update: unlike
+    /// `LoopSound` it only sends.
+    ///
+    /// The attached branch is **not** delivered. It builds the pin's word at
+    /// 389–395 and hands it to `PlayAttachedSound` (396, 423), which is
+    /// P5.73a (Q613) and Ferroan does not have yet, so this branch refuses
+    /// nothing and sends nothing; [`crate::sound::send_sound_flags`] holds the
+    /// word's arithmetic and the fixture proves it, and the six arguments the
+    /// call passes are pinned at the seam by
+    /// [`Self::play_attached_sound`]'s test-only record. The deviation is
+    /// recorded in docs/found/Q612.md.
+    fn send_sound(&self, request: &crate::sound::SendSound) {
+        let crate::sound::SendSound {
+            object_id,
+            sound_id,
+            volume,
+            triggered,
+            use_master,
+            is_master,
+        } = *request;
+        // `soundID.IsZero()` (374–375), ahead of the lookup.
+        if sound_id.is_nil() {
+            return;
+        }
+        // `TryGetSceneObjectPart` (377–378). The part overload (400–425) takes
+        // the part instead and has no lookup, then clamps and chooses the same
+        // way from what it is given.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // `volume = Utils.Clamp(volume, 0, 1);` (380, 407) —
+        // `OpenMetaverse.Utils.Clamp`, not `OpenSim.Framework.Util.Clamp`.
+        let volume = crate::sound::clamp_volume(volume);
+        if !triggered {
+            // 389–395, 416–422: `isMaster` sets `SYNC_MASTER` and `useMaster`
+            // sets `SYNC_SLAVE`, the pin's own crossed names.
+            let bflags = crate::sound::send_sound_flags(is_master, use_master);
+            // 396, 423: `PlayAttachedSound(soundID, part.OwnerID, part.UUID,
+            // volume, position, bflags)`.
+            self.play_attached_sound(
+                sound_id,
+                target.owner_id,
+                target.uuid,
+                volume,
+                target.position,
+                bflags,
+            );
+            return;
+        }
+        // 386, 413: `TriggerSound` with the part's own owner, uuid and group
+        // uuid, the clamped volume, the part's `AbsolutePosition` and the
+        // region's handle — not the caller's.
+        self.trigger_sound(&crate::sound::TriggerSound {
+            sound_id,
+            owner_id: target.owner_id,
+            object_id: target.uuid,
+            parent_id: target.parent_id,
+            gain: volume,
+            position: target.position,
+            handle: self.region_handle,
+        });
+    }
+
+    /// **P5.73a (Q613)'s method, not ported.** `SoundModule.PlayAttachedSound`
+    /// (`SoundModule.cs` 122–160) is the attached send `SendSound` 396 and 423
+    /// calls, and this row's brief stops at the choice: it names
+    /// `LoopSound`, `SendSound` and `SendAttachedSoundGainChange`, while
+    /// P5.73a's row names 122–160 and owns what the attached branch does —
+    /// leaving `Sound` unchanged, clearing `SoundFlags`, setting the radius and
+    /// the queue bit, the private-attachment and parcel tests, and the send to
+    /// every root presence.
+    ///
+    /// So this is the seam that call site reaches and no more: the six arguments
+    /// arrive exactly as the pin passes them, `bflags` already built at
+    /// 389–395, and the body sends nothing. Q613 replaces the body; the call
+    /// site and the word stay. The deviation is recorded in docs/found/Q612.md.
+    ///
+    /// While the body is a seam the six arguments are observable only from
+    /// inside it, so the test build records them here — from the seam's own
+    /// parameters, which is what makes the record the call site's proof:
+    /// deleting the call empties the sink, and reordering, swapping,
+    /// substituting or unclamping any argument shows up in it. The frame
+    /// test `the_attached_call_site_passes_the_pins_six_arguments_to_the_seam`
+    /// reads the sink back and pins all six, each against the value the pin
+    /// or the fixture names (Q612's first-pass review, check 4). The record
+    /// and the field are `cfg(test)`; the production build carries neither,
+    /// and Q613 replaces the body and the record with it — its delivery then
+    /// carries five of the six on the wire, and `position`, which the pin's
+    /// body never reads, is the one the handing-over test must keep pinning
+    /// from the call site's side.
+    fn play_attached_sound(
+        &self,
+        _sound_id: Uuid,
+        _owner_id: Uuid,
+        _object_id: Uuid,
+        _gain: f64,
+        _position: [f32; 3],
+        _flags: u8,
+    ) {
+        #[cfg(test)]
+        self.attached_seam
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(AttachedSoundSeamRecord {
+                sound_id: _sound_id,
+                owner_id: _owner_id,
+                object_id: _object_id,
+                gain: _gain,
+                position: _position,
+                flags: _flags,
+            });
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
+    /// attached-sound volume change `SendAttachedSoundGainChange
+    /// (`LLClientView.cs` 3341–3348) puts on the wire.
+    ///
+    /// The clamp is the method's own pair of `if`s (2211–2214), not
+    /// `SendSound`'s `Utils.Clamp`, and the difference is observable on a NaN:
+    /// both of the pin's tests are false against one, so it survives to the
+    /// packet as `(float)volume` where `SendSound`'s clamp answers 1
+    /// (`crate::sound::adjust_gain_clamp`).
+    ///
+    /// `ParentGroup.Scene.ForEachRootClient` (2216) is `Scene.ForEachRootClient`
+    /// (`Scene.cs` 5944–5950), which delegates to `ForEachRootScenePresence`
+    /// and takes each presence's controlling client, so the audience is the set
+    /// of roots [`Scene::trigger_sound`] serves — with no distance test and no
+    /// parcel test here, and one packet per root however far away it stands.
+    ///
+    /// The method writes no field on the part: `SoundGain` stays at whatever
+    /// `LoopSound` or a restore left there, and only the packet carries the new
+    /// volume.
+    fn adjust_sound_gain(&self, request: &crate::sound::GainChange) {
+        let crate::sound::GainChange { object_id, volume } = *request;
+        // The pin's method holds the part its caller resolved, so there is no
+        // lookup here to fail; the frame's door resolves the id and an unknown
+        // one sends nothing, as `TryGetSceneObjectPart` would have refused.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 2211–2214 clamp, then 2218's `(float)volume`.
+        let gain = crate::sound::adjust_gain_clamp(volume) as f32;
+        for agent in self.root_recipients() {
+            self.send(
+                &agent,
+                AvatarPacket::AttachedSoundGainChange(AttachedSoundGainChange {
+                    object_id: target.uuid,
+                    gain,
                 }),
             );
         }
@@ -13558,6 +14093,51 @@ impl Scene {
         }
     }
 
+    /// `ClientOnParcelDwellRequest` (`DwellModule.cs` 97-106): the land
+    /// channel's parcel for the requested local id, then its `LandData`'s
+    /// `FakeID` and `Dwell`. The module's own gate comes first: `OnNewClient`
+    /// (92-95) subscribes the client only while `m_Enabled`, and with the
+    /// `[Dwell]` section absent `Initialise` (58-61) leaves it false, so the
+    /// pin's `OnParcelDwellRequest?.Invoke` (`LLClientView.cs` 11006-11009)
+    /// finds no subscriber and the packet goes unanswered. A missing parcel
+    /// (100-101) is silence, and so is a null `LandData` (104); a stored
+    /// Ferroan parcel is its own land data, so the lookup covers both.
+    fn answer_parcel_dwell(&self, agent: Uuid, local_id: i32) {
+        if !self.dwell_module {
+            return;
+        }
+        let Some(map) = self.parcels.as_ref() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        // `LandData.FakeID`: the parcel's last marked cell packed with the
+        // region handle (`LandObject.UpdateGeometryValues` 1292, the walk x
+        // outer and y inner). The empty-bitmap branch (1271) packs (0, 0);
+        // a stored parcel always holds a cell — `open_parcels` skips the
+        // parcel with no land — and the fallback keeps the read total.
+        let parcel_id = map
+            .parcel_fake_id(self.region_handle, parcel.local_id)
+            .unwrap_or_else(|| crate::land_id::build_fake_parcel_id(self.region_handle, 0, 0));
+        // `SendParcelDwellReply` (`LLClientView.cs` 4437-4450): the receiving
+        // client's own agent id, the requested local id echoed, the parcel's
+        // fake id and its dwell as the packet's float.
+        self.send(
+            &agent,
+            AvatarPacket::ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply {
+                agent_data: ferroan_protocol::msgs::parcel_dwell_reply::AgentData {
+                    agent_id: agent,
+                },
+                data: ferroan_protocol::msgs::parcel_dwell_reply::Data {
+                    local_id,
+                    parcel_id,
+                    dwell: parcel.dwell,
+                },
+            }),
+        );
+    }
+
     /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2373,
     /// Q701b): the 30-second cache first, then the fake-id parse, the handle
     /// check, the clipped lookup, and the send path.
@@ -15429,6 +16009,10 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_LOOK_AT => self.scene_look_at(call),
+            SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
+            SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
+            SCENE_TARGET_OMEGA => self.scene_target_omega(call),
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
@@ -15589,6 +16173,20 @@ impl Scene {
                 })
             }
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
+            // Q494's ten detected pose and touch-surface reads: the answers
+            // are the running event's detect array, published by the script
+            // thread, and not the scene's — the group's own note below says
+            // why they are here and not on a part.
+            SCENE_DETECTED_POS => self.scene_detected_pos(call),
+            SCENE_DETECTED_VEL => self.scene_detected_vel(call),
+            SCENE_DETECTED_GRAB => self.scene_detected_grab(call),
+            SCENE_DETECTED_ROT => self.scene_detected_rot(call),
+            SCENE_DETECTED_TOUCH_UV => self.scene_detected_touch_uv(call),
+            SCENE_DETECTED_TOUCH_FACE => self.scene_detected_touch_face(call),
+            SCENE_DETECTED_TOUCH_POS => self.scene_detected_touch_pos(call),
+            SCENE_DETECTED_TOUCH_NORMAL => self.scene_detected_touch_normal(call),
+            SCENE_DETECTED_TOUCH_BINORMAL => self.scene_detected_touch_binormal(call),
+            SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -15838,6 +16436,233 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
+    /// Pin10 `7dbaf74dd6` — the levelling rotation, then `llRotLookAt`. The
+    /// null host returns (11268); a target whose squared distance from the
+    /// group's position is below `0.0001` returns before anything runs
+    /// (11276-11277). `from` is the group's absolute position, the root's
+    /// `GroupPosition` (`SceneObjectGroup.cs` 931-934), and `current` the
+    /// group rotation the `GroupRotation` getter answers (634-637): the
+    /// root's stored rotation. Ferroan holds no actors, so the pin getter's
+    /// actor refresh (999-1009) has no counterpart here; the harness's inert
+    /// actor answers the identity over it, which is why the recording reads
+    /// the stored offset by reflection and levels its chains on the phantom
+    /// roots, which hold no actor. The arithmetic is
+    /// [`crate::look_at::levelled_rotation`], the pin's library to the bit.
+    fn scene_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and the gone part: nothing runs.
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vector is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llLookAt arrived without its vector".into());
+        };
+        let Some(strength) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llLookAt arrived without its strength".into());
+        };
+        let Some(damping) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llLookAt arrived without its damping".into());
+        };
+        let Some((from, _)) = self.objects.part_positions(facts.root_local_id) else {
+            return gone;
+        };
+        // The describe above resolved the root through the same runtime map and
+        // by_local_id index this read resolves, so within the frame loop the two
+        // cannot disagree; should they ever, the pin's gone-part answer is the
+        // void — not a levelling built on an identity the part does not hold.
+        let Some(current) = self
+            .objects
+            .script_part(facts.root_local_id)
+            .map(|part| part.rotation)
+        else {
+            return gone;
+        };
+        let Some(rotation) = crate::look_at::levelled_rotation(from, current, [*x, *y, *z]) else {
+            // The zero-distance refusal (11276-11277).
+            return gone;
+        };
+        self.apply_rot_look_at(local_id, &facts, physical, rotation, *strength, *damping)
+    }
+
+    /// `llStopLookAt` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11302-11306 — the null host returns, and the group's `StopLookAt`
+    /// (`SceneObjectGroup.cs` 3846-3859) switches the root's look-at off.
+    /// The group-level actor switch (3852-3855) is inert this turn: no actor
+    /// holds a rotation target. The part-level body (3377-3394) lowers the
+    /// flag and zeroes the root's angular velocity only when it was active,
+    /// no rotate-drag holds a spin and no actor-held target was released —
+    /// the drag never exists here and the release always answers false, so
+    /// the active flag is the whole condition.
+    fn scene_stop_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        if self.objects.stop_look_at(facts.root_local_id) {
+            self.objects
+                .zero_angular_velocity_silent(facts.root_local_id);
+        }
+        gone
+    }
+
+    /// `llRotLookAt` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11308-11327. The physical branch hands the group the quaternion
+    /// (`SceneObjectGroup.RotLookAt` 3808-3832, which refuses an attachment
+    /// and delegates a child to the root, arming the root's APID fields —
+    /// `SceneObjectPart.RotLookAt` 3329-3359); the non-physical branch stops
+    /// any running look-at first, then writes the rotation: the root through
+    /// `UpdateGroupRotationR` (5973-5976) and a child through its own
+    /// `UpdateRotation`, the split `m_host.LinkNum < 2` draws (the root is 0
+    /// solo and 1 linked; children start at 2, `SceneObjectGroup.cs`
+    /// 2898/2912-2915). [`Self::apply_rot_look_at`] runs both branches.
+    fn scene_rot_look_at(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return gone;
+        };
+        let Some(target) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its rotation".into());
+        };
+        let Some(strength) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its strength".into());
+        };
+        let Some(damping) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llRotLookAt arrived without its damping".into());
+        };
+        self.apply_rot_look_at(local_id, &facts, physical, *target, *strength, *damping)
+    }
+
+    /// The `llRotLookAt` body applied to a resolved quaternion: the physical
+    /// branch arms the root, the non-physical branch stops and writes. The
+    /// guards the pin runs before them — the null host, the gone part,
+    /// `UsesPhysics` — belong to the callers, which read the root's flags.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_rot_look_at(
+        &self,
+        local_id: u32,
+        facts: &PartFacts,
+        physical: bool,
+        target: [f32; 4],
+        strength: f32,
+        damping: f32,
+    ) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        if physical {
+            // The group refuses an attachment (3814-3815); the pin's own
+            // actor writes are commented out (3820-3828) and the queue feeds
+            // a pump this turn does not run.
+            if facts.attachment {
+                return gone;
+            }
+            self.objects
+                .arm_look_at(facts.root_local_id, target, strength, damping);
+            return gone;
+        }
+        // The non-physical branch (11317-11326): clear any active look-at on
+        // the root first — which zeroes the root's spin when the root was
+        // armed — then write the rotation.
+        if self.objects.stop_look_at(facts.root_local_id) {
+            self.objects
+                .zero_angular_velocity_silent(facts.root_local_id);
+        }
+        // `LinkNum < 2`: the root rotates the group, a child rotates itself.
+        let addressed = if facts.is_root {
+            facts.root_local_id
+        } else {
+            local_id
+        };
+        if self.objects.script_update_rotation(addressed, target) {
+            // `UpdateRotation`'s `ScheduleTerseUpdate` (5192-5196, 3442-
+            // 3469): a terse offer for the written part, which an attachment
+            // rides as a full (3457-3463).
+            let offer = if facts.attachment {
+                Offer::Full(addressed)
+            } else {
+                Offer::Terse(addressed)
+            };
+            self.offer_edit(&[offer]);
+        }
+        gone
+    }
+
+    /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
+    /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
+    /// returns; the prim the script names spins, so a child writes its own
+    /// angular velocity, not the root's. The physical-actor branch
+    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
+    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
+    /// exists — and every harness recording takes the else branch: a gain of
+    /// zero stops the spin, and otherwise the axis times the spin rate, the
+    /// axis not normalized (the pin's doc at 11210-11217).
+    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
+    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
+    /// `!=` — a NaN omega differs from the stored one — and the drag's
+    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
+    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
+    /// setter's NaN/infinity guard, the revised block, the stamp and the
+    /// terse offer.
+    fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z]) = call.args.vectors.first() else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its axis".into());
+        };
+        let Some(spinrate) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its spin rate".into());
+        };
+        let Some(gain) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
+        };
+        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
+        // The describe above resolved the addressed part through the same
+        // runtime map and by_local_id index this read resolves, so within the
+        // frame loop the two cannot disagree; should they ever, the pin's
+        // gone-part answer is the void — not a gate read against a zero the
+        // part does not hold.
+        let Some(current) = self
+            .objects
+            .script_part(local_id)
+            .map(|part| part.angular_velocity)
+        else {
+            return gone;
+        };
+        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
+            && self.objects.script_angular_velocity(local_id, omega)
+        {
+            let offer = if facts.attachment {
+                Offer::Full(local_id)
+            } else {
+                Offer::Terse(local_id)
+            };
+            self.offer_edit(&[offer]);
+        }
+        gone
     }
 
     /// `llScaleByFactor` (Q498): the pin's body at `LSLSystemAPI.cs`
@@ -18554,6 +19379,135 @@ impl Scene {
     /// way Ferroan's `as i32` does.
     fn scene_get_unix_time(&self, _call: &SceneCall) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Int(unix_seconds(self.wall_now())))
+    }
+
+    // ── The Q494 detected pose and touch-geometry bindings ────────────────
+    //
+    // The pin's ten bodies are `LSLSystemAPI.cs` 5218-5221 and 5248-5253 at
+    // Pin10 7dbaf74dd6, every one of them `GetDetect(n).<field>`, where
+    // `GetDetect` (5196-5199) reads the running event's detect array —
+    // `m_thisScript?.ScriptState?.RunningEvent?.DetectVars` — and answers
+    // `InvalidDetect()` (5207-5214) for an index outside `0 <= n < len`.
+    //
+    // This is the tree's second scene row whose answers are not the scene's,
+    // after Q510's Time row: the array belongs to the script's own running
+    // event and lives on the script thread with the posted queue, so the
+    // thread publishes it through `SharedRuntime` where a drive hands an
+    // object event's head to its handler and the frame answers from it here,
+    // while that thread is blocked inside the call (D181). Nothing here reads
+    // a part, a group or the stored scene.
+    //
+    // One rule differs from Q510's and it is the pin's: a session that has
+    // published no array answers the **invalid record**, not
+    // `NO_RUNTIME_MARK`. The pin's `RunningEvent == null` makes
+    // `GetDetect` answer `InvalidDetect()`, which is a value the script
+    // reads and not an error, so a refusal here would kill a script the pin
+    // lets run. `DetectVars`' out-of-range defaults are that record, so the
+    // empty array answers exactly what an index past a published one does.
+    //
+    // The read rule itself — which field, which out-of-range answer, and the
+    // rotation's zero-versus-identity asymmetry — is `DetectVars`' in
+    // `crates/ferroan-scripting/src/detect.rs`, which cites the getters and
+    // the record's fields. These handlers only take the array and the index
+    // and answer the kind each binding's marker names.
+
+    /// The calling session's running detect array, or the empty one, and the
+    /// index the script asked for (Q494).
+    ///
+    /// The empty array is the pin's `InvalidDetect()` read through
+    /// [`DetectVars`]' out-of-range defaults. The index is the marker's one
+    /// integer argument, which the generated arm's count check already
+    /// bounded to exactly one before the call reached here; `first` keeps a
+    /// call that arrived without it answering the invalid record rather than
+    /// panicking, and `DetectVars::get` bounds it against the array's own
+    /// length, so no read of a script-supplied index can run off the end.
+    fn running_detect(&self, call: &SceneCall) -> (Arc<DetectVars>, i32) {
+        let detect = self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.detect(call.session))
+            .unwrap_or_default();
+        let index = call.args.ints.first().copied().unwrap_or(0);
+        (detect, index)
+    }
+
+    /// `llDetectedPos` (Q494): `GetDetect(n).Pos` (`LSLSystemAPI.cs` 5218),
+    /// the detected agent's or object's world position.
+    fn scene_detected_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.pos(n)))
+    }
+
+    /// `llDetectedVel` (Q494): `GetDetect(n).Vel` (5219), the detected
+    /// agent's or object's world velocity.
+    fn scene_detected_vel(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.vel(n)))
+    }
+
+    /// `llDetectedGrab` (Q494): `GetDetect(n).Grab` (5220), the offset the
+    /// region's grab path named — zero for `touch_start` and `touch_end`, the
+    /// moved offset for a grab update.
+    fn scene_detected_grab(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.grab(n)))
+    }
+
+    /// `llDetectedRot` (Q494): `GetDetect(n).Rot` (5221), the detected
+    /// agent's or object's world rotation. An out-of-range read answers the
+    /// all-zero quaternion and not identity, which is the pin's own
+    /// asymmetry; see `DETECT_ZERO_ROTATION` in the scripting crate's
+    /// `src/detect.rs`. (Plain text, not an intra-doc link: the frame crate
+    /// imports `DetectVars` and not that constant, so the link could not
+    /// resolve.)
+    fn scene_detected_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Rotation(detect.rot(n)))
+    }
+
+    /// `llDetectedTouchUV` (Q494): `GetDetect(n).TouchUV` (5253), the touch's
+    /// UV coordinates, `TOUCH_INVALID_TEXCOORD` with no surface data.
+    fn scene_detected_touch_uv(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_uv(n)))
+    }
+
+    /// `llDetectedTouchFace` (Q494): `GetDetect(n).TouchFace` (5249), the
+    /// touched face, `TOUCH_INVALID_FACE` with no surface data. The row's one
+    /// integer answer.
+    fn scene_detected_touch_face(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Int(detect.touch_face(n)))
+    }
+
+    /// `llDetectedTouchPos` (Q494): `GetDetect(n).TouchPos` (5251), the
+    /// position on the surface the touch landed, zero with no surface data —
+    /// and never the detected agent's own position, which is `llDetectedPos`.
+    fn scene_detected_touch_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_pos(n)))
+    }
+
+    /// `llDetectedTouchNormal` (Q494): `GetDetect(n).TouchNormal` (5250), the
+    /// surface normal, zero with no surface data — not an invalid texcoord,
+    /// which only the ST and UV take.
+    fn scene_detected_touch_normal(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_normal(n)))
+    }
+
+    /// `llDetectedTouchBinormal` (Q494): `GetDetect(n).TouchBinormal` (5248),
+    /// the surface binormal, zero with no surface data.
+    fn scene_detected_touch_binormal(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_binormal(n)))
+    }
+
+    /// `llDetectedTouchST` (Q494): `GetDetect(n).TouchST` (5252), the touch's
+    /// ST coordinates, `TOUCH_INVALID_TEXCOORD` with no surface data.
+    fn scene_detected_touch_st(&self, call: &SceneCall) -> SceneAnswer {
+        let (detect, n) = self.running_detect(call);
+        SceneAnswer::Value(SceneValue::Vector(detect.touch_st(n)))
     }
 
     // ── The Q505 render-material and GLTF-override bindings ───────────────
@@ -22439,6 +23393,7 @@ mod tests {
     mod animation_replay;
     mod cache_states;
     mod creation_replay;
+    mod detected_pose_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;
@@ -22446,6 +23401,7 @@ mod tests {
     mod inertia_replay;
     mod instant_message_replay;
     mod keyframed_replay;
+    mod lookat_replay;
     mod make_notecard_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
@@ -22529,6 +23485,8 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             land_buy_listeners: Vec::new(),
+            dwell_module: false,
+            region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
@@ -22590,6 +23548,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            attached_seam: Arc::new(Mutex::new(Vec::new())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -22623,7 +23582,6 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            region_handle: 0,
         }
     }
 
@@ -40003,7 +40961,8 @@ mod tests {
     /// The agent ids of the full updates, appearances, animations, kills,
     /// create-update, region-info and parcel-info replies, in the order a
     /// feed holds them. A parcel overlay chunk reports its sequence number
-    /// under `O`.
+    /// under `O`, a triggered sound and a gain change the part's own uuid
+    /// under `S` and `G`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -40016,6 +40975,13 @@ mod tests {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
                 AvatarPacket::TriggeredSound(sound) => Some(('S', sound.object_id.as_u128())),
+                // `SendAttachedSoundGainChange` (LLClientView.cs 3341–3348),
+                // which `AdjustSoundGain` sends to every root client. `G` for
+                // the gain, beside `S` for the triggered sound, so a test can
+                // tell the two apart on one feed.
+                AvatarPacket::AttachedSoundGainChange(change) => {
+                    Some(('G', change.object_id.as_u128()))
+                }
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
@@ -40027,10 +40993,11 @@ mod tests {
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
-                // The money answers (Q614, Q615), the sit response (Q198a)
-                // and a buy refusal's blue box (Q711) fall on a viewer's own
-                // request, never on an arrival. The Q683 inventory push
-                // falls on a drive's request, not on an arrival either.
+                // The money answers (Q614, Q615), the sit response (Q198a),
+                // a buy refusal's blue box (Q711) and a dwell request's
+                // answer (Q654) fall on a viewer's own request, never on an
+                // arrival. The Q683 inventory push falls on a drive's
+                // request, not on an arrival either.
                 AvatarPacket::BulkUpdate(_)
                 | AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
@@ -40047,6 +41014,7 @@ mod tests {
                 | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
                 | AvatarPacket::Descendents(_)
+                | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
                 // terrain write, and carries no agent id to report.
                 | AvatarPacket::RegionHandshake(_)
@@ -40550,6 +41518,308 @@ mod tests {
         );
     }
 
+    /// One take of a feed, split into the `RegionInfo` packets and the
+    /// `RegionHandshake` packets it holds, each in queue order (Q622).
+    ///
+    /// `take_avatar_packets` is destructive, so a test cannot read the two
+    /// kinds with two calls on one feed: the second sees the empty queue the
+    /// first left behind, and an assertion on it can never fail. A water write
+    /// that reused Q621's `sendRegionHandshakeToAll` tail — the one departure
+    /// the row's criterion forbids — would then pass a test that read the two
+    /// kinds one at a time. Taking the feed once and classifying the whole
+    /// batch is what makes "753-755 send no handshake on this path" a claim
+    /// this test can lose.
+    fn fan_out(
+        feed: &ViewerFeed,
+    ) -> (
+        Vec<ferroan_protocol::msgs::RegionInfo>,
+        Vec<ferroan_protocol::msgs::RegionHandshake>,
+    ) {
+        let mut infos = Vec::new();
+        let mut handshakes = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::RegionInfo(info) => infos.push(*info),
+                AvatarPacket::RegionHandshake(handshake) => handshakes.push(*handshake),
+                _ => {}
+            }
+        }
+        (infos, handshakes)
+    }
+
+    /// The three water arguments of one write, at the values the fixture's
+    /// `water260` rows use.
+    fn water_write(water: f32, raise: f32, lower: f32) -> crate::region_info::WaterWrite {
+        crate::region_info::WaterWrite {
+            water_height: water,
+            terrain_raise_limit: raise,
+            terrain_lower_limit: lower,
+        }
+    }
+
+    /// Q622's water write through the real feed: `WriteWater` moves the
+    /// installed model, the next `SendRegionInfoPacketToAll` (753) is the
+    /// packet every open client gets with the three new values, and **no**
+    /// handshake goes out. That last is the row's own criterion and the one
+    /// thing that tells this path apart from Q621's two terrain methods
+    /// (681-683, 710-712), which resend one — a port that reused their tail
+    /// would pass every settings assertion here and fail this.
+    ///
+    /// Two open viewers and one closed circuit, as Q621's handshake test does:
+    /// 753 is `Scene.ForEachClient` (2202-2209) and one viewer would not tell
+    /// a walk from a single send. The builder is installed so an empty
+    /// `handshakes` feed is the walk having run and sent nothing, and not the
+    /// no-builder case.
+    #[test]
+    fn a_water_write_fans_the_packet_out_and_sends_no_handshake() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let open_one = Uuid::from_u128(6221);
+        let open_two = Uuid::from_u128(6222);
+        let closed = Uuid::from_u128(6223);
+        let (_, feed_one, _) = attach(&frame, open_one);
+        let (_, feed_two, _) = attach(&frame, open_two);
+        let closed_feed = attach_closed(&frame, closed);
+        frame
+            .set_region_info_model(crate::region_info::RegionInfoModel::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &crate::terrain_handshake::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // 250 above the panel's 100 m, so the clamp and the assignment are
+        // told apart: the packet carries 100 and not 250.
+        let written = frame
+            .write_water(water_write(250.0, 20.0, -30.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let crate::region_info::WaterApplied::Done(done) = written else {
+            panic!("the arguments are finite");
+        };
+        assert_eq!(done.water_height, 100.0, "730 clamps to the panel maximum");
+        assert_eq!(done.last_water_height, 20.0, "734 read the stored height");
+        assert!(done.water_level, "physics is on and the height changed");
+
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            2,
+            "the two open circuits, not the closed one"
+        );
+        for feed in [&feed_one, &feed_two] {
+            let (queued, sent) = fan_out(feed);
+            assert_eq!(queued.len(), 1, "one packet per open client");
+            assert_eq!(queued[0].region_info.water_height, 100.0);
+            assert_eq!(queued[0].region_info.terrain_raise_limit, 20.0);
+            assert_eq!(queued[0].region_info.terrain_lower_limit, -30.0);
+            assert!(sent.is_empty(), "753-755 send no handshake on this path");
+        }
+        let (closed_infos, closed_sent) = fan_out(&closed_feed);
+        assert!(closed_infos.is_empty());
+        assert!(closed_sent.is_empty());
+
+        // 728-729: a value that is not a number returns before the first
+        // assignment, so the model keeps what it had and the next fan-out
+        // still carries the written values. The fan-out here is the test's own
+        // because the worker's is not this test's; what the refusal proves is
+        // that nothing was assigned.
+        assert_eq!(
+            frame
+                .write_water(water_write(f32::NAN, 20.0, -30.0))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::region_info::WaterApplied::Refused
+        );
+        let _ = feed_one.take_avatar_packets(usize::MAX);
+        frame
+            .send_region_info_to_all()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let (queued, sent) = fan_out(&feed_one);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued[0].region_info.water_height, 100.0,
+            "the refusal stored nothing"
+        );
+        assert!(
+            sent.is_empty(),
+            "the re-send after the refusal carries no handshake either"
+        );
+    }
+
+    /// `llWater`'s answer through the frame's own request channel, the shape
+    /// `FrameBridge::deliver` uses (Q457). This is the **scene's** stored
+    /// height, `RegionSettings.WaterHeight` at the pin and the field `scene_water`
+    /// answers from; [`TerrainFrame::scene_water_height`] is the physics
+    /// worker's copy, and with 747's gate closed the two part company, which is
+    /// what the test below reads them both for.
+    fn stored_water(frame: &TerrainFrame) -> f32 {
+        use ferroan_scripting::{SceneArgs, SessionId};
+        let (reply, answer) = std::sync::mpsc::channel();
+        frame
+            .request(Request::ScriptScene {
+                call: SceneCall {
+                    func: SCENE_WATER,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner: SceneOwner::Part(Uuid::nil()),
+                    item: None,
+                    args: SceneArgs::default(),
+                },
+                reply,
+            })
+            .expect("the frame is running");
+        match answer.recv().expect("the frame did not answer") {
+            SceneAnswer::Value(SceneValue::Float(height)) => height,
+            other => panic!("llWater answered {other:?}"),
+        }
+    }
+
+    /// 747-748 through the frame, and `ChangeWaterHeight` (2313-2325).
+    ///
+    /// The level is read back twice, because the pin has two objects that move
+    /// apart. [`TerrainFrame::scene_water_height`] reads the physics worker's
+    /// copy, as the Q114 test reads it: the gate decides whether `water_pending`
+    /// is stored at all, and the hand-off is what pushes it. [`stored_water`]
+    /// reads the scene's own, which 736 assigns whatever the gate says and which
+    /// `llWater` answers — so with physics off the two part, and a port that
+    /// guarded both behind the gate would leave `llWater` reporting the
+    /// pre-write height. The second half is the row's other cited method —
+    /// `ChangeWaterHeight` forwards the height it was given and the region's two
+    /// stored limits, cast `(float)` at 2316 and 2317, so a stored limit outside
+    /// the method's range is clamped by a call that meant to move only the
+    /// water. That is the fixture's `water260 change stored_limits_out_of_range`
+    /// row.
+    #[test]
+    fn the_water_level_reaches_the_worker_only_through_the_gate() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let mut model = crate::region_info::RegionInfoModel::default();
+        // The oracle's seed, which the C# fresh defaults are not: raise 111.5
+        // and lower -111.5 sit inside the properties' ranges and outside the
+        // method's, so the clamps below have something to bite on.
+        model.settings.water_height = 21.5;
+        model.settings.terrain_raise_limit = 111.5;
+        model.settings.terrain_lower_limit = -111.5;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let worker_water = || {
+            frame
+                .scene_water_height()
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .unwrap()
+        };
+        // The startup level, which no write has touched yet.
+        assert_eq!(worker_water(), 20.0);
+
+        // Physics on and the height changed: 748 pushes.
+        let written = frame
+            .write_water(water_write(30.0, 50.0, -50.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(matches!(
+            written,
+            crate::region_info::WaterApplied::Done(ref done) if done.water_level
+        ));
+        assert_eq!(worker_water(), 30.0, "the hand-off pushed 748's level");
+
+        // Physics off: 736 still assigns the model and 753 still fans out, but
+        // the worker keeps the level physics stopped at.
+        assert!(!frame.set_physics("False").unwrap().blocking_wait().unwrap());
+        frame
+            .write_water(water_write(40.0, 50.0, -50.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            worker_water(),
+            30.0,
+            "747's first half is off, so SetWaterLevel does not run"
+        );
+        // The scene's own copy still moved: 736 assigns it whatever the gate
+        // says, and `llWater` reads it, so a region with physics off reports the
+        // new height to its scripts while the worker keeps the old level.
+        assert_eq!(
+            stored_water(&frame),
+            40.0,
+            "736 assigned the scene's height with the gate closed"
+        );
+
+        // `ChangeWaterHeight` with physics back on. The two writes above moved
+        // the stored limits to 50 and -50, so the seed goes back first: 2316
+        // and 2317 read the stored properties, and the fixture's `change
+        // stored_limits_out_of_range` row is the one that reads 111.5 and
+        // -111.5 and has 731 and 732 clamp them.
+        let mut model = crate::region_info::RegionInfoModel::default();
+        model.settings.water_height = 21.5;
+        model.settings.terrain_raise_limit = 111.5;
+        model.settings.terrain_lower_limit = -111.5;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(frame.set_physics("True").unwrap().blocking_wait().unwrap());
+        let written = frame
+            .change_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let crate::region_info::WaterApplied::Done(done) = written else {
+            panic!("the arguments are finite");
+        };
+        assert_eq!(done.settings.water_height, 30.0);
+        assert_eq!(
+            done.settings.terrain_raise_limit, 100.0,
+            "2316 read 111.5 and 731 clamped it"
+        );
+        assert_eq!(
+            done.settings.terrain_lower_limit, -100.0,
+            "2317 read -111.5 and 732 clamped it"
+        );
+        assert!(done.water_level, "21.5 became 30.0 with physics on");
+        assert_eq!(worker_water(), 30.0);
+        assert_eq!(
+            stored_water(&frame),
+            30.0,
+            "736 moved the scene's copy back"
+        );
+
+        // A non-finite height is refused the same way, and the stored limits
+        // stay where the last write left them.
+        assert_eq!(
+            frame
+                .change_water_height(f32::NAN)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::region_info::WaterApplied::Refused
+        );
+        assert_eq!(worker_water(), 30.0);
+        assert_eq!(
+            stored_water(&frame),
+            30.0,
+            "728-729 returned before 736, so neither copy moved"
+        );
+    }
+
     /// `CompleteMovement` sends the newcomer's full update, then its
     /// appearance and its animations, to each viewer already there, a
     /// child's included. The newcomer learns of the
@@ -40845,6 +42115,8 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             land_buy_listeners: Vec::new(),
+            dwell_module: false,
+            region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
@@ -40913,6 +42185,7 @@ mod tests {
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
+            attached_seam: Arc::new(Mutex::new(Vec::new())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -40946,7 +42219,6 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            region_handle: 0,
         }
     }
 
@@ -44193,6 +45465,238 @@ mod tests {
             .unwrap();
         assert_eq!(after.flags, current.flags);
         assert_eq!(after.other_clean_time, current.other_clean_time);
+    }
+
+    /// One case of `fixtures/dwell/observations.json`: the pinned
+    /// `DefaultDwellModule` (`DwellModule.cs` 52-63, 92-106 at Pin10) over
+    /// one `[Dwell]` config and one parcel set, answering one request.
+    #[derive(serde::Deserialize)]
+    struct DwellFixture {
+        handle: u64,
+        cases: Vec<DwellFixtureCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureCase {
+        name: String,
+        /// The `[Dwell]` text the oracle fed the module. The replay installs
+        /// the verdict `observed.registered` carries — the pin's own read-back
+        /// of `RequestModuleInterface<IDwellModule>()` — and
+        /// `ferroan-region`'s `the_dwell_fixture_configs_agree_with_the_pin`
+        /// replays the text itself through the Rust loader, which lives in
+        /// that crate and not here; the field stays so this struct mirrors
+        /// the recorded case.
+        #[allow(dead_code)]
+        config: String,
+        parcels: Vec<DwellFixtureParcel>,
+        request: DwellFixtureRequest,
+        observed: DwellFixtureObserved,
+        /// The oracle records every case, but one — `null-land-data` — asks
+        /// for a state the frame's map cannot hold: a stored parcel *is* its
+        /// land data, so the pin's `land != null` guard (DwellModule.cs
+        /// 103-105) has no counterpart that could answer differently. The
+        /// case still feeds the config test (its verdict is the module flag)
+        /// and records the pin's silence; the replay skips it.
+        #[serde(default = "replayable_default")]
+        replayable: bool,
+    }
+
+    fn replayable_default() -> bool {
+        true
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureParcel {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        dwell: f32,
+        /// Inclusive cell-coordinate rectangles `(x0, y0, x1, y1)`.
+        rects: Vec<[i32; 4]>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureRequest {
+        #[serde(rename = "localId")]
+        local_id: i32,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureObserved {
+        /// Whether `AddRegion` registered `IDwellModule` — the module's own
+        /// on/off verdict, which the replay installs as the frame's flag.
+        registered: bool,
+        reply: Option<DwellFixtureReply>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureReply {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        #[serde(rename = "parcelId")]
+        parcel_id: String,
+        dwell: f32,
+    }
+
+    /// Q654: every replayable case the dwell oracle recorded from the
+    /// pinned `DefaultDwellModule` replays through the frame's inbound door
+    /// (the one non-replayable case is the null-`LandData` silence the map
+    /// cannot hold — `DwellFixtureCase::replayable`). The case's config
+    /// verdict is the installed module flag, its parcels the replay's map
+    /// with the same cells and dwell, and its recorded reply the
+    /// `ParcelDwellReply` the seated viewer's feed holds — the fake id the
+    /// pin's `UpdateGeometryValues` walk and `BuildFakeParcelID` packing
+    /// produced for those cells and that handle, the dwell the parcel
+    /// stores, and the requested local id echoed. A missing parcel and an
+    /// off module both record silence, and the handler sends nothing for
+    /// either.
+    #[tokio::test]
+    async fn the_dwell_cases_answer_as_the_pin_did() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the fixture reads");
+        let fixture: DwellFixture = serde_json::from_str(&text).expect("the fixture parses");
+        assert!(!fixture.cases.is_empty(), "the fixture carries cases");
+        let agent = Uuid::from_u128(0xd11e_1111);
+        let mut replayed = 0;
+        for case in &fixture.cases {
+            let context = case.name.clone();
+            if !case.replayable {
+                continue;
+            }
+            replayed += 1;
+            let dwell_parcels: Vec<crate::parcels::DwellCase> = case
+                .parcels
+                .iter()
+                .map(|parcel| crate::parcels::DwellCase {
+                    local_id: parcel.local_id,
+                    dwell: parcel.dwell,
+                    rects: parcel
+                        .rects
+                        .iter()
+                        .map(|rect| (rect[0], rect[1], rect[2], rect[3]))
+                        .collect(),
+                })
+                .collect();
+            let map = crate::parcels::test_dwell_map(&dwell_parcels);
+            let mut scene = scene_with(&Arc::new(map));
+            scene.dwell_module = case.observed.registered;
+            scene.region_handle = fixture.handle;
+            let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+            apply(
+                Inbound::ParcelDwellRequest {
+                    agent,
+                    local_id: case.request.local_id,
+                },
+                &mut scene,
+            );
+            let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                    _ => None,
+                })
+                .collect();
+            match &case.observed.reply {
+                None => assert!(
+                    replies.is_empty(),
+                    "{context}: the pin answered nothing, the frame sent {}",
+                    replies.len()
+                ),
+                Some(expected) => {
+                    assert_eq!(replies.len(), 1, "{context}: one reply");
+                    let reply = &replies[0];
+                    assert_eq!(reply.agent_data.agent_id, agent, "{context}: the agent");
+                    assert_eq!(
+                        reply.data.local_id, expected.local_id,
+                        "{context}: the echo"
+                    );
+                    assert_eq!(
+                        reply.data.parcel_id.to_string(),
+                        expected.parcel_id,
+                        "{context}: the fake id"
+                    );
+                    assert_eq!(reply.data.dwell, expected.dwell, "{context}: the dwell");
+                }
+            }
+        }
+        assert!(replayed > 0, "the fixture replays at least one case");
+    }
+
+    /// The round-8 self-review's ask: the fixture's off verdicts carry no
+    /// parcels — the lookup misses there with or without the guard — and
+    /// every case that carries a parcel installs the module on, so deleting
+    /// the guard would turn the pin's silence into a reply with nothing
+    /// reddening. The pin answers only through the registered module: a
+    /// region whose `[Dwell]` section is absent registers no `IDwellModule`,
+    /// so `ClientOnParcelDwellRequest` never runs and a live parcel stays
+    /// silent (`DwellModule.cs` 52-63, 92-106). This drives the guard's
+    /// false branch on the production path against the same live parcel the
+    /// control answers: module on is the pin's reply — the recorded
+    /// full-cover fake id at the parcel's dwell — and module off is the
+    /// pin's silence, so deleting the guard reddens the second half and
+    /// inverting it reddens the first (and the replay's `dwell-sent`).
+    #[tokio::test]
+    async fn the_dwell_off_module_silences_a_live_parcel() {
+        let parcels = [crate::parcels::DwellCase {
+            local_id: 1,
+            dwell: 90.0,
+            rects: vec![(0, 0, 63, 63)],
+        }];
+        let agent = Uuid::from_u128(0xd11e_2222);
+        let handle = 281_474_976_776_192_u64;
+
+        // The control: the same live parcel with the module on answers the
+        // pin's recorded full-cover reply, so the silence below is the
+        // guard's and not the map's.
+        let mut scene = scene_with(&Arc::new(crate::parcels::test_dwell_map(&parcels)));
+        scene.dwell_module = true;
+        scene.region_handle = handle;
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+        apply(
+            Inbound::ParcelDwellRequest { agent, local_id: 1 },
+            &mut scene,
+        );
+        let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), 1, "the on control answers once");
+        assert_eq!(
+            replies[0].data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell"
+        );
+        assert_eq!(replies[0].data.dwell, 90.0, "the parcel's stored dwell");
+
+        // The asked half: the same parcel, the same request, the off verdict.
+        let mut scene = scene_with(&Arc::new(crate::parcels::test_dwell_map(&parcels)));
+        scene.dwell_module = false;
+        scene.region_handle = handle;
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+        apply(
+            Inbound::ParcelDwellRequest { agent, local_id: 1 },
+            &mut scene,
+        );
+        let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            replies.is_empty(),
+            "the off module sends nothing for a live parcel, the frame sent {}",
+            replies.len()
+        );
     }
 
     /// The fixture replay answers `contains` from the case's own `cells`
@@ -61773,6 +63277,776 @@ mod tests {
             assert!(
                 sounds_in(feed).is_empty(),
                 "{agent}: the nil sound or the unknown part sent a packet"
+            );
+        }
+    }
+
+    /// The gain changes `feed` holds, as `SendAttachedSoundGainChange
+    /// (`LLClientView.cs` 3341–3348) would have sent them.
+    fn gain_changes_in(feed: &ViewerFeed) -> Vec<crate::avatars::AttachedSoundGainChange> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AttachedSoundGainChange(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The sound fields of the parts in `feed`'s full updates, as
+    /// `SendFullUpdateToAllClients` (`SceneObjectPart.cs` 3576–3605) would have
+    /// sent them: the part's own uuid, the `Sound` write, `SoundGain`,
+    /// `SoundFlags`, `SoundRadius`, and the revised `PseudoCRC` the offered
+    /// block carries. `LoopSound`'s observable is the part, not a packet of its
+    /// own, so this is where its four writes are read — and the CRC delta
+    /// between two offered updates is where the two `PseudoCRC` increments
+    /// (`ScheduleFullUpdate` 3404, `SendFullUpdateToAllClients` 3581) are
+    /// read: `revise_steps` adds `steps` to the wire CRC, so two steps answer
+    /// +2, one answers +1 and none answers +0.
+    ///
+    /// The passes accumulate, because a drain takes what is ready and the next
+    /// update may not be: a helper that returned one pass's batch would spin to
+    /// its deadline on a feed that delivers one update at a time. Once the
+    /// expected count is reached the passes keep going through a settle window
+    /// — 40 consecutive empty passes, 400 ms — so an update that is not ready
+    /// in the first pass that reaches the count still lands in the collection
+    /// the callers assert `len == expected` on; a late arrival grows the
+    /// collection and turns that assertion red instead of passing unseen.
+    fn full_sound_parts(
+        feed: &ViewerFeed,
+        expected: usize,
+    ) -> Vec<(Uuid, Uuid, f64, u8, f64, u32)> {
+        const SETTLE_QUIET_PASSES: usize = 40;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut collected = Vec::new();
+        let mut quiet_passes = 0;
+        loop {
+            type Offered = (Vec<(Uuid, Uuid, f64, u8, f64, u32)>, Vec<u32>);
+            let mut state: Offered = (Vec::new(), Vec::new());
+            feed.drain_pass(
+                false,
+                &mut state,
+                |_, _| true,
+                |(batch, killed), update| match update {
+                    ViewerUpdate::Full {
+                        part,
+                        update: offered,
+                        ..
+                    } => batch.push((
+                        part.uuid,
+                        part.sound,
+                        part.sound_gain,
+                        part.sound_flags,
+                        part.sound_radius,
+                        offered
+                            .as_ref()
+                            .as_ref()
+                            .expect("the offered update builds its block")
+                            .crc(),
+                    )),
+                    ViewerUpdate::Kill { local_id } => killed.push(local_id),
+                    _ => {}
+                },
+            );
+            let (batch, killed) = state;
+            assert!(killed.is_empty(), "a kill arrived: {killed:?}");
+            let grew = !batch.is_empty();
+            collected.extend(batch);
+            if collected.len() >= expected {
+                if grew {
+                    quiet_passes = 0;
+                } else {
+                    quiet_passes += 1;
+                }
+                if quiet_passes >= SETTLE_QUIET_PASSES {
+                    return collected;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation queued {} of {expected} updates",
+                collected.len()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A one-part frame for the three Q612 methods. `queueing` goes on the part
+    /// so `LoopSound`'s queue bit is reachable: `SetSoundQueueing`
+    /// (`SoundModule.cs` 456–460) is P5.73a, but the object XML carries the flag
+    /// (`SceneObjectSerializer.cs` 534, 897–900) and an archive can hold it.
+    /// `radius` is the part's `SoundRadius` before the call, so 0 exercises the
+    /// write-back at 341–342 and a set radius exercises the test's other arm.
+    fn sound_frame(
+        max_distance: f32,
+        handle: u64,
+        queueing: bool,
+        radius: f64,
+    ) -> (TerrainFrame, Uuid, Uuid) {
+        let prim = Uuid::from_u128(0x712);
+        let owner = Uuid::from_u128(0x812);
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = [128.0, 128.0, 30.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sound_queueing = queueing;
+        part.sound_radius = radius;
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        frame
+            .set_sound(max_distance, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        (frame, prim, owner)
+    }
+
+    /// `SoundModule.LoopSound` (`SoundModule.cs` 323–367) end to end: the four
+    /// field writes, the flag word and the full update `ScheduleFullUpdate` and
+    /// `SendFullUpdateToAllClients` (344–345) produce.
+    ///
+    /// The gain is stored as given — `LoopSound` clamps nothing, so 2.5 arrives
+    /// at 2.5 and -1.0 at -1.0 — and a zero radius becomes `MaxDistance` and is
+    /// written back (341–342) while a part that already holds one keeps it. The
+    /// queue bit reads the part's stored flag (335–336). An id no part holds
+    /// offers nothing (326–327), which is why it is posted beside the two that
+    /// do and the count stays at two.
+    #[test]
+    fn a_loop_sound_writes_the_part_and_offers_one_full_update() {
+        // A zero radius, a 100 m limit and the part's queue flag set.
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0003u64, true, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x512),
+                volume: 2.5,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        // One full update per call, as 344–345 send. The viewer's queue holds
+        // one pending update per part, so the two calls are read one drain
+        // apart rather than together.
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "one full update for the first call");
+        let (uuid, sound, gain, flags, radius, crc1) = updates[0];
+        assert_eq!(uuid, prim, "the part the update carries");
+        assert_eq!(
+            sound,
+            Uuid::from_u128(0x512),
+            "the Sound write: the stored part's SoundID is the sound_id the call passed"
+        );
+        assert_eq!(gain, 2.5, "339: the gain is stored unclamped");
+        assert_eq!(
+            flags,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "329 and 335–336: the loop bit and the part's queue bit"
+        );
+        assert_eq!(radius, 100.0, "341–342: a zero radius became MaxDistance");
+        // The loop bit is the one place `LoopSound` differs from
+        // `SendSound`'s word: this one always carries it.
+        assert_ne!(flags & crate::sound::FLAG_LOOP, 0);
+
+        // Master and slave together: the pin's comment at 332 says the viewer
+        // "seems to accept both", so neither suppresses the other. Posted with
+        // an id no part holds, which writes nothing and offers nothing
+        // (326–327), so the count stays at one.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x513),
+                volume: -1.0,
+                is_master: true,
+                is_slave: true,
+            })
+            .unwrap();
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: Uuid::from_u128(0x999),
+                sound_id: Uuid::from_u128(0x515),
+                volume: 1.0,
+                is_master: true,
+                is_slave: true,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates.len(),
+            1,
+            "the second call offered one update and the unknown id none"
+        );
+        let (uuid2, sound2, gain, flags, radius, crc2) = updates[0];
+        assert_eq!(uuid2, prim, "the part the update carries");
+        assert_eq!(
+            sound2,
+            Uuid::from_u128(0x513),
+            "the Sound write of the second call"
+        );
+        assert_eq!(gain, -1.0, "361: a negative volume is stored as given too");
+        assert_eq!(
+            flags,
+            crate::sound::FLAG_LOOP
+                | crate::sound::FLAG_SYNC_MASTER
+                | crate::sound::FLAG_SYNC_SLAVE
+                | crate::sound::FLAG_QUEUE,
+            "330–336 and 352–358: master, slave and the queue bit"
+        );
+        assert_eq!(
+            radius, 100.0,
+            "363–364: the radius the first call wrote back is no longer zero"
+        );
+        assert_eq!(
+            crc2,
+            crc1.wrapping_add(2),
+            "SceneObjectPart.cs 3404 and 3581: the two PseudoCRC increments travel as this arm's two steps — one step answers crc1+1 and none answers crc1"
+        );
+    }
+
+    /// `LoopSound` 341–342's other arm and the widened limit: a part that
+    /// already holds a radius keeps it, and a limit that is not a whole number
+    /// arrives as the `float`'s own value widened into the `double` field.
+    #[test]
+    fn a_loop_sound_keeps_a_set_radius_and_widens_the_limit() {
+        let (frame, prim, _) = sound_frame(42.5, 0x102_0000_0004u64, false, 7.5);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x514),
+                volume: 0.25,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let (_, _, gain, flags, radius, _) = full_sound_parts(&feed, 1)
+            .into_iter()
+            .next()
+            .expect("the update");
+        assert_eq!(gain, 0.25);
+        assert_eq!(
+            flags,
+            crate::sound::FLAG_LOOP,
+            "no queue bit: this part's stored flag is false, and no master or slave"
+        );
+        assert_eq!(
+            radius, 7.5,
+            "341: only a zero radius is replaced, so the part keeps 7.5"
+        );
+
+        // The same call on a part whose radius is zero writes the configured
+        // limit, widened: 42.5f is exact, and so is the `double` it becomes.
+        let (other, other_prim, _) = sound_frame(0.1, 0x102_0000_0008u64, false, 0.0);
+        let second = Uuid::from_u128(2);
+        let (_, second_feed, _) = attach(&other, second);
+        login(&other, second, pose_at([128.0, 128.0, 30.0]));
+        reuse(&other, second);
+        other
+            .loop_sound(crate::sound::LoopSound {
+                object_id: other_prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&other, 2);
+        let (_, _, _, _, radius, _) = full_sound_parts(&second_feed, 1)
+            .into_iter()
+            .next()
+            .expect("the update");
+        assert_eq!(
+            radius,
+            f64::from(0.1f32),
+            "the float's own value widened, not the decimal 0.1"
+        );
+        assert_ne!(radius, 0.1f64);
+    }
+
+    /// `LoopSound`'s full update reaches every open viewer even on a part the
+    /// registry marks as an attachment: the pin's `SendFullUpdateToAllClients`
+    /// (`SceneObjectPart.cs` 3576–3605) hands an attachment to
+    /// `SendAttachmentUpdate` (`ScenePresence.cs` 6228–6255), whose audience
+    /// is nobody when the wearer does not resolve or is a child agent or in
+    /// transit, the wearer alone when the point is private, and the wearer's
+    /// parcel-hide-filtered everyone otherwise — and Ferroan models no wearer
+    /// to look up (docs/found/Q610.md F1), so the audience the port actually
+    /// gives is every open viewer, near or far, marked or not. The mark is
+    /// injected the way Q571a's attach path writes it —
+    /// `StoredScene::set_attachment`, the registry the sibling trigger test
+    /// drives, because the production attach path (P2.13c) is its caller — at
+    /// point 4, outside the private range 31–38 that the `attachment_points`
+    /// section of `fixtures/sound/geometry.json` records (docs/found/Q612.md
+    /// F9), so the pin's fan-out half is the one that would apply were a
+    /// wearer tracked. Culling is off in the test frame and an attachment
+    /// bypasses the distance test whatever it says (`cull_dequeued`,
+    /// terse.rs 1418), so the 150 m viewer holds the update too. The control
+    /// half lifts the mark and repeats: the audience is mark-blind, which is
+    /// the deviation — a mutant that gave an attached part `trigger_sound`'s
+    /// guard, returning without offering as the pin's unresolvable-wearer
+    /// case sends nothing, empties both feeds and turns the first half red.
+    /// (docs/found/Q612.md F9.)
+    #[test]
+    fn a_loop_sound_offers_an_attachment_full_update_to_every_viewer() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0009u64, false, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let near_feed = attach(&frame, near).1;
+        let far_feed = attach(&frame, far).1;
+        // 150 m out: a full update carries no distance test, and an
+        // attachment is never culled out of view whatever the distance says.
+        login(&frame, near, pose_at([128.0, 128.0, 30.0]));
+        login(&frame, far, pose_at([278.0, 128.0, 30.0]));
+        reuse(&frame, near);
+        reuse(&frame, far);
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        // Q571a's registry writer marks the group the way the C# attach path
+        // does, and the mark reads back through the same lookup.
+        frame.objects.set_attachment(local_id, 4);
+        let target = frame.objects.sound_target(prim).expect("the prim");
+        assert!(target.attachment, "the registry mark is read back");
+
+        let loop_call = |sound_id: u128| {
+            frame
+                .loop_sound(crate::sound::LoopSound {
+                    object_id: prim,
+                    sound_id: Uuid::from_u128(sound_id),
+                    volume: 0.75,
+                    is_master: false,
+                    is_slave: false,
+                })
+                .unwrap()
+        };
+        loop_call(0x51c);
+        wait_frames(&frame, 2);
+
+        // The audience the port actually gives: both feeds hold the full
+        // update carrying the four sound writes, however far the viewer
+        // stands from the marked part.
+        for (agent, feed) in [(near, &near_feed), (far, &far_feed)] {
+            let updates = full_sound_parts(feed, 1);
+            assert_eq!(updates.len(), 1, "{agent}: one full update");
+            let (uuid, sound, gain, flags, radius, _) = updates[0];
+            assert_eq!(uuid, prim, "the part the update carries");
+            assert_eq!(
+                sound,
+                Uuid::from_u128(0x51c),
+                "the Sound write: the marked half's stored SoundID is the call's"
+            );
+            assert_eq!(gain, 0.75, "339: the gain is stored unclamped");
+            assert_eq!(flags, crate::sound::FLAG_LOOP, "the loop bit alone");
+            assert_eq!(radius, 100.0, "341–342: a zero radius became MaxDistance");
+        }
+
+        // The control half: the mark changes nothing about the audience.
+        // Unmarked, the very same call reaches the very same two feeds, so
+        // what the first half proves is the port's audience for a marked part
+        // and not a culling or distance artefact.
+        frame.objects.clear_attachment(local_id);
+        loop_call(0x51d);
+        wait_frames(&frame, 3);
+        for (agent, feed) in [(near, &near_feed), (far, &far_feed)] {
+            let updates = full_sound_parts(feed, 1);
+            assert_eq!(
+                updates.len(),
+                1,
+                "{agent}: one full update after the mark is lifted"
+            );
+        }
+    }
+
+    /// The settle window's own proof: an offer that is not ready in the first
+    /// pass that reaches `expected` still lands in the collection, so a
+    /// caller's `len == expected` says "exactly". The late offer stands in for
+    /// the frame loop's later delivery the multi-pass design exists for — in a
+    /// synchronous harness no production mutation can land an offer strictly
+    /// between drain passes, so this test spawns the offer itself:
+    /// `ViewerFeed::offer_full` is the feed's public enqueue, and the spawned
+    /// thread waits for the first drain pass to consume the legitimate update
+    /// — the queue emptying, `has_updates` turning false — before offering, so
+    /// the offer lands inside the settle window by handoff rather than by a
+    /// fixed sleep on any host speed. The wait is bounded (5 s, then it offers
+    /// regardless) so the thread cannot hang, and the handle is joined before
+    /// the assertion so it cannot outlive the test body on the failure path.
+    /// Under the pre-fix early return the helper returns at one entry and this
+    /// assertion is red — mutation M3 of the round-13 battery.
+    #[test]
+    fn full_sound_parts_settle_window_observes_a_late_offer() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_000au64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _seeds) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51e),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        let late_feed = Arc::clone(&feed);
+        let straggler = std::thread::spawn(move || {
+            // The first drain pass consumes the legitimate update; the queue
+            // emptying is the handoff signal. Bounded so the thread cannot
+            // hang: it offers regardless at 5 s.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while late_feed.has_updates() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            late_feed.offer_full(0, local_id);
+        });
+
+        let updates = full_sound_parts(&feed, 1);
+        // Joined before the assertion so the thread cannot outlive the test
+        // body on the failure path; on the green path it offered long before
+        // the helper returned, so the join is immediate. A panic inside the
+        // helper unwinds past this join — the thread's own 5 s bound is what
+        // limits the residue there, pushing into a feed its own Arc keeps
+        // alive.
+        straggler.join().expect("the straggler thread finished");
+        assert_eq!(
+            updates.len(),
+            2,
+            "the settle window observed the late offer the first pass missed"
+        );
+    }
+
+    /// `SoundModule.SendSound` (`SoundModule.cs` 370–425) end to end on the
+    /// triggered branch: the volume is clamped by `OpenMetaverse.Utils.Clamp`
+    /// (380) and `TriggerSound` (386) serves the roots inside the radius with
+    /// the part's own owner, uuid and group uuid, its position and the region's
+    /// handle.
+    ///
+    /// The three volumes straddle the limit and the NaN: 2.5 clamps to 1, a NaN
+    /// clamps to 1 — `OpenMetaverse.Utils`'s answer, not
+    /// `OpenSim.Framework.Util.Clamp`'s, which answers 0 — and -3.0 clamps to 0.
+    /// A zero sound is refused before the part is looked up (374–375), an
+    /// unknown part sends nothing (377–378), and the attached branch is
+    /// P5.73a's `PlayAttachedSound`, which sends nothing here.
+    #[test]
+    fn a_send_sound_clamps_and_chooses_the_trigger() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_0005u64, false, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let feeds = [(near, attach(&frame, near).1), (far, attach(&frame, far).1)];
+        for (agent, position) in [
+            (near, [128.0, 128.0, 30.0]),
+            // 150 m out, past the 100 m limit `TriggerSound` squares at 199.
+            (far, [278.0, 128.0, 30.0]),
+        ] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+
+        let sound = |sound_id: u128, volume: f64, triggered: bool| {
+            frame
+                .send_sound(crate::sound::SendSound {
+                    object_id: prim,
+                    sound_id: Uuid::from_u128(sound_id),
+                    volume,
+                    triggered,
+                    use_master: true,
+                    is_master: true,
+                })
+                .unwrap();
+        };
+        // The three that serve, then the three that must not.
+        sound(0x516, 2.5, true);
+        sound(0x517, f64::NAN, true);
+        sound(0x518, -3.0, true);
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::nil(),
+                volume: 0.5,
+                triggered: true,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: Uuid::from_u128(0x999),
+                sound_id: Uuid::from_u128(0x519),
+                volume: 0.5,
+                triggered: true,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        // The attached branch: `PlayAttachedSound` is P5.73a (Q613).
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                triggered: false,
+                use_master: true,
+                is_master: true,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let served = sounds_in(&feeds[0].1);
+        assert_eq!(
+            served.len(),
+            3,
+            "the three inside the radius, and nothing else"
+        );
+        let gain_of = |id: u128| {
+            served
+                .iter()
+                .find(|packet| packet.sound_id == Uuid::from_u128(id))
+                .unwrap_or_else(|| panic!("no packet for {id:#x}"))
+                .gain
+        };
+        assert_eq!(gain_of(0x516), 1.0, "380: 2.5 clamped to the limit");
+        assert_eq!(gain_of(0x517), 1.0, "380: a NaN clamps to the limit");
+        assert_eq!(gain_of(0x518), 0.0, "380: -3 clamped to zero");
+        // The first packet carries the part's own ids, position and handle.
+        let first = served
+            .iter()
+            .find(|packet| packet.sound_id == Uuid::from_u128(0x516))
+            .expect("the first sound");
+        assert_eq!(first.owner_id, owner, "386: part.OwnerID");
+        assert_eq!(first.object_id, prim, "386: part.UUID");
+        assert_eq!(first.parent_id, prim, "386: part.ParentGroup.UUID");
+        assert_eq!(first.handle, 0x102_0000_0005u64, "383: the region handle");
+        assert_eq!(
+            first.position,
+            [128.0, 128.0, 30.0],
+            "382: AbsolutePosition"
+        );
+
+        assert!(
+            sounds_in(&feeds[1].1).is_empty(),
+            "150 m out, past the squared radius at 199"
+        );
+    }
+
+    /// The `SendSound` attached call site's six arguments, pinned at the seam:
+    /// the pin's call at `SoundModule.cs` 396 and 423 is
+    /// `PlayAttachedSound(soundID, part.OwnerID, part.UUID, volume, position,
+    /// bflags)` into the 122–124 signature `(UUID soundID, UUID ownerID,
+    /// UUID objectID, double gain, Vector3 position, byte flags)`. The body
+    /// is Q613's empty seam and sends nothing, so the arguments are
+    /// observable only through the record the seam pushes — written from the
+    /// seam's own parameters, which is what makes it the call site's proof.
+    ///
+    /// Every recorded argument is asserted against the value the pin or the
+    /// fixture names, so each of the six mutations turns this red: deleting
+    /// the call empties the sink; swapping `owner_id` and `object_id`
+    /// interchanges two asserted uuids; passing the request's own `object_id`
+    /// where the part's owner belongs lands `prim` where `owner` belongs;
+    /// passing the unclamped volume lands 2.5 where the fixture's upper-band
+    /// answer 1.0 belongs; swapping the two booleans at the 389–395 build
+    /// crosses the word, SYNC_SLAVE where SYNC_MASTER belongs; and passing
+    /// the origin's position lands [0, 0, 0] where the part's
+    /// `AbsolutePosition`, 128, 128, 30, belongs. The review's four are the
+    /// first four; the crossed word and the position are added beside them.
+    /// (`part.UUID` and the request's `object_id` are the same uuid by
+    /// construction — the lookup resolved it — so substituting one for the
+    /// other changes no observable value and is not a mutation this test can
+    /// catch, nor one the pin's answer distinguishes.) The attached calls
+    /// record and send no packet; the triggered call sends its packet and
+    /// records nothing, so a branch crossed in either direction shows up as
+    /// a missing or extra entry on one side or the other.
+    #[test]
+    fn the_attached_call_site_passes_the_pins_six_arguments_to_the_seam() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000bu64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        // Four attached calls — a clamped 2.5, the two asymmetric
+        // master/slave cases the pin's crossed names at 389–395 tell apart,
+        // and a NaN at the clamp's answer — then a triggered call that must
+        // record nothing.
+        let send =
+            |sound_id: u128, volume: f64, triggered: bool, use_master: bool, is_master: bool| {
+                frame
+                    .send_sound(crate::sound::SendSound {
+                        object_id: prim,
+                        sound_id: Uuid::from_u128(sound_id),
+                        volume,
+                        triggered,
+                        use_master,
+                        is_master,
+                    })
+                    .unwrap()
+            };
+        send(0x520, 2.5, false, true, true);
+        send(0x521, 0.5, false, true, false);
+        send(0x522, -3.0, false, false, true);
+        send(0x523, f64::NAN, false, false, false);
+        send(0x524, 0.5, true, false, false);
+        wait_frames(&frame, 3);
+
+        let records = frame.attached_sound_seam_records();
+        assert_eq!(
+            records.len(),
+            4,
+            "the four attached calls and nothing else: the triggered one records nothing"
+        );
+        let ids: Vec<Uuid> = records.iter().map(|record| record.sound_id).collect();
+        assert_eq!(
+            ids,
+            (0x520..=0x523).map(Uuid::from_u128).collect::<Vec<_>>(),
+            "the records arrive in call order"
+        );
+
+        // The first record, argument by argument against the pin.
+        let first = records[0];
+        assert_eq!(first.sound_id, Uuid::from_u128(0x520));
+        assert_eq!(first.owner_id, owner, "396: part.OwnerID, not the caller's");
+        assert_eq!(first.object_id, prim, "396: part.UUID");
+        assert_eq!(
+            first.gain, 1.0,
+            "380+396: 2.5 arrives clamped, per the fixture"
+        );
+        assert_eq!(
+            first.position,
+            [128.0, 128.0, 30.0],
+            "382+396: part.AbsolutePosition"
+        );
+        assert_eq!(
+            first.flags,
+            crate::sound::FLAG_SYNC_MASTER | crate::sound::FLAG_SYNC_SLAVE,
+            "389–395: isMaster writes SYNC_MASTER and useMaster SYNC_SLAVE"
+        );
+
+        // The crossed names, one bit per call: useMaster alone is
+        // SYNC_SLAVE, isMaster alone is SYNC_MASTER, neither is the empty
+        // word — and the two clamped volumes and the NaN's answer ride the
+        // same records.
+        assert_eq!(
+            records[1].flags,
+            crate::sound::FLAG_SYNC_SLAVE,
+            "393: useMaster alone"
+        );
+        assert_eq!(
+            records[2].flags,
+            crate::sound::FLAG_SYNC_MASTER,
+            "391: isMaster alone"
+        );
+        assert_eq!(records[3].flags, 0, "neither master bit is the empty word");
+        assert_eq!(records[2].gain, 0.0, "380+396: -3 arrives clamped to zero");
+        assert_eq!(
+            records[3].gain, 1.0,
+            "380+396: the NaN arrives at the clamp's answer, 1"
+        );
+
+        // The triggered call took the other door: one packet in the feed,
+        // and its id among none of the records.
+        let served = sounds_in(&feed);
+        assert_eq!(
+            served.len(),
+            1,
+            "the triggered call serves the root beside it and nothing else"
+        );
+        assert_eq!(served[0].sound_id, Uuid::from_u128(0x524));
+        assert!(
+            !ids.contains(&Uuid::from_u128(0x524)),
+            "the trigger branch records nothing"
+        );
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220) end to
+    /// end: its own two `if`s clamp (2211–2214) and `ForEachRootClient` (2216)
+    /// reaches every root however far away it stands, one packet each carrying
+    /// the part's uuid and `(float)volume` (2218).
+    ///
+    /// The NaN case is the point: both of the pin's tests are false against it,
+    /// so it survives to the packet, where `SendSound`'s clamp would have
+    /// answered 1. So is the negative zero: 2213's `< 0` is false against it,
+    /// and 2218's narrowing carries the sign into the block, so the packet
+    /// carries `0x80000000` where the `-4` case's assignment lands
+    /// `0x00000000` — two different datagrams, compared by pattern below
+    /// because `-0.0 == 0.0` and a value compare would let a sign-normalising
+    /// port pass. The far presence stands 1,150 m out, which a distance test
+    /// would have refused and this one does not.
+    #[test]
+    fn a_gain_change_reaches_every_root_with_the_pins_own_clamp() {
+        let (frame, prim, _) = sound_frame(100.0, 0x102_0000_0006u64, false, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let feeds = [(near, attach(&frame, near).1), (far, attach(&frame, far).1)];
+        for (agent, position) in [(near, [128.0, 128.0, 30.0]), (far, [1280.0, 1280.0, 30.0])] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+
+        for volume in [2.5, f64::NAN, -4.0, 0.125, -0.0] {
+            frame
+                .adjust_sound_gain(crate::sound::GainChange {
+                    object_id: prim,
+                    volume,
+                })
+                .unwrap();
+        }
+        // An unknown part sends nothing: the pin's method holds a part its
+        // caller resolved, and the frame's door has none to resolve.
+        frame
+            .adjust_sound_gain(crate::sound::GainChange {
+                object_id: Uuid::from_u128(0x999),
+                volume: 0.5,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        for (agent, feed) in &feeds {
+            let changes = gain_changes_in(feed);
+            assert_eq!(
+                changes.len(),
+                5,
+                "{agent}: one packet per call, however far the root stands, and none for the unknown part"
+            );
+            for change in &changes {
+                assert_eq!(change.object_id, prim, "{agent}: 2218 passes the part");
+            }
+            assert_eq!(changes[0].gain, 1.0, "{agent}: 2211–2212 clamp 2.5 to 1");
+            assert!(
+                changes[1].gain.is_nan(),
+                "{agent}: 2211–2214 leave a NaN standing"
+            );
+            assert_eq!(changes[2].gain, 0.0, "{agent}: 2213–2214 clamp -4 to zero");
+            assert_eq!(
+                changes[2].gain.to_bits(),
+                0x0000_0000,
+                "{agent}: 2214 assigns the positive zero the pin writes"
+            );
+            assert_eq!(changes[3].gain, 0.125, "{agent}: inside the range");
+            assert_eq!(
+                changes[4].gain.to_bits(),
+                0x8000_0000,
+                "{agent}: 2213's `< 0` lets a negative zero stand and 2218 keeps its sign"
             );
         }
     }
