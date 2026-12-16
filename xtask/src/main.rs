@@ -15,6 +15,15 @@
 //! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
 //! and `testing`. Nothing is written: no generated index is committed.
 //!
+//! `frame-split measure <rev> --since <date>` re-runs the Q795 measurement
+//! behind `docs/found/Q795.md`: for every commit in the window that touched
+//! one of the two hot files, every changed line of every hunk is attributed
+//! to the innermost item that encloses it, and a hunk counts once per item
+//! it touches. `frame-split verify-move <commit>` and `frame-split
+//! verify-sort <commit>` re-prove Q795a's move is byte-faithful and its sort
+//! a permutation of the two central lists, every entry hashed before and
+//! after. None of them is part of `cargo xtask check`.
+//!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
 //!
@@ -284,6 +293,7 @@ mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod frame_split;
 mod friends_oracle;
 mod fsasset_live;
 mod gate;
@@ -345,6 +355,9 @@ fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
+       cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
+       cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte)
+       cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -572,6 +585,9 @@ fn main() -> ExitCode {
         ["check"] => check(false),
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
+        ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
+        ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
+        ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {

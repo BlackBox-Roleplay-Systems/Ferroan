@@ -1,0 +1,2016 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! `cargo xtask frame-split` — the Q795 measurement and the Q795a fidelity
+//! checks, so the record in `docs/found/Q795.md` can be re-run from a clean
+//! checkout instead of resting on the scratch scripts that took it.
+//!
+//! `measure <rev> --since <date>` re-runs the measurement: for every commit
+//! in the window that touched one of the two hot files, the pre- and
+//! post-image of the file are scanned, every changed line of every hunk is
+//! attributed to the **innermost item** that encloses it, and a hunk counts
+//! once per item it touches. An item is an `fn`, an `impl` block, a `mod`, a
+//! `struct`/`enum`/`trait`/`type` declaration, a `match`, a `const`/`static`
+//! or a `macro_rules!`; braces that open nothing (an `if`, a `loop`, a
+//! closure body) are tracked for depth but are not items, so a line inside
+//! one is still owned by the nearest real item. Comments and literal bodies
+//! are neutralised before the brace walk, so a `{` inside a format string
+//! moves no boundary, and an item's first line is extended back over its own
+//! doc comments and attributes, so a hunk that rewrites a doc comment is a
+//! hunk in that item. The scanner is a heuristic, not a compiler front end.
+//!
+//! `verify-move <commit>` re-proves Q795a's move from the commit itself: the
+//! 547-line run is byte-identical between the two files, the post-move
+//! `frame.rs` is the pre-move file minus that run plus the declaration and
+//! minus the leftover blank, and no other line was rewritten.
+//!
+//! `verify-sort <commit>` re-proves the sort the same way: every
+//! `enum Request` variant and every `match request` arm is hashed — the hash
+//! covers the entry's whole text, attributes and doc lines above the name
+//! included, so an arm body paired with a same-typed wrong pattern cannot
+//! pass — before and after, the two hash multisets must be equal, and both
+//! lists must be in name order afterwards.
+//!
+//! None of the three is part of `cargo xtask check`; the record names the
+//! commands and the window they were taken at.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::process::{Command, ExitCode};
+
+use sha2::{Digest, Sha256};
+
+/// The two files the measurement covers, in the record's order.
+const FILES: [&str; 2] = [
+    "crates/ferroan-scene/src/frame.rs",
+    "crates/ferroan-region/src/main.rs",
+];
+
+/// Q795a's moved run: 1-based inclusive lines of `frame.rs` at the move
+/// commit's parent, and the declaration block the move left in their place.
+const RUN_START: usize = 3726;
+const RUN_END: usize = 4272;
+const DECL: [&str; 6] = [
+    "",
+    "// Q795a: the areas that moved out of this file, one child module per area.",
+    "// Each holds its own `impl` block for the type it serves, with its tests",
+    "// beside it. The measurement behind the split and the rest of the map are in",
+    "// docs/found/Q795.md.",
+    "mod scene_open;",
+];
+/// The head line the declaration goes after, in the pre-move file.
+const ANCHOR: &str = "pub use crate::sim_stats::StatsSnapshot;";
+
+const FRAME: &str = "crates/ferroan-scene/src/frame.rs";
+const MOVED_FILE: &str = "crates/ferroan-scene/src/frame/scene_open.rs";
+
+// --------------------------------------------------------------------------
+// the three commands
+// --------------------------------------------------------------------------
+
+pub(crate) fn measure(args: &[&str]) -> ExitCode {
+    let mut rev: Option<&str> = None;
+    let mut since: Option<&str> = None;
+    let mut files: Vec<String> = Vec::new();
+    let mut json: Option<&str> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--since" => {
+                i += 1;
+                match args.get(i) {
+                    Some(value) => since = Some(value),
+                    None => return measure_usage("--since needs a date"),
+                }
+            }
+            "--file" => {
+                i += 1;
+                match args.get(i) {
+                    Some(value) => files.push((*value).to_string()),
+                    None => return measure_usage("--file needs a path"),
+                }
+            }
+            "--json" => {
+                i += 1;
+                match args.get(i) {
+                    Some(value) => json = Some(value),
+                    None => return measure_usage("--json needs a path"),
+                }
+            }
+            other => {
+                if other.starts_with("--") {
+                    return measure_usage(&format!("unknown option {other}"));
+                }
+                if rev.is_none() {
+                    rev = Some(other);
+                } else {
+                    return measure_usage(&format!("unexpected argument {other}"));
+                }
+            }
+        }
+        i += 1;
+    }
+    let Some(rev) = rev else {
+        return measure_usage("measure needs the revision to measure at");
+    };
+    let Some(since) = since else {
+        return measure_usage(
+            "measure needs --since <date>: the window is pinned so the table is \
+             reproducible at any later date",
+        );
+    };
+    if files.is_empty() {
+        files = FILES.iter().map(|f| (*f).to_string()).collect();
+    }
+    let root = repo_root();
+    match run_measure(&root, rev, since, &files, json.map(Path::new)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(text) => {
+            eprintln!("frame-split measure: {text}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn measure_usage(problem: &str) -> ExitCode {
+    eprintln!("frame-split measure: {problem}");
+    eprintln!(
+        "usage: cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]"
+    );
+    ExitCode::from(2)
+}
+
+pub(crate) fn verify_move(args: &[&str]) -> ExitCode {
+    one_commit("verify-move", args, |sha| {
+        run_verify_move(&repo_root(), sha)
+    })
+}
+
+pub(crate) fn verify_sort(args: &[&str]) -> ExitCode {
+    one_commit("verify-sort", args, |sha| {
+        run_verify_sort(&repo_root(), sha)
+    })
+}
+
+fn one_commit(what: &str, args: &[&str], run: impl FnOnce(&str) -> Result<(), String>) -> ExitCode {
+    if args.len() != 1 {
+        eprintln!(
+            "frame-split {what}: needs exactly one commit; got {}",
+            args.len()
+        );
+        eprintln!("usage: cargo xtask frame-split {what} <commit>");
+        return ExitCode::from(2);
+    }
+    match run(args[0]) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(text) => {
+            eprintln!("frame-split {what}: {text}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The workspace root: the parent of this crate's manifest directory.
+fn repo_root() -> std::path::PathBuf {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or(manifest)
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn blob(root: &Path, rev: &str, path: &str) -> Result<String, String> {
+    let spec = format!("{rev}:{path}");
+    git(root, &["show", &spec])
+}
+// --------------------------------------------------------------------------
+// literal and comment neutralising
+// --------------------------------------------------------------------------
+
+/// Blank every comment and literal body, keeping offsets and newlines.
+///
+/// Byte-based: Rust source is UTF-8 and every delimiter this walk reacts to
+/// is ASCII, and every range it blanks ends at an ASCII delimiter, so a
+/// multi-byte character is never split and the result stays a valid byte map
+/// of the input: same length, same newline offsets.
+fn neutralise(text: &[u8]) -> Vec<u8> {
+    let mut out = text.to_vec();
+    let n = text.len();
+    let mut i = 0;
+    while i < n {
+        let ch = text[i];
+        if ch == b'/' && i + 1 < n {
+            if text[i + 1] == b'/' {
+                let j = text[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(n, |k| i + k);
+                blank(&mut out, i, j);
+                i = j;
+                continue;
+            }
+            if text[i + 1] == b'*' {
+                let j = end_block_comment(text, i);
+                blank(&mut out, i, j);
+                i = j;
+                continue;
+            }
+        }
+        if ch == b'"' || ch == b'b' || ch == b'r' {
+            if let Some(j) = maybe_string(text, i) {
+                blank(&mut out, i, j);
+                i = j;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == b'\'' {
+            if let Some(j) = char_or_lifetime(text, i) {
+                blank(&mut out, i, j);
+                i = j;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn blank(out: &mut [u8], i: usize, j: usize) {
+    for b in &mut out[i..j] {
+        if *b != b'\n' {
+            *b = b' ';
+        }
+    }
+}
+
+fn end_block_comment(text: &[u8], i: usize) -> usize {
+    let n = text.len();
+    let mut depth = 0i64;
+    let mut j = i;
+    while j < n {
+        if j + 1 < n && text[j] == b'/' && text[j + 1] == b'*' {
+            depth += 1;
+            j += 2;
+        } else if j + 1 < n && text[j] == b'*' && text[j + 1] == b'/' {
+            depth -= 1;
+            j += 2;
+            if depth == 0 {
+                return j;
+            }
+        } else {
+            j += 1;
+        }
+    }
+    n
+}
+
+/// The end offset of the literal starting at `i`, or `None` when `i` is not
+/// a literal start. Handles `"..."`, raw `r"..."` and `r#"..."#`, and their
+/// `b`/`br` byte forms.
+fn maybe_string(text: &[u8], i: usize) -> Option<usize> {
+    let n = text.len();
+    let mut j = i;
+    if text[j] == b'b' {
+        j += 1;
+        if j >= n || (text[j] != b'"' && text[j] != b'r') {
+            return None;
+        }
+    }
+    if text[j] == b'r' {
+        j += 1;
+        let mut hashes = 0;
+        while j < n && text[j] == b'#' {
+            hashes += 1;
+            j += 1;
+        }
+        if j >= n || text[j] != b'"' {
+            return None;
+        }
+        j += 1;
+        if hashes > 0 {
+            let mut k = j;
+            loop {
+                if k + 1 + hashes > n {
+                    return Some(n);
+                }
+                if text[k] == b'"' && text[k + 1..k + 1 + hashes].iter().all(|&c| c == b'#') {
+                    return Some(k + 1 + hashes);
+                }
+                k += 1;
+            }
+        }
+        return Some(plain_string(text, j));
+    }
+    if text[j] != b'"' {
+        return None;
+    }
+    Some(plain_string(text, j + 1))
+}
+
+fn plain_string(text: &[u8], start: usize) -> usize {
+    let n = text.len();
+    let mut j = start;
+    while j < n {
+        let c = text[j];
+        if c == b'\\' {
+            j += 2;
+            continue;
+        }
+        if c == b'"' {
+            return j + 1;
+        }
+        if c == b'\n' {
+            return j;
+        }
+        j += 1;
+    }
+    n
+}
+
+/// The end offset of a char or byte literal, or `None` for a lifetime, which
+/// is left in place.
+fn char_or_lifetime(text: &[u8], i: usize) -> Option<usize> {
+    let n = text.len();
+    let j = i + 1;
+    if j >= n {
+        return None;
+    }
+    if text[j] == b'\\' {
+        let mut k = j + 1;
+        while k < n && text[k] != b'\'' {
+            k += 1;
+        }
+        if k < n && text[k] == b'\'' {
+            return Some(k + 1);
+        }
+        return None;
+    }
+    if j + 1 < n && text[j + 1] == b'\'' {
+        return Some(j + 2);
+    }
+    None
+}
+
+// --------------------------------------------------------------------------
+// item classification
+// --------------------------------------------------------------------------
+
+fn is_ws(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b)
+}
+
+/// The text after zero or more leading `#[...]` / `#![...]` blocks, or
+/// `None` when an attribute block has no closing `]`: the measurement's
+/// patterns read an attribute as `#!?\[[^\]]*\]`, which cannot cross a `]`,
+/// so an unclosed block fails the whole match rather than ending the run.
+fn skip_attrs(s: &str) -> Option<&str> {
+    let mut rest = s.trim();
+    loop {
+        let next = if let Some(r) = rest.strip_prefix("#![") {
+            r
+        } else if let Some(r) = rest.strip_prefix("#[") {
+            r
+        } else {
+            return Some(rest);
+        };
+        let k = next.find(']')?;
+        rest = next[k + 1..].trim();
+    }
+}
+
+/// The offsets just past each token of a maximal leading run of item
+/// qualifiers (`pub`, `pub(...)`, `default`, `unsafe`, `async`, `const`,
+/// `extern` with its optional string), in order, starting with 0. The
+/// patterns match this run greedily before the keyword and backtrack through
+/// it one token at a time, so the keyword is tried at each boundary from the
+/// longest run down.
+fn qual_positions(s: &str) -> Vec<usize> {
+    let b = s.as_bytes();
+    let mut positions = vec![0usize];
+    let mut pos = 0usize;
+    while let Some(end) = one_qual(b, pos) {
+        pos = end;
+        positions.push(pos);
+    }
+    positions
+}
+
+fn one_qual(b: &[u8], pos: usize) -> Option<usize> {
+    // pub(\(...\))? followed by whitespace
+    if b.len() >= pos + 3 && &b[pos..pos + 3] == b"pub" {
+        let mut k = pos + 3;
+        let mut unclosed = false;
+        if k < b.len() && b[k] == b'(' {
+            match b[k..].iter().position(|&c| c == b')') {
+                Some(close) => k += close + 1,
+                None => unclosed = true,
+            }
+        }
+        if !unclosed {
+            let ws = k;
+            while k < b.len() && is_ws(b[k]) {
+                k += 1;
+            }
+            if k > ws {
+                return Some(k);
+            }
+        }
+    }
+    let words: [&[u8]; 4] = [b"default", b"unsafe", b"async", b"const"];
+    for w in words {
+        if let Some(end) = word_with_ws(b, pos, w) {
+            return Some(end);
+        }
+    }
+    // extern (\s+"[^"]*")? followed by whitespace. The string body is
+    // neutralised before classification ever sees it, so the quoted form is
+    // kept for faithfulness and matches nothing in practice.
+    if b.len() >= pos + 6 && &b[pos..pos + 6] == b"extern" {
+        let mut k = pos + 6;
+        if k < b.len() && is_ws(b[k]) {
+            let mut m = k;
+            while m < b.len() && is_ws(b[m]) {
+                m += 1;
+            }
+            if m < b.len()
+                && b[m] == b'"'
+                && let Some(close) = b[m + 1..].iter().position(|&c| c == b'"')
+            {
+                k = m + 1 + close + 1;
+            }
+        }
+        let ws = k;
+        while k < b.len() && is_ws(b[k]) {
+            k += 1;
+        }
+        if k > ws {
+            return Some(k);
+        }
+    }
+    None
+}
+
+fn word_with_ws(b: &[u8], pos: usize, w: &[u8]) -> Option<usize> {
+    if b.len() < pos + w.len() || &b[pos..pos + w.len()] != w {
+        return None;
+    }
+    let mut k = pos + w.len();
+    let ws = k;
+    while k < b.len() && is_ws(b[k]) {
+        k += 1;
+    }
+    if k > ws { Some(k) } else { None }
+}
+
+/// `<keyword><whitespace><name>`: the name is `[A-Za-z0-9_]+`, the patterns'
+/// `\w+` read over the code's characters.
+fn kw_name(s: &str, kw: &str) -> Option<String> {
+    let rest = s.strip_prefix(kw)?;
+    let r = rest.trim_start();
+    if r.len() == rest.len() {
+        return None;
+    }
+    let name: String = r
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+/// `impl` and its rest: everything after the keyword, whitespace-collapsed
+/// and cut at 80 characters, `impl` itself standing in for an empty rest.
+fn impl_label(s: &str) -> Option<String> {
+    let rest = s.strip_prefix("impl")?;
+    if let Some(c) = rest.chars().next()
+        && (c.is_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    let collapsed: String = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated: String = collapsed.chars().take(80).collect();
+    Some(if truncated.is_empty() {
+        "impl".to_string()
+    } else {
+        truncated
+    })
+}
+
+/// `match` and its scrutinee. The pattern searches for `\bmatch\b` anywhere
+/// in the header — `let media = match &request` is a match item whose
+/// scrutinee is `&request` — so this takes the leftmost occurrence with a
+/// word boundary on both sides, collapses the rest and cuts it at 80
+/// characters, `match` itself standing in for an empty scrutinee.
+fn match_scrut(s: &str) -> Option<String> {
+    const KW: &[u8] = b"match";
+    let b = s.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = find_at(b, from, KW) {
+        let before_ok = rel == 0 || !is_word_byte(b[rel - 1]);
+        let after = rel + KW.len();
+        let after_ok = after >= b.len() || !is_word_byte(b[after]);
+        if before_ok && after_ok {
+            let rest = &s[after..];
+            let collapsed: String = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+            let truncated: String = collapsed.chars().take(80).collect();
+            return Some(if truncated.is_empty() {
+                "match".to_string()
+            } else {
+                truncated
+            });
+        }
+        from = rel + 1;
+    }
+    None
+}
+
+fn is_word_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The offset of `needle` at or after `from`, or `None`.
+fn find_at(b: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    if from + needle.len() > b.len() {
+        return None;
+    }
+    (from..=b.len() - needle.len()).find(|&i| &b[i..i + needle.len()] == needle)
+}
+
+/// The name after a `macro_rules!`, which the patterns search for anywhere
+/// in the header rather than anchoring at its start.
+fn macro_name(s: &str) -> Option<String> {
+    const KW: &str = "macro_rules!";
+    let mut from = 0;
+    while let Some(k) = s[from..].find(KW) {
+        let at = from + k;
+        let before_ok = at == 0 || {
+            let c = s[..at].chars().next_back();
+            !c.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        };
+        if before_ok {
+            let rest = &s[at + KW.len()..];
+            let r = rest.trim_start();
+            let name: String = r
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        from = at + 1;
+    }
+    None
+}
+
+/// `const`/`static`, with the optional `mut`.
+fn const_name(s: &str) -> Option<String> {
+    for kw in ["const", "static"] {
+        let Some(rest) = s.strip_prefix(kw) else {
+            continue;
+        };
+        let mut r = rest.trim_start();
+        if r.len() == rest.len() {
+            continue;
+        }
+        if let Some(r2) = r.strip_prefix("mut") {
+            let r3 = r2.trim_start();
+            if r3.len() < r2.len() {
+                r = r3;
+            }
+        }
+        let name: String = r
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// `(kind, label)` for the text that precedes a `{`, or `None`. The order of
+/// the attempts and the backtracking through the qualifier run follow the
+/// measurement's patterns: `fn` first, then `impl`, `mod` and the type
+/// keywords, each at every qualifier boundary from the longest run down;
+/// then the `macro_rules!` search; then the anchored `match`.
+fn classify_header(header: &str) -> Option<(&'static str, String)> {
+    let after = skip_attrs(header)?;
+    let positions = qual_positions(after);
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        if let Some(name) = kw_name(rest, "fn") {
+            return Some(("fn", name));
+        }
+    }
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        if let Some(label) = impl_label(rest) {
+            return Some(("impl", label));
+        }
+    }
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        if let Some(name) = kw_name(rest, "mod") {
+            return Some(("mod", name));
+        }
+    }
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        for kw in ["struct", "enum", "union", "trait"] {
+            if let Some(name) = kw_name(rest, kw) {
+                return Some(("type", name));
+            }
+        }
+    }
+    if let Some(name) = macro_name(header) {
+        return Some(("macro", name));
+    }
+    if let Some(label) = match_scrut(after) {
+        return Some(("match", label));
+    }
+    None
+}
+
+/// `(kind, label)` for a statement that ended in `;`: `const`/`static`, then
+/// `mod x;`, then the bodyless type declarations.
+fn classify_semi(header: &str) -> Option<(&'static str, String)> {
+    let after = skip_attrs(header)?;
+    let positions = qual_positions(after);
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        if let Some(name) = const_name(rest) {
+            return Some(("const", name));
+        }
+    }
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        if let Some(name) = kw_name(rest, "mod") {
+            return Some(("mod", name));
+        }
+    }
+    for take in (0..positions.len()).rev() {
+        let rest = &after[positions[take]..];
+        for kw in ["struct", "enum", "union", "trait", "type"] {
+            if let Some(name) = kw_name(rest, kw) {
+                return Some(("type", name));
+            }
+        }
+    }
+    None
+}
+
+// --------------------------------------------------------------------------
+// the scan
+// --------------------------------------------------------------------------
+
+/// One item of the file: a brace-delimited declaration or a statement that
+/// ended in `;`. `start` is extended back over the item's own doc comments
+/// and attributes; `brace_line` is the line the opening `{` sits on (0 for a
+/// statement that ended in `;`); `path` holds the ancestor labels, nearest
+/// first.
+#[derive(Debug)]
+struct Item {
+    kind: &'static str,
+    label: String,
+    start: usize,
+    end: usize,
+    brace_line: usize,
+    path: Vec<String>,
+}
+
+/// The stable identity a hunk is attributed to: an item that only moved
+/// still aggregates under the same key.
+type Key = (String, String, Vec<String>);
+
+fn no_key() -> Key {
+    ("<none>".to_string(), "<none>".to_string(), Vec::new())
+}
+
+fn key_of(it: &Item) -> Key {
+    (it.kind.to_string(), it.label.clone(), it.path.clone())
+}
+
+struct Scan {
+    items: Vec<Item>,
+    /// 1-based line to the innermost item that spans it. Sized as the
+    /// Python scan's: `split('\n')` length plus two.
+    owner: Vec<Option<usize>>,
+}
+
+/// Walk the neutralised code tracking brace, paren and bracket depth, and
+/// return the items plus a per-line owner map. Unbalanced input is an error,
+/// as in the scan this port reproduces.
+fn scan(text: &str) -> Result<Scan, String> {
+    let code_bytes = neutralise(text.as_bytes());
+    let code = String::from_utf8(code_bytes)
+        .map_err(|_| "neutralised code is not valid UTF-8".to_string())?;
+    let orig: Vec<&str> = text.split('\n').collect();
+    let nlines = orig.len();
+    let cb = code.as_bytes();
+    let n = cb.len();
+
+    // The 1-based line of a byte offset: one past the last newline before it.
+    let mut newline_ends: Vec<usize> = vec![0];
+    for (k, &c) in cb.iter().enumerate() {
+        if c == b'\n' {
+            newline_ends.push(k + 1);
+        }
+    }
+    let line_of = |pos: usize| newline_ends.partition_point(|&e| e <= pos);
+
+    let mut items: Vec<Item> = Vec::new();
+    let mut stack: Vec<Option<usize>> = Vec::new();
+    let mut depth: i64 = 0;
+    let mut pdepth: i64 = 0;
+    let mut kdepth: i64 = 0;
+    let mut stmt_start = 0usize;
+    let mut i = 0;
+    while i < n {
+        match cb[i] {
+            b'(' => pdepth += 1,
+            b')' => pdepth -= 1,
+            b'[' => kdepth += 1,
+            b']' => kdepth -= 1,
+            b'{' => {
+                let header = code[stmt_start..i].trim();
+                if let Some((kind, label)) = classify_header(header) {
+                    let sline = with_docs(&orig, line_of(skip_ws(cb, stmt_start, n)));
+                    let path: Vec<String> = stack
+                        .iter()
+                        .rev()
+                        .filter_map(|&x| x)
+                        .map(|x| items[x].label.clone())
+                        .collect();
+                    items.push(Item {
+                        kind,
+                        label,
+                        start: sline,
+                        end: 0,
+                        brace_line: line_of(i),
+                        path,
+                    });
+                    stack.push(Some(items.len() - 1));
+                } else {
+                    stack.push(None);
+                }
+                depth += 1;
+                stmt_start = skip_ws(cb, i + 1, n);
+            }
+            b'}' => {
+                depth -= 1;
+                if let Some(Some(idx)) = stack.pop() {
+                    items[idx].end = line_of(i);
+                }
+                stmt_start = skip_ws(cb, i + 1, n);
+            }
+            b';' if pdepth == 0 && kdepth == 0 => {
+                let header = code[stmt_start..i].trim();
+                if let Some((kind, label)) = classify_semi(header) {
+                    let sline = with_docs(&orig, line_of(skip_ws(cb, stmt_start, n)));
+                    items.push(Item {
+                        kind,
+                        label,
+                        start: sline,
+                        end: line_of(i),
+                        brace_line: 0,
+                        path: Vec::new(),
+                    });
+                }
+                stmt_start = skip_ws(cb, i + 1, n);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if depth != 0 || pdepth != 0 || kdepth != 0 {
+        return Err(format!(
+            "unbalanced: braces {depth} parens {pdepth} brackets {kdepth}"
+        ));
+    }
+
+    // Attribute each line to the innermost item that spans it.
+    let mut owner: Vec<Option<usize>> = vec![None; nlines + 2];
+    let mut ordered: Vec<usize> = (0..items.len()).collect();
+    ordered.sort_by(|&a, &b| {
+        items[a]
+            .start
+            .cmp(&items[b].start)
+            .then(items[b].end.cmp(&items[a].end))
+    });
+    let mut open: Vec<usize> = Vec::new();
+    let mut k = 0;
+    for (ln, slot) in owner.iter_mut().enumerate().skip(1).take(nlines) {
+        while k < ordered.len() && items[ordered[k]].start <= ln {
+            open.push(ordered[k]);
+            k += 1;
+        }
+        open.retain(|&x| items[x].end >= ln);
+        *slot = open.last().copied();
+    }
+    Ok(Scan { items, owner })
+}
+
+/// Extend an item's first line back over its contiguous leading comments: a
+/// doc comment or an attribute block belongs to the item below it, so a hunk
+/// that only rewrites the comment is a hunk in that item, not in the
+/// enclosing `impl` or `mod`. The walk stops at the first line that is not a
+/// comment, which for rustfmt'd code is the blank line or the closing brace
+/// above.
+fn with_docs(orig: &[&str], start_line: usize) -> usize {
+    let mut ln = start_line;
+    while ln >= 2 {
+        let prev = orig[ln - 2].trim();
+        if prev.starts_with("//") || prev.starts_with("/*") || prev.starts_with('*') {
+            ln -= 1;
+        } else {
+            break;
+        }
+    }
+    ln
+}
+
+/// First index at or after `pos` that is not one of the walk's whitespace
+/// bytes, capped at `limit`.
+fn skip_ws(code: &[u8], pos: usize, limit: usize) -> usize {
+    let mut pos = pos;
+    while pos < limit && matches!(code[pos], b' ' | b'\t' | b'\r' | b'\n') {
+        pos += 1;
+    }
+    pos
+}
+
+// --------------------------------------------------------------------------
+// the sorted lists: entries, names and hashes
+// --------------------------------------------------------------------------
+
+/// One entry of a sorted list: a variant of `enum Request` or an arm of the
+/// `match request`, with the attribute and doc lines that sit at the entry
+/// indent above its name line.
+#[derive(Debug)]
+struct Entry {
+    name: String,
+    start: usize,
+    block: Vec<String>,
+}
+
+/// Split the body of a list into entries. `first` and `last` are the 1-based
+/// lines of the opening and the closing brace, so the body is the file lines
+/// `first+1..=last-1`. An entry starts at a line indented exactly `indent`
+/// whose first character is uppercase — a variant name, or a match arm's
+/// `Request::Name`. The attribute and doc lines that sit at the same indent
+/// above it belong to it, and so does everything below it up to the next
+/// entry.
+fn entries(
+    lines: &[String],
+    first: usize,
+    last: usize,
+    indent: usize,
+) -> Result<Vec<Entry>, String> {
+    let body = &lines[first..last - 1];
+    let mut out: Vec<Entry> = Vec::new();
+    let mut pending: Vec<String> = Vec::new();
+    let mut cur: Option<usize> = None;
+    for (offset, text) in body.iter().enumerate() {
+        let ln = first + 1 + offset;
+        let stripped = text.trim_start_matches(' ');
+        let depth = text.len() - stripped.len();
+        let at_indent = depth == indent && !stripped.is_empty();
+        if at_indent && (stripped.starts_with("#[") || stripped.starts_with("//")) {
+            // an attribute or a comment at the entry indent: it belongs to
+            // the entry below it, so it waits rather than closing this one
+            pending.push(text.clone());
+            continue;
+        }
+        if at_indent && stripped.chars().next().is_some_and(char::is_uppercase) {
+            let mut block = std::mem::take(&mut pending);
+            block.push(text.clone());
+            out.push(Entry {
+                name: String::new(),
+                start: ln,
+                block,
+            });
+            cur = Some(out.len() - 1);
+            continue;
+        }
+        match cur {
+            None => {
+                if stripped.is_empty() {
+                    pending.push(text.clone());
+                    continue;
+                }
+                return Err(format!("line {ln} is before the first entry: {text:?}"));
+            }
+            Some(idx) => out[idx].block.push(text.clone()),
+        }
+    }
+    if !pending.is_empty() {
+        let head: Vec<&String> = pending.iter().take(3).collect();
+        return Err(format!(
+            "{} line(s) left with no entry after the last one: {head:?}",
+            pending.len()
+        ));
+    }
+    for e in out.iter_mut() {
+        let mut name = None;
+        for text in &e.block {
+            let s = text.trim_start_matches(' ');
+            if s.starts_with("#[") || s.starts_with("//") {
+                continue;
+            }
+            match entry_name(s) {
+                Some(n) => {
+                    name = Some(n);
+                    break;
+                }
+                None => {
+                    return Err(format!("entry at line {} has no name: {text:?}", e.start));
+                }
+            }
+        }
+        let Some(name) = name else {
+            return Err(format!("entry at line {} holds no name line", e.start));
+        };
+        e.name = name;
+    }
+    Ok(out)
+}
+
+/// The name a list entry starts with: an optional `pub(crate) ` prefix, then
+/// an ASCII uppercase word with one optional `::` segment. An or-pattern arm
+/// sorts under its first name, which is what this takes.
+fn entry_name(s: &str) -> Option<String> {
+    let rest = s.strip_prefix("pub(crate) ").unwrap_or(s);
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    if !first.is_ascii_uppercase() {
+        return None;
+    }
+    let mut name = String::new();
+    name.push(first);
+    for c in chars {
+        if c.is_alphanumeric() || c == '_' {
+            name.push(c);
+        } else {
+            break;
+        }
+    }
+    if rest[name.len()..].starts_with("::") {
+        let after = &rest[name.len() + 2..];
+        let mut seg = String::new();
+        for c in after.chars() {
+            if c.is_alphanumeric() || c == '_' {
+                seg.push(c);
+            } else {
+                break;
+            }
+        }
+        if !seg.is_empty() {
+            name.push_str("::");
+            name.push_str(&seg);
+        }
+    }
+    Some(name)
+}
+
+/// The entries' blocks in name order: the sort, which changes no text, only
+/// the order the entries sit in.
+fn sorted_block(entries: &[Entry]) -> Vec<String> {
+    let mut idx: Vec<usize> = (0..entries.len()).collect();
+    idx.sort_by(|&a, &b| entries[a].name.cmp(&entries[b].name));
+    idx.into_iter()
+        .flat_map(|i| entries[i].block.iter().cloned())
+        .collect()
+}
+
+fn names(entries: &[Entry]) -> Vec<&str> {
+    entries.iter().map(|e| e.name.as_str()).collect()
+}
+
+fn sha256_hex(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest.iter() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+// --------------------------------------------------------------------------
+// measure
+// --------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Stats {
+    hunks: usize,
+    commits: usize,
+    added: i64,
+    removed: i64,
+}
+
+/// Parse a hunk header's two start lines out of the text after its `@@`.
+fn hunk_starts(rest: &str) -> Option<(usize, usize)> {
+    let b = rest.as_bytes();
+    let mut i = 0;
+    let expect = |b: &[u8], i: &mut usize, c: u8| -> Option<()> {
+        if *i < b.len() && b[*i] == c {
+            *i += 1;
+            Some(())
+        } else {
+            None
+        }
+    };
+    expect(b, &mut i, b' ')?;
+    expect(b, &mut i, b'-')?;
+    let (old, i2) = parse_num(b, i)?;
+    i = i2;
+    if i < b.len() && b[i] == b',' {
+        i += 1;
+        let (_, i2) = parse_num(b, i)?;
+        i = i2;
+    }
+    expect(b, &mut i, b' ')?;
+    expect(b, &mut i, b'+')?;
+    let (new, i2) = parse_num(b, i)?;
+    i = i2;
+    if i < b.len() && b[i] == b',' {
+        i += 1;
+        let (_, i2) = parse_num(b, i)?;
+        i = i2;
+    }
+    expect(b, &mut i, b' ')?;
+    expect(b, &mut i, b'@')?;
+    expect(b, &mut i, b'@')?;
+    Some((old, new))
+}
+
+fn parse_num(b: &[u8], mut i: usize) -> Option<(usize, usize)> {
+    let start = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    let text = std::str::from_utf8(&b[start..i]).ok()?;
+    Some((text.parse().ok()?, i))
+}
+
+fn run_measure(
+    root: &Path,
+    rev: &str,
+    since: &str,
+    files: &[String],
+    json: Option<&Path>,
+) -> Result<(), String> {
+    let mut results = serde_json::Map::new();
+    for file in files {
+        let log = git(
+            root,
+            &[
+                "log",
+                "--no-merges",
+                &format!("--since={since}"),
+                "--format=%H",
+                rev,
+                "--",
+                file,
+            ],
+        )?;
+        let shas: Vec<&str> = log.lines().filter(|l| !l.is_empty()).collect();
+        let mut stats: BTreeMap<Key, Stats> = BTreeMap::new();
+        let mut hunk_total = 0usize;
+        for sha in &shas {
+            let post = blob(root, sha, file)?;
+            let pre = blob(root, &format!("{sha}^"), file)?;
+            let sp = scan(&post)?;
+            let sq = scan(&pre)?;
+            let diff = git(
+                root,
+                &[
+                    "diff",
+                    "--no-color",
+                    "--unified=3",
+                    &format!("{sha}^"),
+                    sha,
+                    "--",
+                    file,
+                ],
+            )?;
+            let mut touched: BTreeMap<Key, BTreeSet<usize>> = BTreeMap::new();
+            let mut added: BTreeMap<Key, i64> = BTreeMap::new();
+            let mut removed: BTreeMap<Key, i64> = BTreeMap::new();
+            let mut hunk_no = 0usize;
+            let mut cur: Option<usize> = None;
+            let mut old_line = 0usize;
+            let mut new_line = 0usize;
+            for line in diff.split('\n') {
+                if let Some(rest) = line.strip_prefix("@@") {
+                    if let Some((o, nw)) = hunk_starts(rest) {
+                        hunk_no += 1;
+                        hunk_total += 1;
+                        old_line = o;
+                        new_line = nw;
+                        cur = Some(hunk_no);
+                    }
+                    continue;
+                }
+                let Some(cur) = cur else {
+                    continue;
+                };
+                if line.starts_with('+') && !line.starts_with("+++") {
+                    let key = sp
+                        .owner
+                        .get(new_line)
+                        .copied()
+                        .flatten()
+                        .map(|x| key_of(&sp.items[x]))
+                        .unwrap_or_else(no_key);
+                    touched.entry(key.clone()).or_default().insert(cur);
+                    *added.entry(key).or_default() += 1;
+                    new_line += 1;
+                } else if line.starts_with('-') && !line.starts_with("---") {
+                    let key = sq
+                        .owner
+                        .get(old_line)
+                        .copied()
+                        .flatten()
+                        .map(|x| key_of(&sq.items[x]))
+                        .unwrap_or_else(no_key);
+                    touched.entry(key.clone()).or_default().insert(cur);
+                    *removed.entry(key).or_default() += 1;
+                    old_line += 1;
+                } else if line.starts_with(' ') || line.is_empty() {
+                    old_line += 1;
+                    new_line += 1;
+                }
+                // A line starting with '\\' is git's "no newline at end of
+                // file" marker and moves no line number.
+            }
+            for (key, hunks) in &touched {
+                let e = stats.entry(key.clone()).or_default();
+                e.hunks += hunks.len();
+                e.commits += 1;
+            }
+            for (key, cnt) in &added {
+                if let Some(e) = stats.get_mut(key) {
+                    e.added += cnt;
+                }
+            }
+            for (key, cnt) in &removed {
+                if let Some(e) = stats.get_mut(key) {
+                    e.removed += cnt;
+                }
+            }
+        }
+
+        // The anchor image's own counts: the lines each item owns directly,
+        // the lines that sit in no item, and the head before the first one.
+        let anchor = blob(root, rev, file)?;
+        let anchor_scan = scan(&anchor)?;
+        let anchor_lines: Vec<&str> = anchor.split('\n').collect();
+        let real = if anchor.ends_with('\n') {
+            anchor_lines.len() - 1
+        } else {
+            anchor_lines.len()
+        };
+        let mut own: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut own_nb: BTreeMap<Key, usize> = BTreeMap::new();
+        let mut unowned = 0usize;
+        let mut unowned_nb = 0usize;
+        for ln in 1..=real {
+            match anchor_scan.owner[ln] {
+                Some(x) => {
+                    let key = key_of(&anchor_scan.items[x]);
+                    *own.entry(key.clone()).or_default() += 1;
+                    if !anchor_lines[ln - 1].trim().is_empty() {
+                        *own_nb.entry(key).or_default() += 1;
+                    }
+                }
+                None => {
+                    unowned += 1;
+                    if !anchor_lines[ln - 1].trim().is_empty() {
+                        unowned_nb += 1;
+                    }
+                }
+            }
+        }
+        let head = anchor_scan
+            .items
+            .iter()
+            .map(|it| it.start)
+            .min()
+            .map(|m| m - 1);
+
+        let mut rows: Vec<(&Key, &Stats)> = stats.iter().collect();
+        rows.sort_by(|(ka, va), (kb, vb)| {
+            vb.hunks
+                .cmp(&va.hunks)
+                .then(vb.commits.cmp(&va.commits))
+                .then(ka.1.cmp(&kb.1))
+        });
+        println!(
+            "=== {file}: {} commits, {hunk_total} hunks, {} distinct items",
+            shas.len(),
+            stats.len()
+        );
+        match head {
+            Some(head) => println!(
+                "    the anchor image is {real} lines: {unowned} in no item, {head} before the first item"
+            ),
+            None => println!("    the anchor image is {real} lines: {unowned} in no item"),
+        }
+        println!("| kind | place | hunks | commits | added | removed | own | own-nonblank |");
+        println!("| --- | --- | --- | --- | --- | --- | --- | --- |");
+        for (key, st) in rows.iter().take(30) {
+            let (own_n, own_nb_n) = if key.0 == "<none>" {
+                (unowned, unowned_nb)
+            } else {
+                (
+                    own.get(*key).copied().unwrap_or(0),
+                    own_nb.get(*key).copied().unwrap_or(0),
+                )
+            };
+            println!(
+                "| {} | {} | {} | {} | +{} | -{} | {} | {} |",
+                key.0,
+                place(key),
+                st.hunks,
+                st.commits,
+                st.added,
+                st.removed,
+                own_n,
+                own_nb_n
+            );
+        }
+        println!();
+
+        let items_json: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(key, st)| {
+                serde_json::json!({
+                    "hunks": st.hunks,
+                    "commits": st.commits,
+                    "added": st.added,
+                    "removed": st.removed,
+                    "kind": key.0,
+                    "label": key.1,
+                    "path": key.2,
+                })
+            })
+            .collect();
+        results.insert(
+            file.clone(),
+            serde_json::json!({
+                "path": file,
+                "commits": shas.len(),
+                "hunks": hunk_total,
+                "items": items_json,
+            }),
+        );
+    }
+    if let Some(path) = json {
+        let text = serde_json::to_string_pretty(&serde_json::Value::Object(results))
+            .map_err(|e| format!("could not serialise the report: {e}"))?;
+        std::fs::write(path, text)
+            .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The record's "place" column, rendered from the raw kind, label and
+/// ancestor chain: `TerrainFrame::open_scene`, `request in answer`,
+/// `tests::packet_kinds`.
+fn place(key: &Key) -> String {
+    if key.0 == "<none>" {
+        return "(no item)".to_string();
+    }
+    let chain: Vec<&str> = key.2.iter().rev().map(String::as_str).collect();
+    let chain = chain.join("::");
+    if key.0 == "match" {
+        if chain.is_empty() {
+            key.1.clone()
+        } else {
+            format!("{} in {chain}", key.1)
+        }
+    } else if chain.is_empty() {
+        key.1.clone()
+    } else {
+        format!("{chain}::{}", key.1)
+    }
+}
+
+// --------------------------------------------------------------------------
+// verify-move
+// --------------------------------------------------------------------------
+
+fn run_verify_move(root: &Path, sha: &str) -> Result<(), String> {
+    let pre = blob(root, &format!("{sha}^"), FRAME)?;
+    let post = blob(root, sha, FRAME)?;
+    let moved = blob(root, sha, MOVED_FILE)?;
+    let numstat = git(
+        root,
+        &[
+            "diff",
+            "--numstat",
+            &format!("{sha}^"),
+            sha,
+            "--",
+            FRAME,
+            MOVED_FILE,
+        ],
+    )?;
+
+    let mut fail = 0usize;
+    let mut check = |cond: bool, what: String| {
+        println!("  {} {what}", if cond { "ok  " } else { "FAIL" });
+        if !cond {
+            fail += 1;
+        }
+    };
+
+    let orig: Vec<&str> = pre.split('\n').collect();
+    let new: Vec<&str> = post.split('\n').collect();
+    let moved_lines: Vec<&str> = moved.split('\n').collect();
+    if RUN_END >= orig.len() {
+        return Err(format!(
+            "the pre-move file has {} split lines; the run needs up to {RUN_END}",
+            orig.len()
+        ));
+    }
+    let run: Vec<&str> = orig[RUN_START - 1..RUN_END].to_vec();
+    check(
+        run.len() == RUN_END - RUN_START + 1,
+        format!("the run is {} lines", run.len()),
+    );
+
+    // 1. the moved text is byte-identical
+    match moved_lines.iter().position(|&l| l == "impl TerrainFrame {") {
+        Some(i) if i > 0 => {
+            check(
+                true,
+                format!(
+                    "scene_open.rs opens its `impl TerrainFrame {{` at line {}",
+                    i + 1
+                ),
+            );
+            let mut j = moved_lines.len();
+            while j > 0 && moved_lines[j - 1].is_empty() {
+                j -= 1;
+            }
+            let closed = j > 0 && moved_lines[j - 1] == "}";
+            check(
+                closed,
+                "scene_open.rs closes its impl block with a column-0 brace".to_string(),
+            );
+            if closed {
+                let body = &moved_lines[i + 1..j - 1];
+                check(
+                    body == run,
+                    format!(
+                        "the {} moved lines are byte-identical to {FRAME} lines {RUN_START}-{RUN_END}",
+                        run.len()
+                    ),
+                );
+                if body != run
+                    && let Some((n, (a, b))) = body
+                        .iter()
+                        .zip(run.iter())
+                        .enumerate()
+                        .find(|(_, (a, b))| *a != *b)
+                {
+                    println!(
+                        "    first difference at moved line {}: {a:?} vs {b:?}",
+                        i + 2 + n
+                    );
+                }
+            }
+        }
+        Some(_) => check(
+            false,
+            "scene_open.rs's `impl TerrainFrame {` is its first line".to_string(),
+        ),
+        None => check(
+            false,
+            "scene_open.rs holds no `impl TerrainFrame {` line".to_string(),
+        ),
+    }
+
+    // 2. the post-move frame.rs is the pre-move file minus the run
+    let mut rebuilt: Vec<&str> = orig[..RUN_START - 1].to_vec();
+    rebuilt.extend_from_slice(&orig[RUN_END..]);
+    check(
+        rebuilt[RUN_START - 2] == "impl TerrainFrame {",
+        format!(
+            "ORIG line {} opens the impl the run sat inside",
+            RUN_START - 1
+        ),
+    );
+    check(
+        rebuilt[RUN_START - 1].is_empty(),
+        "the line the cut leaves behind is the blank".to_string(),
+    );
+    rebuilt.remove(RUN_START - 1);
+    match rebuilt.iter().position(|&l| l == ANCHOR) {
+        Some(k) => {
+            check(
+                k + 1 < rebuilt.len() && rebuilt[k + 1].is_empty(),
+                "the declaration goes after the head's `pub use`".to_string(),
+            );
+            rebuilt.splice(k + 1..k + 1, DECL.iter().copied());
+            check(
+                rebuilt == new,
+                "the post-move frame.rs equals the pre-move file minus the run, plus the declaration and the removed leftover blank"
+                    .to_string(),
+            );
+            if rebuilt != new {
+                if let Some((n, (a, b))) = rebuilt
+                    .iter()
+                    .zip(new.iter())
+                    .enumerate()
+                    .find(|(_, (a, b))| *a != *b)
+                {
+                    println!("    first difference at line {}: {a:?} vs {b:?}", n + 1);
+                }
+                println!(
+                    "    lengths: rebuilt {}, on disk {}",
+                    rebuilt.len(),
+                    new.len()
+                );
+            }
+        }
+        None => check(false, format!("the pre-move file holds no `{ANCHOR}` line")),
+    }
+
+    // 3. nothing was rewritten
+    let mut kept_orig: Vec<&str> = orig[..RUN_START - 1].to_vec();
+    kept_orig.extend_from_slice(&orig[RUN_END..]);
+    kept_orig.remove(RUN_START - 1);
+    match new.iter().position(|&l| l == "mod scene_open;") {
+        Some(at) => {
+            let decl_at = at - (DECL.len() - 1);
+            let mut stripped: Vec<&str> = new[..decl_at].to_vec();
+            stripped.extend_from_slice(&new[decl_at + DECL.len()..]);
+            check(
+                stripped == kept_orig,
+                "every line the move did not take is still there, in order, unedited".to_string(),
+            );
+        }
+        None => check(
+            false,
+            "the post-move file holds no `mod scene_open;` line".to_string(),
+        ),
+    }
+
+    for line in numstat.lines() {
+        println!("  numstat {line}");
+    }
+    println!();
+    println!(
+        "frame.rs: {} -> {} lines; scene_open.rs: {} lines; moved run: {} lines",
+        real_lines(&orig),
+        real_lines(&new),
+        real_lines(&moved_lines),
+        run.len()
+    );
+    if fail > 0 {
+        Err(format!("{fail} check(s) failed"))
+    } else {
+        Ok(())
+    }
+}
+
+fn real_lines(lines: &[&str]) -> usize {
+    if lines.last() == Some(&"") {
+        lines.len() - 1
+    } else {
+        lines.len()
+    }
+}
+
+// --------------------------------------------------------------------------
+// verify-sort
+// --------------------------------------------------------------------------
+
+/// The record's numbers, which the checks hold the commit to.
+const VARIANTS: usize = 136;
+const ARMS: usize = 135;
+const SORTED_LINES: usize = 1577;
+
+fn run_verify_sort(root: &Path, sha: &str) -> Result<(), String> {
+    let pre = blob(root, &format!("{sha}^"), FRAME)?;
+    let post = blob(root, sha, FRAME)?;
+    let numstat = git(
+        root,
+        &["diff", "--numstat", &format!("{sha}^"), sha, "--", FRAME],
+    )?;
+
+    let mut sides = Vec::new();
+    for (which, text) in [("before", &pre), ("after", &post)] {
+        let sc = scan(text)?;
+        let enum_it = one_item(
+            &sc,
+            |it| it.kind == "type" && it.label == "Request",
+            which,
+            "enum Request",
+        )?;
+        let match_it = one_item(
+            &sc,
+            |it| {
+                it.kind == "match" && it.label == "request" && it.path.iter().any(|p| p == "answer")
+            },
+            which,
+            "the `match request` in `fn answer`",
+        )?;
+        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let enum_entries = entries(&lines, enum_it.brace_line, enum_it.end, 4)?;
+        let match_entries = entries(&lines, match_it.brace_line, match_it.end, 8)?;
+        let enum_body: usize = enum_entries.iter().map(|e| e.block.len()).sum();
+        let match_body: usize = match_entries.iter().map(|e| e.block.len()).sum();
+        println!(
+            "  {which}: `enum Request` lines {}-{}, {} entries, {} body lines; `match request` lines {}-{}, {} entries, {} body lines",
+            enum_it.brace_line,
+            enum_it.end,
+            enum_entries.len(),
+            enum_body,
+            match_it.brace_line,
+            match_it.end,
+            match_entries.len(),
+            match_body
+        );
+        sides.push((enum_entries, match_entries));
+    }
+    let (enum_before, match_before) = &sides[0];
+    let (enum_after, match_after) = &sides[1];
+
+    let mut fail = 0usize;
+    let mut check = |cond: bool, what: String| {
+        println!("  {} {what}", if cond { "ok  " } else { "FAIL" });
+        if !cond {
+            fail += 1;
+        }
+    };
+
+    check(
+        enum_before.len() == VARIANTS && enum_after.len() == VARIANTS,
+        format!(
+            "`enum Request` holds {} variants before and {} after, the record's {VARIANTS}",
+            enum_before.len(),
+            enum_after.len()
+        ),
+    );
+    check(
+        match_before.len() == ARMS && match_after.len() == ARMS,
+        format!(
+            "the `match request` holds {} arms before and {} after, the record's {ARMS}",
+            match_before.len(),
+            match_after.len()
+        ),
+    );
+    for (what, enum_l, match_l) in [
+        ("before", enum_before.as_slice(), match_before.as_slice()),
+        ("after", enum_after.as_slice(), match_after.as_slice()),
+    ] {
+        let mut ns: Vec<&str> = names(enum_l);
+        ns.extend(names(match_l));
+        let dupes: BTreeSet<&&str> = ns
+            .iter()
+            .filter(|n| ns.iter().filter(|m| m == n).count() > 1)
+            .collect();
+        check(
+            dupes.is_empty(),
+            format!("no duplicate entry names {what}: {dupes:?}"),
+        );
+    }
+    // Each list on its own is in name order after the write; the two lists
+    // sort under different name shapes and are not one list between them.
+    for (what, list) in [("enum", enum_after), ("match", match_after)] {
+        let ns = names(list);
+        let mut sorted = ns.clone();
+        sorted.sort_unstable();
+        check(
+            ns == sorted,
+            format!("the {what} list is in name order after the write"),
+        );
+    }
+    // And the after image is the before image's entries in name order, line
+    // for line: the sort permuted, and the permutation is the sort.
+    let body = |list: &[Entry]| -> Vec<String> {
+        list.iter().flat_map(|e| e.block.iter().cloned()).collect()
+    };
+    check(
+        sorted_block(enum_before) == body(enum_after),
+        "the `enum Request` after is the one before sorted into name order, line for line"
+            .to_string(),
+    );
+    check(
+        sorted_block(match_before) == body(match_after),
+        "the `match request` after is the one before sorted into name order, line for line"
+            .to_string(),
+    );
+
+    // The permutation: every entry's whole text — attributes and doc lines
+    // above the name included — hashed before and after, the two multisets
+    // equal. An arm body paired with a same-typed wrong pattern changes its
+    // entry's text and cannot pass.
+    let hash_multiset = |list: &[Entry]| -> BTreeMap<String, usize> {
+        let mut m = BTreeMap::new();
+        for e in list {
+            *m.entry(sha256_hex(&e.block.join("\n"))).or_default() += 1;
+        }
+        m
+    };
+    let mut before_hashes = hash_multiset(enum_before);
+    for (k, v) in hash_multiset(match_before) {
+        *before_hashes.entry(k).or_default() += v;
+    }
+    let mut after_hashes = hash_multiset(enum_after);
+    for (k, v) in hash_multiset(match_after) {
+        *after_hashes.entry(k).or_default() += v;
+    }
+    let total_before: usize = before_hashes.values().sum();
+    let total_after: usize = after_hashes.values().sum();
+    check(
+        before_hashes == after_hashes,
+        format!(
+            "the {total_before} entries hashed before and the {total_after} after form one multiset, the record's {} equal hashes and 0 mismatches",
+            VARIANTS + ARMS
+        ),
+    );
+    if before_hashes != after_hashes {
+        for (h, c) in before_hashes.iter() {
+            if after_hashes.get(h) != Some(c) {
+                println!(
+                    "    hash {h}: before {c}, after {}",
+                    after_hashes.get(h).copied().unwrap_or(0)
+                );
+            }
+        }
+    }
+
+    // The record's "1577 lines out and 1577 in".
+    let mut numstat_ok = false;
+    for line in numstat.lines() {
+        let mut cols = line.split('\t');
+        if let (Some(added), Some(removed), Some(path)) = (cols.next(), cols.next(), cols.next()) {
+            println!("  numstat {line}");
+            if path == FRAME
+                && added == format!("{SORTED_LINES}")
+                && removed == format!("{SORTED_LINES}")
+            {
+                numstat_ok = true;
+            }
+        }
+    }
+    check(
+        numstat_ok,
+        format!(
+            "the sort is {SORTED_LINES} lines out and {SORTED_LINES} in, by the commit's own numstat"
+        ),
+    );
+
+    println!();
+    println!(
+        "  first five after: {}",
+        enum_after
+            .iter()
+            .take(5)
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    println!(
+        "  last five after:  {}",
+        enum_after
+            .iter()
+            .rev()
+            .take(5)
+            .map(|e| e.name.as_str())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if fail > 0 {
+        Err(format!("{fail} check(s) failed"))
+    } else {
+        Ok(())
+    }
+}
+
+fn one_item<'a>(
+    sc: &'a Scan,
+    pred: impl Fn(&Item) -> bool,
+    which: &str,
+    what: &str,
+) -> Result<&'a Item, String> {
+    let found: Vec<&Item> = sc.items.iter().filter(|it| pred(it)).collect();
+    match found.len() {
+        1 => Ok(found[0]),
+        n => Err(format!(
+            "{which} image: {n} items match {what}; the check needs exactly one"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neutralises_comments_and_literals() {
+        let text = "fn f() { let s = \"a { b\"; /* c { */ let c = '{'; }";
+        let code = String::from_utf8(neutralise(text.as_bytes())).unwrap();
+        // Only fn's own braces survive; the comment's, the string's and the
+        // char literal's are blanked.
+        assert_eq!(code.matches('{').count(), 1);
+        assert_eq!(code.matches('}').count(), 1);
+        assert!(code.contains("let s ="));
+        assert!(!code.contains("a { b"));
+        // A lifetime is left in place.
+        let text = "fn f<'a>(x: &'a str) -> &'a str {}";
+        let code = String::from_utf8(neutralise(text.as_bytes())).unwrap();
+        assert!(code.contains("'a"));
+        // Block comments nest.
+        let text = "fn g() { /* a /* b */ c */ { } }";
+        let code = String::from_utf8(neutralise(text.as_bytes())).unwrap();
+        assert_eq!(code.matches('{').count(), 2);
+        assert_eq!(code.matches('}').count(), 2);
+    }
+
+    #[test]
+    fn neutralises_raw_strings() {
+        let text = r##"let s = r"a { b"; let t = r#"c { d"#; fn g() {}"##;
+        let code = String::from_utf8(neutralise(text.as_bytes())).unwrap();
+        assert_eq!(code.matches('{').count(), 1);
+    }
+
+    #[test]
+    fn classifies_headers() {
+        assert_eq!(classify_header("fn foo"), Some(("fn", "foo".to_string())));
+        assert_eq!(
+            classify_header("pub(crate) enum Request"),
+            Some(("type", "Request".to_string()))
+        );
+        assert_eq!(
+            classify_header("impl TerrainFrame"),
+            Some(("impl", "TerrainFrame".to_string()))
+        );
+        // `const` is a qualifier here, not the item's keyword.
+        assert_eq!(
+            classify_header("const fn foo"),
+            Some(("fn", "foo".to_string()))
+        );
+        assert_eq!(
+            classify_header("mod tests"),
+            Some(("mod", "tests".to_string()))
+        );
+        assert_eq!(
+            classify_header("#[cfg(test)] mod tests"),
+            Some(("mod", "tests".to_string()))
+        );
+        assert_eq!(
+            classify_header("match request"),
+            Some(("match", "request".to_string()))
+        );
+        assert_eq!(
+            classify_header("pub struct Foo"),
+            Some(("type", "Foo".to_string()))
+        );
+        // The `match` pattern searches the header, so a `match` that does
+        // not start the statement is an item with the text after it.
+        assert_eq!(
+            classify_header("let media = match &request"),
+            Some(("match", "&request".to_string()))
+        );
+        // A word that merely contains "match" is not one.
+        assert_eq!(classify_header("matching = foo"), None);
+        assert_eq!(classify_header(""), None);
+        assert_eq!(classify_header("if x"), None);
+        // An unclosed attribute fails the whole match, as the pattern does.
+        assert_eq!(classify_header("#[foo bar fn baz"), None);
+    }
+
+    #[test]
+    fn classifies_semi_statements() {
+        // `const FOO` backtracks through the qualifier run: the run consumes
+        // `const `, the keyword fails at `FOO`, and the boundary at 0 matches.
+        assert_eq!(
+            classify_semi("const FOO"),
+            Some(("const", "FOO".to_string()))
+        );
+        assert_eq!(
+            classify_semi("static mut BAR"),
+            Some(("const", "BAR".to_string()))
+        );
+        assert_eq!(classify_semi("mod x"), Some(("mod", "x".to_string())));
+        assert_eq!(
+            classify_semi("type Alias = u8"),
+            Some(("type", "Alias".to_string()))
+        );
+        assert_eq!(
+            classify_semi("pub struct S"),
+            Some(("type", "S".to_string()))
+        );
+        assert_eq!(classify_semi("use std::fmt"), None);
+        assert_eq!(classify_semi("foo()"), None);
+    }
+
+    #[test]
+    fn scan_attributes_lines_to_the_innermost_item() {
+        let text = "//! doc\nuse std::x;\n\n/// Docs for foo\nfn foo() {\n    if true {\n        bar();\n    }\n}\n\nmod inner {\n    pub struct S;\n}\n";
+        let sc = scan(text).unwrap();
+        let mut kinds: Vec<(&str, &str, usize, usize)> = sc
+            .items
+            .iter()
+            .map(|it| (it.kind, it.label.as_str(), it.start, it.end))
+            .collect();
+        kinds.sort();
+        // `fn foo` starts at its doc line; the `if` body is not an item and
+        // its line is owned by `foo`; `pub struct S;` is an item inside the
+        // mod with no ancestor path, as the scan gives it.
+        assert_eq!(
+            kinds,
+            vec![
+                ("fn", "foo", 4, 9),
+                ("mod", "inner", 11, 13),
+                ("type", "S", 12, 12),
+            ]
+        );
+        let foo = sc.items.iter().position(|it| it.label == "foo").unwrap();
+        assert_eq!(sc.owner[7], Some(foo));
+        assert_eq!(sc.owner[2], None);
+        assert!(scan("fn f() {").is_err());
+    }
+
+    #[test]
+    fn scans_the_frame_file() {
+        let text =
+            std::fs::read_to_string(repo_root().join("crates/ferroan-scene/src/frame.rs")).unwrap();
+        let sc = scan(&text).unwrap();
+        assert!(sc.items.len() > 100);
+        // The two lists the sort check names are found here the same way.
+        one_item(
+            &sc,
+            |it| it.kind == "type" && it.label == "Request",
+            "frame",
+            "enum Request",
+        )
+        .unwrap();
+        one_item(
+            &sc,
+            |it| {
+                it.kind == "match" && it.label == "request" && it.path.iter().any(|p| p == "answer")
+            },
+            "frame",
+            "the `match request` in `fn answer`",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn entries_split_with_their_doc_lines_and_sort() {
+        let lines: Vec<String> = [
+            "pub(crate) enum Request {",
+            "    /// Doc for B.",
+            "    B {",
+            "        reply: Sender<()>,",
+            "    },",
+            "    #[cfg(test)]",
+            "    A {",
+            "        reply: Sender<()>,",
+            "    },",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let es = entries(&lines, 1, 10, 4).unwrap();
+        assert_eq!(names(&es), vec!["B", "A"]);
+        // The doc line and the attribute travel with their entry.
+        assert_eq!(
+            es[0].block,
+            vec![
+                "    /// Doc for B.",
+                "    B {",
+                "        reply: Sender<()>,",
+                "    },",
+            ]
+        );
+        assert_eq!(
+            es[1].block,
+            vec![
+                "    #[cfg(test)]",
+                "    A {",
+                "        reply: Sender<()>,",
+                "    },",
+            ]
+        );
+        let sorted = sorted_block(&es);
+        // The sort is name order, and a permutation of the body's lines.
+        assert_eq!(&sorted[..4], es[1].block);
+        let mut want = lines[1..9].to_vec();
+        want.sort();
+        let mut got = sorted.clone();
+        got.sort();
+        assert_eq!(want, got);
+
+        // A body paired with another entry's name changes the entries' texts
+        // even though the line multiset cannot see it: this is the swap the
+        // record's per-entry hashes exist to catch.
+        let texts: Vec<String> = es.iter().map(|e| e.block.join("\n")).collect();
+        let mut swapped = texts.clone();
+        swapped.swap(0, 1);
+        let mut lm_before: Vec<String> = texts
+            .iter()
+            .flat_map(|t| t.lines().map(str::to_string))
+            .collect();
+        lm_before.sort();
+        let mut lm_after: Vec<String> = swapped
+            .iter()
+            .flat_map(|t| t.lines().map(str::to_string))
+            .collect();
+        lm_after.sort();
+        assert_eq!(lm_before, lm_after);
+        assert_ne!(texts, swapped);
+    }
+
+    #[test]
+    fn entry_names_take_the_first_of_an_or_pattern() {
+        assert_eq!(
+            entry_name(
+                "Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {"
+            ),
+            Some("Request::SceneWaterHeight".to_string())
+        );
+        assert_eq!(entry_name("AddNpc {").as_deref(), Some("AddNpc"));
+        assert_eq!(
+            entry_name("pub(crate) Foo::Bar").as_deref(),
+            Some("Foo::Bar")
+        );
+        assert_eq!(entry_name("foo"), None);
+        assert_eq!(entry_name("1Bad"), None);
+    }
+
+    #[test]
+    fn entry_extraction_rejects_a_list_it_cannot_split() {
+        // A non-entry line before the first entry is an error, as in the sort.
+        let lines: Vec<String> = ["pub(crate) enum Request {", "    junk", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(entries(&lines, 1, 3, 4).is_err());
+        // Trailing lines with no entry after them are an error.
+        let lines: Vec<String> = [
+            "pub(crate) enum Request {",
+            "    A {",
+            "    },",
+            "    // orphan comment",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(entries(&lines, 1, 5, 4).is_err());
+        // An entry that opens on a non-ASCII uppercase letter has no name the
+        // patterns can read, and is refused rather than skipped.
+        let lines: Vec<String> = ["pub(crate) enum Request {", "    Änfield {", "    }", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(entries(&lines, 1, 4, 4).is_err());
+    }
+
+    #[test]
+    fn hunk_headers_parse() {
+        assert_eq!(
+            hunk_starts(" -1211,7 +1211,7 @@ fn answer()"),
+            Some((1211, 1211))
+        );
+        assert_eq!(hunk_starts(" -1 +1 @@ ..."), Some((1, 1)));
+        assert_eq!(hunk_starts(" junk"), None);
+        assert_eq!(hunk_starts(" -x +y @@"), None);
+    }
+}
