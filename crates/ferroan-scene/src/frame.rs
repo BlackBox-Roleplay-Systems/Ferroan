@@ -17561,7 +17561,19 @@ impl Scene {
     /// the none row (`SOPVehicle.cs` 90-94), so a record a previous type left
     /// is not carried over, and
     /// `a_type_change_over_a_store_discards_it` is the test that holds it.
-    /// The worker takes the code on a root with physics.
+    /// The worker takes the code on a root with physics, and the none code with
+    /// it: the branch at 3878-3886 carries its own hand-off at 3880-3884,
+    /// `PhysActor.VehicleType = TYPE_NONE` and `StopTargetsForVehicleType`,
+    /// before it returns at 3885. So [`Self::forward_vehicle`]'s 3880-3884 and
+    /// this paragraph's 3878-3886 are one block read two ways and not two
+    /// ranges in conflict. Every one of the eighty-five scripts
+    /// `fixtures/script-oracle/vehicle-scripts.lsl` holds opens with
+    /// `llSetVehicleType(0);`, so the physical replay drives the none code on a
+    /// physical part eight times over and asks only that the section's forward
+    /// list is not empty, because no recording carries a worker forward and no
+    /// expectation exists for which code went;
+    /// `a_none_type_reaches_the_worker_and_stores_nothing` is the test that
+    /// says it.
     fn scene_set_vehicle_type(
         &mut self,
         call: &SceneCall,
