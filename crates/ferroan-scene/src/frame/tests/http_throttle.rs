@@ -19,6 +19,17 @@
 //! with it on. Each pair is the control for the other: the same call, the same
 //! door answers, the same path, and only the config's key between them.
 //!
+//! The refusal's text is anchored to the same recording beside the park. This is
+//! the one `llHTTPRequest` refusal the `http-requests` set does not carry — that
+//! recording holds no throttle refusal at all — while every other refusal the row
+//! ports is compared byte for byte there, so without this run a handler that
+//! rewrote or dropped the shout would pass the workspace. Both refusal runs' says
+//! are therefore compared to the recording's own `said` and `said-off` lines,
+//! decoded from the fixture's hex under its digest and its pin header, and both
+//! capped runs' says are compared empty: the cap answers the all-zeros key with
+//! no shout (`LSLSystemAPI.cs` 15176-15179), which is the other half of the
+//! refusal's shape and why the two runs' say lists differ.
+//!
 //! Three things differ from the recording and are not what this measures. The
 //! recording's refusal is *earned* — the module's per-prim burst of three
 //! empties on the fourth call in a stopped-rate second (`Sleeps.cs` 605-618) —
@@ -38,6 +49,7 @@
 
 use super::*;
 use crate::http_request::HttpStartOutcome;
+use sha2::{Digest, Sha256};
 
 /// The recording's own URL (`Sleeps.cs` 43): a reserved TLD no resolver
 /// answers, which the pin's filter lets through on the DNS error. The stub
@@ -48,6 +60,99 @@ const THROTTLE_URL: &str = "http://oracle.invalid/sleeps";
 /// item id collides with the other's.
 const FIRST_PART: u128 = 37210;
 const SECOND_PART: u128 = 37230;
+
+/// DEBUG_CHANNEL, the channel the recording's `said` lines carry and the one
+/// the handler's first shout rides (`sleeps.txt` 65, 69).
+const DEBUG_CHANNEL: i32 = 2147483647;
+
+/// The pin the `sleeps` recording is of, the literal `sleeps.rs` binds to
+/// REFERENCES.md's OpenSim-Tranquillity row.
+const SLEEPS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The refusal the pin's server shouted, read off the recording rather than
+/// written here: `sleeps.txt`'s `http-capped` section carries the bytes on both
+/// sides of the switch (`said` at 65 with the throttle on and `said-off` at 69
+/// with it off), the tool hexed them off `h.SaidOn`'s DEBUG_CHANNEL entry
+/// (`Sleeps.cs` 622-625, 647-650). Returning them is what anchors the handler's
+/// text to the pin: a handler that rewrote or dropped the shout reads different
+/// bytes than the ones this run produces, and the literal in `frame.rs` is not
+/// the expected value anywhere in this file.
+///
+/// The digest is checked first, so the bytes are the pinned recording's and not
+/// an edited copy's, and the pin header is checked beside it for the same reason
+/// `sleeps.rs` 122-123 checks it.
+fn the_pin_s_refusal() -> (Vec<u8>, Vec<u8>) {
+    let text = include_str!("../../../../../fixtures/script-oracle/sleeps.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/sleeps.sha256");
+    let measured: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        measured,
+        digest.trim(),
+        "the digest does not cover sleeps.txt, so the refusal read below is not the \
+         pinned recording's"
+    );
+    let all: Vec<&str> = text.lines().collect();
+    let pin_line = format!("pin {SLEEPS_PIN}");
+    assert!(
+        all.iter().any(|line| *line == pin_line),
+        "sleeps.txt is not the recording at {SLEEPS_PIN}"
+    );
+    // The section's own lines, in the recording's order and stopping at the next
+    // section's heading, so neither hex can be read off a neighbouring one.
+    let mut section: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for line in &all {
+        if *line == "section http-capped" {
+            inside = true;
+            section.push(line);
+            continue;
+        }
+        if inside {
+            if line.starts_with("section ") {
+                break;
+            }
+            section.push(line);
+        }
+    }
+    assert_eq!(
+        section.first().copied(),
+        Some("section http-capped"),
+        "the recording holds no http-capped section"
+    );
+    let hex_of = |prefix: &str| -> Vec<u8> {
+        let line = section
+            .iter()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the http-capped section carries no {prefix} line"));
+        let rest = match line.strip_prefix(prefix) {
+            Some(rest) => rest,
+            None => panic!("the {prefix} line has no rest: {line}"),
+        };
+        let (channel, hex) = rest
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("a {prefix} line carries channel and hex: {line}"));
+        assert_eq!(
+            channel.parse::<i32>(),
+            Ok(DEBUG_CHANNEL),
+            "the refusal is not on DEBUG_CHANNEL: {line}"
+        );
+        let bytes: Vec<u8> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let two =
+                    std::str::from_utf8(pair).unwrap_or_else(|error| panic!("the hex: {error}"));
+                u8::from_str_radix(two, 16).unwrap_or_else(|error| panic!("the hex: {error}"))
+            })
+            .collect();
+        assert!(!bytes.is_empty(), "the {prefix} line carries no bytes");
+        bytes
+    };
+    (hex_of("said "), hex_of("said-off "))
+}
 
 /// The door stub the two runs install: the answers the handler's gated reads
 /// need, and the record of the calls it took, so a test proves which path ran
@@ -179,14 +284,17 @@ fn throttle_frame(in_flight_throttle: bool) -> (TerrainFrame, [RegionScriptItem;
 
 /// One run: the stub's two answers set, the door installed, the item started
 /// through the region-start path with the recording's own call, and the seconds
-/// the start left parked read back beside the calls the stub took.
+/// the start left parked read back beside the calls the stub took and the says
+/// the start's first drive made — the handler's first shout rides the answer, so
+/// it is in there on DEBUG_CHANNEL as `remote_load_replay.rs` 3105-3117 reads
+/// one.
 fn park(
     frame: &TerrainFrame,
     door: &Arc<ThrottleDoor>,
     item: RegionScriptItem,
     throttled: bool,
     capped: bool,
-) -> (f32, Vec<String>) {
+) -> (f32, Vec<String>, Vec<HostSay>) {
     door.calls.lock().unwrap().clear();
     door.throttled.store(throttled, Ordering::SeqCst);
     door.capped.store(capped, Ordering::SeqCst);
@@ -210,7 +318,9 @@ fn park(
         .blocking_wait()
         .unwrap();
     match started {
-        RegionScriptOutcome::Started { sleep, .. } => (sleep, door.calls.lock().unwrap().clone()),
+        RegionScriptOutcome::Started { sleep, says, .. } => {
+            (sleep, door.calls.lock().unwrap().clone(), says)
+        }
         other => panic!("the item did not start: {other:?}"),
     }
 }
@@ -218,7 +328,10 @@ fn park(
 /// The recording's control on both gated reads: the refusal parks the pin's 80 ms
 /// with the switch on and nothing with it off, on the throttle refusal and on the
 /// capped start alike — and the call record says the two runs took the two
-/// different paths the switch gates, not one path twice.
+/// different paths the switch gates, not one path twice. The refusal's shouted
+/// text is read off the same recording beside it, so the one `llHTTPRequest`
+/// refusal the `http-requests` set does not carry is anchored to the pin here and
+/// not to the literal in `frame.rs`.
 #[test]
 fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
     let door = Arc::new(ThrottleDoor {
@@ -227,13 +340,14 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
         calls: Mutex::new(Vec::new()),
     });
     let owner = Uuid::from_u128(FIRST_PART + 1);
+    let (on_refusal, off_refusal) = the_pin_s_refusal();
 
     // ── The switch on: the recording's `capped wake 80` ──────────────────────
     let (on_frame, on_items) = throttle_frame(true);
 
     // The throttle refusal: the door refuses, so the handler answers before the
     // filter and before the start, and the 80 ms is the refusal's own.
-    let (sleep, calls) = park(&on_frame, &door, on_items[0], false, false);
+    let (sleep, calls, says) = park(&on_frame, &door, on_items[0], false, false);
     assert!(
         (sleep - (HTTP_CAPPED_DELAY_MS as f32) / 1000.0).abs() < 1e-6,
         "the switch on did not park the refusal on the recording's 80 ms: {sleep}"
@@ -249,10 +363,21 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
         "the refusal did not carry the prim's own owner to the throttle: {:?}",
         calls[0]
     );
+    // The shout the pin's server heard, byte for byte: the recording's `said`
+    // line with the throttle on, which is the only place in either recording the
+    // refusal's text is carried.
+    assert_eq!(
+        says,
+        vec![HostSay {
+            channel: DEBUG_CHANNEL,
+            message: on_refusal.clone(),
+        }],
+        "the refusal did not shout what the pin's server shouted"
+    );
 
     // The capped start: the throttle lets the call through, the filter admits
     // the URL and the option walk is clean, so the start's cap is what refuses.
-    let (sleep, calls) = park(&on_frame, &door, on_items[1], true, true);
+    let (sleep, calls, says) = park(&on_frame, &door, on_items[1], true, true);
     assert!(
         (sleep - (HTTP_CAPPED_DELAY_MS as f32) / 1000.0).abs() < 1e-6,
         "the switch on did not park the capped start on the recording's 80 ms: {sleep}"
@@ -268,6 +393,13 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
         format!("allowed {THROTTLE_URL}"),
         "the filter did not run on the script's own URL: {:?}",
         calls[1]
+    );
+    // The cap refuses with the all-zeros key and no shout (15176-15179), which
+    // is the other half of the refusal's shape and the reason the two runs' say
+    // lists differ.
+    assert!(
+        says.is_empty(),
+        "the capped start shouted, which the cap's refusal does not: {says:?}"
     );
     // The start's own arguments: the URL is the script's and the three counts
     // are the clean option walk's — no parameter, the nine simulator headers
@@ -289,7 +421,7 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
     // ── The switch off: the recording's `capped-off wake none` ───────────────
     let (off_frame, off_items) = throttle_frame(false);
 
-    let (sleep, calls) = park(&off_frame, &door, off_items[0], false, false);
+    let (sleep, calls, says) = park(&off_frame, &door, off_items[0], false, false);
     assert_eq!(
         sleep, 0.0,
         "the switch off still parked the refusal, as the recording's control says \
@@ -301,8 +433,20 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
         "the switch off changed the refusal's path, which the control says it does \
          not: {calls:?}"
     );
+    // The control's own shout line, `said-off`: the switch takes the park away
+    // and leaves the text, so this run is compared to the recording's off line
+    // and not to the on one.
+    assert_eq!(
+        says,
+        vec![HostSay {
+            channel: DEBUG_CHANNEL,
+            message: off_refusal.clone(),
+        }],
+        "the switch off changed the refusal's shout, which the control says it does \
+         not"
+    );
 
-    let (sleep, calls) = park(&off_frame, &door, off_items[1], true, true);
+    let (sleep, calls, says) = park(&off_frame, &door, off_items[1], true, true);
     assert_eq!(
         sleep, 0.0,
         "the switch off still parked the capped start, as the recording's control \
@@ -313,5 +457,9 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
         3,
         "the switch off changed the capped start's path, which the control says it \
          does not: {calls:?}"
+    );
+    assert!(
+        says.is_empty(),
+        "the switch off made the capped start shout: {says:?}"
     );
 }
