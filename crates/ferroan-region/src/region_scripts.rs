@@ -1746,11 +1746,14 @@ mod tests {
     /// The shape the [`SharedChatTx`] slot documents: a region whose walk
     /// started no item never opens the route, so a rezzed script's whisper —
     /// computed and handed to the production sink all the same — finds the
-    /// empty slot and is dropped, the shape the empty audience's. No
-    /// production caller of the rez path exists yet, so this pins the drop
-    /// the future rez wiring inherits as an obligation: it opens the route
-    /// before the first rez, or the rezzed scripts' chat stays silent here —
-    /// the divergence D-Q364-empty-route-drops-rezzed-chat records.
+    /// empty slot and is dropped, the shape the empty audience's. Q450b's rez
+    /// worker takes the same route and [`StartChat::sink`] opens it before the
+    /// first rezzed seed's script starts, so no production path reaches this
+    /// drop today. What the test pins is the frame-level shape
+    /// D-Q364-empty-route-drops-rezzed-chat keeps — a sink with no route
+    /// behind it is silent rather than a panic — and the obligation that stays
+    /// with any later caller that starts a rezzed script's items outside that
+    /// worker: it opens the route, or the rezzed scripts' chat is silent here.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_region_that_started_no_item_drops_a_rezzed_scripts_whisper() {
         // A part with no LSL item: the walk starts nothing and opens no route.
