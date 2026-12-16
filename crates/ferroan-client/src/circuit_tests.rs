@@ -505,6 +505,257 @@ async fn a_lost_wind_update_is_resent_until_the_viewer_acks() {
     assert_eq!(layer.layer_data.data, data);
 }
 
+/// A feed that hands out the terrain patches the frame's check produced for
+/// this viewer, as the scene's viewer feed does.
+#[derive(Default)]
+struct TerrainSource {
+    patches: Mutex<Vec<ferroan_scene::TerrainLayer>>,
+}
+
+impl crate::EntityUpdates for TerrainSource {
+    fn has_updates(&self) -> bool {
+        false
+    }
+
+    fn take_updates(&self, _: &mut crate::TaskBatch) {}
+
+    fn take_avatar_packets(&self, _: usize) -> Vec<AvatarPacket> {
+        Vec::new()
+    }
+
+    fn take_terrain_patches(&self, max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        let mut patches = self.patches.lock().unwrap();
+        let count = max.min(patches.len());
+        patches.drain(..count).collect()
+    }
+}
+
+fn terrain_arrival(source: Arc<TerrainSource>) -> ArrivalConfig {
+    ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        // No arrival terrain: the patches under test are the frame's own.
+        land: vec![],
+        ..sample_land()
+    }
+}
+
+/// The sent terrain `LayerData`, decoded, in send order.
+fn terrain_layers(sent: &[Vec<u8>]) -> Vec<ferroan_protocol::IncomingPacket> {
+    sent.iter()
+        .filter_map(|packet| parse_packet(packet).ok())
+        .filter(|packet| packet.id == ferroan_protocol::msgs::LayerData::ID)
+        .filter(|packet| {
+            packet
+                .decode::<ferroan_protocol::msgs::LayerData>()
+                .is_ok_and(|layer| layer.layer_id.type_ == 0x4c)
+        })
+        .collect()
+}
+
+/// The frame's terrain patches leave as plain reliable `LayerData` on the land
+/// bucket (Q624): the legacy `SendToClients` (`TerrainModule.cs` 1126-1165)
+/// sends one `SendLayerData` per changed patch, and the pin's terrain header
+/// carries `MSG_RELIABLE` with "zero code is not as spec" (`LLClientView.cs`
+/// 1783), so the packet waits for its ack like the arrival's own land packets
+/// and is not zero-coded.
+#[tokio::test]
+async fn the_terrain_patches_leave_on_the_land_bucket_as_layer_data() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(TerrainSource::default());
+    let mut state = State::new(captured_config(), terrain_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    source.patches.lock().unwrap().extend_from_slice(&[
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![0x08, 0x01, 16, 0x4c, 7, 7],
+        },
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        },
+    ]);
+    state.maintain(&io).await.unwrap();
+    for _ in 0..40 {
+        if state.pending_land.is_empty() {
+            break;
+        }
+        state.advance_throttle(Duration::from_millis(200));
+        state.maintain(&io).await.unwrap();
+    }
+    assert!(
+        state.pending_land.is_empty(),
+        "the terrain patches did not drain"
+    );
+    let terrain = terrain_layers(&io.sent.lock().unwrap());
+    assert_eq!(terrain.len(), 2, "one LayerData per patch, in order");
+    for (index, expected) in [vec![0x08u8, 0x01, 16, 0x4c, 7, 7], vec![1u8, 2, 3]]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(
+            terrain[index].reliable(),
+            "the land packet is reliable, as the pin's header carries"
+        );
+        assert_eq!(
+            terrain[index].flags & ferroan_protocol::PacketFlags::ZEROCODED,
+            0,
+            "the land path stays plain: zero code is not as spec (1783)"
+        );
+        let layer = terrain[index]
+            .decode::<ferroan_protocol::msgs::LayerData>()
+            .unwrap();
+        assert_eq!(layer.layer_id.type_, 0x4c);
+        assert_eq!(layer.layer_data.data, expected);
+    }
+}
+
+/// A viewer that stops acknowledging stalls the land bucket at `ACK_STALL`, the
+/// same comparison `drain_land` sends on, so the frame's terrain patches stay in
+/// the feed and `region.terrain-patches` is the bound that grows: moving them
+/// onto `pending_land` now would pile a queue nothing drains. This is the
+/// terrain half of the shape `take_avatar_packets` gives the avatar queue, and
+/// dropping the transfer gate reddens it, because the patches would move to
+/// `pending_land` and the feed would never fill. The window is filled past the
+/// stall exactly as `a_full_reliable_window_holds_the_wind_update_to_the_same_bound`
+/// fills it. `terrain_arrival` inherits `sample_land`'s two overlay chunks, and
+/// the same stall holds them in `pending_land` (`drain_land` gated), so the test
+/// reads `pending_land` against the count the arrival staged: the terrain gate
+/// holds when that count does not grow and the feed is not drained.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_window_leaves_terrain_patches_in_the_feed() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(TerrainSource::default());
+    let mut state = State::new(captured_config(), terrain_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+    }
+    io.sent.lock().unwrap().clear();
+    complete(&mut state, &io, &expect, 1).await;
+    assert!(
+        state.unacked.len() > ACK_STALL,
+        "the window is past the stall before the patches arrive: {}",
+        state.unacked.len()
+    );
+    // The arrival's own overlay chunks, held in place by the same stall. The
+    // terrain gate holds when this count does not grow after the patches arrive.
+    let baseline = state.pending_land.len();
+
+    // The frame's terrain patches arrive and the stalled bucket leaves them in
+    // the feed: nothing moves onto `pending_land`, so nothing drains it either.
+    source.patches.lock().unwrap().extend_from_slice(&[
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![0x08, 0x01, 16, 0x4c, 7, 7],
+        },
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        },
+    ]);
+    // Mirror the overlay stall test: advance the throttle, then one maintain.
+    state.advance_throttle(Duration::from_millis(200));
+    state.maintain(&io).await.unwrap();
+    assert!(
+        state.unacked.len() > ACK_STALL,
+        "the window is still past the stall after maintain: {}",
+        state.unacked.len()
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        baseline,
+        "the stalled bucket neither sent its own packets nor gained the terrain patches"
+    );
+    assert_eq!(
+        source.patches.lock().unwrap().len(),
+        2,
+        "the patches wait in the feed, where region.terrain-patches bounds them"
+    );
+    assert!(
+        terrain_layers(&io.sent.lock().unwrap()).is_empty(),
+        "a stalled feed sends no terrain patch"
+    );
+}
+
+/// The land bucket's own window bounds what one pass moves, the cap
+/// `take_avatar_packets` computes for the avatar outbox. With `pending_land`
+/// already holding the whole reliable window there is no room left, so the
+/// frame's terrain patches stay in the feed, where `region.terrain-patches`
+/// bounds them, instead of joining a queue `drain_land` empties only as fast as
+/// the acknowledgements and the LAND budget allow. Dropping the cap reddens
+/// this: the two patches would leave the feed for `pending_land` behind the
+/// window's own backlog. The test above is the other half of the same gate —
+/// that one stalls the window so nothing moves, this one fills it so the room
+/// is zero while the ack gate is still open.
+#[tokio::test(start_paused = true)]
+async fn a_full_land_window_leaves_terrain_patches_in_the_feed() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(TerrainSource::default());
+    let mut state = State::new(captured_config(), terrain_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+    assert!(
+        state.unacked.len() <= ACK_STALL,
+        "the ack gate is open, so the stall above is not what holds these: {}",
+        state.unacked.len()
+    );
+
+    // Fill the window the patches would join. The arrival's own overlay chunks
+    // ride in it, so the fill is what is left under `MAX_UNACKED`.
+    for _ in state.pending_land.len()..MAX_UNACKED {
+        state.pending_land.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+    assert_eq!(
+        state.pending_land.len(),
+        MAX_UNACKED,
+        "the land bucket holds the whole reliable window"
+    );
+    source.patches.lock().unwrap().extend_from_slice(&[
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![0x08, 0x01, 16, 0x4c, 7, 7],
+        },
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        },
+    ]);
+
+    state.advance_throttle(Duration::from_millis(200));
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        source.patches.lock().unwrap().len(),
+        2,
+        "the pass found no room and left both patches in the feed"
+    );
+}
+
 /// The wind bucket gates the wind packet, not the land one: a dry wind bucket
 /// holds the packet and refilling time lets it leave.
 #[tokio::test]
@@ -774,6 +1025,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelDwellRequest { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
+            | SceneCall::ModifyTerrain(_)
             | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
@@ -4832,6 +5084,204 @@ async fn the_return_objects_packet_forwards_both_lists() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 2, "the return mismatch posted nothing");
+}
+
+/// The ModifyLand packet posts one terrain post carrying its blocks in wire
+/// order (Q624): `HandlerModifyLand` (`LLClientView.cs` 9283-9307) returns on
+/// an empty `ParcelData` list, and each block's brush size is the extended
+/// list's when it reaches that block, else the old viewer's fallback
+/// `1 << min(index, 2)` (9296-9300). A mismatched session drops the packet at
+/// the generic id check before the arm runs.
+#[tokio::test]
+async fn the_modify_land_packet_posts_its_blocks_in_wire_order() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // Two blocks: the first takes the extended brush size, the second the
+    // fallback for index 2.
+    let mut message = ferroan_protocol::msgs::ModifyLand::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.modify_block.action = 1;
+    message.modify_block.brush_size = 2;
+    message.modify_block.seconds = 0.5;
+    message.modify_block.height = 4.0;
+    message
+        .parcel_data
+        .push(ferroan_protocol::msgs::modify_land::ParcelData {
+            local_id: 1,
+            west: 16.0,
+            south: 16.0,
+            east: 16.0,
+            north: 16.0,
+        });
+    message
+        .parcel_data
+        .push(ferroan_protocol::msgs::modify_land::ParcelData {
+            local_id: 2,
+            west: 8.0,
+            south: 8.0,
+            east: 8.0,
+            north: 8.0,
+        });
+    message
+        .modify_block_extended
+        .push(ferroan_protocol::msgs::modify_land::ModifyBlockExtended { brush_size: 8.0 });
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ModifyTerrain(blocks) => {
+                assert_eq!(blocks.len(), 2, "one post carries the packet's blocks");
+                assert_eq!(blocks[0].action, 1);
+                assert_eq!(blocks[0].height, 4.0);
+                assert_eq!(blocks[0].strength, 0.5, "seconds rides as strength");
+                assert_eq!(
+                    blocks[0].brush_size, 8.0,
+                    "the extended list reaches block 0"
+                );
+                assert_eq!(blocks[0].north, 16.0);
+                assert_eq!(blocks[0].west, 16.0);
+                assert_eq!(blocks[0].south, 16.0);
+                assert_eq!(blocks[0].east, 16.0);
+                assert_eq!(blocks[1].brush_size, 4.0, "block 1 takes 1 << min(2, 2)");
+                assert_eq!(blocks[1].north, 8.0);
+                assert_eq!(blocks[1].west, 8.0);
+                assert_eq!(blocks[1].south, 8.0);
+                assert_eq!(blocks[1].east, 8.0);
+            }
+            other => panic!("expected a terrain post, got {other:?}"),
+        }
+    }
+
+    // The empty parcel shape: the handler returns at 9290-9291 and posts
+    // nothing, whatever the block and the extended list carry.
+    let mut empty = ferroan_protocol::msgs::ModifyLand::default();
+    empty.agent_data.agent_id = expect.agent_id;
+    empty.agent_data.session_id = expect.session_id;
+    empty.modify_block.action = 1;
+    empty.modify_block.brush_size = 2;
+    empty
+        .modify_block_extended
+        .push(ferroan_protocol::msgs::modify_land::ModifyBlockExtended { brush_size: 8.0 });
+    let bytes = wire(&empty, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the empty parcel posted nothing");
+    }
+
+    // The mismatch: the generic id check drops the packet before the arm, as
+    // the return's does.
+    let mut foreign = ferroan_protocol::msgs::ModifyLand::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(98);
+    foreign
+        .parcel_data
+        .push(ferroan_protocol::msgs::modify_land::ParcelData {
+            local_id: 1,
+            west: 16.0,
+            south: 16.0,
+            east: 16.0,
+            north: 16.0,
+        });
+    let bytes = wire(&foreign, 7, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the mismatch posted nothing");
+}
+
+/// The captured ModifyLand template packet (`fixtures/oracle/packet/
+/// ModifyLand.bin`, the OpenMetaverse oracle at the Pin10 template) decodes
+/// to the fields `HandlerModifyLand` reads (Q624): the sample's unknown
+/// action and brush index, the one extended brush, one point-shaped parcel
+/// block, and the framing — Low 124, reliable.
+#[test]
+fn the_captured_modify_land_packet_decodes() {
+    use ferroan_protocol::{Msg, MsgId, PacketFlags, parse_packet};
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/oracle/packet/ModifyLand.bin"
+    );
+    let bytes = std::fs::read(path).unwrap();
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(packet.id, <ferroan_protocol::msgs::ModifyLand as Msg>::ID);
+    assert_eq!(packet.id, MsgId::Low(124));
+    assert_ne!(
+        packet.flags & PacketFlags::RELIABLE,
+        0,
+        "the capture is reliable"
+    );
+    let captured = packet
+        .decode::<ferroan_protocol::msgs::ModifyLand>()
+        .unwrap();
+    assert_eq!(
+        captured.agent_data.agent_id,
+        Uuid::parse_str("00112233-4455-6677-8899-aabbccddeeff").unwrap()
+    );
+    assert_eq!(
+        captured.agent_data.session_id, captured.agent_data.agent_id,
+        "the capture's sample repeats the agent id"
+    );
+    assert_eq!(
+        captured.modify_block.action, 42,
+        "the template's sample action"
+    );
+    assert_eq!(
+        captured.modify_block.brush_size, 42,
+        "the sample brush index"
+    );
+    assert_eq!(captured.modify_block.seconds, 1.5);
+    assert_eq!(captured.modify_block.height, 1.5);
+    assert_eq!(captured.parcel_data.len(), 1);
+    let block = &captured.parcel_data[0];
+    assert_eq!(
+        block.local_id, 0x0102_0304,
+        "the capture's sample local id, in the body order the capture writes"
+    );
+    assert_eq!(block.west, 1.5);
+    assert_eq!(block.south, 1.5);
+    assert_eq!(block.east, 1.5);
+    assert_eq!(block.north, 1.5, "the sample is point-shaped");
+    assert_eq!(captured.modify_block_extended.len(), 1);
+    assert_eq!(captured.modify_block_extended[0].brush_size, 1.5);
+    assert_eq!(captured.omitted_trailing_blocks, 0);
 }
 
 /// `HandleParcelBuyRequest` (LLClientView.cs 8958-8966) reads the packet's

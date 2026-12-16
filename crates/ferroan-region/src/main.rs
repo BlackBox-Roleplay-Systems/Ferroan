@@ -1939,6 +1939,7 @@ async fn load_stored_objects(
 async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>, RunError> {
     // `SimulationDataService` keeps terrain in the same store as prims and
     // settings: `[SimulationDataStore]` over `[DatabaseService]`.
+    let mut baked: Option<ferroan_scene::Heightmap> = None;
     let map = match config.object_store.as_ref() {
         Some(store) => {
             let width = i32::try_from(config.size[0]).unwrap_or(i32::MAX);
@@ -1954,6 +1955,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
             .await
             .map_err(|error| RunError::Terrain(error.to_string()))?;
             log_world_map(&loaded, config.initial_terrain);
+            baked = loaded.baked;
             Some(loaded.map)
         }
         None => None,
@@ -2006,6 +2008,20 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
+    // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
+    // the `Revert` brush's revert map. The store's row goes in before any
+    // login can brush; when the store had none, the frame thread holds its
+    // own copy of the startup map, as the pin's `UpdateBakedMap` (752-758)
+    // copies the channel when `Scene.Bakedmap` is null.
+    if let Some(baked) = baked {
+        frame
+            .set_baked_terrain(baked)
+            .map_err(|error| RunError::Terrain(error.to_string()))?
+            .wait()
+            .await
+            .map_err(|error| RunError::Terrain(error.to_string()))?;
+    }
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -2900,6 +2916,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,
             request_type,
@@ -3996,6 +4013,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
 
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         self.feed.take_wind()
+    }
+
+    fn take_terrain_patches(&self, max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        self.feed.take_terrain_patches(max)
     }
 
     fn time_dilation(&self) -> f32 {
@@ -14247,6 +14268,79 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.hard_max_agents, 44);
         assert_eq!(packet.region_info2.hard_max_objects, 15_000);
+    }
+
+    /// Q624 self-review (check 4): the store's `bakedterrain` row reaches
+    /// `TerrainFrame` only through `load_terrain`'s `baked = loaded.baked` and
+    /// the `set_baked_terrain` install below it, and a frame test that calls
+    /// `set_baked_terrain` itself leaves that wiring green while a region runs
+    /// on the startup copy — the gap the sound-distance test below closes for
+    /// `[Sounds] MaxDistance`. This seeds a terrain row at 21 and a distinct
+    /// `bakedterrain` row at 100, drives `load_terrain` over the store and reads
+    /// the baseline back: dropping `baked = loaded.baked`, skipping the install,
+    /// or letting the startup copy clobber the stored row leaves 21.0 in place
+    /// and reddens this.
+    #[tokio::test]
+    async fn load_terrain_installs_the_stored_baked_row_as_the_frame_baseline() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-baked");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            config.object_store.is_some(),
+            "the store reached the config"
+        );
+
+        // A terrain row at 21 and a distinct `bakedterrain` row at 100 for this
+        // region: the store "had" a baked row, so `world_map` hands it back in
+        // `WorldMap.baked` and `load_terrain` installs it, while the frame
+        // thread's startup copy holds the terrain row's 21.
+        let map = ferroan_scene::Heightmap::from_cells(256, 256, vec![21.0; 256 * 256]);
+        let baked = ferroan_scene::Heightmap::from_cells(256, 256, vec![100.0; 256 * 256]);
+        {
+            let pool =
+                ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                    .await
+                    .unwrap();
+            ferroan_scene::store_terrain(&pool, config.id, &map)
+                .await
+                .unwrap();
+            ferroan_scene::store_baked_terrain(&pool, config.id, &baked)
+                .await
+                .unwrap();
+            pool.close().await;
+        }
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let installed = frame
+            .baked_terrain()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the store's bakedterrain row reached the frame");
+        assert!(
+            installed.cells().iter().all(|cell| *cell == 100.0),
+            "the frame's baseline is the store's `bakedterrain` row (100.0), not the 21.0 terrain row the startup copy would hold: {:?}",
+            &installed.cells()[..4]
+        );
     }
 
     /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle` reach the frame only
