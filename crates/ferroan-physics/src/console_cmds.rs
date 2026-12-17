@@ -28,8 +28,8 @@
 //! probes `terraintest`, `probe` and `heights` are [`crate::terrain_probe`];
 //! their fixture cases cast through a scripted recording backend, so the
 //! recorded casts pin the order, the filter, the origin, the direction and
-//! the max distance. Avatar, sit, sensor, ray, reload and vehicle queries are
-//! later rows. No command is added to the Ferroan console.
+//! the max distance. The sit, ray and reload queries are later rows.
+//! No command is added to the Ferroan console.
 
 use std::cell::RefCell;
 

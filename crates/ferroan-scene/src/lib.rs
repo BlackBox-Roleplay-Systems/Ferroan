@@ -90,6 +90,7 @@ mod bits;
 pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
+pub mod chat;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
@@ -162,6 +163,7 @@ mod store;
 mod stored_scene;
 mod terrain_brush;
 pub mod terrain_handshake;
+pub mod terrain_image;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -248,6 +250,7 @@ pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
+    object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
