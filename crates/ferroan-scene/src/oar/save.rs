@@ -82,8 +82,8 @@ use flate2::write::GzEncoder;
 use uuid::Uuid;
 
 use ferroan_diag::{
-    Kind, OAR_SAVE_ASSET_MEMBERS, OAR_SAVE_BYTES, OAR_SAVE_CONTROL_BYTES, OAR_SAVE_MEMBER_BYTES,
-    OAR_SAVE_MEMBERS, OAR_SAVE_PATH_BYTES,
+    Kind, OAR_SAVE_ASSET_BYTES, OAR_SAVE_ASSET_MEMBERS, OAR_SAVE_BYTES, OAR_SAVE_CONTROL_BYTES,
+    OAR_SAVE_MEMBER_BYTES, OAR_SAVE_MEMBERS, OAR_SAVE_PATH_BYTES,
 };
 
 use super::save_console::SaveOarOptions;
@@ -137,13 +137,27 @@ pub(super) const MAX_SAVE_ASSET_MEMBERS: u64 = 262_144;
 /// 4 GiB in one saved OAR, every member body and the control file added
 /// together. The pin caps nothing: `TarArchiveWriter` declares each member's
 /// size and `ArchiveWriteRequest.Save` writes every body it is given, while
-/// `AssetsRequest.Execute` holds each fetched asset until its member is
-/// written. This is the bound `oar.save-member-bytes` waits for — a total only
-/// means something once the asset members are in the archive — and it is
-/// charged as each body is written, so the members before the one that would
-/// carry the total past are already in the stream, as they would be in the
-/// pin's on any failure after the first header.
+/// `AssetsRequest.Execute` streams — it fetches one asset (140), writes it at
+/// once through `m_assetsArchiver.WriteAsset` (171) and forces a collection
+/// every 10,000 assets (172–176) — so the pin holds one body at a time and
+/// adds none together. This is the bound `oar.save-member-bytes` waits for — a
+/// total only means something once the asset members are in the archive — and
+/// it is charged as each body is written, so the members before the one that
+/// would carry the total past are already in the stream, as they would be in
+/// the pin's on any failure after the first header.
+///
+/// Charged at the write, this bound cannot bound the memory the fetch took.
+/// Ferroan's writer takes each planned member's body from the caller, so
+/// `save_assets::request_assets` holds every fetched asset until `save_oar`
+/// runs and the first charge here is after all of it is resident.
+/// [`MAX_SAVE_ASSET_BYTES`] is the same figure charged at that earlier point,
+/// under `oar.save-asset-bytes`.
 const MAX_SAVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// The bytes one fetch pass retains, under `oar.save-asset-bytes`. The same
+/// budget as [`MAX_SAVE_BYTES`] at the earlier of the two points where a
+/// save's bytes are charged, so the fetch refuses exactly the saves the stream
+/// would refuse and only before the bodies are held rather than after.
+pub(super) const MAX_SAVE_ASSET_BYTES: u64 = MAX_SAVE_BYTES;
 
 pub(super) const OAR_ROUTE: &str = "oar";
 
@@ -705,6 +719,8 @@ pub enum SaveError {
     AssetMembers { observed: u64 },
     /// One saved OAR's bodies passed `oar.save-bytes`.
     SaveBytes { observed: u64 },
+    /// The bytes one fetch pass retained passed `oar.save-asset-bytes`.
+    SaveAssetBytes { observed: u64 },
     /// The layout names a region directory the group does not hold, where the
     /// pin's `GetRegionDir` throws.
     MissingRegionDir(Uuid),
@@ -741,6 +757,10 @@ impl fmt::Display for SaveError {
             Self::SaveBytes { observed } => {
                 write!(f, "oar limit {OAR_SAVE_BYTES}: {observed} archive bytes")
             }
+            Self::SaveAssetBytes { observed } => write!(
+                f,
+                "oar limit {OAR_SAVE_ASSET_BYTES}: {observed} retained asset bytes"
+            ),
             Self::MissingRegionDir(id) => write!(f, "save oar: no region directory for {id}"),
             Self::Io(error) => write!(f, "save oar: {error}"),
         }
@@ -2108,7 +2128,8 @@ mod tests {
         gatherer.gather_all(&mut source);
         let gathered = gatherer.gathered().to_vec();
         let (members, write) =
-            request_assets(&gathered, gatherer.failed_count() as u64, &mut source);
+            request_assets(&gathered, gatherer.failed_count() as u64, &mut source)
+                .expect("a two-prim scene's gather is under every cap");
         // The naming list the writer takes: every gathered id with the type the
         // service answered, which is the type the pin names the member by.
         let naming = crate::oar::save_assets::asset_naming(&gathered, &members);
@@ -3029,7 +3050,8 @@ mod tests {
             })
         };
         let (members, _write) =
-            request_assets(&gathered, gatherer.failed_count() as u64, &mut source);
+            request_assets(&gathered, gatherer.failed_count() as u64, &mut source)
+                .expect("a gathered id the service answers is under every cap");
         let naming = asset_naming(&gathered, &members);
 
         let mut out = Vec::new();

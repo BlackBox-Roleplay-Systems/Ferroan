@@ -75,13 +75,13 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, OAR_SAVE_ASSET_MEMBERS, refuse};
+use ferroan_diag::{Kind, OAR_SAVE_ASSET_BYTES, OAR_SAVE_ASSET_MEMBERS, refuse};
 
 use crate::objects::{ObjectGroup, ObjectPart};
 use crate::prim_appearance::{number_of_sides, parsed_entry};
 use crate::xml;
 
-use super::save::{MAX_SAVE_ASSET_MEMBERS, OAR_ROUTE};
+use super::save::{MAX_SAVE_ASSET_BYTES, MAX_SAVE_ASSET_MEMBERS, OAR_ROUTE, SaveError};
 
 /// `AssetType.Texture` (UuidGatherer.cs 400, and the extension table's
 /// `_texture.jp2`).
@@ -1474,17 +1474,28 @@ impl<'a> NodeCursor<'a> {
 /// and which `Execute` adds to its not-found count for the closing line (186).
 /// A caller that leaves it at zero under-reports that line whenever the gather
 /// failed an id, so the wiring has to pass the count the gather ended with.
+///
+/// The pass is refused with [`SaveError::SaveAssetBytes`] when the bytes it
+/// holds pass `oar.save-asset-bytes`. The pin needs no such bound because it
+/// streams: `Execute` fetches one asset (140), writes it at once (171) and
+/// forces a collection every 10,000 (172–176), so it holds one body at a time.
+/// This loop holds every body until [`super::save::save_oar`] runs, and the
+/// `oar.save-bytes` charge there is after all of it is resident, so the bound
+/// has to be charged here to bound the memory the pass takes.
 pub fn request_assets<F>(
     gathered: &[(Uuid, i8)],
     previous_errors: u64,
     source: &mut F,
-) -> (Vec<SavedAsset>, AssetWrite)
+) -> Result<(Vec<SavedAsset>, AssetWrite), SaveError>
 where
     F: FnMut(Uuid) -> Option<AssetData>,
 {
     let mut members = Vec::new();
     let mut write = AssetWrite::default();
     write.previous_errors = previous_errors;
+    // The running total `oar.save-asset-bytes` charges against, and the figure
+    // the pass reports back as [`AssetWrite::retained_bytes`].
+    let mut retained = 0u64;
     for &(id, gathered_type) in gathered {
         // `m_repliesRequired == 0` returns before the timer (122–126), which
         // an empty gather already does by not entering the loop.
@@ -1530,6 +1541,11 @@ where
             );
             write.unrecognized.push(asset_id);
         }
+        // `oar.save-asset-bytes`, charged before the body is retained rather
+        // than after: the writer takes each body from the caller, so a charge
+        // at the write would land after the whole pass was already resident.
+        let body_len = asset.data.len() as u64;
+        charge_asset_bytes(&mut retained, body_len, MAX_SAVE_ASSET_BYTES)?;
         members.push(SavedAsset {
             id: asset_id,
             type_code,
@@ -1562,7 +1578,33 @@ where
             total_errors
         );
     }
-    (members, write)
+    write.retained_bytes = retained;
+    Ok((members, write))
+}
+
+/// `oar.save-asset-bytes`: the bytes one fetch pass retains, charged before
+/// each body is added to the list the writer takes.
+///
+/// The pin holds one asset at a time and counts nothing (`AssetsRequest.cs`
+/// 140, 171, 172–176), so this is Ferroan's bound and not a ported one. It is
+/// the same figure as `oar.save-bytes`, charged at the earlier of the two
+/// points where a save's bytes are counted: the writer takes its bodies from
+/// the caller, so a charge only at the write would land after the whole pass
+/// was resident and could not refuse the memory it had already taken. The cap
+/// is a parameter so a test can trip the refusal without a 4 GiB allocation;
+/// the loop passes [`MAX_SAVE_ASSET_BYTES`].
+///
+/// What this does not bound is one `source` call: a source that answers a body
+/// larger than the cap has allocated it before the charge sees its length. One
+/// body is `oar.save-member-bytes`'s figure, charged at the write.
+fn charge_asset_bytes(total: &mut u64, added: u64, cap: u64) -> Result<(), SaveError> {
+    let observed = total.saturating_add(added);
+    *total = observed;
+    if observed > cap {
+        refuse(OAR_SAVE_ASSET_BYTES, Kind::Hard, cap, observed, OAR_ROUTE);
+        return Err(SaveError::SaveAssetBytes { observed });
+    }
+    Ok(())
 }
 
 /// The `(id, type)` list [`crate::oar::save::save_oar`] takes as its `assets`
@@ -1632,6 +1674,14 @@ pub struct AssetWrite {
     /// `failedIDs.Count`, which `ArchiveWriteRequest.Save` passes in (192) and
     /// `Execute` adds to its own not-found count (186).
     pub previous_errors: u64,
+    /// The bytes this pass holds: every retained body's length added together,
+    /// the figure `oar.save-asset-bytes` charges against. Ferroan's own number
+    /// rather than the pin's — `Execute` holds one asset at a time (140, 171)
+    /// and collects every 10,000 (172–176) — and the reason the pass is refused
+    /// rather than truncated: the bodies are already allocated when the cap
+    /// bites, so an archive written from what was retained would silently hold
+    /// fewer `assets/` members than the pin's would.
+    pub retained_bytes: u64,
 }
 
 /// `SLUtil.AssetTypeFromCode` (AssetsRequest.cs 166), the name the pin logs for
@@ -2151,7 +2201,8 @@ mod tests {
         // is the pin's `m_previousErrorsCount` (102, 109) whatever it is: this
         // one passes 2 so the field is proved to carry it rather than to be
         // overwritten by the default.
-        let (members, write) = request_assets(&gathered, 2, &mut source);
+        let (members, write) = request_assets(&gathered, 2, &mut source)
+            .expect("two small assets are under every cap");
 
         // The source answers the second and the third and not the first, so
         // the first is the not-found one and the members follow the gather
@@ -2192,7 +2243,8 @@ mod tests {
             }),
             _ => None,
         };
-        let (members, write) = request_assets(&gathered, 0, &mut source);
+        let (members, write) =
+            request_assets(&gathered, 0, &mut source).expect("one small asset is under every cap");
 
         // The gathered SOUND id answers a Texture asset: the member is named
         // by the fetched type, and `SavedAsset` carries it.
@@ -2492,5 +2544,83 @@ mod tests {
         // another gate may add to the count, so the range starts at three.
         let reports = crate::parcels::limit_hits(OAR_SAVE_ASSET_MEMBERS, "refuse") - before;
         assert!(reports >= 3, "{reports} reports for three refusals");
+    }
+
+    /// `oar.save-asset-bytes`, and the half of it a test can reach: the pass
+    /// charges every body it retains, in the loop, and reports the figure it
+    /// charged. The writer takes its bodies from the caller, so a charge only
+    /// at the write would land after the whole pass was resident and could not
+    /// refuse the memory it had already taken; `retained_bytes` is the witness
+    /// that the loop is where the charge happens.
+    #[test]
+    fn the_fetch_charges_every_body_it_retains() {
+        let first = id(0xe1);
+        let second = id(0xe2);
+        let third = id(0xe3);
+        let mut gatherer = UuidGatherer::new();
+        assert!(gatherer.add_gathered(first, TEXTURE));
+        assert!(gatherer.add_gathered(second, TEXTURE));
+        assert!(gatherer.add_gathered(third, TEXTURE));
+        let gathered = gatherer.gathered().to_vec();
+
+        // Three different lengths, so a charge that added one body twice, or
+        // only some of them, reads differently from one that added each. The
+        // size comes from the id and not from a counter, so the assertion does
+        // not depend on the order the gather answers them in.
+        let mut source = |queried: Uuid| {
+            let len = match queried {
+                x if x == first => 7usize,
+                x if x == second => 19,
+                _ => 23,
+            };
+            Some(AssetData {
+                type_code: TEXTURE,
+                data: vec![b'a'; len],
+            })
+        };
+        let (members, write) = request_assets(&gathered, 0, &mut source)
+            .expect("three small bodies are under every cap");
+
+        assert_eq!(members.len(), 3);
+        let expected = 7u64 + 19 + 23;
+        assert_eq!(
+            write.retained_bytes, expected,
+            "the pass holds {expected} bytes but charged {}",
+            write.retained_bytes
+        );
+        // Not zero by default: `AssetWrite` derives `Default`, so a loop that
+        // never charged would leave the field at 0 and the assertion above is
+        // the one that reddens.
+        assert_ne!(write.retained_bytes, 0);
+    }
+
+    /// The refusal itself, at a cap a test can reach. The loop's cap is 4 GiB
+    /// and no test allocates one, which is why [`charge_asset_bytes`] takes the
+    /// figure as a parameter; what the loop passes is a mutation away rather
+    /// than an assertion here — turning `MAX_SAVE_ASSET_BYTES` to 10 reddens
+    /// every replay that fetches, and dropping the loop's charge reddens
+    /// `the_fetch_charges_every_body_it_retains`.
+    #[test]
+    fn a_fetch_over_the_byte_cap_is_refused_and_reports() {
+        let mut total = 0u64;
+        charge_asset_bytes(&mut total, 6, 10).expect("six is under ten");
+        assert_eq!(total, 6);
+
+        let before = crate::parcels::limit_hits(OAR_SAVE_ASSET_BYTES, "refuse");
+        let error = charge_asset_bytes(&mut total, 5, 10).unwrap_err();
+        assert!(
+            matches!(error, SaveError::SaveAssetBytes { observed } if observed == 11),
+            "{error}"
+        );
+        // The message names this bound and not `oar.save-bytes`, which is
+        // charged at the write for the same bytes.
+        assert!(error.to_string().contains(OAR_SAVE_ASSET_BYTES), "{error}");
+        assert!(!error.to_string().contains("archive bytes"), "{error}");
+        // No other test reports this id, so the delta is exact.
+        let reports = crate::parcels::limit_hits(OAR_SAVE_ASSET_BYTES, "refuse") - before;
+        assert_eq!(reports, 1, "{reports} reports for one refusal");
+        // The refused figure is the one the total carries, so a readout and a
+        // later charge agree.
+        assert_eq!(total, 11);
     }
 }

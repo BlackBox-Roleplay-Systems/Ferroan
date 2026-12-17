@@ -106,6 +106,7 @@ pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
 pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
 pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
 pub const OAR_SAVE_ASSET_MEMBERS: &str = "oar.save-asset-members";
+pub const OAR_SAVE_ASSET_BYTES: &str = "oar.save-asset-bytes";
 pub const OAR_SAVE_BYTES: &str = "oar.save-bytes";
 pub const IAR_MEMBERS: &str = "iar.members";
 pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
