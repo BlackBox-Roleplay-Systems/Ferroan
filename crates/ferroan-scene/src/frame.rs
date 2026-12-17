@@ -8017,16 +8017,19 @@ fn collision_notifies(
     // 2951-2958: the root next, when the destination passes its collisions
     // through and is not the root, and the root's own filter decides which of
     // the records the root's event carries.
-    if dest.pass_collisions && root != dest_local {
-        if let Some(root_part) = scene.objects.script_part(root) {
-            let root_kept = filtered_records(&root_part, records);
-            if !root_kept.is_empty() {
-                notifies.push(CollisionNotify {
-                    part: root_part.uuid,
-                    local_id: root,
-                    records: root_kept,
-                });
-            }
+    let root_part = if dest.pass_collisions && root != dest_local {
+        scene.objects.script_part(root)
+    } else {
+        None
+    };
+    if let Some(root_part) = root_part {
+        let root_kept = filtered_records(&root_part, records);
+        if !root_kept.is_empty() {
+            notifies.push(CollisionNotify {
+                part: root_part.uuid,
+                local_id: root,
+                records: root_kept,
+            });
         }
     }
     notifies
@@ -23766,15 +23769,13 @@ impl Scene {
             .args
             .texts
             .first()
-            .map(|text| {
-                crate::bot::dotnet_lower_invariant(&String::from_utf8_lossy(text).into_owned())
-            })
+            .map(|text| crate::bot::dotnet_lower_invariant(&String::from_utf8_lossy(text)))
             .unwrap_or_default();
         let id = call
             .args
             .texts
             .get(1)
-            .and_then(|text| crate::omv_uuid_parsed(&String::from_utf8_lossy(text).into_owned()))
+            .and_then(|text| crate::omv_uuid_parsed(&String::from_utf8_lossy(text)))
             // The pin's `objectID == UUID.Zero` test (11343): an unparseable id
             // and the zero key both store the empty string.
             .filter(|uuid| !uuid.is_nil())

@@ -294,7 +294,10 @@ fn st_word<'a>(words: &mut std::str::Split<'a, char>, what: &str) -> &'a str {
 
 fn st_hex(text: Option<&str>, what: &str) -> Vec<u8> {
     let text = text.unwrap_or_else(|| panic!("a {what} line holds no hex"));
-    assert!(text.len() % 2 == 0, "the {what}'s {text} is not hex pairs");
+    assert!(
+        text.len().is_multiple_of(2),
+        "the {what}'s {text} is not hex pairs"
+    );
     (0..text.len() / 2)
         .map(|index| {
             u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).unwrap_or_else(|error| {
@@ -329,7 +332,7 @@ fn st_vec3(words: &mut std::str::Split<'_, char>, what: &str) -> [f32; 3] {
 /// The `key=value` tokens one state line carries after its part.
 fn st_pairs(words: &mut std::str::Split<'_, char>, what: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    while let Some(token) = words.next() {
+    for token in words.by_ref() {
         let Some((key, value)) = token.split_once('=') else {
             panic!("the {what} line holds {token} where a key=value was expected");
         };
@@ -606,7 +609,7 @@ fn status_recording() -> StatusRecording {
                 let tag = st_tag(&mut words, "arg");
                 let kind = st_word(&mut words, "arg").to_owned();
                 let mut args = Vec::new();
-                while let Some(arg) = words.next() {
+                for arg in words.by_ref() {
                     args.push(arg.to_owned());
                 }
                 assert!(!args.is_empty(), "an arg line holds no argument");
@@ -1536,21 +1539,22 @@ fn run_collide_section(recording: &StatusRecording) {
         );
 
         // The drive: the records the pin's physics update named, as the
-        // recording's `drive` lines carry them. The link number the door stamps
-        // on each record is the DESTINATION's (`CreateDetObject`'s
-        // `linkNumber = LinkNum`, `SceneObjectPart.cs` 2860), and the test
-        // stamps it from the notify the door answers.
+        // recording's `drive` lines carry them. The link number stamped on each
+        // is the DRIVEN part's, not the destination's
+        // (`CreateDetObject`'s `linkNumber = LinkNum`, `SceneObjectPart.cs`
+        // 2860, the instance method running on the part the update named), so
+        // the door is fed records carrying none and the stamp rides the post
+        // below, from the driven target's own link number.
         let records: Vec<DetectRecord> = case
             .drives
             .iter()
-            .map(|drive| {
-                let mut record = DetectRecord::default();
-                record.key = drive.key.to_string();
-                record.name = String::from_utf8_lossy(&drive.name).into_owned();
-                record.kind = drive.kind;
-                record.pos = drive.pos;
-                record.grab = drive.grab;
-                record
+            .map(|drive| DetectRecord {
+                key: drive.key.to_string(),
+                name: String::from_utf8_lossy(&drive.name).into_owned(),
+                kind: drive.kind,
+                pos: drive.pos,
+                grab: drive.grab,
+                ..DetectRecord::default()
             })
             .collect();
         let notifies = frame
