@@ -500,7 +500,19 @@ impl ScriptRun {
                         run.says.push(say.message.clone());
                     }
                 }
-                RegionNote::Ran(events) => run.ran.extend(events.iter().copied()),
+                // Q245 gave the drive's completion list a flag per entry,
+                // `false` for one the pin dropped without running it, and a
+                // dropped completion is not a line this script ran: the
+                // recording's trace carries none for it. `push_trace` in
+                // `crates/ferroan-scripting/src/touchcollision.rs` keeps the
+                // same entries out for the same reason, so this collector
+                // does too rather than counting a drop as a run.
+                RegionNote::Ran(events) => run.ran.extend(
+                    events
+                        .iter()
+                        .filter(|(_, ran_ok)| *ran_ok)
+                        .map(|(event, _)| *event),
+                ),
                 RegionNote::Fault(text) => run.faults.push(text.clone()),
                 RegionNote::Killed { message } => run.faults.push(message.clone()),
             }
@@ -1080,7 +1092,9 @@ fn every_script_of_the_targeted_prim_takes_the_message() {
             Ok(RegionNote::Ran(events)) => {
                 ran += events
                     .iter()
-                    .filter(|event| **event == RanEvent::LinkMessage)
+                    // Q245's flag: a dropped completion is not a handler
+                    // that ran, so it does not count here either.
+                    .filter(|(event, ran_ok)| *ran_ok && *event == RanEvent::LinkMessage)
                     .count();
             }
             Ok(RegionNote::Fault(text)) => panic!("a script faulted: {text}"),
@@ -1179,7 +1193,9 @@ fn a_non_lsl_row_of_the_targeted_prim_takes_nothing() {
             Ok(RegionNote::Ran(events)) => {
                 ran += events
                     .iter()
-                    .filter(|event| **event == RanEvent::LinkMessage)
+                    // Q245's flag: a dropped completion is not a handler
+                    // that ran, so it does not count here either.
+                    .filter(|(event, ran_ok)| *ran_ok && *event == RanEvent::LinkMessage)
                     .count();
             }
             Ok(RegionNote::Fault(text)) => panic!("a script faulted: {text}"),
