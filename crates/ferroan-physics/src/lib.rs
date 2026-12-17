@@ -169,6 +169,7 @@ mod prim_rings;
 mod ray_budget;
 mod ray_casts;
 mod rez_ray;
+mod script_force;
 mod sculpt;
 mod sensor_query;
 mod sit_ray;

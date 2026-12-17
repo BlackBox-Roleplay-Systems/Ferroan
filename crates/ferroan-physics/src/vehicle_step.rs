@@ -3940,6 +3940,11 @@ mod step_oracle {
     const TYPE_CAR: i32 = 2;
     const TYPE_BOAT: i32 = 3;
     const FLAG_LIMIT_ROLL_ONLY: i32 = 2;
+    // The four hover flags the row names, at the script-level numbers
+    // VehicleConstants.cs' VehicleFlag gives them, 163-170 (Q163).
+    const FLAG_HOVER_WATER_ONLY: i32 = 4;
+    const FLAG_HOVER_TERRAIN_ONLY: i32 = 8;
+    const FLAG_HOVER_GLOBAL_HEIGHT: i32 = 16;
     const FLAG_HOVER_UP_ONLY: i32 = 32;
     const FLAG_LIMIT_MOTOR_UP: i32 = 64;
     const FLAG_MOUSELOOK_STEER: i32 = 128;
@@ -4044,6 +4049,7 @@ mod step_oracle {
         gravity_multiplier: f32,
         contact_mu: f32,
         slope_rad: f64,
+        terrain_level: f32,
         water_level: f32,
         hold_orientation: bool,
         wind_at: Option<Rc<dyn Fn(Vec3) -> Vec3>>,
@@ -4069,6 +4075,7 @@ mod step_oracle {
                 gravity_multiplier: 1.0,
                 contact_mu: f32::NAN,
                 slope_rad: 0.0,
+                terrain_level: 0.0,
                 water_level: -100.0,
                 hold_orientation: false,
                 wind_at: None,
@@ -4238,7 +4245,9 @@ mod step_oracle {
             self.add("KeepAwake", 'c', "");
         }
         fn get_terrain_height(&self, pos: Vec3) -> f32 {
-            let height = 0.0f32;
+            // The level the case injected (Q163 / P3.21a); every case before it ran on
+            // 0.0, which is what the pin's mirror body returned.
+            let height = self.terrain_level;
             self.add(
                 "GetTerrainHeight",
                 'r',
@@ -4998,6 +5007,386 @@ mod step_oracle {
                 ),
             ],
         )
+    }
+
+    /// One of Q163's (P3.21a) hover-flag cases, mirroring the C# oracle's
+    /// `HoverFlagCase`: the course's own unequal pair injected into the body
+    /// (`Course.Ground` 25 m and `Course.Water` 20 m, `Harness.cs` 385-389), the four
+    /// flags and the hover parameters set through the controller's own processors, the
+    /// body placed before the log starts, and the target the port's own `hover_target`
+    /// computes recorded beside the run's final state, so the replay compares the
+    /// height the pin chose rather than a number this file transcribed.
+    ///
+    /// Every case keeps its body above the injected ground. The pin's `BeginUpdate`
+    /// lifts a vehicle whose centre is more than `VehicleLimits.MaxGroundPenetration`
+    /// (-0.5 m) under the terrain, at up to `GroundLiftMax` 10 m/s
+    /// (`VehicleController.cs` 1062-1088), and that lift answers for the hover instead
+    /// of it when the body is under the ground: a first draft of the global-height
+    /// cases started at 9 m under a 25 m ground and the run recorded was the lift.
+    #[allow(clippy::too_many_arguments)]
+    fn hover_flag_case(
+        settings: VehicleSettings,
+        remove_flags: &[i32],
+        add_flags: &[i32],
+        buoyancy: f32,
+        timescale: f32,
+        efficiency: f32,
+        height: f32,
+        start_z: f32,
+        updates: usize,
+    ) -> CaseResult {
+        let mut rig = Rig::new(settings, TYPE_CAR, true);
+        rig.body.terrain_level = 25.0;
+        rig.body.water_level = 20.0;
+        for flag in remove_flags {
+            rig.car.process_vehicle_flags(*flag, true);
+        }
+        for flag in add_flags {
+            rig.car.process_vehicle_flags(*flag, false);
+        }
+        rig.car
+            .process_float_param(P_BUOYANCY, buoyancy, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_TIMESCALE, timescale, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_EFFICIENCY, efficiency, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_HEIGHT, height, &mut rig.body);
+        rig.body.position = [128.0, 128.0, start_z];
+        rig.body.log_on = true;
+        for _ in 0..updates {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        // Read the way the C# oracle reads it, after the run and with the log off, so
+        // the read adds nothing to the access log.
+        let (on, target, up_only) = match rig.car.hover_target(&rig.body) {
+            Some((target, up_only)) => (true, target, up_only),
+            None => (false, 0.0, false),
+        };
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_z".to_string(), fx(rig.body.position[2])),
+                ("final_linear_z".to_string(), fx(rig.body.linear[2])),
+                (
+                    "final_gravity_factor".to_string(),
+                    fx(rig.body.gravity_factor),
+                ),
+                ("terrain".to_string(), fx(rig.body.terrain_level)),
+                ("water".to_string(), fx(rig.body.water_level)),
+                ("flags".to_string(), format!("{:08X}", rig.car.flags())),
+                ("hover_on".to_string(), bit(on)),
+                ("hover_target".to_string(), fx(target)),
+                ("hover_up_only".to_string(), bit(up_only)),
+            ],
+        )
+    }
+
+    fn bit(value: bool) -> String {
+        if value {
+            "1".to_string()
+        } else {
+            "0".to_string()
+        }
+    }
+
+    /// Q163's (P3.21a) claim on its own terms, driven on the port's own controller
+    /// rather than read off a fixture: over the course's unequal water and land each
+    /// hover flag sets its own height and consults the water when its rule says so,
+    /// and the critically damped spring settles inside the row's 0.02 m. The replay
+    /// above proves the port and the pin agree bit for bit on the same runs; this
+    /// names what they agree on, so a port that put two flags on one height, or read
+    /// the water where the row says the ground is read, turns red here and not only in
+    /// a hash. The two HOVER_UP_ONLY cases and InWorldz's two are the replay's: this
+    /// test is the row's sentence about the base height.
+    #[test]
+    fn the_hover_flags_set_their_own_heights() {
+        /// One hover run, with the two heights the case injects. Returns the target
+        /// the port's own `hover_target` computes, the height it ended on, and
+        /// whether the controller read the water.
+        ///
+        /// The terrain is read in every run whatever the flag: the pin's `BeginUpdate`
+        /// ground-penetration lift samples it before the hover does
+        /// (`VehicleController.cs` 1069), so a read count would say more about the
+        /// lift than about the flag. The water is read by `HoverTarget` alone, and so
+        /// is the one read that tells the flags apart.
+        fn run(
+            terrain: f32,
+            water: f32,
+            add: &[i32],
+            height: f32,
+            start_z: f32,
+            updates: usize,
+        ) -> (f32, f32, bool) {
+            let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+            rig.body.terrain_level = terrain;
+            rig.body.water_level = water;
+            rig.car.process_vehicle_flags(FLAG_HOVER_UP_ONLY, true);
+            for flag in add {
+                rig.car.process_vehicle_flags(*flag, false);
+            }
+            rig.car.process_float_param(P_BUOYANCY, 1.0, &mut rig.body);
+            rig.car
+                .process_float_param(P_HOVER_TIMESCALE, 1.0, &mut rig.body);
+            rig.car
+                .process_float_param(P_HOVER_EFFICIENCY, 1.0, &mut rig.body);
+            rig.car
+                .process_float_param(P_HOVER_HEIGHT, height, &mut rig.body);
+            rig.body.position = [128.0, 128.0, start_z];
+            rig.body.log_on = true;
+            for _ in 0..updates {
+                rig.step_update(f64::from(UPDATE), 1);
+            }
+            rig.body.log_on = false;
+            let target = rig
+                .car
+                .hover_target(&rig.body)
+                .map_or(f32::NAN, |(target, _)| target);
+            let water_read = rig
+                .body
+                .log
+                .borrow()
+                .iter()
+                .any(|line| line.split_whitespace().nth(1) == Some("GetWaterLevel"));
+            (target, rig.body.position[2], water_read)
+        }
+
+        // The harness course's own pair, `Course.Ground` 25 m over `Course.Water`
+        // 20 m (`Harness.cs` 385-389): the ground the higher, so the water-only flag
+        // is the one that lands lower. The rows are the pin's own
+        // `VehicleHoverTests.The_hover_flags_choose_the_height_it_hovers_over`, with
+        // the hover height 8 m as three of its four rows use and 40 m as its global
+        // row does.
+        const GROUND: f32 = 25.0;
+        const WATER: f32 = 20.0;
+        let course = [
+            (
+                "water only",
+                vec![FLAG_HOVER_WATER_ONLY],
+                8.0,
+                29.0,
+                28.0,
+                true,
+            ),
+            (
+                "terrain only",
+                vec![FLAG_HOVER_TERRAIN_ONLY],
+                8.0,
+                32.0,
+                33.0,
+                false,
+            ),
+            (
+                "global height",
+                vec![FLAG_HOVER_GLOBAL_HEIGHT],
+                40.0,
+                41.0,
+                40.0,
+                false,
+            ),
+            ("no flag", Vec::new(), 8.0, 32.0, 33.0, true),
+            (
+                "both flags",
+                vec![FLAG_HOVER_WATER_ONLY, FLAG_HOVER_TERRAIN_ONLY],
+                8.0,
+                32.0,
+                33.0,
+                true,
+            ),
+        ];
+        let mut targets: Vec<(&str, f32)> = Vec::new();
+        for (what, add, height, start_z, want, want_water) in course {
+            let (target, ended, water_read) = run(GROUND, WATER, &add, height, start_z, 300);
+            assert_eq!(target, want, "{what}: the target the flag sets");
+            assert_eq!(water_read, want_water, "{what}: the water read");
+            // The row's bound: the hover height in the critically damped case is
+            // within 0.02 m of the target.
+            assert!(
+                (ended - want).abs() <= 0.02,
+                "{what}: settled at {ended} against the target {want}"
+            );
+            targets.push((what, target));
+        }
+        let target_of = |name: &str| targets.iter().find(|(n, _)| *n == name).unwrap().1;
+
+        // The row's point: one boat over water does not distinguish them, so the
+        // flags must not land on one height.
+        assert_ne!(target_of("water only"), target_of("terrain only"));
+        assert_ne!(target_of("global height"), target_of("water only"));
+        assert_ne!(target_of("global height"), target_of("terrain only"));
+        // Neither flag, or both: the higher of the two, and the run the pair agrees
+        // with (VehicleHoverTests.cs 143-158 compares the two).
+        assert_eq!(target_of("no flag"), target_of("both flags"));
+        assert_eq!(
+            target_of("terrain only"),
+            GROUND + 8.0,
+            "the higher of the two"
+        );
+
+        // The same five flags with the course's pair the other way round, ground 20 m
+        // under water 25 m. On the course's own ordering the terrain-only and the
+        // no-flag rows land on the same height, because the higher of the two is the
+        // ground; swapped, the terrain-only flag is the lower one and the two branches
+        // are told apart by the height itself and not only by a read count.
+        for (what, add, want) in [
+            ("terrain only", vec![FLAG_HOVER_TERRAIN_ONLY], 28.0),
+            ("water only", vec![FLAG_HOVER_WATER_ONLY], 33.0),
+            ("no flag", Vec::new(), 33.0),
+            (
+                "both flags",
+                vec![FLAG_HOVER_WATER_ONLY, FLAG_HOVER_TERRAIN_ONLY],
+                33.0,
+            ),
+        ] {
+            let (target, ended, _water_read) = run(WATER, GROUND, &add, 8.0, want + 1.0, 300);
+            assert_eq!(target, want, "swapped course, {what}: the target");
+            assert!(
+                (ended - want).abs() <= 0.02,
+                "swapped course, {what}: settled at {ended} against {want}"
+            );
+        }
+    }
+
+    /// Q163's eleven hover cases, in the order the fixture carries them: the four
+    /// flags over the course's unequal water and land, the pair that means "over both",
+    /// no flag at all, the global height set with the other two, HOVER_UP_ONLY above
+    /// its height over the water and below it at the global height, the row's named
+    /// critically damped settle over the course's ground, and InWorldz's hover over
+    /// the water with and without the buoyant up-only flag.
+    fn hover_flag_results() -> Vec<CaseResult> {
+        let sl = VehicleSettings::default();
+        let iw = VehicleSettings {
+            behaviour: VehicleBehaviour::InWorldz,
+            ..Default::default()
+        };
+        vec![
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[FLAG_HOVER_WATER_ONLY],
+                1.0,
+                1.0,
+                1.0,
+                8.0,
+                29.0,
+                300,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[FLAG_HOVER_TERRAIN_ONLY],
+                1.0,
+                1.0,
+                1.0,
+                8.0,
+                32.0,
+                300,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[FLAG_HOVER_GLOBAL_HEIGHT],
+                1.0,
+                1.0,
+                1.0,
+                40.0,
+                41.0,
+                300,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[FLAG_HOVER_WATER_ONLY, FLAG_HOVER_TERRAIN_ONLY],
+                1.0,
+                1.0,
+                1.0,
+                8.0,
+                32.0,
+                300,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[],
+                1.0,
+                1.0,
+                1.0,
+                8.0,
+                32.0,
+                300,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[
+                    FLAG_HOVER_GLOBAL_HEIGHT,
+                    FLAG_HOVER_WATER_ONLY,
+                    FLAG_HOVER_TERRAIN_ONLY,
+                ],
+                1.0,
+                1.0,
+                1.0,
+                40.0,
+                41.0,
+                300,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[],
+                &[FLAG_HOVER_WATER_ONLY, FLAG_HOVER_UP_ONLY],
+                1.0,
+                2.0,
+                1.0,
+                8.0,
+                29.0,
+                6,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[],
+                &[FLAG_HOVER_GLOBAL_HEIGHT, FLAG_HOVER_UP_ONLY],
+                1.0,
+                2.0,
+                1.0,
+                40.0,
+                39.0,
+                60,
+            ),
+            hover_flag_case(
+                sl.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[],
+                1.0,
+                2.0,
+                1.0,
+                5.0,
+                25.52,
+                1350,
+            ),
+            hover_flag_case(
+                iw.clone(),
+                &[FLAG_HOVER_UP_ONLY],
+                &[FLAG_HOVER_WATER_ONLY],
+                0.0,
+                0.5,
+                0.5,
+                8.0,
+                27.0,
+                300,
+            ),
+            hover_flag_case(
+                iw.clone(),
+                &[],
+                &[FLAG_HOVER_WATER_ONLY, FLAG_HOVER_UP_ONLY],
+                1.0,
+                0.5,
+                0.5,
+                8.0,
+                29.0,
+                300,
+            ),
+        ]
     }
 
     /// The Second Life vertical attractor (the documented damped spring on roll and
@@ -5867,6 +6256,7 @@ mod step_oracle {
         results.push(hover_up_only_crossing());
         results.push(hover_from_above());
         results.push(hover_inworldz());
+        results.extend(hover_flag_results());
         results.push(attractor_banking_sl());
         results.push(mouselook_sl());
         results.push(mouselook_inworldz());

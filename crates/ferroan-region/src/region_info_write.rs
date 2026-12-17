@@ -70,8 +70,9 @@
 // The coercion behavior itself is measured, not read: the pin links the
 // NuGet UtopiaSkye.OpenMetaverse.StructuredData 1.2.9 (its
 // Directory.Build.props), and that assembly's OSDString overrides differ
-// from the source copy above. fixtures/region-write/cases.txt records
-// every row the coercions answer, generated from the pin's own assemblies.
+// from the source copy above. fixtures/region-write/cases/coerce.txt
+// records every row the coercions answer, generated from the pin's own
+// assemblies.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -736,11 +737,12 @@ enum CoercionThrow {
 }
 
 /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides the
-/// variants carry. Every row is measured in fixtures/region-write/cases.txt
-/// (`coerce bool` lines), taken from the assemblies the pin links. The
-/// pin's `OSDUTF8` variant has no ferroan form and coerces identically to
-/// `String` here (the two cases differ only in casing comparison, and both
-/// reject the empty string, `"0"` and `"false"`).
+/// variants carry. Every row is measured in
+/// fixtures/region-write/cases/coerce.txt (`coerce bool` lines), taken from
+/// the assemblies the pin links. The pin's `OSDUTF8` variant has no ferroan
+/// form and coerces identically to `String` here (the two cases differ only
+/// in casing comparison, and both reject the empty string, `"0"` and
+/// `"false"`).
 fn osd_bool(value: &Llsd) -> bool {
     match value {
         Llsd::Boolean(flag) => *flag,
@@ -763,7 +765,7 @@ fn osd_bool(value: &Llsd) -> bool {
 }
 
 /// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides. Every
-/// row is measured in fixtures/region-write/cases.txt (`coerce int`
+/// row is measured in fixtures/region-write/cases/coerce.txt (`coerce int`
 /// lines). The pin's `OSDLong` has no ferroan form — `Llsd::Integer` is
 /// 32-bit — so its unchecked `(int)value` wrap (1224; fixture rows
 /// `Long:max` and `Long:min`) is unreachable here; a body carrying a
@@ -839,10 +841,10 @@ fn osd_i32(value: &Llsd) -> Result<i32, CoercionThrow> {
 }
 
 /// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides. Every row
-/// is measured in fixtures/region-write/cases.txt (`coerce real` lines).
-/// No clamping and no NaN handling: the Real variant passes through, the
-/// String variant parses or answers 0, and Date, Binary, Map, UUID, Uri
-/// and Undef fall to the default.
+/// is measured in fixtures/region-write/cases/coerce.txt (`coerce real`
+/// lines). No clamping and no NaN handling: the Real variant passes
+/// through, the String variant parses or answers 0, and Date, Binary, Map,
+/// UUID, Uri and Undef fall to the default.
 fn osd_f64(value: &Llsd) -> f64 {
     match value {
         Llsd::Boolean(flag) => {
@@ -917,8 +919,8 @@ fn parse_symbol_word(text: &str) -> Option<f64> {
 /// `Double.TryParse` with `NumberStyles.Float | NumberStyles.AllowThousands`
 /// under the en-US culture, as the pin's String coercions measure: the
 /// `coerce int String` and `coerce real String` rows of
-/// fixtures/region-write/cases.txt, generated from the assemblies the pin
-/// links. The pin's coercion runs under the *current* culture; Ferroan
+/// fixtures/region-write/cases/coerce.txt, generated from the assemblies
+/// the pin links. The pin's coercion runs under the *current* culture; Ferroan
 /// parses en-US always and records the difference in docs/found/Q616.md.
 ///
 /// .NET runs this in two stages, and the fixture measures both. The number
@@ -1320,7 +1322,7 @@ mod tests {
 
     /// `OSD.AsBoolean` (StructuredData.cs 95-129) with the overrides, row
     /// by row against the `coerce bool` lines of
-    /// fixtures/region-write/cases.txt, measured from the
+    /// fixtures/region-write/cases/coerce.txt, measured from the
     /// OpenMetaverse.StructuredData 1.2.9 the pin links. Every row here is
     /// one fixture line.
     #[test]
@@ -1372,7 +1374,7 @@ mod tests {
 
     /// `OSD.AsInteger` (StructuredData.cs 132-186) with the overrides, row
     /// by row against the `coerce int` lines of
-    /// fixtures/region-write/cases.txt. The pin's `OSDLong` rows (the
+    /// fixtures/region-write/cases/coerce.txt. The pin's `OSDLong` rows (the
     /// unchecked `(int)value` wrap at 1224) have no ferroan form and are
     /// unreachable; `Llsd::Integer` is 32-bit.
     #[test]
@@ -1490,11 +1492,11 @@ mod tests {
     }
 
     /// The String rows of the integer table, against the `coerce int
-    /// String:*` rows of fixtures/region-write/cases.txt: `Double.TryParse`
-    /// then `(int)Math.Floor`, the .NET 10 saturating cast, and a failed
-    /// parse at 0. The floor is not the Real path's rounding: 3.5 floors to
-    /// 3 and 2.5 to 2. Rows beyond the fixture's set (`5.`, `.5`, `+5`,
-    /// `1e300`, `1e-2`, …) follow the same rules.
+    /// String:*` rows of fixtures/region-write/cases/coerce.txt:
+    /// `Double.TryParse` then `(int)Math.Floor`, the .NET 10 saturating
+    /// cast, and a failed parse at 0. The floor is not the Real path's
+    /// rounding: 3.5 floors to 3 and 2.5 to 2. Rows beyond the fixture's
+    /// set (`5.`, `.5`, `+5`, `1e300`, `1e-2`, …) follow the same rules.
     #[test]
     fn the_string_integer_table_matches_the_pin() {
         let cases: Vec<(&str, i32)> = vec![
@@ -1574,8 +1576,8 @@ mod tests {
 
     /// `OSD.AsReal` (StructuredData.cs 406-429) with the overrides, row by
     /// row against the `coerce real` lines of
-    /// fixtures/region-write/cases.txt. No clamping and no NaN handling:
-    /// the Real variant passes through and the default is 0.
+    /// fixtures/region-write/cases/coerce.txt. No clamping and no NaN
+    /// handling: the Real variant passes through and the default is 0.
     #[test]
     fn the_real_table_matches_the_pin() {
         let cases: Vec<(&str, Llsd, f64)> = vec![
@@ -3260,7 +3262,7 @@ mod tests {
     // The row closes on a viewer region-info write and the same store
     // reopened, in both directions, with the viewer seeing the same region
     // flags. The pin's side of the flags is the `flags` group of
-    // fixtures/region-write/cases.txt: the pin's own
+    // fixtures/region-write/cases/flags.txt: the pin's own
     // `EstateManagementModule.HandleRegionInfoRequest`
     // (EstateManagementModule.cs 1894-1920) through a capturing client, the
     // args `LLClientView.SendRegionInfoToEstateMenu` (6635-6677) writes into
@@ -3321,8 +3323,9 @@ mod tests {
         dump
     }
 
-    /// One `flags` line of `fixtures/region-write/cases.txt`, parsed into its
-    /// fields. The file is digest-pinned and re-run by
+    /// One `flags` line of `fixtures/region-write/cases/flags.txt`, parsed
+    /// into its fields. The file is digest-pinned by
+    /// `fixtures/region-write/digests/flags.txt` and re-run by
     /// `cargo xtask region-write verify`, and the reopen gate now pins it
     /// itself before the proofs run, so what these compares carry is the
     /// pin's own sender's recorded answer, not a transcription of it. A token
@@ -3333,7 +3336,7 @@ mod tests {
     /// on it.
     fn flags_row(name: &str) -> Vec<(String, String)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/region-write/cases.txt");
+            .join("../../fixtures/region-write/cases/flags.txt");
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("the fixture: {error}"));
         let prefix = format!("flags {name} -> ");

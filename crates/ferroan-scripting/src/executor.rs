@@ -45,10 +45,10 @@ use crate::scene::{
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
-    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES,
-    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
-    SCRIPT_QUANTA_RESUMES, SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST,
-    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_LISTEN_PER_SCRIPT, SCRIPT_MEMORY_GROW,
+    SCRIPT_PERLIN_OCTAVES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
+    SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES, SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY,
+    SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
     SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES,
     SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit, refuse,
 };
@@ -405,6 +405,19 @@ impl RanEvent {
             _ => None,
         }
     }
+
+    /// The completion a wire code in a drive's ran list names (Q245): a
+    /// positive code is the event that ran to completion, the negative of a
+    /// code is the same event the pin dropped without running it. `None` for
+    /// a code outside the vocabulary — the boundary's own bound being crossed
+    /// — which the caller skips rather than guesses.
+    fn from_completion(code: i32) -> Option<(Self, bool)> {
+        if code < 0 {
+            Self::from_code(code.checked_neg()?).map(|event| (event, false))
+        } else {
+            Self::from_code(code).map(|event| (event, true))
+        }
+    }
 }
 
 impl fmt::Display for RanEvent {
@@ -508,11 +521,34 @@ pub struct RegionStart {
     /// `PauseForParcel`, and `ProcessEnableDisable` removing it from the run
     /// queue at 2782).
     pub paused: bool,
-    /// This drive's events that ran to completion, in order (P4.6): the
-    /// recording's event trace. `ran_state_entry` and `ran_changed` stay the
-    /// session-cumulative start-sequence readouts; this list is the drive's
-    /// own.
-    pub ran: Vec<RanEvent>,
+    /// This drive's event completions, in the pin's order (P4.6, Q245): the
+    /// recording's event trace. Each entry is the event and whether its
+    /// handler ran to completion or the pin dropped the event without
+    /// running it — a state change's posted `state_exit` when the departing
+    /// state has no handler, and its posted `state_entry` when the new
+    /// state has none (`FindEventHandler`'s null, the `Completed` firing).
+    /// `ran_state_entry` and `ran_changed` stay the session-cumulative
+    /// start-sequence readouts; this list is the drive's own.
+    pub ran: Vec<(RanEvent, bool)>,
+    /// The drive ran an `llResetScript` (Q245, P4.11): the shim ran the
+    /// engine half of the pin's `ResetNow` inside the drive — the handler
+    /// was destroyed with its event, its completion never fired, and the
+    /// script reloaded to its default state with a fresh `state_entry`
+    /// pending — and the scheduler runs `ResetNow`'s other half (the queue
+    /// clear with its drops, the reset throttle, the sleep heap) on this
+    /// report.
+    pub reset: bool,
+    /// The drive committed a state change into a state that has `timer()`
+    /// (Q245): the pin's `FindEventHandler` re-arms the carried timer at
+    /// that state's `state_entry` delivery (`CheckAndResetTimer`), and the
+    /// thread arms it from this flag with the interval the timer row keeps.
+    pub timer_carried: bool,
+    /// The session's active listen registrations after the drive (Q245):
+    /// `llListen` registrations, zeroed by the state change's release and
+    /// by the reset's (`OnStateChange` and `OnScriptReset`), and re-armed
+    /// by the new state's own registrations. The recording's `listens
+    /// armed` and `listens after` read this.
+    pub listens: u32,
     /// What this drive did with the posted event it was handed (P4.6).
     pub head_outcome: HeadOutcome,
     /// The `llSetTimerEvent` request this drive recorded (P4.6): the raw LSL
@@ -1349,15 +1385,19 @@ fn read_start(
     ran_codes: &[i32],
     head_outcome: i32,
     lane_parked: i32,
+    reset: i32,
+    timer_carried: i32,
+    listens: i32,
 ) -> Result<RegionStart, ExecError> {
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
     for &code in ran_codes {
-        // The shim writes only the codes it has; a code outside them is
-        // the boundary's own bound being crossed, and the event is skipped
-        // rather than guessed.
-        if let Some(event) = RanEvent::from_code(code) {
-            ran.push(event);
+        // The shim writes only the codes it has, negative for a
+        // dropped completion (Q245); a code outside them is the boundary's
+        // own bound being crossed, and the event is skipped rather than
+        // guessed.
+        if let Some(completion) = RanEvent::from_completion(code) {
+            ran.push(completion);
         }
     }
     Ok(RegionStart {
@@ -1381,6 +1421,12 @@ fn read_start(
         },
         timer_request: (timer_requested != 0).then_some(timer_seconds),
         lane_parked: lane_parked != 0,
+        reset: reset != 0,
+        timer_carried: timer_carried != 0,
+        // The shim's count never goes negative: llListen only adds, and the
+        // releases zero it. A negative reading is the boundary's bound being
+        // crossed and reads as none.
+        listens: u32::try_from(listens).unwrap_or(0),
     })
 }
 
@@ -1750,6 +1796,10 @@ fn region_open_inner(
     let mut ran_count = ran_codes.len() as i32;
     let mut compile_refused = 0i32;
     let mut lane_parked = 0i32;
+    // The reset and state-change observations (Q245).
+    let mut reset = 0i32;
+    let mut timer_carried = 0i32;
+    let mut listens = 0i32;
     let mut url_dropped = 0u64;
     let mut err = [0u8; ERR_BYTES];
     // The bridge's box: the engine's record copies the struct, and the box
@@ -1835,6 +1885,9 @@ fn region_open_inner(
             ran_codes.as_mut_ptr(),
             &mut compile_refused,
             &mut lane_parked,
+            &mut reset,
+            &mut timer_carried,
+            &mut listens,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
             bridge_arg,
@@ -1883,6 +1936,9 @@ fn region_open_inner(
         &ran_codes[..ran_count],
         0,
         lane_parked,
+        reset,
+        timer_carried,
+        listens,
     );
     let drive = read_drive(
         min_delay_ms,
@@ -2027,6 +2083,10 @@ fn region_open_document_inner(
     let mut ran_count = ran_codes.len() as i32;
     let mut compile_refused = 0i32;
     let mut lane_parked = 0i32;
+    // The reset and state-change observations (Q245).
+    let mut reset = 0i32;
+    let mut timer_carried = 0i32;
+    let mut listens = 0i32;
     let mut current_state = 0i32;
     let mut imported = 0i32;
     let mut parse_fault = 0i32;
@@ -2115,6 +2175,9 @@ fn region_open_document_inner(
             ran_codes.as_mut_ptr(),
             &mut compile_refused,
             &mut lane_parked,
+            &mut reset,
+            &mut timer_carried,
+            &mut listens,
             &mut current_state,
             &mut imported,
             &mut parse_fault,
@@ -2196,6 +2259,9 @@ fn region_open_document_inner(
         &ran_codes[..ran_count],
         0,
         lane_parked,
+        reset,
+        timer_carried,
+        listens,
     );
     let drive = read_drive(
         min_delay_ms,
@@ -2293,6 +2359,10 @@ fn region_continue_inner(
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
     let mut lane_parked = 0i32;
+    // The reset and state-change observations (Q245).
+    let mut reset = 0i32;
+    let mut timer_carried = 0i32;
+    let mut listens = 0i32;
     let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
@@ -2628,6 +2698,9 @@ fn region_continue_inner(
             &mut ran_count,
             ran_codes.as_mut_ptr(),
             &mut lane_parked,
+            &mut reset,
+            &mut timer_carried,
+            &mut listens,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
             &mut url_dropped,
@@ -2667,6 +2740,9 @@ fn region_continue_inner(
         &ran_codes[..ran_count],
         head_outcome,
         lane_parked,
+        reset,
+        timer_carried,
+        listens,
     )?;
     let drive = read_drive(
         min_delay_ms,
@@ -2739,6 +2815,10 @@ fn region_post_inner(
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
     let mut lane_parked = 0i32;
+    // The reset and state-change observations (Q245).
+    let mut reset = 0i32;
+    let mut timer_carried = 0i32;
+    let mut listens = 0i32;
     let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
     // SAFETY:
@@ -2791,6 +2871,9 @@ fn region_post_inner(
             &mut ran_count,
             ran_codes.as_mut_ptr(),
             &mut lane_parked,
+            &mut reset,
+            &mut timer_carried,
+            &mut listens,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
             &mut url_dropped,
@@ -2830,6 +2913,9 @@ fn region_post_inner(
         &ran_codes[..ran_count],
         0,
         lane_parked,
+        reset,
+        timer_carried,
+        listens,
     )?;
     let drive = read_drive(
         min_delay_ms,
@@ -3055,6 +3141,12 @@ pub(crate) fn region_restore(
         finished: finished != 0,
         paused: false,
         ran: Vec::new(),
+        // The restored session has run nothing: no reset, no carried timer
+        // and no listen registrations, which the payload does not carry
+        // (P4.27b, Q245).
+        reset: false,
+        timer_carried: false,
+        listens: 0,
         head_outcome: HeadOutcome::Stays,
         timer_request: None,
         // The lane's parked handler is host state the payload does not carry
@@ -4935,6 +5027,9 @@ unsafe extern "C" {
         ran_kinds: *mut i32,
         compile_refused: *mut i32,
         lane_parked: *mut i32,
+        reset: *mut i32,
+        timer_carried: *mut i32,
+        listens: *mut i32,
         err: *mut c_char,
         err_cap: usize,
         bridge: *const FerroanUrlBridge,
@@ -4976,6 +5071,9 @@ unsafe extern "C" {
         ran_kinds: *mut i32,
         compile_refused: *mut i32,
         lane_parked: *mut i32,
+        reset: *mut i32,
+        timer_carried: *mut i32,
+        listens: *mut i32,
         current_state: *mut i32,
         imported: *mut i32,
         parse_fault: *mut i32,
@@ -5040,6 +5138,9 @@ unsafe extern "C" {
         ran_count: *mut i32,
         ran_kinds: *mut i32,
         lane_parked: *mut i32,
+        reset: *mut i32,
+        timer_carried: *mut i32,
+        listens: *mut i32,
         err: *mut c_char,
         err_cap: usize,
         url_dropped: *mut u64,
@@ -5075,6 +5176,9 @@ unsafe extern "C" {
         ran_count: *mut i32,
         ran_kinds: *mut i32,
         lane_parked: *mut i32,
+        reset: *mut i32,
+        timer_carried: *mut i32,
+        listens: *mut i32,
         err: *mut c_char,
         err_cap: usize,
         url_dropped: *mut u64,
@@ -5481,6 +5585,10 @@ pub unsafe extern "C" fn ferroan_limit_refuse(
     // under another row's name.
     let catalog_id: &'static str = match id.to_str() {
         Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
+        // The llListen counting seam's refusal past the per-script cap
+        // (executor.cpp's LISTEN_PER_SCRIPT_CAP), under the same id the
+        // ListenManager's own refusals report (listens.rs).
+        Ok("script.listen-per-script") => SCRIPT_LISTEN_PER_SCRIPT,
         _ => return,
     };
     // The route is the readout's own text. A route the shim could not hand as
