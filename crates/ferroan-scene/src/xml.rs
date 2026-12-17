@@ -882,6 +882,21 @@ pub(crate) fn material_entries(extra_params: &[u8]) -> Vec<(u8, Uuid)> {
     decode_extras(extra_params).materials
 }
 
+/// `PrimitiveBaseShape.SculptTexture` and `ProjectionTextureUUID`, the two
+/// texture ids the extra-parameter blocks carry: the `0x30` SculptEP block's
+/// texture and the projection block's. `UuidGatherer` reads both when it
+/// gathers the assets a part reaches (`Scenes/UuidGatherer.cs` 399–403) and
+/// reads the projection one again from a stored object's `ExtraParams`
+/// element (1112). Decoding once serves both, and the sculpt type is not
+/// returned because the gatherer does not read it.
+pub(crate) fn shape_texture_ids(extra_params: &[u8]) -> (Uuid, Uuid) {
+    let extras = decode_extras(extra_params);
+    let projection = extras
+        .projection
+        .map_or(Uuid::nil(), |projection| projection.texture);
+    (extras.sculpt_texture, projection)
+}
+
 /// Rewrites the `0x80` MaterialsEP block with `entries`, keeping every other
 /// extra parameter, and re-encodes the block under the same `MAX_EXTRA_BYTES`
 /// bound [`apply_extra_param`] runs. An empty `entries` clears the block, as

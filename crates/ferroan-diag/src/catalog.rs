@@ -105,6 +105,9 @@ pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
 pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
 pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
 pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
+pub const OAR_SAVE_ASSET_MEMBERS: &str = "oar.save-asset-members";
+pub const OAR_SAVE_ASSET_BYTES: &str = "oar.save-asset-bytes";
+pub const OAR_SAVE_BYTES: &str = "oar.save-bytes";
 pub const IAR_MEMBERS: &str = "iar.members";
 pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
 pub const IAR_PATH_BYTES: &str = "iar.path-bytes";
@@ -346,6 +349,15 @@ pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+/// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
+/// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
+/// reading no asset and is waiting for the region's worker to read the object
+/// asset the frame thread cannot fetch (D39).
+pub const REGION_SCRIPT_REZ_JOBS: &str = "region.script-rez-jobs";
+/// Bytes one script rez's inventory item name may carry
+/// (`region.script-rez-item-bytes`, Q450d): the engine's own ceiling on one
+/// LSL string, `ferroan_scripting::MAX_STRING_LEN`.
+pub const REGION_SCRIPT_REZ_ITEM_BYTES: &str = "region.script-rez-item-bytes";
 pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
 /// Folders one folder-give job creates (`region.give-folders`, Q626): the
 /// copies `Scene.GiveInventoryFolder` stores, one per folder of the sender's
@@ -606,6 +618,16 @@ pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
 pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
+/// Text fields of the estate floater's `estateupdateinfo` packet (260), cut
+/// the way `region.info-text` cuts the `RegionInfo` packet's (Q715). The
+/// (260) template gives every `ParamList` parameter a one-byte length
+/// (`message_template.msg` 5761-5780), so the estate name and the abuse email
+/// — the two parameters `LLClientView.SendDetailedEstateData` (6710, 6720)
+/// fills from text — hold 254 bytes and the NUL. `Utils.StringToBytes`'
+/// one-argument overload has no limit and would write a count the field cannot
+/// hold, as TB298 records for `RegionInfo.SimName`; Ferroan cuts at the same
+/// 255 and reports it here.
+pub const ESTATE_FLOATER_TEXT: &str = "estate.floater-text";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
