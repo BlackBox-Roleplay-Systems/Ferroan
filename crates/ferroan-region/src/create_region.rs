@@ -1121,8 +1121,9 @@ fn region_entries(
 }
 
 /// `SaveRegionToFile` (885–906): the `.ini` test, the load — bounded by
-/// [`MAX_REGION_FILE_BYTES`], whose failure answers a fresh source — the
-/// section replace, and the write. Nini's
+/// [`MAX_REGION_FILE_BYTES`], a file past the bound refusing under it and
+/// every other load failure answering a fresh source — the section replace,
+/// and the write. Nini's
 /// save form is what the recording's file bytes settle and the probe round
 /// confirms: CRLF endings, sections contiguous with no blank lines the file
 /// did not already hold, `key = value` lines whatever spacing they were read
@@ -1153,7 +1154,8 @@ fn save_region_to_file(
             ));
         }
         // The pin's catch at 894–896 answers any other load failure — a
-        // missing file, bytes that will not decode — with a fresh source.
+        // missing file, bytes within the bound that will not decode — with a
+        // fresh source; a file past the bound refuses under its own arm.
         Existing::Fresh => NiniDocument::default(),
     };
     document.set_section(section, entries);
@@ -1162,29 +1164,44 @@ fn save_region_to_file(
 }
 
 /// What the merge's load of an existing file answers: its text within the
-/// bound, a refusal one byte past it, or the fresh source a load failure
-/// takes.
+/// bound, a refusal carrying the file's true size once past it, or the fresh
+/// source a load failure takes.
 enum Existing {
     Text(String),
     PastTheBound(u64),
     Fresh,
 }
 
-/// The bounded read: one byte past [`MAX_REGION_FILE_BYTES`] so the buffer
-/// cannot grow further however large the file is, and the length tells the
-/// cap apart from the file. A file that will not decode is a load failure,
-/// which the pin's catch answers with a fresh source and so is this too.
+/// The bounded read: the file's bytes up to one byte past
+/// [`MAX_REGION_FILE_BYTES`], so the buffer cannot grow further however large
+/// the file is. The bound is on bytes, not on decoding — a file past the cap
+/// refuses whatever its bytes spell, because the merge would re-emit them
+/// either way — and the refusal carries the file's true size, which the
+/// capped read alone no longer shows. Only a file within the cap meets the
+/// decode question, and a decode failure there is the load failure the pin's
+/// catch answers with a fresh source, and so is this too.
 fn read_existing(path: &Path) -> Existing {
     use std::io::Read;
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(_) => return Existing::Fresh,
     };
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     let mut taken = (&file).take(MAX_REGION_FILE_BYTES as u64 + 1);
-    match taken.read_to_string(&mut text) {
-        Ok(_) if text.len() > MAX_REGION_FILE_BYTES => Existing::PastTheBound(text.len() as u64),
-        Ok(_) => Existing::Text(text),
+    if taken.read_to_end(&mut bytes).is_err() {
+        return Existing::Fresh;
+    }
+    if bytes.len() > MAX_REGION_FILE_BYTES {
+        // The file's true size, not the capped read: the reply and the
+        // diagnostic carry how large the file actually is. A metadata failure
+        // after a successful read has no size to report but the read's own.
+        let size = std::fs::metadata(path)
+            .map(|meta| meta.len())
+            .unwrap_or(bytes.len() as u64);
+        return Existing::PastTheBound(size);
+    }
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Existing::Text(text.to_owned()),
         Err(_) => Existing::Fresh,
     }
 }
@@ -2100,8 +2117,11 @@ mod tests {
     }
 
     /// The merge bound, at both of its edges: a file one byte past the cap
-    /// refuses under the id and stays untouched, the cap itself is inside it,
-    /// and a file past the bound never reaches the write.
+    /// refuses under the id and stays untouched, the refusal carries the
+    /// file's true size however far past the cap it is, the bound is on bytes
+    /// and not on decoding so a file past the cap refuses whatever its bytes
+    /// spell, the cap itself is inside it, and a file past the bound never
+    /// reaches the write.
     #[test]
     fn the_merge_refuses_one_byte_past_its_bound_and_keeps_the_file() {
         let directory = std::env::temp_dir().join(format!("q689-bound-{}", Uuid::new_v4()));
@@ -2143,6 +2163,55 @@ mod tests {
         std::fs::write(&path, "x".repeat(MAX_REGION_FILE_BYTES + 1))
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(matches!(read_existing(&path), Existing::PastTheBound(_)));
+
+        // The refusal carries the file's true size, not the capped read the
+        // first refusal saw: four KiB past cap plus one.
+        let wider = "x".repeat(MAX_REGION_FILE_BYTES + 4096);
+        std::fs::write(&path, &wider).unwrap_or_else(|e| panic!("{e}"));
+        assert!(
+            matches!(read_existing(&path), Existing::PastTheBound(size)
+                if size == (MAX_REGION_FILE_BYTES + 4096) as u64),
+            "the payload is the file's true size"
+        );
+        let hits = limit_hits(REGION_FILE_BYTES);
+        let refusal = save_region_to_file(&path, "NewRegion", entries())
+            .expect_err("the file past the bound must refuse");
+        assert!(
+            refusal.contains(&(MAX_REGION_FILE_BYTES + 4096).to_string()),
+            "{refusal}"
+        );
+        assert_eq!(limit_hits(REGION_FILE_BYTES), hits + 1);
+
+        // The bound is on bytes, not on decoding: a file past the cap that
+        // will not decode is refused too — the merge would re-emit the bytes
+        // either way — and leaves the file untouched as the first refusal
+        // does. Within the cap, bytes that will not decode stay the fresh
+        // source the pin's catch answers, which the writer's invalid case
+        // covers.
+        let mut invalid = vec![b'x'; MAX_REGION_FILE_BYTES + 1];
+        invalid[MAX_REGION_FILE_BYTES / 2] = 0xff;
+        std::fs::write(&path, &invalid).unwrap_or_else(|e| panic!("{e}"));
+        // A direct witness to the reorder: a decode-first read answers Fresh for
+        // this file — the bytes will not decode — while checking the bound on
+        // bytes first refuses it under the id. The save below refuses the same
+        // file; this pins the load's own answer.
+        assert!(
+            matches!(read_existing(&path), Existing::PastTheBound(size)
+                if size == (MAX_REGION_FILE_BYTES + 1) as u64),
+            "an oversized file that will not decode still refuses under the bound"
+        );
+        let hits = limit_hits(REGION_FILE_BYTES);
+        let refusal = save_region_to_file(&path, "NewRegion", entries())
+            .expect_err("the invalid file past the bound must refuse");
+        assert!(
+            refusal.contains(&(MAX_REGION_FILE_BYTES + 1).to_string()),
+            "{refusal}"
+        );
+        assert_eq!(limit_hits(REGION_FILE_BYTES), hits + 1);
+        assert_eq!(
+            std::fs::read(&path).unwrap_or_else(|e| panic!("{e}")),
+            invalid
+        );
 
         std::fs::remove_dir_all(&directory).unwrap_or_else(|e| panic!("{e}"));
     }
