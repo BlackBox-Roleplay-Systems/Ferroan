@@ -12,11 +12,13 @@
 // 80 ms on the core throttle's refusal and none with the in-flight throttle
 // off, the queue-pressure sleep at 48, 1 and none ms, and the refusal pauses:
 // a second on the outbound-filter and media-type refusals with the chat
-// throttle either way, and 15 ms on the three parameter refusals with it on
-// and none with it off.
-// sleeps.lsl holds the nineteen scripts behind the same "// == <name> ==" marker
-// lines. Every observation is a sleep the engine read back: the wake the call
-// left on the frozen clock and the run state it left.
+// throttle either way, 15 ms on the three parameter refusals with it on and
+// none with it off, and none on the three custom-header refusals the pin
+// answers without a ChatSleep — the Content-Type runtime error, the proxy-
+// prefix name and the 253-unit cut — with the throttle either way.
+// sleeps.lsl holds the twenty-two scripts behind the same "// == <name> =="
+// marker lines. Every observation is a sleep the engine read back: the wake
+// the call left on the frozen clock and the run state it left.
 // The Rust compare in
 // crates/ferroan-scripting/src/sleeps.rs checks this file's recording side.
 
@@ -132,7 +134,15 @@ internal static partial class Program
         // section's invalid media type (1216), and r1, r2 and r3's odd options,
         // invalid flag and valueless custom header (1124, 1128, 1131). The four
         // option-loop cases request the reserved TLD, which the filter lets
-        // through so each reaches its own refusal and no other.
+        // through so each reaches its own refusal and no other. The three after
+        // them are the custom-header refusals the pin answers without a
+        // ChatSleep, all three in `LSLSystemAPI.cs`'s option loop: the
+        // Content-Type runtime error (15114-15118, the plain `ShoutError` that
+        // does not pause, 658-663), the proxy- prefix name (15129-15134) and the
+        // 253-unit cut (15137-15140), both YEngine's error (15212-15219) and both
+        // `string.Empty` — which are the section's negative controls: a handler
+        // that added the 15 ms where the pin adds none reads a wake here and not
+        // nowhere.
         ("http-filter",
             "default {\n"
             + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpRefusedUrl + "\", [], \"\");\n    }\n"
@@ -152,6 +162,24 @@ internal static partial class Program
         ("http-cheader",
             "default {\n"
             + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [5, \"X-A\"], \"\");\n    }\n"
+            + "}\n"),
+        // The three custom-header refusals the pin answers without a ChatSleep:
+        // the Content-Type runtime error, the proxy- prefix name and the
+        // 253-unit cut. The cut's name and value are 130 characters each, 260
+        // together, so the pair is over the cut and under every other bound the
+        // loop reads before it.
+        ("http-ctype",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [5, \"Content-Type\", \"text/plain\"], \"\");\n    }\n"
+            + "}\n"),
+        ("http-proxy",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [5, \"Proxy-Connection\", \"keep-alive\"], \"\");\n    }\n"
+            + "}\n"),
+        ("http-cut",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [5, \""
+            + new string('a', 130) + "\", \"" + new string('b', 130) + "\"], \"\");\n    }\n"
             + "}\n"),
     };
 
@@ -799,16 +827,22 @@ internal static partial class Program
     /// the http-requests recording's own (r1, r2, r3 and r5 at 1124-1138 and
     /// the mimetype section's at 1216), on the same URLs: the reserved TLD the
     /// filter lets through on the DNS error and the private IPv4 it refuses
-    /// without one. The harness's prim bucket is the pin's default three at a
-    /// stopped rate (`HttpRequestModule.cs` 287-320), so the five cases cannot
-    /// share one harness: the two one-second refusals run in the first harness
-    /// of each chat-throttle state and the three parameter refusals in the
-    /// second, the four scoped one after the other as the capped section scopes
-    /// its two.
+    /// without one. The last three are the custom-header refusals the pin
+    /// answers without a `ChatSleep` — the Content-Type runtime error's plain
+    /// `ShoutError` (15114-15118), the proxy- prefix name (15129-15134) and the
+    /// 253-unit cut (15137-15140), the last two YEngine's error and both
+    /// `string.Empty` — recorded with the throttle either way, so a handler
+    /// that added the 15 ms where the pin adds none reads a wake here and not
+    /// nowhere. The harness's request throttle is the pin's default — the
+    /// per-prim rate stopped at 0 and the burst left at three
+    /// (`HttpRequestModule.cs` 287-352) — which is why the eight cases cannot
+    /// share one harness and run as three harnesses of three, three and two per
+    /// chat-throttle state, the six scopes one after the other as the capped
+    /// section scopes its two.
     /// </summary>
     private static Section RunHttpRefusalsSection(bool yengine)
     {
-        // The five cases in the recording's order: the name it spells, the
+        // The eight cases in the recording's order: the name it spells, the
         // script behind it, and the wake and state the pin leaves with the chat
         // throttle on and off.
         var cases =
@@ -819,33 +853,51 @@ internal static partial class Program
             ("odd-options", 16, "15", "Sleeping", "none", "Waiting"),
             ("invalid-flag", 17, "15", "Sleeping", "none", "Waiting"),
             ("valueless-custom-header", 18, "15", "Sleeping", "none", "Waiting"),
+            ("content-type", 19, "none", "Waiting", "none", "Waiting"),
+            ("proxy-name", 20, "none", "Waiting", "none", "Waiting"),
+            ("header-cut", 21, "none", "Waiting", "none", "Waiting"),
         };
 
         string engine;
         var on = new (string Wake, string State)[cases.Length];
         var off = new (string Wake, string State)[cases.Length];
+        // Three calls per harness, the throttle's three at the stopped per-prim
+        // rate: the eight cases run as three harnesses of three, three and two,
+        // per chat-throttle state — six scopes, one after the other.
         {
             using var h = HttpHarness(yengine);
             engine = h.Engine.Name;
             on[0] = RunRefusal(h, cases[0].Script, cases[0].WakeOn, cases[0].StateOn);
             on[1] = RunRefusal(h, cases[1].Script, cases[1].WakeOn, cases[1].StateOn);
+            on[2] = RunRefusal(h, cases[2].Script, cases[2].WakeOn, cases[2].StateOn);
         }
         {
             using var h = HttpHarness(yengine);
-            on[2] = RunRefusal(h, cases[2].Script, cases[2].WakeOn, cases[2].StateOn);
             on[3] = RunRefusal(h, cases[3].Script, cases[3].WakeOn, cases[3].StateOn);
             on[4] = RunRefusal(h, cases[4].Script, cases[4].WakeOn, cases[4].StateOn);
+            on[5] = RunRefusal(h, cases[5].Script, cases[5].WakeOn, cases[5].StateOn);
+        }
+        {
+            using var h = HttpHarness(yengine);
+            on[6] = RunRefusal(h, cases[6].Script, cases[6].WakeOn, cases[6].StateOn);
+            on[7] = RunRefusal(h, cases[7].Script, cases[7].WakeOn, cases[7].StateOn);
         }
         {
             using var h = HttpHarness(yengine, chatThrottle: false);
             off[0] = RunRefusal(h, cases[0].Script, cases[0].WakeOff, cases[0].StateOff);
             off[1] = RunRefusal(h, cases[1].Script, cases[1].WakeOff, cases[1].StateOff);
+            off[2] = RunRefusal(h, cases[2].Script, cases[2].WakeOff, cases[2].StateOff);
         }
         {
             using var h = HttpHarness(yengine, chatThrottle: false);
-            off[2] = RunRefusal(h, cases[2].Script, cases[2].WakeOff, cases[2].StateOff);
             off[3] = RunRefusal(h, cases[3].Script, cases[3].WakeOff, cases[3].StateOff);
             off[4] = RunRefusal(h, cases[4].Script, cases[4].WakeOff, cases[4].StateOff);
+            off[5] = RunRefusal(h, cases[5].Script, cases[5].WakeOff, cases[5].StateOff);
+        }
+        {
+            using var h = HttpHarness(yengine, chatThrottle: false);
+            off[6] = RunRefusal(h, cases[6].Script, cases[6].WakeOff, cases[6].StateOff);
+            off[7] = RunRefusal(h, cases[7].Script, cases[7].WakeOff, cases[7].StateOff);
         }
 
         var sb = new StringBuilder();
@@ -864,11 +916,12 @@ internal static partial class Program
     /// read the wake and state the refusal leaves on the frozen clock. A handler
     /// that ends in its sleep is suspended and its event never completes, so the
     /// sleeping runs wait on the run state the sleep leaves; the parameter
-    /// refusals with the chat throttle off sleep nothing, so those wait on the
-    /// touch having run. The case's DEBUG_CHANNEL shout is counted across the
-    /// touch and asserted once: the count is what tells an off-state parameter
-    /// refusal — which reads none and Waiting exactly as a call that passed
-    /// would — apart from a call the engine refused.
+    /// refusals with the chat throttle off, and the three custom-header refusals
+    /// the pin answers with no `ChatSleep` at all, sleep nothing, so those wait
+    /// on the touch having run. The case's DEBUG_CHANNEL shout is counted across
+    /// the touch and asserted once: the count is what tells a refusal that sleeps
+    /// nothing — which reads none and Waiting exactly as a call that passed would
+    /// — apart from a call the engine refused.
     /// </summary>
     private static (string Wake, string State) RunRefusal(
         SchedulerHarness h,

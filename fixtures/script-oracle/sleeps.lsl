@@ -125,3 +125,21 @@ default {
         llHTTPRequest("http://oracle.invalid/sleeps", [5, "X-A"], "");
     }
 }
+// == http-ctype ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [5, "Content-Type", "text/plain"], "");
+    }
+}
+// == http-proxy ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [5, "Proxy-Connection", "keep-alive"], "");
+    }
+}
+// == http-cut ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [5, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"], "");
+    }
+}
