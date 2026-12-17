@@ -972,6 +972,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q771 | P5.29: Notice attachments | READY after Q625 and Q767 |
 | Q772 | P4.G12.2a: Per-item script accounting behind object-detail codes 9, 11, 12 and 10001 | READY after Q496 |
 | Q591b | live scenarios limit 60 -> 90; splitting the `scenarios` job is the lasting fix | DONE (this PR) |
+| Q591c | live scenarios split into three parallel jobs by area, each with its own timeout sized from measured step times; the gate job lists them | DONE (this PR) |
 | Q791 | run CI on GitHub merge-queue batches: `merge_group` in ci.yml and live.yml, batch diff base, macOS check reported | IN PROGRESS (`ci/q791-merge-group`) |
 | Q792 | repository metadata names the new home `BlackBox-Roleplay-Systems/Ferroan` after the 15 Dec 2026 transfer; old URLs still redirect | DONE (this PR) |
 | Q793 | cut CI load so the merge queue gets runners: every job skips a draft pull request, the full live harness runs only on merge-queue batches, pushes to `main`, the nightly schedule and manual runs, and the live gate takes a pull-request quick path; the push trigger also leaves a live run behind every landing that bypassed the queue | IN PROGRESS (`ci/q793-ci-load`) |
