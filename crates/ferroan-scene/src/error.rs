@@ -91,14 +91,6 @@ pub enum TerrainError {
     /// both infinities and 40000; the payload names the value that crossed.
     #[error("terrain Terragen save: {0} is outside Int16")]
     TerragenRange(String),
-    /// An empty map on the save side: `SaveStream` seeds its scan from
-    /// `map[0, 0]` (`Terragen.cs` 228) and the pin's indexer would throw
-    /// `IndexOutOfRangeException` there. No production map is empty — the
-    /// loader's edge floor and the store's own bounds keep it so — and this is
-    /// the refusal in place of that throw. Not measured: the oracle has no
-    /// empty channel to save.
-    #[error("terrain Terragen save has no cell to read")]
-    TerragenEmpty,
     /// The region ini's OSSL gate could not be read: `AllowOSFunctions` or
     /// `PermissionErrorToOwner` is neither `true` nor `false`. The pin's
     /// `PhloxEngine.Initialise` throws there, and the region does not start.

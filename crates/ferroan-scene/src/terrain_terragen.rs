@@ -266,9 +266,16 @@ fn dummy_channel() -> Heightmap {
 /// every comparison against it is false — and reaches the elevation loop, where
 /// the clamp's comparisons are false too and `Convert.ToInt16(NaN)` throws at
 /// the pin. [`TerrainError::TerragenRange`] is that throw, and the two
-/// overflow maps the fixture records are its other faces. An empty map has no
-/// `[0, 0]` to seed from; the pin's indexer would throw
-/// `IndexOutOfRangeException` there and this answers [`TerrainError::TerragenEmpty`].
+/// overflow maps the fixture records are its other faces. A NaN at the seed
+/// cell `[0, 0]` poisons both bounds, so the scale conversion at ALTW (265) is
+/// the first to throw and the refusal names the scale; a NaN off the seed cell
+/// throws at that cell's elevation instead (`save Terragen nan-seed` and
+/// `save Terragen nan`). An empty map seeds both bounds from 0 - the pin reads
+/// `map[0, 0]` through the channel indexer, whose getter answers 0 for an
+/// out-of-bounds `[0, 0]` (`TerrainChannel.cs` 146-149) - so the fill loops
+/// never run, the flat guard lifts the scale to 0.01, and the pin writes its
+/// 68-byte header and EOF rather than throwing (`save Terragen empty`), which
+/// this matches byte for byte.
 ///
 /// The elevation is `(float)((cell - baseHeight) * factor)` with the subtract,
 /// the multiply and the cast in the pin's precisions (288), clamped to the
@@ -278,11 +285,13 @@ fn dummy_channel() -> Heightmap {
 /// host.
 pub fn save_terrain_terragen(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
     let cells = map.cells();
-    let Some(&first) = cells.first() else {
-        return Err(TerrainError::TerragenEmpty);
-    };
     // `find the max and min heights on the map` (227-241), seeded from
-    // `map[0,0]` and compared strictly, so a NaN cell moves neither bound.
+    // `map[0,0]` and compared strictly, so a NaN cell moves neither bound. The
+    // pin reads `map[0, 0]` through the channel indexer, whose getter answers 0
+    // for an out-of-bounds `[0, 0]` (`TerrainChannel.cs` 146-149), so an empty
+    // map seeds both bounds from 0 and saves its 68-byte header rather than
+    // being refused - measured at the pin (`save Terragen empty`).
+    let first = cells.first().copied().unwrap_or(0.0);
     let mut height_max = first;
     let mut height_min = first;
     for &current in cells {
@@ -1341,7 +1350,15 @@ mod tests {
         let mut cells = vec![21.0f32; 16 * 16];
         cells[3 * 16 + 7] = f32::NAN;
         let error = save_terrain_terragen(&Heightmap::from_cells(16, 16, cells)).unwrap_err();
-        assert!(matches!(error, TerrainError::TerragenRange(_)), "{error}");
+        // Off the seed cell the bounds stay finite (21 and 21), the scale and
+        // base convert, and the refusal is the NaN cell's own elevation at 296 -
+        // not the scale. `a_nan_at_the_seed_cell_refuses_naming_the_scale` is
+        // the other half: a NaN at `[0, 0]` poisons the bounds and refuses at
+        // the scale instead, so the two together pin the seed's effect.
+        assert!(
+            matches!(error, TerrainError::TerragenRange(ref what) if what.starts_with("elevation")),
+            "a NaN off the seed cell throws at that cell's elevation: {error}"
+        );
         // The discarding indexer: the pin's channel after `map[7, 3] = NaN`
         // holds the cell's old 21, so its digest is the plain all-21 map's.
         let discard = recorded(&cases, "channel indexer discards nan ");
@@ -1395,13 +1412,49 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_map_has_no_cell_to_seed_from() {
-        // The pin reads `map[0, 0]` first (228); an empty channel's indexer
-        // throws IndexOutOfRangeException there. No production map is empty —
-        // the loader's edge floor and the store's own bounds keep it so — and
-        // this answers the refusal rather than panicking on the seed.
-        let error = save_terrain_terragen(&Heightmap::from_cells(0, 0, vec![])).unwrap_err();
-        assert!(matches!(error, TerrainError::TerragenEmpty), "{error}");
+    fn an_empty_map_saves_the_68_bytes_the_pin_saves() {
+        // The pin reads `map[0, 0]` through the channel indexer, whose getter
+        // answers 0 for an out-of-bounds `[0, 0]` (`TerrainChannel.cs`
+        // 146-149), so a 0-by-0 map seeds both bounds from 0, the fill loops
+        // never run, the flat guard lifts the scale to 0.01 and
+        // `Convert.ToInt16` truncates it and the base to 0, and the pin writes
+        // its 68-byte header and EOF rather than throwing - measured:
+        // `save Terragen empty wrote 68 bytes`. No production map is empty (the
+        // loader's edge floor and the store's own bounds keep it so), but the
+        // save matches the pin however degenerate the map is.
+        let cases = cases();
+        let fields = recorded(&cases, "save Terragen empty ");
+        assert_eq!(fields[3], "wrote", "the pin did not save: {fields:?}");
+        let saved = save_terrain_terragen(&Heightmap::from_cells(0, 0, vec![]))
+            .unwrap_or_else(|error| panic!("the empty map: {error}"));
+        assert_eq!(saved.len().to_string(), fields[4], "the length moved");
+        assert_eq!(sha256_hex(&saved), fields[6], "the digest moved");
+    }
+
+    #[test]
+    fn a_nan_at_the_seed_cell_refuses_naming_the_scale() {
+        // The scan seeds both bounds from `map[0, 0]` (`Terragen.cs` 228-229),
+        // so a NaN there moves neither and both stay NaN: the scale conversion
+        // at ALTW (265) is the first to throw and Ferroan's refusal names the
+        // scale. The fixture's `save Terragen nan-seed` is the measurement that
+        // tells a [0, 0]-seeded scan apart from a sentinel-seeded one - sentinels
+        // skip the NaN, find finite bounds from the rest of the map and refuse at
+        // an elevation instead, which the [7, 3] NaN test above asserts. The pin's
+        // own line carries the NaN's Int32 message either way, so the refusal's
+        // named value is what separates the two seedings, and it is measured here.
+        let cases = cases();
+        let nan_seed_line = recorded(&cases, "save Terragen nan-seed ").join(" ");
+        assert!(
+            nan_seed_line.contains("OverflowException"),
+            "the pin's own answer: {nan_seed_line}"
+        );
+        let mut cells = vec![21.0f32; 16 * 16];
+        cells[0] = f32::NAN;
+        let error = save_terrain_terragen(&Heightmap::from_cells(16, 16, cells)).unwrap_err();
+        assert!(
+            matches!(error, TerrainError::TerragenRange(ref what) if what.starts_with("scale")),
+            "a NaN at the seed cell poisons the scale: {error}"
+        );
     }
 
     #[test]

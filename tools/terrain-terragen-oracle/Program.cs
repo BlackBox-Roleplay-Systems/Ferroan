@@ -251,6 +251,23 @@ if (nanOutcome.Bytes is not null)
     Console.Error.WriteLine($"the pin saved the nan map: {nanOutcome.Described()}");
     return 1;
 }
+// The seed-cell NaN. `SaveStream` reads `map[0, 0]` first (Terragen.cs 228)
+// and seeds both bounds from it, so a NaN there moves neither bound (228-241)
+// and both stay NaN; the scale conversion at ALTW (265) is then the first to
+// throw and the refusal names the scale. This is the map that tells a
+// [0, 0]-seeded scan apart from a sentinel-seeded one: sentinels skip the NaN,
+// find finite bounds from the rest of the map and throw at an elevation
+// instead. The cell reaches the pin through `GetTerrainData()` for the same
+// reason the [7, 3] one does - the channel indexer discards NaN (150-155).
+TerrainChannel nanSeedMap = Map("flat:21");
+nanSeedMap.GetTerrainData()[0, 0] = float.NaN;
+Oracle.Outcome nanSeedOutcome = Oracle.Save(terragen, nanSeedMap);
+lines.Append("save Terragen nan-seed ").Append(nanSeedOutcome.Described()).Append('\n');
+if (nanSeedOutcome.Bytes is not null)
+{
+    Console.Error.WriteLine($"the pin saved the nan-seed map: {nanSeedOutcome.Described()}");
+    return 1;
+}
 foreach (string pattern in new[] { "overflow-scale", "overflow-base" })
 {
     Oracle.Outcome outcome = Oracle.Save(terragen, Map(pattern));
@@ -261,6 +278,16 @@ foreach (string pattern in new[] { "overflow-scale", "overflow-base" })
         return 1;
     }
 }
+// The empty map, recorded whatever the pin does with it. The channel's indexer
+// getter answers 0 for an out-of-bounds `[0, 0]` (`TerrainChannel.cs` 146-149:
+// `if (x < 0 || x >= Width || y < 0 || y >= Height) return 0;`), so a 0-by-0
+// channel seeds the scan from 0, the fill loops never run, the flat guard lifts
+// the scale to 0.01 (247-249), `Convert.ToInt16(0.01)` truncates it to 0 and
+// the base to 0, and the pin writes the 68-byte header and EOF rather than
+// throwing. No guard assumes either answer: the line is the measurement, and
+// Ferroan's empty-map handling is held to whatever it says.
+Oracle.Outcome emptyOutcome = Oracle.Save(terragen, new TerrainChannel(0, 0));
+lines.Append("save Terragen empty ").Append(emptyOutcome.Described()).Append('\n');
 
 // ---------------------------------------------------------------------------
 // The loads, over every committed body and over the bytes the pin's own saver
@@ -502,11 +529,16 @@ static class Oracle
     /// + XPTS 8 + YPTS 8 + SCAL 16 + ALTW 8, and the data is y outer and x
     /// inner. The elevation column is the formula at 282-296 recomputed for
     /// reading; the short column is the pin's own output, and the two are the
-    /// comparison Ferroan's save is held to.
+    /// comparison Ferroan's save is held to. The scan below seeds both bounds
+    /// from `channel[0, 0]` exactly as `SaveStream` does (`Terragen.cs`
+    /// 228-229), not from the sentinels; the tie map carries no NaN, so the
+    /// two seedings answer the same bounds here and the column is the pin's.
     public static string TieElevations(ITerrainChannel channel, byte[] saved)
     {
-        float heightMax = float.MinValue;
-        float heightMin = float.MaxValue;
+        // `find the max and min heights on the map` (Terragen.cs 227), seeded
+        // from `map[0, 0]` (228-229) and compared strictly (236-240).
+        float heightMax = channel[0, 0];
+        float heightMin = channel[0, 0];
         for (int y = 0; y < channel.Height; y++)
         {
             for (int x = 0; x < channel.Width; x++)

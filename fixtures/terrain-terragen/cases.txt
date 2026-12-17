@@ -36,8 +36,10 @@ save Terragen factor wrote 580 bytes 44a533795ae028e099285004cecd951e392076ab29c
 save Terragen factor head 544552524147454e5445525241494e20
 save Terragen ties elevations v0=(0,0) value=0 elevation=-16384 short=-16384 v1=(1,0) value=3.5 elevation=32767 short=32767 v2=(2,0) value=1.0000305 elevation=0.5 short=0 v3=(3,0) value=1.0000916 elevation=1.5 short=2 v4=(4,0) value=1.0001526 elevation=2.5 short=2 v5=(5,0) value=0.9999695 elevation=-0.5 short=0 v6=(6,0) value=0.99990845 elevation=-1.5 short=-2 v7=(7,0) value=0.9998474 elevation=-2.5 short=-2 v8=(8,0) value=1.25 elevation=4096 short=4096 v9=(9,0) value=0.75 elevation=-4096 short=-4096
 save Terragen nan threw OverflowException: Value was either too large or too small for an Int32.
+save Terragen nan-seed threw OverflowException: Value was either too large or too small for an Int32.
 save Terragen overflow-scale threw OverflowException: Value was either too large or too small for an Int16.
 save Terragen overflow-base threw OverflowException: Value was either too large or too small for an Int16.
+save Terragen empty wrote 68 bytes ef46694bd45f141861a37d10cbe536507ae38ec56c659a998bbd83b26a36d41a
 load Terragen ter-body channel 16x16 3c7cc6bc1e9402c46aa9345dcf3d651a6c501ff957f45d07826ab2da4efefb3a cells (0,0)=16283 (1,3)=-6272.8115 (5,8)=-8291.25 (8,15)=-8291.25 (15,15)=16283 (0,12)=16283 (7,4)=-100.499985 (15,1)=-99.500015
 load Terragen pin-save channel 16x16 5867238438f22a4e5747be786ffd3354cb203c38a6dde35a79af488d98df54c9 cells (0,0)=0.0030517578 (1,3)=64.00299 (5,8)=0.25482178 (8,15)=-100 (15,15)=126.99585 (0,12)=63.49945 (7,4)=510.99548 (15,1)=999.9832
 load Terragen flat-save channel 16x16 8d5812ca5a743e3a773ab4a052d6f87111da0590864ad5c10f00fba574c5d253 cells (0,0)=100 (1,3)=100 (5,8)=100 (8,15)=100 (15,15)=100 (0,12)=100 (7,4)=100 (15,1)=100
