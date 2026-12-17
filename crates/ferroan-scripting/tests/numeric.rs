@@ -330,7 +330,7 @@ fn notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
 /// drive makes. The three tests below compare this against the state entry
 /// alone and then exclude every other kind of note, which is what keeps their
 /// point — that nothing stopped the script — intact.
-fn ran_events(notes: &[RegionNote]) -> Vec<Vec<RanEvent>> {
+fn ran_events(notes: &[RegionNote]) -> Vec<Vec<(RanEvent, bool)>> {
     notes
         .iter()
         .filter_map(|note| match note {
@@ -528,7 +528,7 @@ fn a_region_start_sees_the_phlox_numeric_values() {
     // The window may carry the drive's ran-event trace and nothing else: no
     // second trace, no fault, no kill. The events are the state entry alone,
     // the generated script carrying no other handler for the start to run.
-    let mut traces: Vec<Vec<RanEvent>> = Vec::new();
+    let mut traces: Vec<Vec<(RanEvent, bool)>> = Vec::new();
     while let Ok(note) = rx.recv_timeout(SETTLE) {
         match note {
             RegionNote::Ran(events) => traces.push(events),
@@ -537,7 +537,7 @@ fn a_region_start_sees_the_phlox_numeric_values() {
     }
     assert_eq!(
         traces,
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the start's ran events are not the state entry alone"
     );
     assert!(
@@ -844,7 +844,7 @@ fn the_wrong_gate_key_does_not_stop_os_max() {
     // sits inside it and the start stays `Waiting`.
     assert_eq!(
         ran_events(&notes),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the max-other-key start's ran events are not the state entry alone: {notes:?}"
     );
     assert!(
@@ -906,7 +906,7 @@ fn the_master_switch_does_not_stop_the_ungated_names() {
     // sits inside it and the start stays `Waiting`.
     assert_eq!(
         ran_events(&notes),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the ungated-off start's ran events are not the state entry alone: {notes:?}"
     );
     assert!(
