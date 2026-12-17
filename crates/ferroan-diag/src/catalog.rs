@@ -442,6 +442,13 @@ pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// 681-683, 710-712), with no bound on the count beyond the wire. Ferroan
 /// keeps the packet's prefix and cuts the rest, reporting here.
 pub const REGION_TERRAIN_BLOCKS: &str = "region.terrain-blocks";
+/// Converted ids one (260) `estatechangecovenantid` packet may put on the
+/// write queue (`region.covenant-blocks`, Q724). The pin's `foreach` over the
+/// packet's parameter blocks (`LLClientView.cs` 11140-11144) fires one event
+/// per block and each handler stores the row (`EstateManagementModule.cs`
+/// 793-795), with no bound on the count beyond the wire. Ferroan keeps the
+/// packet's prefix and cuts the rest, reporting here (D257).
+pub const REGION_COVENANT_BLOCKS: &str = "region.covenant-blocks";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
