@@ -36,6 +36,15 @@ pub enum TerrainError {
     SayInFlight,
     #[error("RAW32 terrain could not be decoded")]
     Raw32,
+    /// LLRAW terrain could not be decoded: the file is shorter than the square
+    /// its length implies, or the length cannot name a square. The pin's
+    /// `BinaryReader` answers `EndOfStreamException` on the short file
+    /// (`LLRAW.cs` 164-176), which `fixtures/llraw` records; a length whose
+    /// square root will not cast to an `int` is refused here, as the RAW32
+    /// guard is, and a square trimmed above 4096 reports `terrain.edge`
+    /// before the allocation the pin makes.
+    #[error("LLRAW terrain could not be decoded")]
+    Llraw,
     /// The body decoded as no format the pin's Skia carries a codec for. The
     /// pin throws `IOException("Failed to decode image from stream")` here
     /// (`GenericSystemDrawing.cs` 106-107), and that is what a conformant
