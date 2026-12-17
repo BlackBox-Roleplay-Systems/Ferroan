@@ -138,6 +138,7 @@ mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;

@@ -576,6 +576,13 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// Bytes one text string of an outbound `ParcelMediaUpdate` may carry before
+/// the cut reports it (Q661): 255 for the `MediaURL`, `MediaType` and
+/// `MediaDesc`, the three fields `LLClientView.SendParcelMediaUpdate`
+/// (13081-13097) fills through `Util.StringToBytes256`. The pin truncates at
+/// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
+/// it here, as `estate.floater-text` and `region.info-text` do.
+pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
