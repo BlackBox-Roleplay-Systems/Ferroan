@@ -11255,9 +11255,18 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 case FERROAN_HEAD_LINK_MESSAGE:
                     // The link message's mask bit is the engine's own too
                     // (Q243), and the entry validated the kind at the
-                    // boundary, as the object case's index is.
+                    // boundary, as the object case's index is. Main's case
+                    // assigns `event` itself, main's switch carrying one
+                    // assignment per case; this row's switch carries the kind
+                    // in `kind_event` and assigns `event` once, after the
+                    // handler-mask check below. Main's line is therefore
+                    // re-applied here as `kind_event`, which keeps its
+                    // delivery; writing `event` in this case would be
+                    // overwritten by that one assignment with the `None` the
+                    // variable was initialised to, and the drive would hand
+                    // the engine no event at all.
                     bit = Luau::LSLEventBit::LinkMessage;
-                    event = Luau::LSLEvent::LinkMessage;
+                    kind_event = Luau::LSLEvent::LinkMessage;
                     break;
                 default:
                     break;
