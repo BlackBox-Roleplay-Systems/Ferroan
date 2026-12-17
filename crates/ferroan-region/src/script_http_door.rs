@@ -23,10 +23,15 @@
 //! jobs, and a job the worker takes runs the transport the constructor was
 //! given. The transport is the door's only wire — the production one is the
 //! transport row's — and it must bound itself: the pin's `HttpClient` carries
-//! the 30-second timeout (`HttpRequestModule.cs` 172, 210 —
-//! `MaxResponseContentBufferSize` and `Timeout`), and a transport that never
-//! returns would hang the door's drop the way the pin's shutdown waits on an
-//! in-flight `SendRequest`.
+//! the 30-second timeout (`HttpRequestModule.cs` 123's `httpTimeout = 30000`,
+//! clamped to 200-60000 at 132-135, on the clients at 171-172 and 209-210),
+//! and a transport that never returns hangs this door's drop, which joins its
+//! worker. The pin's own shutdown does not wait: `Close` calls the engine's
+//! `Stop` (`HttpRequestModule.cs` 250-253), and `Stop` cancels the take and
+//! disposes the queue without joining any thread (`JobEngine.cs` 96-128),
+//! leaving the worker to finish the job it is on and then leave the loop
+//! (218-261). The join is therefore Ferroan's stricter reading, and the
+//! transport's bound is the only thing that keeps it a wait rather than a hang.
 //!
 //! Threading and locks: the frame thread is the only taker of the track lock
 //! (the caps and the ownership maps — `m_Outstanding`/`m_Forgotten`, 164-165)
@@ -259,11 +264,16 @@ impl ScriptHttpRequestDoor {
 
 impl Drop for ScriptHttpRequestDoor {
     fn drop(&mut self) {
-        // Close the job channel and join the worker, as the pin's shutdown
-        // waits on its job engine (`HttpRequestModule.cs` 250-253 —
-        // `m_jobEngine.Stop()`). The worker finishes the job it is on; a
-        // transport that never returns hangs this drop, which is the
-        // transport's bound to carry (the module doc).
+        // Close the job channel and join the worker, so the door leaves no send
+        // running past it. The pin's shutdown is looser: `Close` calls the
+        // engine's `Stop` (`HttpRequestModule.cs` 250-253), which cancels the
+        // take and disposes the queue without joining (`JobEngine.cs` 96-128),
+        // and its worker finishes the job it is on before it leaves the loop
+        // (218-261). This join is the stricter reading, so a transport that
+        // never returns hangs it — the transport's bound to carry (the module
+        // doc) — and the run below is what reads it: the drop cannot return
+        // while a send is gated, and an abandon-the-worker mutant returns at
+        // once.
         let tx = lock(&self.tx).take();
         drop(tx);
         let worker = lock(&self.worker).take();
@@ -1123,5 +1133,133 @@ mod tests {
             "the poisoned lock did not answer"
         );
         let _ = door.drain();
+    }
+
+    /// The door's drop joins its worker rather than abandoning it, which is the
+    /// half of `impl Drop` no test read: the self-review's check 4 named the
+    /// gap — the join is unconditional and the one gated transport in this file
+    /// releases its gate before the door drops (`a_forgotten_scripts_response_
+    /// drops`'s own comment says why it must), so a mutant that dropped the join
+    /// and left the worker running passed the workspace. The remedy the finding
+    /// offered cannot be run as written: a transport that never returns cannot
+    /// complete the teardown, so the test would hang where it means to prove.
+    /// The gate is therefore released here by the test, and what the run reads is
+    /// the order — the drop does not return while the send is gated, and the
+    /// send's answer lands before the drop does. The pin's shutdown waits on
+    /// none of this (`JobEngine.Stop` cancels the take and disposes the queue
+    /// without joining, `JobEngine.cs` 96-128), which is why the bound stays the
+    /// transport's to carry and the module doc says so.
+    #[test]
+    fn the_drop_joins_the_worker_rather_than_abandoning_it() {
+        /// Wait up to `bound` for `marker` in the order the two threads record,
+        /// answering whether it arrived — the bound `wait_pending_gone` keeps,
+        /// so a loaded host loses a settle rather than the run.
+        fn waited_for(
+            order: &Arc<Mutex<Vec<&'static str>>>,
+            marker: &str,
+            bound: Duration,
+        ) -> bool {
+            let start = Instant::now();
+            loop {
+                if lock(order).iter().any(|seen| *seen == marker) {
+                    return true;
+                }
+                if start.elapsed() >= bound {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        let module = test_module();
+        let (entered_tx, entered_rx) = channel::<()>();
+        let (gate_tx, gate_rx) = channel::<()>();
+        // What the two threads record and the order they record it in.
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let door = ScriptHttpRequestDoor::new(
+            Arc::clone(&module),
+            Dns::default(),
+            {
+                let order = Arc::clone(&order);
+                move |_wire: HttpWire| {
+                    let _ = entered_tx.send(());
+                    // The gate holds the send where the drop can meet it.
+                    let _ = gate_rx.recv();
+                    lock(&order).push("transport");
+                    HttpWireResult::Response {
+                        status: 200,
+                        location: None,
+                        body: "joined".to_owned(),
+                        content_length: None,
+                    }
+                }
+            },
+            true,
+        );
+        // The release rides a guard declared after the door, so it runs first
+        // when an assertion below unwinds: the release this run needs cannot
+        // become the hang it is written to avoid, on the failure path either.
+        struct Releases(Mutex<Option<Sender<()>>>);
+        impl Drop for Releases {
+            fn drop(&mut self) {
+                if let Some(sender) = lock(&self.0).take() {
+                    let _ = sender.send(());
+                }
+            }
+        }
+        let releases = Releases(Mutex::new(Some(gate_tx)));
+
+        let asker = who(12, 0x3720_000C);
+        door.start(asker, "http://q372-door.invalid/join", &[], &[], "")
+            .expect("the start ran");
+        entered_rx
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the worker did not reach the transport within twenty seconds");
+
+        let order_for_drop = Arc::clone(&order);
+        let dropper = std::thread::Builder::new()
+            .name("q372-door-drop".to_owned())
+            .spawn(move || {
+                lock(&order_for_drop).push("drop-started");
+                drop(door);
+                lock(&order_for_drop).push("drop-returned");
+            })
+            .expect("the dropping thread starts");
+
+        // The window: the dropping thread is running and the send is gated, so
+        // the drop cannot have returned. An abandoning mutant returns at once
+        // and fails here — the assertion the finding's gap leaves open.
+        assert!(
+            waited_for(&order, "drop-started", Duration::from_secs(20)),
+            "the dropping thread never started"
+        );
+        assert!(
+            !waited_for(&order, "drop-returned", Duration::from_secs(2)),
+            "the drop returned while the send was still gated, so the door abandoned its worker"
+        );
+
+        // Release the send: the drop returns after the answer lands, the order
+        // says so, and the module applied it.
+        lock(&releases.0)
+            .take()
+            .expect("the guard holds the gate's sender")
+            .send(())
+            .expect("the gate takes a release");
+        assert!(
+            waited_for(&order, "drop-returned", Duration::from_secs(20)),
+            "the drop did not return after the gated send did"
+        );
+        dropper.join().expect("the dropping thread panicked");
+        assert_eq!(
+            *lock(&order),
+            ["drop-started", "transport", "drop-returned"],
+            "the drop did not wait for the send's answer"
+        );
+        wait_pending_gone(&module);
+        assert_eq!(
+            lock(&module).pending_len(),
+            0,
+            "the gated send's answer was not applied"
+        );
     }
 }
