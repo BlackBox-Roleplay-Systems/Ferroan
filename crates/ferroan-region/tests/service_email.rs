@@ -425,14 +425,17 @@ fn channel_sink() -> (RegionSink, mpsc::Receiver<RegionNote>) {
 /// One session's notes, split into its says and the events its drives ran. The
 /// says arrive before the pin's settle window closes and nothing else may; a
 /// `Ran` note inside that window is this side's own trace and not something
-/// arriving (P4.6).
+/// arriving (P4.6). Q245's `Ran` note carries `(event, ran)` pairs and this
+/// test collects the events: its drop model is the drive's own `HeadOutcome`
+/// (the handlerless script's mail), and a dropped head is never a negative ran
+/// code, so every completion these drives hand over ran.
 fn collect(notes: &mpsc::Receiver<RegionNote>, count: usize) -> (Vec<HostSay>, Vec<RanEvent>) {
     let mut says = Vec::new();
     let mut ran = Vec::new();
     while says.len() < count {
         match notes.recv_timeout(WAIT) {
             Ok(RegionNote::Says(more)) => says.extend(more),
-            Ok(RegionNote::Ran(more)) => ran.extend(more),
+            Ok(RegionNote::Ran(more)) => ran.extend(more.into_iter().map(|(event, _ran)| event)),
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
             Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
             Err(error) => panic!("only {} says arrived: {error}", says.len()),
@@ -440,7 +443,7 @@ fn collect(notes: &mpsc::Receiver<RegionNote>, count: usize) -> (Vec<HostSay>, V
     }
     loop {
         match notes.recv_timeout(SETTLE) {
-            Ok(RegionNote::Ran(more)) => ran.extend(more),
+            Ok(RegionNote::Ran(more)) => ran.extend(more.into_iter().map(|(event, _ran)| event)),
             Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
             Err(_) => break,
         }

@@ -175,6 +175,8 @@ pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
 pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
+pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
+pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -293,6 +295,29 @@ pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
+/// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
+/// appends to the live list (Q651). The pin places no cap on this path:
+/// `LandObject.UpdateAccessList` (`LandObject.cs` 1155-1165) appends every
+/// entry of the packet to a copy of `LandData.ParcelAccessList`, and the
+/// module's gates (683-730) read the `0x1B` mask, the estate's `TaxFree`, the
+/// powers the flags ask for and `CanEditParcelProperties` and nothing else.
+/// The only bounds the path is subject to are the wire's — the entry count is
+/// one byte, so one update carries at most 255 entries, and the 4096-byte
+/// `UDPPacketBuffer` the pin receives straight into without comparing `nbytes`
+/// against it (`OpenSimUDPBase.cs` 298-311) caps a non-compressible update near
+/// 167 — and neither bounds what a parcel
+/// accumulates across updates, because a resend of a transaction id inside its
+/// 30 s window appends again with no dedup (1126-1152). Ferroan bounds **one
+/// parcel's** stored list at the 65,536 the region load (`region.parcel-access`)
+/// and the archive load (`oar.parcel-access`) also use: the three share the
+/// value and not the reach, those two counting a region's rows on load and one
+/// load's parcel files while this counts a single parcel, so the aggregate
+/// across parcels grown by updates is bounded by none of them. It counts live
+/// rows — an update the cap refuses first drops, on the work copy, the rows
+/// `LandObject.ExpireAccessList` (2126-2129) would have taken — and it records
+/// no transaction id, so the next packet of a refused transaction is a first
+/// packet and clears again.
+pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
 /// one parcel id's snapshot of the land, its parsed x/y and the region access
@@ -610,6 +635,8 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Prims one `jolt vehiclestatus` report may hold.
+pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";

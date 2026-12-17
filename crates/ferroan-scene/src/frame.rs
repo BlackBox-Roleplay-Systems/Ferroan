@@ -81,7 +81,7 @@ use ferroan_diag::{
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
     REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
+    SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -100,12 +100,14 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK,
     SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE,
     SCENE_GET_LINK_NOTECARD_SEGMENT, SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES,
-    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
-    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
-    SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
+    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
+    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
+    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS,
     SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
-    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE,
+    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
+    SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE,
     SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
@@ -118,11 +120,13 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
     SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_WHISPER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -164,6 +168,7 @@ use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
+use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
 use crate::notecard::{
@@ -441,6 +446,85 @@ const PARCEL_FLAG_ALLOW_OTHER_SCRIPTS: u32 = 0x4;
 const PARCEL_FLAG_ALLOW_GROUP_SCRIPTS: u32 = 0x8;
 /// `TeleportFlags.IsFlying`.
 pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
+
+/// The pin's `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032 at Pin10): the
+/// rotation as a unit quaternion, each component divided by the length, and
+/// a length under the pin's `1e-6f` — or a NaN one — reads as no rotation.
+/// The pin's own summary says "a zero one reads as no rotation"; its code
+/// refuses every length below `1e-6f`, and this carries the code. The
+/// sibling `pin_normalize` refuses on the squared length (`d > 1e-6` of the
+/// dot product, a length of `1e-3`) because it transcribes the pin's other
+/// function, the OpenMetaverse `Quaternion.Normalize` the `RotationOffset`
+/// setter runs, so the two thresholds are different quantities on purpose
+/// and a length between them answers differently in each. The length is the scalar
+/// `sqrt(X*X + Y*Y + Z*Z + W*W)` in that order; the pin's `NormalizedRot` takes
+/// its length from the OpenMetaverse 1.2.9 `Quaternion.Length()` (2030) and
+/// divides each component by it (2031), and the tree's evidence for this
+/// transcription of both is the recording itself: its rotations' `root-rot` and
+/// `child-rot` lines, compared bit for bit by the replay, with
+/// docs/found/Q497.md working the ulp arithmetic in hex. A ten-rotation sweep
+/// that once compared this form against the package's `Length()` directly ran as
+/// an off-tree probe and is history, not a re-runnable claim; the components are
+/// divided, not multiplied by a reciprocal, which rounds the same way the pin's
+/// divide does.
+fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
+    let len = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
+    if len < 1e-6 || len.is_nan() {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        [rot[0] / len, rot[1] / len, rot[2] / len, rot[3] / len]
+    }
+}
+
+/// The pin's `Quaternion.Normalize` on the SSE4.1 path the harness runs
+/// (`OpenMetaverse.Types/Quaternion.cs` `Normalize`: `d = DotProduct(q, q);
+/// if (d > 1e-6) { d = Sqrt(d); q = Divide(q, d); }`, else the identity). The
+/// `RotationOffset` setter (`SceneObjectPart.cs` 1015-1016) runs it on every
+/// rotation it stores, so Q497's child writes store the normalised rotation
+/// the setter would; a root write does not — the root's getter reads the
+/// actor's `Orientation`, the value written, so `scene_set_rot`'s and
+/// `scene_set_local_rot`'s root branches store `normalized_rot`'s output
+/// un-re-normalised, the ulp the recording's `root-rot after` pins
+/// (docs/found/Q497.md). It divides by the square root rather than multiplying
+/// by a reciprocal, because the pin's `Normalize` divides — the code quoted
+/// above — and the divide form is what the recording carries: its `child-rot
+/// after` line, compared bit for bit by the replay. A ten-rotation probe that
+/// once measured the divide form equal to the pin's SSE path and the multiply
+/// form not equal ran off-tree; it is history, not a re-runnable claim, and no
+/// claim here rests on it.
+fn pin_normalize(rot: [f32; 4]) -> [f32; 4] {
+    let mag = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
+    if mag > 1e-6 {
+        let d = mag.sqrt();
+        [rot[0] / d, rot[1] / d, rot[2] / d, rot[3] / d]
+    } else {
+        [0.0, 0.0, 0.0, 1.0]
+    }
+}
+
+/// `SetPrimLocalPos`'s cap (`LSLSystemAPI.cs` 7591-7592 at Pin10): a move
+/// longer than the limit stops at the limit along the same line,
+/// `target = (target - anchor) * (limit / dist) + anchor`, `dist` the
+/// `Vector3.Distance` to the anchor — `sqrt(dx*dx + dy*dy + dz*dz)` in that
+/// order (`OpenMetaverse.Types/Vector3.cs` `DistanceSquared`) — and the scale a
+/// component-wise multiply (`operator *(Vector3, float)`). A move within the
+/// limit is untouched.
+fn cap_move(target: [f32; 3], anchor: [f32; 3], limit: f32) -> [f32; 3] {
+    let dx = target[0] - anchor[0];
+    let dy = target[1] - anchor[1];
+    let dz = target[2] - anchor[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist > limit {
+        let scale = limit / dist;
+        [
+            dx * scale + anchor[0],
+            dy * scale + anchor[1],
+            dz * scale + anchor[2],
+        ]
+    } else {
+        target
+    }
+}
 
 /// Queues one `ParcelProperties` element for an agent. The region passes
 /// `parcel-properties`, which is the name a limit readout shows.
@@ -752,6 +836,33 @@ fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
         out.push(0);
     }
     out
+}
+
+/// The viewer packet for one script chat line (Q364): the field the pin's
+/// `ChatModule.DeliverChatToAvatars` hands `LLClientView.SendChatMessage`
+/// (`ChatModule.cs` 197-301 at Pin10). The chat type is the spoken one, or
+/// `DebugChannel` (6) on `DEBUG_CHANNEL` as the chat module rewrites it
+/// (212); the source is the object, the owner the part's `OwnerID`, and the
+/// name and message the `osUTF8Getbytes`/`StringToBytes1024` fields the say
+/// path builds. The message is already the API cut (`build_chat`), so the
+/// field's own cut only trims for the terminator. The delivery's range and
+/// owner-only rules read this packet's `chat_type` and `owner_id`.
+pub fn object_chat_packet(chat: &ScriptChat) -> ChatFromSimulator {
+    let chat_type = if chat.channel == DEBUG_CHANNEL {
+        DEBUG_CHAT_TYPE
+    } else {
+        chat.kind
+    };
+    let mut packet = ChatFromSimulator::default();
+    packet.chat_data.from_name = name_field(&chat.name, OBJECT_SAY_NAME);
+    packet.chat_data.source_id = chat.speaker;
+    packet.chat_data.owner_id = chat.owner;
+    packet.chat_data.source_type = SOURCE_OBJECT;
+    packet.chat_data.chat_type = chat_type;
+    packet.chat_data.audible = AUDIBLE_FULLY;
+    packet.chat_data.position = Vec3::from_array(chat.position);
+    packet.chat_data.message = message_field(&chat.message, OBJECT_SAY_FIELD);
+    packet
 }
 
 /// Waiting child notices. Pin8's queue is unbounded. A full queue rolls a
@@ -1424,6 +1535,18 @@ pub(crate) enum Request {
         source: Uuid,
         reply: Sender<Option<([f32; 3], String, Uuid)>>,
     },
+    /// One typed object chat line (Q364): the caller blocks on `reply`, and
+    /// the frame thread resolves the part, applies the API cut and returns the
+    /// computed chat. A missing part is `None`, the pin's `HostSimChat`
+    /// returning on a null host. The say path's entry; the `llWhisper` and
+    /// `llShout` handlers compute the same chat inline and never queue it.
+    ObjectChat {
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: String,
+        reply: Sender<Option<ScriptChat>>,
+    },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
         prim: Uuid,
@@ -1650,6 +1773,11 @@ pub(crate) enum Request {
     /// Install the instant-message door (Q369), or remove it with `None`.
     InstantMessageDoor {
         door: Option<Arc<dyn InstantMessageDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the scene-chat sink (Q364), or remove it with `None`.
+    ScriptChatSink {
+        sink: Option<Arc<dyn ScriptChatSink>>,
         reply: oneshot::Sender<()>,
     },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
@@ -1977,6 +2105,13 @@ pub(crate) enum Request {
     ParcelProperties {
         agent: Uuid,
         query: crate::parcels::PropertiesRequest,
+        reply: oneshot::Sender<()>,
+    },
+    /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
+    /// `ParcelAccessListReply` packets.
+    ParcelAccessList {
+        agent: Uuid,
+        local_id: i32,
         reply: oneshot::Sender<()>,
     },
     /// `[Startup] UseSceneBackup` and the persistence window.
@@ -2400,6 +2535,18 @@ enum Inbound {
         return_type: u32,
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
+    },
+    /// `ParcelAccessListUpdate` (Q651): the access and ban lists, as
+    /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
+    /// 683-730) reads them. One post, no answer: the pin's update path sends
+    /// no packet. Each entry is the block's `(ID, Time)`; the block's own
+    /// flags never reach a stored entry (LandObject.cs 1157-1162).
+    ParcelAccessUpdate {
+        agent: Uuid,
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: Vec<(Uuid, i32)>,
     },
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
     /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
@@ -3108,6 +3255,15 @@ struct Scene {
     groups: Arc<Vec<ObjectGroup>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
     parcel_seq: HashMap<i32, i32>,
+    /// `LandObject.m_listTransactions` (LandObject.cs 64) for each local id:
+    /// the transaction ids a stored update recorded at 1128-1130, so the next
+    /// packet on that flags word appends instead of clearing the parcel's access
+    /// and ban lists (Q651). An update the cap refuses records nothing, because
+    /// the pin's `Add` runs on the one path that then assigns
+    /// `ParcelAccessList` (1155-1171). The pin holds one cache per land object;
+    /// the frame holds one per local id, which outlives a parcel replace the
+    /// same way the pin's land object does.
+    access_transactions: HashMap<i32, crate::parcels::access::ListTransactions>,
     objects: Arc<StoredScene>,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
@@ -3213,6 +3369,12 @@ struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
+    /// chat they computed to (Q364). `None` is the pin's null-delivery case:
+    /// the cut line is computed and dropped, as `HostSimChat` drops a chat the
+    /// scene never raises. The region installs one over the viewer audience
+    /// and the listen manager.
+    chat_sink: Option<Arc<dyn ScriptChatSink>>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -4148,6 +4310,7 @@ impl TerrainFrame {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
             allow_god_functions: false,
@@ -4168,6 +4331,7 @@ impl TerrainFrame {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -4800,6 +4964,19 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the scene-chat sink the `llWhisper` and `llShout` handlers hand
+    /// the chat they computed to (Q364). `None` removes it, and the scene then
+    /// runs the pin's null-delivery case — the cut line is computed and
+    /// dropped. The region installs one over the viewer audience and the
+    /// listen manager.
+    pub fn set_chat_sink(
+        &self,
+        sink: Option<Arc<dyn ScriptChatSink>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptChatSink { sink, reply })?;
+        Ok(answer)
+    }
     /// `ScenePresence.Invulnerable` (598–609) for one presence: the flag both
     /// damage guards read, and the one the pin's land module writes from the
     /// region and parcel `AllowDamage` bits. Setting it true heals a presence
@@ -5308,6 +5485,40 @@ impl TerrainFrame {
             reply,
         })?;
         Ok(answer)
+    }
+
+    /// `ParcelAccessListRequest` (Q651). The two `ParcelAccessListReply`
+    /// packets are queued to the requesting viewer before the answer.
+    pub fn parcel_access_request(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ParcelAccessList {
+            agent,
+            local_id,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `ParcelAccessListUpdate`. One inbound slot, no answer.
+    pub fn parcel_access_update(
+        &self,
+        agent: Uuid,
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: Vec<(Uuid, i32)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelAccessUpdate {
+            agent,
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        })
     }
 
     /// Draw from the frame's single region-wide counter (`SceneBase.AllocateLocalId`).
@@ -6716,6 +6927,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The local id a stored part answers to by UUID, `None` when no live
+    /// part carries it (Q364's rez contract): the region's rez wiring names
+    /// the rezzed part in `ferroan_scripting::RezRouting`'s `object`, which
+    /// is this id — the same one a scene call's part owner answers as
+    /// `SceneOwner::Local`. A removed part is hidden and answers `None`, as
+    /// the scene call's own resolution does.
+    pub fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        self.objects.local_id_of_uuid(uuid)
+    }
+
     /// Rez one default script on the region's script thread. Its
     /// `state_entry` runs there, and `ActiveScripts` counts `id` until
     /// [`Self::derez_script`]. The frame does not wait for the script. The
@@ -6989,6 +7210,45 @@ impl TerrainFrame {
         packet.chat_data.position = Vec3::from_array(position);
         packet.chat_data.message = message_field(text, OBJECT_SAY_FIELD);
         Ok(Some(packet))
+    }
+
+    /// One typed object chat line (Q364, the P4.F3.1 row). The caller blocks
+    /// until the frame resolves the part, applies the pin's `CapChatBytes` cut
+    /// and returns the computed chat. A missing part is `Ok(None)`, the pin's
+    /// `HostSimChat` returning on a null host (`LSLSystemAPI.cs` 670-672 at
+    /// Pin10). Any channel is answered — the viewer delivery and the listen
+    /// ranges are the delivery's, not this call's. A second call while one is
+    /// blocked is [`TerrainError::SayInFlight`], the object-say one-in-flight
+    /// rule. Do not call this from the frame thread: the reply would wait for
+    /// the thread that is blocked in the call. This is the say path's entry;
+    /// the `llWhisper` and `llShout` handlers compute the same chat inline and
+    /// never queue it.
+    pub fn object_chat(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: &str,
+    ) -> Result<Option<ScriptChat>, TerrainError> {
+        if self
+            .say_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(TerrainError::SayInFlight);
+        }
+        let _guard = SayFlight(&self.say_in_flight);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(Request::ObjectChat {
+                source,
+                kind,
+                channel,
+                message: message.to_owned(),
+                reply: reply_tx,
+            })
+            .map_err(|_| TerrainError::Stopped)?;
+        reply_rx.recv().map_err(|_| TerrainError::Stopped)
     }
 
     /// Positions for one forwarded `ChatFromViewer`. Missing agents are omitted.
@@ -7703,6 +7963,13 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             owner_ids,
             task_ids,
         } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
+        Inbound::ParcelAccessUpdate {
+            agent,
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::ParcelSelectObjects {
             agent,
@@ -8204,6 +8471,15 @@ fn answer(
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
         }
+        Request::ObjectChat {
+            source,
+            kind,
+            channel,
+            message,
+            reply,
+        } => {
+            let _ = reply.send(scene.build_chat(source, kind, channel, &message));
+        }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
         }
@@ -8700,6 +8976,10 @@ fn answer(
             scene.instant_message = door;
             let _ = reply.send(());
         }
+        Request::ScriptChatSink { sink, reply } => {
+            scene.chat_sink = sink;
+            let _ = reply.send(());
+        }
         Request::Invulnerable {
             agent,
             invulnerable,
@@ -8738,6 +9018,14 @@ fn answer(
             reply,
         } => {
             scene.answer_parcel(agent, query);
+            let _ = reply.send(());
+        }
+        Request::ParcelAccessList {
+            agent,
+            local_id,
+            reply,
+        } => {
+            scene.answer_access_list(agent, local_id);
             let _ = reply.send(());
         }
         Request::InstallBackup { policy, reply } => {
@@ -13611,7 +13899,17 @@ impl Scene {
         });
         avatar.pose.position = world;
         if let Some(rotation) = new_rotation {
-            avatar.pose.rotation = rotation;
+            // `Rotation = newRot` (3911) lands in the presence's Rotation
+            // setter, which ignores a rotation that is not finite or whose
+            // squared length is under 1e-6 and keeps the previous value
+            // (965-992): a degenerate sit target's seat keeps the rotation
+            // the avatar arrived with, and the seated block carries that
+            // retained rotation. Ferroan's other pose-rotation writes stand
+            // in `motion.rs`, where the same rule is already stated as
+            // `usable_rotation`; this reuses that one statement of it.
+            if crate::motion::usable_rotation(rotation) {
+                avatar.pose.rotation = rotation;
+            }
         }
         avatar.pose.velocity = [0.0, 0.0, 0.0];
         avatar.body.set_object_seat(true);
@@ -14416,10 +14714,11 @@ impl Scene {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
         };
-        let (selected, live, shadowed) = self.objects.count_inputs();
+        let (selected, live, shadowed, attached) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
+                root: prim.root,
                 local_id: prim.local_id,
                 position: prim.position,
                 owner: prim.owner,
@@ -14429,8 +14728,48 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        let posed = self.objects.posed_root_positions();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed, &shadowed)
+        let posed = self.objects.posed_roots();
+        let sitting = self.sitting_roots();
+        crate::parcels::prim_counts(
+            parcels,
+            &self.groups,
+            &selected,
+            &live,
+            &posed,
+            &shadowed,
+            &sitting,
+            &attached,
+        )
+    }
+
+    /// The roots of the groups a sitting avatar occupies, across the viewer's
+    /// `avatar.seat` and the NPC door's body seat, keyed by root local id. The
+    /// parcel tally counts a group as selected when its `GetSittingAvatarsCount`
+    /// is non-zero (`PrimCountModule.AddObject` 209–210), and that count covers
+    /// every sitter on any part of the group, so a seat on a child part resolves
+    /// to the root here as [`Self::sitters_of_group`] does. Both the stored
+    /// branch and the runtime fallback of [`StoredScene::root_of_uuid`] resolve
+    /// the linkset root — the fallback through `link_of` (Q656) — so a sitter
+    /// on a rezzed linkset's child counts the group like an admitted one's.
+    fn sitting_roots(&self) -> HashSet<u32> {
+        let mut roots = HashSet::new();
+        for avatar in self.presences.values() {
+            if avatar.body.child_agent() {
+                continue;
+            }
+            let part = avatar
+                .seat
+                .as_ref()
+                .map(|seat| seat.part)
+                .or_else(|| avatar.body.sitting_on().map(|sitting| sitting.part));
+            let Some(part) = part else {
+                continue;
+            };
+            if let Some(root) = self.objects.root_of_uuid(part) {
+                roots.insert(root);
+            }
+        }
+        roots
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -14843,6 +15182,162 @@ impl Scene {
         self.send(&agent, AvatarPacket::ParcelInfoReply(Box::new(reply)));
     }
 
+    /// `ClientOnParcelAccessListRequest` (LandManagementModule.cs 672-681)
+    /// into `LandObject.SendAccessList` (1075-1113): a parcel that exists
+    /// answers the requesting viewer with the two `ParcelAccessListReply`
+    /// packets — the access bucket, then the ban bucket — and a missing one
+    /// answers nothing (`land?.`, 680). The pin's `SendAccessList` ignores the
+    /// packet's agent, session, flags and sequence (1075-1077);
+    /// `SendLandAccessListData` (LLClientView.cs 6895-6920) stamps the
+    /// viewer's own agent id, sequence 0, the bucket's flag on the packet and
+    /// on every block, and the parcel's local id, then zero-codes the packet
+    /// onto the task category.
+    fn answer_access_list(&mut self, agent: Uuid, local_id: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        // 1078: `Util.UnixTimeSinceEpoch()`, the same instant the rest of the
+        // frame's wall-clock reads take (Q510's seam).
+        let now = unix_seconds(self.wall_now());
+        for reply in crate::parcels::access::list_replies(parcel, now) {
+            if reply.overflow {
+                // Ferroan's guard, not the pin's (Q651): the bucket holds more
+                // unexpired rows than one datagram carries, so the walk above
+                // stopped copying it and this reply is refused before the
+                // message is built — a request must not be able to spend the
+                // parcel's whole stored list on a packet that cannot leave.
+                // The pin splits the packet instead (`LLUDPServer.cs` 691-701)
+                // and this crate does not split messages (`docs/PROTOCOL.md`),
+                // the divergence `docs/found/Q651.md` records; the circuit's
+                // own `udp.datagram` refusal stays behind this one for every
+                // other avatar packet.
+                refuse(
+                    UDP_DATAGRAM,
+                    Kind::Hard,
+                    ferroan_protocol::packet::MAX_DATAGRAM as u64,
+                    crate::parcels::access::reply_datagram_bytes(reply.rows) as u64,
+                    "udp",
+                );
+                continue;
+            }
+            let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+            message.data.agent_id = agent;
+            message.data.sequence_id = 0;
+            message.data.flags = reply.flags;
+            message.data.local_id = parcel.local_id;
+            // 6907-6917: every block carries the bucket's flag, the entry's
+            // agent and its expiry; the zero entry an empty bucket sends
+            // carries the same flag with a nil id and time 0.
+            message.list = reply
+                .entries
+                .iter()
+                .map(
+                    |entry| ferroan_protocol::msgs::parcel_access_list_reply::List {
+                        id: entry.agent,
+                        time: entry.expires,
+                        flags: reply.flags,
+                    },
+                )
+                .collect();
+            self.send(&agent, AvatarPacket::AccessListReply(Box::new(message)));
+        }
+    }
+
+    /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
+    /// 683-730): the mask gate (689-690) and the estate's `TaxFree`
+    /// (692-693) run before the lookup, so a `TaxFree` estate keeps the stored
+    /// lists and an unknown local id on one logs nothing; the lookup's miss
+    /// warns (726-729). Then the powers the flags ask for (703-714),
+    /// `CanEditParcelProperties` (716-717), and `UpdateAccessList` (719) on
+    /// the parcel. The pin's `UpdateLandObject` (721-723) swaps the
+    /// in-memory `LandData` — the map replace below — and triggers the
+    /// land-object-updated event; its store write is the P2.0e4.w1 writer
+    /// this row defers to, so a stored list lives in memory only, as a
+    /// region without the swap does.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_access_list_update(
+        &mut self,
+        agent: Uuid,
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: &[(Uuid, i32)],
+    ) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let estate = map.estate_flags();
+        if !crate::parcels::access::update_gate(flags, estate.tax_free) {
+            return;
+        }
+        let Some(current) = map.by_local_id(local_id) else {
+            log::warn!("ferroan-scene: invalid local land id {local_id} for an access list update");
+            return;
+        };
+        let required = crate::parcels::access::required_powers(flags);
+        // 713-714: unreachable behind the mask gate, which the same bits
+        // passed; the pin writes it, so it stays.
+        if required == 0 {
+            return;
+        }
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate_flags, resell) = self.edit_answers(&map, agent);
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate_flags.tax_free,
+                deny_minors: estate_flags.deny_minors,
+                deny_anonymous: estate_flags.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            current,
+            required,
+            false,
+        );
+        if !allowed {
+            return;
+        }
+        let mut updated = current.clone();
+        // 10846-10872: the handler builds each entry from the block's ID and
+        // Time; the block's own flags never reach a stored entry (1157-1162).
+        let land_entries: Vec<crate::parcels::LandAccess> = entries
+            .iter()
+            .map(|(entry_agent, expires)| crate::parcels::LandAccess {
+                agent: *entry_agent,
+                flags: 0,
+                expires: *expires,
+            })
+            .collect();
+        // 1078's `Util.UnixTimeSinceEpoch()`, the instant `answer_access_list`
+        // reads for the reply's keep rule and the expiry clock the guard's reap
+        // takes. It is read before the transaction entry below borrows `self`.
+        let now = unix_seconds(self.wall_now());
+        let transactions = self.access_transactions.entry(local_id).or_default();
+        let outcome = crate::parcels::access::update_access_list(
+            &mut updated,
+            flags,
+            transaction_id,
+            &land_entries,
+            transactions,
+            clock_ms(Instant::now()),
+            now,
+        );
+        if !outcome.stored {
+            return;
+        }
+        if let Some(next) = map.replaced(local_id, updated) {
+            self.parcels = Some(Arc::new(next));
+        }
+    }
+
     /// `ClientOnParcelSelectObjects` (`LandManagementModule.cs` 1705-1708) into
     /// `LandObject.SendForceObjectSelect` (1743-1780) and
     /// `LLClientView.SendForceClientSelectObjects` (6920-6962).
@@ -14904,10 +15399,11 @@ impl Scene {
         // (`select_over`) — and sorted by local id so a replay is
         // deterministic (the pin's `primsOverMe` is an insertion-ordered list
         // a rebuild reshuffles).
-        let (_, live, shadowed) = self.objects.count_inputs();
+        let (_, live, shadowed, _) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
+                root: prim.root,
                 local_id: prim.local_id,
                 position: prim.position,
                 owner: prim.owner,
@@ -14917,7 +15413,12 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        let posed = self.objects.posed_root_positions();
+        let posed: HashMap<u32, [f32; 3]> = self
+            .objects
+            .posed_roots()
+            .into_iter()
+            .map(|(root_id, posed_root)| (root_id, posed_root.position))
+            .collect();
         let mut roots = crate::parcels::select_over(
             &map,
             &self.groups,
@@ -16566,9 +17067,11 @@ impl Scene {
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
-    /// order (D39: the frame owns the scene state). `physics` is the frame's
-    /// worker for the calls that read the actors (Q530), or `None` on the
-    /// direct-call path, which has no worker to ask.
+    /// order (D39: the frame owns the scene state). `map` is the region's
+    /// heightmap, which the ground calls (Q457) and `llSetRegionPos` (Q497)
+    /// sample for their ground height; the other handlers do not read it.
+    /// `physics` is the frame's worker for the calls that read the actors
+    /// (Q530), or `None` on the direct-call path, which has no worker to ask.
     fn scene_call(
         &mut self,
         call: &SceneCall,
@@ -16585,6 +17088,8 @@ impl Scene {
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
+            SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
+            SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -16667,6 +17172,16 @@ impl Scene {
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
             SCENE_GROUND_NORMAL => self.scene_ground_normal(call, map),
             SCENE_GROUND_CONTOUR => self.scene_ground_contour(call, map),
+            SCENE_GET_POS => self.scene_get_pos(call),
+            SCENE_GET_LOCAL_POS => self.scene_get_local_pos(call),
+            SCENE_GET_ROT => self.scene_get_rot(call),
+            SCENE_GET_LOCAL_ROT => self.scene_get_local_rot(call),
+            SCENE_GET_ROOT_POSITION => self.scene_get_root_position(call),
+            SCENE_GET_ROOT_ROTATION => self.scene_get_root_rotation(call),
+            SCENE_SET_POS => self.scene_set_pos(call),
+            SCENE_SET_ROT => self.scene_set_rot(call),
+            SCENE_SET_LOCAL_ROT => self.scene_set_local_rot(call),
+            SCENE_SET_REGION_POS => self.scene_set_region_pos(call, map),
             SCENE_GET_OBJECT_ANIMATION_NAMES => self.scene_get_object_animation_names(call),
             SCENE_START_OBJECT_ANIMATION => self.scene_start_object_animation(call),
             SCENE_STOP_OBJECT_ANIMATION => self.scene_stop_object_animation(call),
@@ -16759,6 +17274,105 @@ impl Scene {
             SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
+    }
+
+    /// The chat line one object chat computes (Q364): the pin's `CapChatBytes`
+    /// cut of `message`, spoken by the part `source` names
+    /// (`LSLSystemAPI.cs` 1572-1581 at Pin10). `None` when the part is gone or
+    /// hidden — the pin's `HostSimChat` returning on a null host (670-672),
+    /// where nothing is spoken and the call still answers. The cut reports the
+    /// `script.chat-bytes` readout as [`cap_object_say`] does for the say.
+    fn build_chat(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: &str,
+    ) -> Option<ScriptChat> {
+        let (position, name, owner) = self.objects.speaker(source)?;
+        let text = cap_object_say(message);
+        Some(ScriptChat {
+            kind,
+            channel,
+            message: text.to_owned(),
+            speaker: source,
+            name,
+            position,
+            owner,
+        })
+    }
+
+    /// The speaking part's UUID for a scene call's owner (Q364): a
+    /// region-start session's part by UUID, a rezzed script's part by its
+    /// local id resolved through the stored scene. `None` when neither
+    /// resolves — the pin's null host.
+    fn scene_chat_speaker(&self, owner: &SceneOwner) -> Option<Uuid> {
+        match owner {
+            SceneOwner::Part(uuid) => Some(*uuid),
+            SceneOwner::Local(id) => {
+                let local = u32::try_from(*id).ok()?;
+                self.objects.part_uuid(local)
+            }
+        }
+    }
+
+    /// The shared `llWhisper` and `llShout` body (Q364): resolve the speaking
+    /// part, apply the pin's `CapChatBytes` cut and hand the chat to the
+    /// installed scene-chat sink. The pin's body is `LSLSystemAPI.cs`
+    /// 1550-1561 at Pin10 — `CapChatBytes`, `HostSimChat` (the cut line spoken
+    /// as the chat type through `Scene.SimChat`, 670-683) and `ChatSleep` (the
+    /// 15 ms chat throttle, 257-260, whose implementation is P4.23). A gone
+    /// part, a missing sink or the null host are the pin's silence: nothing is
+    /// spoken and the call answers. The generated arm has already checked the
+    /// argument counts, so a call without its channel or message is the shape
+    /// that check cannot produce and is refused as the internal mismatch.
+    fn scene_chat(&mut self, call: &SceneCall, kind: u8) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(channel) = call.args.ints.first() else {
+            return SceneAnswer::Failed("whisper or shout arrived without its channel".into());
+        };
+        let Some(msg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("whisper or shout arrived without its message".into());
+        };
+        // The pin's encoding, not the engine's. `CapUtf8Bytes` UTF-8-encodes
+        // the one .NET string the pin's VM holds (`Encoding.UTF8.GetBytes`,
+        // `LSLSystemAPI.cs` 1577 at Pin10) before `CapChatBytes` 1570 cuts it
+        // and `HostSimChat` 1558 speaks it, so a supplementary character
+        // travels as its four bytes and an unpaired UTF-16 unit as U+FFFD's
+        // three. The engine hands a lone unit over as its three-byte
+        // UTF-8-style encoding `ED [A0-BF] [80-BF]`, and a high surrogate
+        // followed by a low one as the two units' encodings side by side, so
+        // the lossy read below would expand each of those into three U+FFFDs:
+        // eighteen bytes for U+1F600 where the pin writes four and nine for a
+        // lone half where the pin writes three, with the 1024-byte cut then
+        // running on the expanded text. `llSay` converts in `ll_start_say`
+        // before the outbox; these two calls convert here, over these two
+        // arguments and no other scene string. The bindings hand the bytes over
+        // as the engine holds them because a block owned by the shim's frame
+        // would be alive at the closure push that heads `scene_invoke`, which
+        // that function documents as a longjmp crossing nothing its caller
+        // owns (`whisper.cpp`'s header records the same).
+        //
+        // Measured, not assumed. With this conversion removed the recording's
+        // four paired cases still match, because the engine hands a complete
+        // pair over as its four UTF-8 bytes: the two encodings side by side
+        // above are the form the shim's own `strict_utf8_text` is written for
+        // and these cases do not produce it. The four unpaired ones answer nine
+        // bytes where the pin writes three, and that is what the conversion
+        // changes on this path. The pair join is pinned by the conversion's own
+        // unit test on the raw bytes, and `docs/found/Q364.md` carries the
+        // battery that measured both.
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        if let Some(chat) = self.build_chat(source, kind, *channel, &message)
+            && let Some(sink) = self.chat_sink.as_ref()
+        {
+            sink.deliver(chat);
+        }
+        void()
     }
 
     /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
@@ -19056,6 +19670,498 @@ impl Scene {
             }
             other => other,
         }
+    }
+
+    // ── The Q497 position and rotation bindings ────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 1963-2033 and 2211-2254 at Pin10
+    // 7dbaf74dd6, and the part pose they read and write is the stored scene's
+    // own (`StoredScene::part_pose`). A gone or hidden part answers the pin's
+    // null host as every scene read and write does (Q432c): a read answers
+    // `<0, 0, 0>` or the identity, a write runs nothing. Two gaps the row's
+    // recording cannot carry are recorded in docs/found/Q497.md: the pin's
+    // `ScriptSleep(200)` after the three pose writes (an anti-abuse pause that
+    // changes no recorded value), and the attachment and past-the-edge branches
+    // — the wearer's pose and the synchronous grid lookup the frame does not
+    // carry, both belonging to rows outside this one.
+
+    /// `llGetPos` (Q497): `m_host == null ? Vector3.Zero :
+    /// SlCompatiblePosition(m_host)` (`LSLSystemAPI.cs` 1963).
+    /// SlCompatiblePosition (1973-1980) answers the part's `AbsolutePosition` —
+    /// a root's region position, a child's group position plus its offset
+    /// turned by the root's rotation — except for a child of an attachment,
+    /// which answers its offset turned by the wearer's rotation plus the
+    /// wearer's position. The gone and hidden parts answer the null host's
+    /// `<0, 0, 0>`; an attached group answers the null-wearer fallback
+    /// `AbsolutePosition` (docs/found/Q497.md).
+    fn scene_get_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return zero;
+        };
+        SceneAnswer::Value(SceneValue::Vector(pose.world_position))
+    }
+
+    /// `llGetLocalPos` (Q497): `m_host == null ? Vector3.Zero :
+    /// PartLocalPos(m_host)` (`LSLSystemAPI.cs` 1983). PartLocalPos (7606-7611)
+    /// answers a root's region position — an attachment's, its `AttachedPos` —
+    /// and a child's `OffsetPosition`, the offset from the root. The same read
+    /// as PRIM_POS_LOCAL. The gone and hidden parts answer the null host's
+    /// `<0, 0, 0>`.
+    fn scene_get_local_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return zero;
+        };
+        SceneAnswer::Value(SceneValue::Vector(pose.local_position))
+    }
+
+    /// `llGetRot` (Q497): `m_host == null ? Quaternion.Identity :
+    /// PartRegionRot(m_host)` (`LSLSystemAPI.cs` 1995). PartRegionRot
+    /// (7621-7634) answers the part's region rotation: on an attachment's root,
+    /// the wearer's rotation — the camera's in mouselook — and otherwise
+    /// `GetWorldRotation`, a child's the root's times its own. The same read as
+    /// PRIM_ROTATION. The gone and hidden parts answer the null host's
+    /// identity; an attached root answers the null-wearer fallback
+    /// `GroupRotation`, the root's own rotation (docs/found/Q497.md).
+    fn scene_get_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return identity;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return identity;
+        };
+        SceneAnswer::Value(SceneValue::Rotation(pose.world_rotation))
+    }
+
+    /// `llGetLocalRot` (Q497): `m_host?.RotationOffset ?? Quaternion.Identity`
+    /// (`LSLSystemAPI.cs` 1996). The part's local rotation, a child's relative
+    /// to the root and a root's its own region rotation. The gone and hidden
+    /// parts answer the null host's identity.
+    fn scene_get_local_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return identity;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return identity;
+        };
+        SceneAnswer::Value(SceneValue::Rotation(pose.local_rotation))
+    }
+
+    /// `llGetRootPosition` (Q497): `m_host?.ParentGroup?.AbsolutePosition ??
+    /// Vector3.Zero` (`LSLSystemAPI.cs` 1984). The group's region position —
+    /// the root's `GroupPosition` — whichever part the script belongs to. The
+    /// gone and hidden parts answer the null host's `<0, 0, 0>`.
+    fn scene_get_root_position(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return zero;
+        };
+        SceneAnswer::Value(SceneValue::Vector(pose.root_position))
+    }
+
+    /// `llGetRootRotation` (Q497): the root's `PartRegionRot`
+    /// (`LSLSystemAPI.cs` 1999-2000): on an attachment's root, the wearer's
+    /// rotation, and otherwise the root's `GetWorldRotation`, so it matches
+    /// `llGetRot` on the root. The gone and hidden parts answer the null host's
+    /// identity; the attached root's wearer branch is the gap `llGetRot`
+    /// records (docs/found/Q497.md).
+    fn scene_get_root_rotation(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return identity;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return identity;
+        };
+        SceneAnswer::Value(SceneValue::Rotation(pose.root_rotation))
+    }
+
+    /// `llSetPos` (Q497): the pin's body (`LSLSystemAPI.cs` 1988-1993) returns
+    /// on the null host, runs `SetPrimLocalPos` (7583-7600) and then
+    /// `ScriptSleep(200)`. SetPrimLocalPos is the helper PRIM_POSITION uses: an
+    /// unattached root takes a region position capped to 10 m from where it is,
+    /// an attachment's root its offset from the attach point capped to 3.5 m, a
+    /// child its offset from the root capped to 256 m (54 m on an attachment),
+    /// and a longer move stops at the cap along the same line. The root moves
+    /// the object through `UpdateGroupPosition`, whose `AbsolutePosition` setter
+    /// crosses an object whose position leaves the region; a child takes the
+    /// vector as its offset (`UpdateOffSet`). The frame applies it through the
+    /// stored scene's own change path (D39) and offers the viewers with this
+    /// frame's next offer.
+    ///
+    /// An object in transit takes no move (`SetPrimLocalPos` returns, 7586). A
+    /// move the cap leaves past the region edge is refused by the
+    /// `AbsolutePosition` setter's crossing, which this `&self` path does not
+    /// start — the object stays and the viewers get the snap-back, the gap
+    /// docs/found/Q497.md records; the row's recording keeps every move inside
+    /// the region. An attachment's root takes no move either, until the attach
+    /// rows (P2.13c) land: the pin's `UpdateGroupPosition`
+    /// (`SceneObjectGroup.cs` 5861-5863) writes that capped vector to the
+    /// root's `AttachedPos` and not to the group position, and the
+    /// `AttachedPos` write target is the attach row's — applying it through
+    /// the group-position change would write an attach-point offset as the
+    /// group's region position. Production holds no attachments, the attach
+    /// writer being test-only, and a child of an attachment still takes its
+    /// move: the pin routes a child through `UpdateOffSet` whatever the group
+    /// is (7594-7597), the offset write this handler already makes.
+    fn scene_set_pos(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        let Some([tx, ty, tz]) = call.args.vectors.first().copied() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vector is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llSetPos arrived without its vector".into());
+        };
+        if self.objects.in_transit(local_id) {
+            return gone;
+        }
+        // The attachment root's write target is the root's `AttachedPos`
+        // (`SceneObjectGroup.cs` 5861-5863), which the attach rows (P2.13c)
+        // own and the change path does not carry: the call answers the pin's
+        // void and writes nothing here (docs/found/Q497.md).
+        if pose.is_root && pose.attachment {
+            return gone;
+        }
+        // The anchor and the cap (7588-7590): an unattached root moves from
+        // where it is at most 10 m. A child's target is the offset the pin
+        // stores through `UpdateOffSet` (7597), so the pin anchors the
+        // child's cap at `Vector3.Zero` — the origin of the root's frame —
+        // and the cap is the offset's length: 256 m from the root, 54 m on
+        // an attachment, not a region-space distance from the root's
+        // position. A longer move stops at the cap along the same line.
+        let (anchor, limit) = if pose.is_root {
+            (pose.world_position, 10.0)
+        } else if pose.attachment {
+            ([0.0; 3], 54.0)
+        } else {
+            ([0.0; 3], 256.0)
+        };
+        let target = cap_move([tx, ty, tz], anchor, limit);
+        let applied = if pose.is_root {
+            // `UpdateGroupPosition`: the group position, the
+            // `AbsolutePosition` setter's crossing and the group terse update.
+            // The entry gate the viewer's group move rides (`CanObjectEntry`,
+            // `SceneObjectGroup.cs` 6121) does not apply to a script's own
+            // move — the pin reaches `UpdateGroupPosition` through `SetPrimLocalPos` (1991, 7594) — so
+            // the change carries it.
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::GROUP | object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: true,
+                },
+            )
+        } else {
+            // `UpdateOffSet`: the child's offset from the root.
+            self.objects.apply_change(
+                local_id,
+                object_change::Change {
+                    kind: object_change::POSITION,
+                    position: target,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [0.0; 3],
+                },
+                object_change::EditDecision {
+                    can_edit: true,
+                    can_move: false,
+                    can_entry: false,
+                },
+            )
+        };
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2006-2018) returns
+    /// on the null host or a deleted group, leaves an object in transit alone,
+    /// normalises the rotation (`NormalizedRot`, 2028-2032) and then — SL: "If
+    /// the prim is not the root prim it is offset by the root's rotation" —
+    /// sets the root's rotation (`UpdateGroupRotationR`) or, on a child, the
+    /// root's rotation times the one given; `ScriptSleep(200)` follows either
+    /// way (docs/found/Q497.md).
+    ///
+    /// What a part's `RotationOffset` reads back is not what the setter's
+    /// `Normalize` leaves in `m_rotationOffset` on a root. The recording
+    /// (`fixtures/script-oracle/position.txt`, the pin's own engine) settles it:
+    /// the root section's `root-rot after` for `llSetRot(<0, 0, 2, 2>)` is
+    /// `NormalizedRot`'s output `0 0 0.70710677 0.70710677` (0x3F3504F3), while
+    /// the linkset child's `child-rot after` is the normalised product
+    /// `0 0 0.7071068 -0.7071068` (0x3F3504F4). The root's `RotationOffset`
+    /// getter (`SceneObjectPart.cs` 1000-1010) returns the physics actor's
+    /// `Orientation` for a root (`_parentID == 0`) with an actor, and the
+    /// setter (1012-1042) assigns that actor the written `value` while it
+    /// normalises the separate `m_rotationOffset` field — so a root reads back
+    /// the value written, `NormalizedRot`'s output, without the setter's second
+    /// normalise, and a child reads back the normalised `m_rotationOffset`. The
+    /// getter's actor branch fires only for a root (`_parentID == 0`) whose
+    /// `PhysActor` is non-null, so a root with no actor — a drive against the
+    /// real `SceneObjectPart` outside a scene gives one of those, as does every
+    /// child, whose `_parentID != 0` skips the branch — reads the normalised
+    /// 0x3F3504F4. The recording's root reads 0x3F3504F3, which only
+    /// `actor.Orientation` answers, so the in-scene root carries a `PhysActor`
+    /// and the non-physical root section reads 0x3F3504F3 too; Position.cs's
+    /// "no actor is made" note is about `UsesPhysics` reading a post-insertion
+    /// `PrimFlags.Physics` alone for `llSetRegionPos`, not this property. The
+    /// recording is the in-scene observable and is what the frame stores
+    /// (docs/found/Q497.md). The frame applies it through the stored scene's own
+    /// change path (D39).
+    fn scene_set_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z, w]) = call.args.rotations.first().copied() else {
+            return SceneAnswer::Failed("llSetRot arrived without its rotation".into());
+        };
+        if self.objects.in_transit(local_id) {
+            // 2011: an object in transit keeps its rotation; the sleep still
+            // follows, and the bridge carries no sleep.
+            return gone;
+        }
+        let rot = normalized_rot([x, y, z, w]);
+        let (kind, rotation) = if pose.is_root {
+            // `UpdateGroupRotationR`: the root reads back the value written,
+            // `NormalizedRot`'s output, not the setter's re-normalised field
+            // (the recording's `root-rot after`), the children's local rotations
+            // unchanged (their world rotations follow the root).
+            (object_change::GROUP | object_change::ROTATION, rot)
+        } else {
+            // The root's rotation times the one given, then the setter's
+            // normalise the child reads back.
+            (
+                object_change::ROTATION,
+                pin_normalize(crate::obb::quat_mul(pose.root_rotation, rot)),
+            )
+        };
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind,
+                position: [0.0; 3],
+                rotation,
+                scale: [0.0; 3],
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLocalRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2020-2025)
+    /// returns on the null host, sets the part's local rotation to the
+    /// normalised one (`NormalizedRot`) and `ScriptSleep(200)` follows
+    /// (docs/found/Q497.md). It carries no in-transit gate of its own —
+    /// `UpdateRotation` runs on any part — and on a child sets the
+    /// `RotationOffset` directly, where `llSetRot` offsets it by the root's; on
+    /// the root it is the *identical* write `llSetRot` makes
+    /// (`UpdateRotation(NormalizedRot(input))` on the root part, `m_host` being
+    /// the root), so it reads back the same value the recording fixes for the
+    /// root (`scene_set_rot`'s comment): `NormalizedRot`'s output, not the
+    /// setter's re-normalised field. A child reads back the setter's normalise
+    /// of what was written. The recording does not distinguish this root case
+    /// on its own — case 14's read is the engine's five-fractional-digit
+    /// `(string)` cast, which cannot tell the two forms apart, and the root's
+    /// stored value is overwritten by case 15's `llSetRot` before the
+    /// bit-exact after-read — so the consistency rests on the two handlers
+    /// sharing one write path, which the scene-call test beside the replay now
+    /// pins at the recording's own bits: `the_root_local_rot_stores_the_written_normalised_rotation`
+    /// drives the root with case 15's `<0, 0, 2, 2>` — the rotation that
+    /// tells the two forms apart, one ulp — and compares the stored bits
+    /// (docs/found/Q497.md). The frame applies it
+    /// through the stored scene's own change path (D39).
+    fn scene_set_local_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return gone;
+        };
+        let Some([x, y, z, w]) = call.args.rotations.first().copied() else {
+            return SceneAnswer::Failed("llSetLocalRot arrived without its rotation".into());
+        };
+        let normalized = normalized_rot([x, y, z, w]);
+        let rotation = if pose.is_root {
+            normalized
+        } else {
+            pin_normalize(normalized)
+        };
+        let kind = if pose.is_root {
+            object_change::GROUP | object_change::ROTATION
+        } else {
+            object_change::ROTATION
+        };
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind,
+                position: [0.0; 3],
+                rotation,
+                scale: [0.0; 3],
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: false,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetRegionPos` (Q497): the pin's body (`LSLSystemAPI.cs` 2211-2245)
+    /// answers FALSE, with the object left where it is, for a deleted group, one
+    /// in transit, an avatar attachment, a dynamic (physical) object, a position
+    /// more than 10 m outside the region or above 4096 m, a NaN component, an
+    /// object-entry refusal, a parcel refusal, and a position past the edge with
+    /// no region there (`RegionExistsAt`, 2248-2254); below ground the object
+    /// goes to ground level, and the call is FALSE if that is more than 0.1 m
+    /// up. Inside the region the object takes core's object-entry check and the
+    /// rez check when it changes parcel. The frame applies the move through the
+    /// stored scene's own change path (D39) and reads the ground from the
+    /// region's heightmap, as `World.GetGroundHeight` reads it.
+    ///
+    /// `RegionExistsAt` is a synchronous grid lookup
+    /// (`World.GridService?.GetRegionByPosition`), and the frame carries no grid
+    /// client and no neighbour table: a position past the edge answers FALSE with
+    /// the object left in place, the pin's own answer when no region sits there
+    /// (its test `PastTheEdgeWithNoRegionThereIsFalseAndDoesNotMove`). The
+    /// crossing into a region that does sit past the edge is the gap
+    /// docs/found/Q497.md records, and with it the `!inRegion` answer branch at
+    /// 2243, unreachable past that refusal.
+    fn scene_set_region_pos(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
+        let no = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return no;
+        };
+        let Some(pose) = self.objects.part_pose(local_id) else {
+            return no;
+        };
+        let Some([px, py, pz]) = call.args.vectors.first().copied() else {
+            return SceneAnswer::Failed("llSetRegionPos arrived without its vector".into());
+        };
+        // 2213-2215: a deleted group (the gone part above), one in transit, an
+        // attachment or a dynamic object answers FALSE and does not move.
+        if self.objects.in_transit(local_id) || pose.attachment {
+            return no;
+        }
+        let Some(physical) = self.objects.root_uses_physics(local_id) else {
+            return no;
+        };
+        if physical {
+            return no;
+        }
+        // 2217-2220: more than 10 m outside the region, above 4096 m, or a NaN
+        // component answers FALSE and does not move.
+        let size_x = REGION_SIZE[0] as f32;
+        let size_y = REGION_SIZE[1] as f32;
+        if px < -10.0
+            || px > size_x + 10.0
+            || py < -10.0
+            || py > size_y + 10.0
+            || pz > 4096.0
+            || px.is_nan()
+            || py.is_nan()
+            || pz.is_nan()
+        {
+            return no;
+        }
+        // 2222-2225: inside the region or not, the ground under the clamped
+        // point, and below ground the object goes to ground level.
+        let in_region = px >= 0.0 && px < size_x && py >= 0.0 && py < size_y;
+        let ground = map
+            .map(|map| map.height_at(px.clamp(0.0, size_x - 0.01), py.clamp(0.0, size_y - 0.01)))
+            .unwrap_or(0.0);
+        let deep_below_ground = pz < ground - 0.1;
+        let z = if pz < ground { ground } else { pz };
+        let position = [px, py, z];
+        if in_region {
+            // 2229-2234: core's object-entry check, then the rez check when the
+            // move changes parcel.
+            if !self.can_object_entry(local_id, position) {
+                return no;
+            }
+            if let Some(parcels) = &self.parcels {
+                let here = parcels.at_metres(pose.root_position[0], pose.root_position[1]);
+                let there = parcels.at_metres(position[0], position[1]);
+                if let (Some(here), Some(there)) = (here, there)
+                    && here.id != there.id
+                    && !self.can_rez_at(pose.owner_id, position)
+                {
+                    return no;
+                }
+            }
+        } else {
+            // 2236-2239: past the edge, the grid must have a region there. The
+            // frame carries no grid lookup, so this is the pin's no-region
+            // answer (docs/found/Q497.md).
+            return no;
+        }
+        // 2241: `UpdateGroupPosition` — the group position, the entry gate the
+        // check above already ran, so the change carries it.
+        let applied = self.objects.apply_change(
+            local_id,
+            object_change::Change {
+                kind: object_change::GROUP | object_change::POSITION,
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.0; 3],
+            },
+            object_change::EditDecision {
+                can_edit: true,
+                can_move: false,
+                can_entry: true,
+            },
+        );
+        self.offer_edit(&applied.offers);
+        // 2242-2244: below ground the move happened but the call is FALSE
+        // (2242); the `!inRegion` branch (2243) is unreachable past the
+        // refusal above; inside the region the answer is the pin's own landing
+        // tolerance (2244), `DistanceSquared(...) <= 0.01f` — TRUE when the
+        // object came to rest within 0.1 m of the point, read from the
+        // position the move left.
+        if deep_below_ground {
+            return no;
+        }
+        let landed = self.objects.part_pose(local_id);
+        let rest = landed.map(|pose| pose.root_position).unwrap_or(position);
+        let dx = rest[0] - position[0];
+        let dy = rest[1] - position[1];
+        let dz = rest[2] - position[2];
+        let distance_squared = dx * dx + dy * dy + dz * dz;
+        SceneAnswer::Value(SceneValue::Int(i32::from(distance_squared <= 0.01)))
     }
 
     // ── The Q530 inertia bindings ──────────────────────────────────────────
@@ -24616,6 +25722,7 @@ mod tests {
     mod object_details_replay;
     mod onrez_replay;
     mod ossl_info_replay;
+    mod position_replay;
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
@@ -24632,6 +25739,7 @@ mod tests {
     use super::*;
     use crate::height::Heightmap;
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
+    use crate::parcels::LandAccess;
     use crate::region_start::INV_TYPE_LSL;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
@@ -24720,6 +25828,7 @@ mod tests {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects,
             fly_slow: false,
             allow_god_functions: false,
@@ -24738,6 +25847,7 @@ mod tests {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -24821,6 +25931,53 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Attach { agent, link, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        feed
+    }
+
+    /// `look_of` with an explicit height: the explicit-target seat lift reads
+    /// the viewer's `look.height` (`ScenePresence.cs` 3895), and the pose
+    /// fixture's rows carry the heights the pin ran.
+    fn look_of_height(first_name: &str, height: f32) -> Arc<AvatarLook> {
+        Arc::new(AvatarLook {
+            first_name: first_name.to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: vec![4, 5],
+            height,
+            hover: 0.0,
+        })
+    }
+
+    /// `open_stored_viewer` with an explicit look height.
+    fn open_stored_viewer_with_height(
+        scene: &mut Scene,
+        agent: Uuid,
+        height: f32,
+    ) -> Arc<ViewerFeed> {
+        let feed = Arc::new(ViewerFeed::with_objects(
+            scene.board.clone(),
+            Arc::clone(&scene.objects),
+        ));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of_height(&agent.as_u128().to_string(), height),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
             viewer_god: false,
@@ -25332,6 +26489,414 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(named_split.chat_data.from_name, name_split);
+    }
+
+    /// Q364: `object_chat` is the typed say path's entry — it answers any
+    /// channel with the chat line the frame computed (the pin's `CapChatBytes`
+    /// cut of the message, spoken by the part `source` names), and a missing
+    /// part is `Ok(None)`, the pin's `HostSimChat` returning on a null host.
+    /// The kind passes through untouched; the viewer packet's type rewrite is
+    /// `object_chat_packet`'s, tested beside this.
+    #[test]
+    fn object_chat_carries_the_typed_cut_line_and_the_speakers_identity() {
+        let source = Uuid::from_u128(0x4441);
+        let owner = Uuid::from_u128(0x4442);
+        let prim_at = [12.5, 40.0, 23.0];
+        let mut root = crate::xml::blank_part();
+        root.uuid = source;
+        root.name = "Speaker".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        // The kind and channel pass through; the message is the cut text and
+        // the identity is the part's.
+        let whisper = frame
+            .object_chat(source, ferroan_scripting::CHAT_WHISPER, 7, "hello")
+            .unwrap()
+            .unwrap();
+        assert_eq!(whisper.kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(whisper.channel, 7);
+        assert_eq!(whisper.message, "hello");
+        assert_eq!(whisper.speaker, source);
+        assert_eq!(whisper.name, "Speaker");
+        assert_eq!(whisper.position, prim_at);
+        assert_eq!(whisper.owner, owner);
+
+        // A shout on the debug channel is answered with the channel it was
+        // spoken on; the type-6 rewrite is the packet's, not this call's.
+        let shout = frame
+            .object_chat(source, ferroan_scripting::CHAT_SHOUT, DEBUG_CHANNEL, "hi")
+            .unwrap()
+            .unwrap();
+        assert_eq!(shout.kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(shout.channel, DEBUG_CHANNEL);
+        assert_eq!(shout.message, "hi");
+
+        // An empty message is delivered (the pin's `PhloxListenManager` empty
+        // case), not refused.
+        let empty = frame
+            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(empty.message, "");
+
+        // The cut: 1024 ASCII bytes pass, one more is dropped to the bound.
+        let exact = frame
+            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, &"a".repeat(1024))
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.message.len(), 1024);
+        let over = frame
+            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, &"a".repeat(1025))
+            .unwrap()
+            .unwrap();
+        assert_eq!(over.message, "a".repeat(1024));
+        // A multibyte character the cut would split is dropped whole.
+        let split = frame
+            .object_chat(
+                source,
+                ferroan_scripting::CHAT_SAY,
+                0,
+                &["a".repeat(1023), "é".to_string()].concat(),
+            )
+            .unwrap()
+            .unwrap();
+        // The equality is the pin: the cut walks back over the split
+        // character's lead byte, so the 1023 ASCII bytes survive and the
+        // character does not. (A `is_char_boundary(len)` assertion here could
+        // never fail — a Rust `String`'s length is by definition a boundary.)
+        assert_eq!(split.message, "a".repeat(1023));
+
+        // A missing part is the pin's null host: nothing spoken, `Ok(None)`.
+        assert!(
+            frame
+                .object_chat(Uuid::from_u128(9), ferroan_scripting::CHAT_SAY, 0, "x")
+                .unwrap()
+                .is_none()
+        );
+
+        // The one-in-flight rule the object say shares.
+        assert!(
+            frame
+                .say_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        );
+        let busy = frame.object_chat(source, ferroan_scripting::CHAT_SAY, 0, "x");
+        assert!(matches!(busy, Err(TerrainError::SayInFlight)));
+        frame.say_in_flight.store(false, Ordering::Release);
+    }
+
+    /// Q364: `object_chat_packet` builds the viewer's `ChatFromSimulator` for
+    /// one computed chat line. Object chat on `DEBUG_CHANNEL` is rewritten to
+    /// `ChatTypeEnum.DebugChannel` (6) before the owner test reads it
+    /// (`ChatModule.cs` 212), and every other channel carries the spoken kind.
+    /// The source is the object, the owner the part's `OwnerID`, and the name
+    /// and message the same fields the say path builds.
+    #[test]
+    fn object_chat_packet_rewrites_debug_and_carries_the_spoken_type() {
+        let speaker = Uuid::from_u128(0x4443);
+        let owner = Uuid::from_u128(0x4444);
+        let at = [12.5, 40.0, 23.0];
+        let chat = |kind: u8, channel: i32, message: &str| ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker,
+            name: "Speaker".to_owned(),
+            position: at,
+            owner,
+        };
+
+        // Channel 0 carries the spoken type: whisper 0, say 1, shout 2.
+        for (kind, expected) in [
+            (ferroan_scripting::CHAT_WHISPER, 0u8),
+            (ferroan_scripting::CHAT_SAY, 1),
+            (ferroan_scripting::CHAT_SHOUT, 2),
+        ] {
+            let packet = object_chat_packet(&chat(kind, 0, "line"));
+            assert_eq!(packet.chat_data.chat_type, expected);
+            assert_eq!(packet.chat_data.source_type, SOURCE_OBJECT);
+            assert_eq!(packet.chat_data.audible, AUDIBLE_FULLY);
+            assert_eq!(packet.chat_data.source_id, speaker);
+            assert_eq!(packet.chat_data.owner_id, owner);
+            assert_eq!(packet.chat_data.position, Vec3::from_array(at));
+            assert_eq!(
+                packet.chat_data.from_name,
+                name_field("Speaker", OBJECT_SAY_NAME)
+            );
+        }
+
+        // `DEBUG_CHANNEL` is rewritten to type 6 (DebugChannel), the owner
+        // test's input, whatever kind spoke it.
+        let debug = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, DEBUG_CHANNEL, "hush"));
+        assert_eq!(debug.chat_data.chat_type, DEBUG_CHAT_TYPE);
+        assert_eq!(debug.chat_data.chat_type, 6);
+        assert_eq!(debug.chat_data.owner_id, owner);
+        assert_eq!(debug.chat_data.source_id, speaker);
+
+        // The message is the API-cut text the field carries, NUL-terminated.
+        let packet = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, 0, "line"));
+        assert_eq!(
+            packet.chat_data.message,
+            message_field("line", OBJECT_SAY_FIELD)
+        );
+        let empty = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, 0, ""));
+        assert!(empty.chat_data.message.is_empty());
+    }
+
+    /// Q364 end to end through the real path: a region-start script's
+    /// `llWhisper` and `llShout` are scene calls, so the script thread hands
+    /// them to the frame's bridge, the frame computes each chat line and hands
+    /// it to the installed scene-chat sink — the wiring the region installs in
+    /// production. The `llSay` line is not here: it rides the start outbox and
+    /// comes back in the outcome's `says`, never touching the sink.
+    #[test]
+    fn a_region_start_whisper_and_shout_reach_the_scene_chat_sink() {
+        struct Collect(Arc<Mutex<Vec<ScriptChat>>>);
+        impl ScriptChatSink for Collect {
+            fn deliver(&self, chat: ScriptChat) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(chat);
+            }
+        }
+
+        let part_id = Uuid::from_u128(0x5551);
+        let owner = Uuid::from_u128(0x5552);
+        let item_id = Uuid::from_u128(0x5553);
+        let at = [12.5, 40.0, 23.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.name = "Speaker".to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        let mut item = crate::xml::blank_item(1);
+        item.item_id = item_id;
+        item.inv_type = INV_TYPE_LSL;
+        item.running = true;
+        part.items.push(item);
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let started = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+                Box::new(|_| {}),
+                shipped_layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The say rode the outbox and came back in the outcome, not the sink.
+        match started {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert_eq!(says.len(), 1, "the say is the only outbox line");
+                assert_eq!(says[0].channel, 0);
+                assert_eq!(&says[0].message, b"say");
+            }
+            other => panic!("the item did not start: {other:?}"),
+        }
+
+        // The whisper and shout reached the sink, in call order, each with the
+        // kind, channel, cut message and the part's identity and pose.
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            chats.len(),
+            2,
+            "whisper and shout, the say is not a scene call"
+        );
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(chats[0].channel, 7);
+        assert_eq!(chats[0].message, "whisper");
+        assert_eq!(chats[1].kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "shout");
+        for chat in chats.iter() {
+            assert_eq!(chat.speaker, part_id);
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.owner, owner);
+            assert_eq!(chat.position, at);
+        }
+    }
+
+    /// Q364: the `Local` arm of `scene_chat_speaker` is the path every rezzed
+    /// prim's `llWhisper` and `llShout` take: the rez drive runs under
+    /// `SceneOwner::Local(the part's local id)` — the pin's `TriggerRezScript`
+    /// posts the `LocalId` (`SceneObjectPartInventory.cs` 557-558) — and the
+    /// arm resolves that id to the part through the stored scene's
+    /// `part_uuid`. The region-start test above covers the `Part` arm; this
+    /// one covers this arm end to end through `rez_script` and the bridge and
+    /// asserts the resolved identity, plus the two silences the arm owes: an
+    /// unknown local id, and an id too large for the stored scene's `u32` —
+    /// both answer void and touch no sink, the pin's null host
+    /// (`LSLSystemAPI.cs` 670-672).
+    #[test]
+    fn a_rezzed_scripts_whisper_and_shout_resolve_their_part_through_the_local_arm() {
+        struct Collect(Arc<Mutex<Vec<ScriptChat>>>);
+        impl ScriptChatSink for Collect {
+            fn deliver(&self, chat: ScriptChat) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(chat);
+            }
+        }
+
+        let part_id = Uuid::from_u128(0x6661);
+        let owner = Uuid::from_u128(0x6662);
+        let at = [30.0, 60.0, 25.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.name = "Speaker".to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let local = frame
+            .objects
+            .local_id_of_uuid(part_id)
+            .expect("the frame holds the part");
+
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let routed = frame
+            .rez_script(
+                31,
+                source,
+                true,
+                RezRouting {
+                    object: u64::from(local),
+                    flags: 0,
+                    layout: shipped_layout(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The rez's say is the drive's first `llSay`: the whisper and shout
+        // are scene calls and never touch the say record.
+        let say = match routed {
+            Ok(say) => say,
+            Err(error) => panic!("the rez did not run: {error:?}"),
+        };
+        assert_eq!(say.channel, 0);
+        assert_eq!(&say.message, b"say");
+
+        // The whisper and shout reached the sink with the identity the local
+        // arm resolved, in call order.
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            chats.len(),
+            2,
+            "whisper and shout, the say is not a scene call"
+        );
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(chats[0].channel, 7);
+        assert_eq!(chats[0].message, "whisper");
+        assert_eq!(chats[1].kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "shout");
+        for chat in chats.iter() {
+            assert_eq!(chat.speaker, part_id, "the part_uuid resolution");
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.owner, owner);
+            assert_eq!(chat.position, at);
+        }
+        drop(chats);
+
+        // The arm's two silences through the bridge's own request shape: the
+        // unknown local id resolves to no part, and the id past `u32` does not
+        // even convert. Both answer void, and the sink keeps the two lines.
+        let void_call = |owner: ferroan_scripting::SceneOwner| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            frame
+                .request(Request::ScriptScene {
+                    call: ferroan_scripting::SceneCall {
+                        func: SCENE_WHISPER,
+                        // The nil form the sibling replays hold for a
+                        // handler that never reads the call's session (Q510).
+                        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                        owner,
+                        item: None,
+                        args: ferroan_scripting::SceneArgs {
+                            ints: vec![7],
+                            texts: vec![b"gone".to_vec()],
+                            ..Default::default()
+                        },
+                    },
+                    reply: tx,
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(20))
+                .expect("the frame answered")
+        };
+        assert_eq!(
+            void_call(ferroan_scripting::SceneOwner::Local(0x4242_4242)),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        assert_eq!(
+            void_call(ferroan_scripting::SceneOwner::Local(
+                u64::from(u32::MAX) + 1
+            )),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(chats.len(), 2, "the silence cases spoke nothing");
     }
 
     fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
@@ -32742,6 +34307,239 @@ mod tests {
             feed.take_avatar_packets(usize::MAX).is_empty(),
             "the confirmation after the seat sends nothing"
         );
+    }
+
+    /// Q198: every pose the pin recorded, end to end through the real sit
+    /// path. Each row of `fixtures/sit-pose/poses.txt` is rebuilt as a stored
+    /// group from the recorded geometry, a viewer arrives at the recorded root
+    /// position with the recorded look height, the recorded legacy flag rides
+    /// its region install, and `AgentRequestSit` onto the recorded seat runs
+    /// `HandleAgentRequestSit` → `send_sit_response` → `seat_avatar` → the
+    /// response and the seated block. The recorded figures are asserted
+    /// exactly — the seat offset (tracked and on the wire block), the pose
+    /// rotation and the derived world position — because the fixture's tilt
+    /// row differs by one ulp between the pin's per-component lift and a
+    /// hoisted one, and the quaternion rows pin the composition's term order.
+    ///
+    /// The setter-guard rows carry the `Rotation` setter's guard (965-992):
+    /// the pose rotation is ignored and the avatar keeps the rotation it
+    /// arrived with, so those rows assert the retained rotation on the pose
+    /// and on the block instead. Which rows those are is the recording's
+    /// decision — the `landed` column, whether the setter let the composed
+    /// pose rotation land — not a re-run of the production rule on
+    /// Ferroan's own pose value, so a transcription that degenerates a
+    /// usable composed rotation lands in the rejected branch and fails
+    /// there. The non-finite target rows carry the NaN seat offsets and
+    /// world positions the pin's arithmetic produced, compared figure by
+    /// figure: a recorded NaN demands a NaN.
+    #[test]
+    fn every_recorded_seat_pose_survives_the_real_sit_path() {
+        use crate::sit::pose_fixture;
+        for (index, row) in pose_fixture::rows().into_iter().enumerate() {
+            let root_uuid = Uuid::from_u128(0x7198_4000 + 2 * index as u128);
+            let child_uuid = Uuid::from_u128(0x7198_4001 + 2 * index as u128);
+            let agent = Uuid::from_u128(0x7198_6000 + index as u128);
+            let owner = Uuid::from_u128(0x7198_5000);
+            let mut root = crate::xml::blank_part();
+            root.uuid = root_uuid;
+            root.name = "Root".to_owned();
+            root.owner_id = owner;
+            root.link_num = 1;
+            root.group_position = row.root_pos;
+            root.rotation = row.root_rot;
+            root.shape.pcode = 9;
+            root.shape.scale = [1.0, 1.0, 1.0];
+            let mut parts = vec![root];
+            let seat_uuid = if row.kind == 2 {
+                let mut child = crate::xml::blank_part();
+                child.uuid = child_uuid;
+                child.name = "Child".to_owned();
+                child.owner_id = owner;
+                child.link_num = 2;
+                child.offset = row.child_off;
+                child.rotation = row.child_rot;
+                child.shape.pcode = 9;
+                child.shape.scale = [1.0, 1.0, 1.0];
+                child.sit_target_position = row.tgt_pos;
+                child.sit_target_rotation = row.tgt_rot;
+                child.sit_target_active = true;
+                child.sit_active_range = 0.0;
+                parts.push(child);
+                child_uuid
+            } else {
+                let seated = &mut parts[0];
+                seated.sit_target_position = row.tgt_pos;
+                seated.sit_target_rotation = row.tgt_rot;
+                seated.sit_target_active = true;
+                seated.sit_active_range = 0.0;
+                root_uuid
+            };
+
+            let group = crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            };
+            let mut scene = object_scene(
+                vec![group],
+                crate::culling::settings(false, false, 5000.0, 32.0),
+            );
+            let feed = open_stored_viewer_with_height(&mut scene, agent, row.height);
+            // The region's install, before the login (`Scene.cs` 985's shape).
+            let (reply, _installed) = pending();
+            assert!(answer(
+                Request::LegacySitOffsets {
+                    legacy_sit_offsets: row.legacy,
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            ));
+            let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+            // The composed pose rotation the write path's guard reads:
+            // `seat_pose` on the installed part — the value 3911 hands the
+            // setter, `RotationOffset * SitTargetOrientation` on a child and
+            // the raw target on a root. The rejected branch asserts this
+            // value lands in the class the pin rejected; the branch choice
+            // itself is the fixture's recorded `landed` decision.
+            let seat_local = scene
+                .objects
+                .local_of_uuid(seat_uuid)
+                .expect("the seat is installed");
+            let (seat_part, _root_part) = scene
+                .objects
+                .parts_of(seat_local)
+                .expect("the seat part is stored");
+            let (_, composed_rotation) = crate::sit::seat_pose(&seat_part, row.legacy, row.height);
+            let (reply, _stored) = pending();
+            assert!(answer(
+                Request::Arrive {
+                    agent,
+                    pose: pose_at(row.root_pos),
+                    look_at: EAST,
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            ));
+            // The arrival's packets are not this test's subject.
+            let _ = feed.take_avatar_packets(usize::MAX);
+            // The rotation the avatar carries into the sit: the setter's guard
+            // keeps it when the pose's own rotation is degenerate.
+            let rot_before = scene.presences[&agent].pose.rotation;
+
+            apply(
+                Inbound::SitRequest {
+                    agent,
+                    target: seat_uuid,
+                    offset: [0.0, 0.0, 0.0],
+                },
+                &mut scene,
+            );
+            let packets = feed.take_avatar_packets(usize::MAX);
+            assert_eq!(
+                packets.len(),
+                2,
+                "{}: the response and the seated block",
+                row.name
+            );
+            let AvatarPacket::SitResponse(response) = &packets[0] else {
+                panic!(
+                    "{}: expected the sit response, got {:?}",
+                    row.name, packets[0]
+                );
+            };
+            // `SendSitResponse` names the group's UUID (3556-3558): the
+            // root's, for a child seat too.
+            assert_eq!(
+                response.sit_object.id, root_uuid,
+                "{}: the response's object",
+                row.name
+            );
+            let AvatarPacket::Full(full) = &packets[1] else {
+                panic!(
+                    "{}: expected the seated block, got {:?}",
+                    row.name, packets[1]
+                );
+            };
+            // The seated block: the group-relative seat offset, parented to
+            // the group root, carrying the rotation the presence keeps.
+            assert_eq!(full.parent, root_local, "{}: the block's parent", row.name);
+            pose_fixture::assert_figures(
+                &full.position,
+                &row.seat_pos,
+                &format!("{}: the block's position", row.name),
+            );
+            let avatar = scene.presences.get(&agent).unwrap();
+            let seat = avatar
+                .seat
+                .as_ref()
+                .unwrap_or_else(|| panic!("{}: the avatar is seated", row.name));
+            assert_eq!(seat.part, seat_uuid, "{}: the seat's part", row.name);
+            assert_eq!(seat.root_local, root_local, "{}: the seat's root", row.name);
+            pose_fixture::assert_figures(
+                &seat.offset,
+                &row.seat_pos,
+                &format!("{}: the tracked seat offset", row.name),
+            );
+            pose_fixture::assert_figures(
+                &avatar.pose.position,
+                &row.world,
+                &format!("{}: the world position", row.name),
+            );
+            if row.landed {
+                assert_eq!(
+                    avatar.pose.rotation, row.seat_rot,
+                    "{}: the pose rotation",
+                    row.name
+                );
+                assert_eq!(
+                    full.rotation, row.seat_rot,
+                    "{}: the block's rotation",
+                    row.name
+                );
+            } else {
+                // The setter rejected the composed pose rotation: Ferroan's
+                // must be in the same rejected class — a root's is the raw
+                // target itself (3901) — and the write path (965-992) kept
+                // the arrival rotation on the pose and on the block.
+                assert!(
+                    pose_fixture::rotation_is_degenerate(composed_rotation),
+                    "{}: the pose rotation is usable, the pin's setter rejected it",
+                    row.name
+                );
+                if row.kind == 1 {
+                    pose_fixture::assert_figures(
+                        &composed_rotation,
+                        &row.tgt_rot,
+                        &format!("{}: the pose rotation is not the raw target", row.name),
+                    );
+                }
+                assert_eq!(
+                    avatar.pose.rotation, rot_before,
+                    "{}: the retained rotation",
+                    row.name
+                );
+                assert_eq!(
+                    full.rotation, rot_before,
+                    "{}: the block's retained rotation",
+                    row.name
+                );
+            }
+            assert!(
+                scene.sit_claims.contains_key(&seat_uuid),
+                "{}: the claim is on the part",
+                row.name
+            );
+        }
     }
 
     /// Q198a: the engine seat on a rotated root tracks the position the
@@ -42200,7 +43998,8 @@ mod tests {
     /// create-update, region-info and parcel-info replies, in the order a
     /// feed holds them. A parcel overlay chunk reports its sequence number
     /// under `O`, a triggered sound and a gain change the part's own uuid
-    /// under `S` and `G`.
+    /// under `S` and `G`, and an access-list reply reports its bucket flag
+    /// under `L`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -42228,6 +44027,11 @@ mod tests {
                 }
                 AvatarPacket::ParcelOverlay { sequence_id, .. } => {
                     Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
+                }
+                // An access-list reply (Q651) reports the bucket's flag under
+                // `L`: 1 for the access packet, 2 for the ban packet.
+                AvatarPacket::AccessListReply(packet) => {
+                    Some(('L', u128::from(packet.data.flags)))
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
@@ -43380,6 +45184,7 @@ mod tests {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
             allow_god_functions: false,
@@ -43405,6 +45210,7 @@ mod tests {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -47030,6 +48836,664 @@ mod tests {
                 "the point {outside:?} is not on the parcel"
             );
         }
+    }
+
+    /// Q651's request through the real dispatcher: the two
+    /// `ParcelAccessListReply` packets land on the requesting viewer's feed
+    /// in `SendAccessList` (LandObject.cs 1075-1113) order — the access
+    /// bucket, then the ban — each stamped the way `SendLandAccessListData`
+    /// (LLClientView.cs 6895-6920) stamps: the viewer's own agent id,
+    /// sequence 0, the bucket's flag on the packet and on every block, and
+    /// the parcel's local id. The keep rule is `expires > now || expires == 0`
+    /// (1085) at the frame's wall instant, an empty bucket goes as one zero
+    /// entry carrying the bucket's flag (1098-1112), a missing parcel answers
+    /// nothing (`land?.`, 680), and an agent without a viewer gets nothing.
+    #[tokio::test]
+    async fn the_access_request_answers_both_lists_to_the_viewer() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let viewer = Uuid::from_u128(61);
+        let (feed, _) = open_viewer_flags(&mut scene, viewer, true, 1 << 7);
+        // Whatever the attach queued, the request's own packets come after.
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let agent_c = Uuid::from_u128(0x63);
+        let agent_d = Uuid::from_u128(0x64);
+        let agent_e = Uuid::from_u128(0x66);
+        // The fixed instant the wall-clock getters read (Q510's seam), the
+        // fixture's reference second.
+        const REF: i64 = 1_700_000_000;
+        *scene.wall_override.lock().unwrap() = Some(REF * 1_000_000_000);
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        seeded.access = vec![
+            LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: (REF + 3600) as i32,
+            },
+            // Expired before the instant: out (1085).
+            LandAccess {
+                agent: agent_b,
+                flags: 1,
+                expires: (REF - 10) as i32,
+            },
+            // The boundary: `expires == now` does not keep.
+            LandAccess {
+                agent: agent_d,
+                flags: 1,
+                expires: REF as i32,
+            },
+            // The never-expiring row: absolute 0 keeps (1085).
+            LandAccess {
+                agent: agent_c,
+                flags: 2,
+                expires: 0,
+            },
+            // Kept by the expiry rule but joined by no bucket: the pin's
+            // bucketing is equality, not a mask (1087-1094).
+            LandAccess {
+                agent: agent_e,
+                flags: 3,
+                expires: (REF + 60) as i32,
+            },
+        ];
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let blocks = |packet: &ferroan_protocol::msgs::ParcelAccessListReply| {
+            packet
+                .list
+                .iter()
+                .map(|block| (block.id, block.time, block.flags))
+                .collect::<Vec<_>>()
+        };
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the two replies and nothing else");
+        let access = match &packets[0] {
+            AvatarPacket::AccessListReply(packet) => packet,
+            other => panic!("the access packet came first, got {other:?}"),
+        };
+        assert_eq!(access.data.agent_id, viewer, "the viewer's own id (6897)");
+        assert_eq!(access.data.sequence_id, 0, "sequence 0 (6905)");
+        assert_eq!(access.data.flags, 1, "the bucket's flag on the packet");
+        assert_eq!(access.data.local_id, local_id);
+        assert_eq!(
+            blocks(access),
+            vec![(agent_a, (REF + 3600) as i32, 1)],
+            "the expired and boundary rows are out and the flags-3 row joins \
+             no bucket, stored order kept, the block carries the bucket's flag"
+        );
+        let ban = match &packets[1] {
+            AvatarPacket::AccessListReply(packet) => packet,
+            other => panic!("the ban packet came second, got {other:?}"),
+        };
+        assert_eq!(ban.data.flags, 2);
+        assert_eq!(ban.data.local_id, local_id);
+        assert_eq!(
+            blocks(ban),
+            vec![(agent_c, 0, 2)],
+            "the never-expiring row keeps, under the ban flag"
+        );
+
+        // Both buckets empty: one zero entry each — nil id, time 0, the
+        // bucket's flag on packet and block (1098-1112, 6907-6917).
+        let map = scene.parcels.as_ref().unwrap();
+        let mut empty = map.by_local_id(local_id).cloned().unwrap();
+        empty.access = Vec::new();
+        let next = map.replaced(local_id, empty).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2);
+        for (packet, bucket) in packets.iter().zip([1, 2]) {
+            let AvatarPacket::AccessListReply(reply) = packet else {
+                panic!("both packets are access-list replies")
+            };
+            assert_eq!(reply.data.flags, bucket);
+            assert_eq!(
+                blocks(reply),
+                vec![(Uuid::nil(), 0, bucket)],
+                "the empty bucket goes as one zero entry"
+            );
+        }
+
+        // A missing parcel answers nothing (680), and an agent without a
+        // viewer gets nothing and no panic.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id: 999,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: Uuid::from_u128(65),
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            feed.take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::AccessListReply(_))),
+            "a missing parcel and a viewer-less agent answer nothing"
+        );
+    }
+
+    /// Q651's reply guard through the real dispatcher: a parcel whose access
+    /// bucket holds more unexpired rows than one datagram carries sends no
+    /// access reply and reports `udp.datagram`, so a request cannot spend the
+    /// parcel's whole stored list on a packet that cannot leave. The guard is
+    /// per bucket, so the ban bucket — empty here, so the one zero entry
+    /// (1098-1112) — still answers. The pin splits the packet instead
+    /// (`LLUDPServer.cs` 691-701) and this crate does not split messages
+    /// (`docs/PROTOCOL.md`, `docs/found/Q651.md`).
+    #[tokio::test]
+    async fn the_access_request_answers_nothing_for_a_bucket_past_the_budget() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let viewer = Uuid::from_u128(61);
+        let (feed, _) = open_viewer_flags(&mut scene, viewer, true, 1 << 7);
+        // Whatever the attach queued, the request's own packets come after.
+        feed.take_avatar_packets(usize::MAX);
+        let budget = crate::parcels::access::MAX_REPLY_ENTRIES;
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // Never-expiring rows, so the bucket's size does not depend on the
+        // frame's wall clock: one row past the budget.
+        seeded.access = (0..budget + 1)
+            .map(|index| LandAccess {
+                agent: Uuid::from_u128(index as u128 + 1),
+                flags: 1,
+                expires: 0,
+            })
+            .collect();
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let before = refuse_count(&ferroan_diag::metrics(), UDP_DATAGRAM);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let ban_flag = crate::parcels::access::BAN;
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let flags: Vec<u32> = packets
+            .iter()
+            .map(|packet| match packet {
+                AvatarPacket::AccessListReply(reply) => reply.data.flags,
+                other => panic!("only access-list replies reach the feed, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            vec![ban_flag],
+            "the bucket past the budget answers with nothing and the ban bucket \
+             still answers"
+        );
+        let AvatarPacket::AccessListReply(ban) = &packets[0] else {
+            panic!("the ban reply is the one packet");
+        };
+        assert_eq!(
+            ban.list
+                .iter()
+                .map(|block| (block.id, block.time, block.flags))
+                .collect::<Vec<_>>(),
+            vec![(Uuid::nil(), 0, ban_flag)],
+            "the empty ban bucket is the one zero entry (1098-1112)"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), UDP_DATAGRAM) - before,
+            1,
+            "the guard reported udp.datagram once"
+        );
+    }
+
+    /// Q651's update path through the real dispatcher: the pin's
+    /// `UpdateAccessList` (LandObject.cs 1115-1172) with its per-parcel
+    /// transaction cache (64-65), rows stored under the packet's masked flags
+    /// word and never the block's (1157-1162), the `UseAccessList` and
+    /// `UseBanList` bits turning on with the first stored update
+    /// (1144-1148, 1168-1171), a new transaction id clearing the matching
+    /// rows before it appends (1130-1139), the lone zero agent deleting the
+    /// whole list (1142-1151) and taking the transaction entry with it
+    /// (1149), and the `UpdateLandObject` swap (721-723) the frame runs as
+    /// its map replace. The pin's update path sends no packet, so the feed
+    /// stays empty.
+    #[tokio::test]
+    async fn the_owner_update_stores_rows_and_turns_on_the_use_flags() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let agent_c = Uuid::from_u128(0x63);
+        let zero = Uuid::nil();
+        let t1 = Uuid::from_u128(0x7a1);
+        let t2 = Uuid::from_u128(0x7a2);
+        let t3 = Uuid::from_u128(0x7a3);
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let update =
+            |scene: &mut Scene, flags: u32, transaction: Uuid, entries: Vec<(Uuid, i32)>| {
+                apply(
+                    Inbound::ParcelAccessUpdate {
+                        agent: owner,
+                        flags,
+                        transaction_id: transaction,
+                        local_id,
+                        entries,
+                    },
+                    scene,
+                );
+            };
+
+        // The access update: the row stores under the packet's flags and
+        // `UseAccessList` (512) turns on; the ban side stays off.
+        update(&mut scene, 1, t1, vec![(agent_a, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access,
+            vec![LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: 0
+            }]
+        );
+        assert_ne!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0
+        );
+        assert_eq!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // The same transaction id appends to the list (1155-1165).
+        update(&mut scene, 1, t1, vec![(agent_b, 7)]);
+        let stored = read(&scene);
+        assert_eq!(stored.access.len(), 2, "the matching id appends");
+        assert_eq!(stored.access[1].expires, 7);
+
+        // A zero agent inside the transaction appends as a row too: the
+        // delete-all shape only fires on a fresh cache entry (1126-1142).
+        update(&mut scene, 1, t1, vec![(zero, 0)]);
+        let stored = read(&scene);
+        assert_eq!(stored.access.len(), 3, "the zero row appends within");
+        assert_eq!(stored.access[2].agent, zero);
+
+        // The ban side: a second flags word keeps its own cache entry, the
+        // access rows survive, and `UseBanList` (1024) turns on.
+        update(&mut scene, 2, t2, vec![(agent_c, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access.len(),
+            4,
+            "the ban update keeps the access rows"
+        );
+        assert_ne!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // A new id on the access word clears the matching rows first
+        // (1130-1139) and appends the packet's own.
+        update(&mut scene, 1, t2, vec![(agent_a, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access,
+            vec![
+                LandAccess {
+                    agent: agent_c,
+                    flags: 2,
+                    expires: 0
+                },
+                LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0
+                },
+            ],
+            "the stale access rows cleared, the ban row untouched"
+        );
+
+        // The lone zero agent on a fresh id deletes the whole access list,
+        // clears `UseAccessList`, and removes the transaction entry (1142-1151).
+        update(&mut scene, 1, t3, vec![(zero, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access,
+            vec![LandAccess {
+                agent: agent_c,
+                flags: 2,
+                expires: 0
+            }]
+        );
+        assert_eq!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0,
+            "the clear turns the use flag off"
+        );
+        assert_ne!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // The removed transaction entry (1149): the same clear again runs
+        // the delete-all afresh instead of appending the zero row.
+        update(&mut scene, 1, t3, vec![(zero, 0)]);
+        let stored = read(&scene);
+        assert_eq!(stored.access.len(), 1, "the clear is not remembered");
+
+        // The mask gate (689-690): flags outside 0x1B store nothing, so the
+        // whole stored state stands still.
+        let before = read(&scene);
+        update(&mut scene, 4, t1, vec![(agent_a, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access, before.access,
+            "flags outside the mask keep the rows"
+        );
+        assert_eq!(
+            stored.flags, before.flags,
+            "flags outside the mask keep the flags"
+        );
+
+        // The pin's update path sends no packet.
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "an update answers nothing"
+        );
+    }
+
+    /// Q651's stored bound on the real dispatcher: a parcel whose whole list is
+    /// rows the pin's reaper would have taken (`ExpireAccessList`,
+    /// LandObject.cs 2126-2129) still accepts an update, because the cap reaps
+    /// before it refuses. Everything around that is the production path's — the
+    /// owner asking the access bit, the mask gate (689-690),
+    /// `CanEditParcelProperties` (716-717), `UpdateAccessList` (719) and the
+    /// `UpdateLandObject` map replace (721-723) — and the instant is the
+    /// injected wall clock (Q510's seam), so the rows are expired by
+    /// construction and not by the host clock's accident. Without the reap this
+    /// update is refused under `region.parcel-access-update` and the parcel
+    /// keeps all 65,536 rows it can never reply with, which is the starvation
+    /// the reap ends. The predicate's `< now` edge is
+    /// `parcels::access::tests::the_reap_is_the_pins_removal_predicate`'s, not
+    /// this case's: a row ten seconds past the instant is expired under any
+    /// reading of the edge.
+    #[tokio::test]
+    async fn an_update_reaches_a_parcel_full_of_expired_rows() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        // The fixture's reference second, the instant
+        // `the_access_request_answers_both_lists_to_the_viewer` injects too.
+        const REF: i64 = 1_700_000_000;
+        *scene.wall_override.lock().unwrap() = Some(REF * 1_000_000_000);
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // At the cap, and every row ten seconds past the injected instant: no
+        // reply carries them (1085) and the pin's reap would have taken them.
+        //
+        // They stand under the **ban** word while the packet asks the access
+        // one, and that is what reaches the cap at all. The transaction id is
+        // new to this parcel, so the pin's first-packet clear runs (1126-1139)
+        // and it keeps a row only where the stored flags do not touch the
+        // packet's; seed them under the packet's own word and the clear empties
+        // the list before the cap is ever measured. The unit case in
+        // `parcels::access` reaches it the other way, priming the cache so the
+        // clear does not run. The reap itself is flag-blind — 2126-2129 removes
+        // by expiry alone — so a ban parcel's expired rows go under an access
+        // update exactly as an access parcel's would.
+        seeded.access = (0..crate::parcels::access::MAX_PARCEL_ACCESS)
+            .map(|index| LandAccess {
+                agent: Uuid::from_u128(index as u128 + 1),
+                flags: 2,
+                expires: (REF - 10) as i32,
+            })
+            .collect();
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: 1,
+                transaction_id: Uuid::from_u128(0x7d1),
+                local_id,
+                entries: vec![(agent_a, 0), (agent_b, 0)],
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored
+                .access
+                .iter()
+                .map(|row| row.agent)
+                .collect::<Vec<_>>(),
+            vec![agent_a, agent_b],
+            "the update stored through the real path, the expired rows reaped"
+        );
+        assert_ne!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0,
+            "the stored update turns the Use bit on (1168-1169)"
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the update still answers nothing"
+        );
+    }
+
+    /// The update's gates and powers before any store: the mask (689-690),
+    /// the estate's `TaxFree` keeping the stored list (692-693, before the
+    /// lookup), `CanEditParcelProperties` with the flags' powers (703-717) —
+    /// the parcel's owner, a group member holding the asked power, nobody
+    /// else — and the lookup's miss (726-729), which stores nothing and does
+    /// not panic.
+    #[tokio::test]
+    async fn the_update_gates_refuse_masks_tax_free_estates_and_strangers() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(71);
+        let member = Uuid::from_u128(72);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let group = Uuid::from_u128(0x77);
+        let t1 = Uuid::from_u128(0x7a1);
+        let t2 = Uuid::from_u128(0x7a2);
+        let t3 = Uuid::from_u128(0x7a3);
+        // One stored row, so every refusal leaves a visible list.
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        seeded.access = vec![LandAccess {
+            agent: agent_a,
+            flags: 1,
+            expires: 0,
+        }];
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let update = |scene: &mut Scene,
+                      agent: Uuid,
+                      flags: u32,
+                      transaction: Uuid,
+                      entries: Vec<(Uuid, i32)>| {
+            apply(
+                Inbound::ParcelAccessUpdate {
+                    agent,
+                    flags,
+                    transaction_id: transaction,
+                    local_id,
+                    entries,
+                },
+                scene,
+            );
+        };
+
+        // The mask gate: flags 4 and 0 store nothing (689-690).
+        for gated in [4, 0] {
+            update(&mut scene, owner, gated, t1, vec![(agent_a, 0)]);
+            let stored = read(&scene);
+            assert_eq!(
+                stored.access,
+                vec![LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0
+                }],
+                "flags {gated} outside the mask store nothing"
+            );
+        }
+
+        // A TaxFree estate keeps the stored list (692-693), owner asking:
+        // the row stands with its stored expiry, not the packet's.
+        parcels.set_estate(None, Vec::new(), true);
+        update(&mut scene, owner, 1, t2, vec![(agent_a, 5)]);
+        assert_eq!(
+            read(&scene).access,
+            vec![LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: 0
+            }],
+            "a TaxFree estate keeps the stored list, expiry included"
+        );
+        parcels.set_estate(None, Vec::new(), false);
+
+        // A stranger is refused (716-717): not the owner, no group, not an
+        // administrator under the stock settings.
+        update(&mut scene, stranger, 1, t2, vec![(agent_a, 5)]);
+        assert_eq!(
+            read(&scene).access.len(),
+            1,
+            "a stranger's update stores nothing"
+        );
+
+        // The group member holding `LandManageAllowed` stores; the same
+        // holding does not carry `LandManageBanned`.
+        let mut grouped = read(&scene);
+        grouped.group = group;
+        grouped.group_owned = true;
+        let map = scene.parcels.as_ref().unwrap();
+        let next = map.replaced(local_id, grouped).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let (_member_feed, _) = open_viewer_flags(&mut scene, member, true, 1 << 7);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_MANAGE_ALLOWED);
+        apply(
+            Inbound::DeleteRights {
+                agent: member,
+                rights,
+            },
+            &mut scene,
+        );
+        update(&mut scene, member, 1, t3, vec![(agent_b, 9)]);
+        assert_eq!(
+            read(&scene).access,
+            vec![LandAccess {
+                agent: agent_b,
+                flags: 1,
+                expires: 9
+            }],
+            "the fresh id cleared the owner's row and stored the member's"
+        );
+        update(&mut scene, member, 2, t3, vec![(agent_b, 9)]);
+        let stored = read(&scene);
+        assert!(
+            stored.access.iter().all(|row| row.flags & 2 == 0),
+            "the allowed power does not carry the ban power"
+        );
+        assert_eq!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // An unknown local id stores nothing and does not panic (726-729).
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: 1,
+                transaction_id: t1,
+                local_id: 999,
+                entries: vec![(agent_a, 0)],
+            },
+            &mut scene,
+        );
+        assert_eq!(read(&scene).access.len(), 1, "the miss stores nothing");
     }
 
     /// The estate row's production wiring, which the fixture replay answers
@@ -61974,6 +64438,927 @@ mod tests {
         assert!(
             after.contains("<key>OwnerPrims</key><integer>2</integer>"),
             "{after}"
+        );
+    }
+
+    /// A sitting avatar counts the prim as selected (`AddObject` 209–210:
+    /// `IsSelected || GetSittingAvatarsCount() > 0`). The seat carries an
+    /// explicit sit target with no range limit, so the sit succeeds without a
+    /// proximity check, and the sitter does not remove the prim from the
+    /// owner's tally.
+    #[test]
+    fn a_sitting_avatar_counts_the_prim_as_selected() {
+        let owner = Uuid::from_u128(95);
+        let mut seat = crate::xml::blank_part();
+        seat.uuid = Uuid::from_u128(96);
+        seat.owner_id = owner;
+        seat.group_position = [10.0, 2.0, 30.0];
+        seat.shape.pcode = 9;
+        seat.shape.scale = [1.0, 1.0, 1.0];
+        seat.sit_target_position = [0.0, 0.0, 1.0];
+        seat.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        seat.sit_target_active = true;
+        seat.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 12.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, Uuid::from_u128(96), [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitter on a child part selects the whole linkset: the pin's
+    /// `GetSittingAvatarsCount` covers every sitter on any part of the group,
+    /// and the fixture's `sitting-on-child-counts` case answers Selected += 2
+    /// for a two-part group with a sitter on the child. The resolution under
+    /// test is `sitting_roots`' `root_of_uuid` — the seated part's own local
+    /// id would key a set the group's root never reads, and every other test
+    /// here seats the root or hands the root-keyed set in directly (the
+    /// second self-review's coverage gap).
+    #[test]
+    fn a_sitter_on_a_child_part_selects_the_whole_linkset() {
+        let owner = Uuid::from_u128(85);
+        let root = link_part(83, owner, [10.0, 2.0, 30.0]);
+        let mut child = link_part(84, owner, [12.0, 2.0, 30.0]);
+        child.sit_target_position = [0.0, 0.0, 1.0];
+        child.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child.sit_target_active = true;
+        child.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 14.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, Uuid::from_u128(84), [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitting NPC counts the prim as selected through the body-seat branch
+    /// of `sitting_roots`: the NPC door's sit writes `body.set_sit`, not the
+    /// viewer's `avatar.seat`, so dropping the `sitting_on()` fallback would
+    /// silently drop every NPC sitter from the tally while the viewer test
+    /// above stays green (the second self-review's coverage gap). The seat
+    /// carries an explicit sit target with no range limit, so the sit needs
+    /// no proximity check, as the pin's manual sit does not.
+    #[test]
+    fn an_npc_sitter_counts_the_prim_as_selected() {
+        let owner = Uuid::from_u128(86);
+        let mut seat = crate::xml::blank_part();
+        seat.uuid = Uuid::from_u128(87);
+        seat.owner_id = owner;
+        seat.group_position = [10.0, 2.0, 30.0];
+        seat.shape.pcode = 9;
+        seat.shape.scale = [1.0, 1.0, 1.0];
+        seat.sit_target_position = [0.0, 0.0, 1.0];
+        seat.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        seat.sit_target_active = true;
+        seat.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 12.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        let npc = frame
+            .create_npc(npc_input(
+                Some(Uuid::from_u128(65601)),
+                "Sitter",
+                "Npc",
+                [10.0, 2.0, 30.0],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc's id");
+        assert!(
+            frame
+                .npc_sit(npc, Uuid::from_u128(87))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the sit"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitter on a child part of a runtime linkset — two prims rezzed after
+    /// startup and linked with `ObjectLink` — counts the group as selected
+    /// through `sitting_roots`' `root_of_uuid` runtime fallback, which must
+    /// apply the linkset's `link_of` root as `describe` does: `count_inputs`
+    /// keys the live record by the linkset root and drops every runtime
+    /// member, so the member's own local id would key a sitting set no record
+    /// reads, while the pin counts the group whenever any of its parts holds
+    /// a sitter (`PrimCountModule.AddObject` 209–210, over
+    /// `GetSittingAvatarsCount` 6777). The admitted-linkset test above
+    /// resolves through the stored branch of `root_of_uuid` and cannot see
+    /// this; the first-pass review of Q656 found it.
+    #[test]
+    fn a_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected() {
+        let owner = Uuid::from_u128(88);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let ids = frame.objects.runtime_ids();
+        let (parent, child) = (ids[0], ids[1]);
+        let child_uuid = frame.objects.view(child).unwrap().part.uuid;
+        frame.object_link(owner, parent, vec![child]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// The same runtime-linkset child seat through the NPC door's body seat:
+    /// `sitting_roots`' `sitting_on()` fallback feeds the same
+    /// `root_of_uuid`, so the NPC direction reddens on the same missing
+    /// `link_of` resolution; the first-pass review of Q656 asked for both
+    /// seat directions pinned. The NPC stands at the child's rezzed point,
+    /// inside the pin's direct-sit reach, and the rezzed prim carries the
+    /// `PhysShapeType.prim` shape the no-actor physics branch answers.
+    #[test]
+    fn an_npc_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected() {
+        let owner = Uuid::from_u128(89);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let ids = frame.objects.runtime_ids();
+        let (parent, child) = (ids[0], ids[1]);
+        let child_uuid = frame.objects.view(child).unwrap().part.uuid;
+        frame.object_link(owner, parent, vec![child]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        let npc = frame
+            .create_npc(npc_input(
+                Some(Uuid::from_u128(65602)),
+                "Sitter",
+                "Npc",
+                [128.0, 130.0, 22.25],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc's id");
+        assert!(
+            frame
+                .npc_sit(npc, child_uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the sit"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// The removal stand-up side of the same resolution: the pin's
+    /// `DeleteGroupFromScene` stands every presence a part of the group holds
+    /// (`SceneObjectGroup.cs` 3024-3032), and both stand-up walks read
+    /// [`StoredScene::root_of_uuid`] — so before the fix a sitter on a child
+    /// of a runtime linkset kept its seat reference to a part that had left,
+    /// while the admitted-part stand-up tests resolve through the stored
+    /// branch. The premise and the assertions mirror
+    /// `an_engine_branch_sitter_stands_up_when_its_part_is_deleted`: an
+    /// engine-branch sit (no sit target, so no claim), a plain delete without
+    /// trash, and the presence released. The two prims are rezzed since
+    /// startup — the store never carried their uuids — which is what sends
+    /// `root_of_uuid` to its runtime fallback.
+    #[test]
+    fn a_sitter_on_a_runtime_linkset_child_stands_up_when_the_linkset_is_deleted() {
+        let agent = Uuid::from_u128(7306);
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let root_uuid = Uuid::from_u128(0x7198_0027);
+        let child_uuid = Uuid::from_u128(0x7198_0028);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.local_id = 5001;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.owner_id = agent;
+        root.last_owner_id = agent;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.local_id = 5002;
+        child.group_position = [128.0, 128.0, 25.0];
+        child.owner_id = agent;
+        child.last_owner_id = agent;
+        // No sit target on either part, so the sit takes the engine branch,
+        // whose `PhysicsSit` has no Ferroan host and answers false — as the
+        // pin's BasicPhysics run does, the base `PhysicsScene.SitAvatar`
+        // returning 0 (380-383).
+        let linkset = LinksetPermissions::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&root);
+        scene.objects.insert_runtime(root, update, flags, false);
+        let linkset = LinksetPermissions::from_parts(&child, &[]);
+        let update = StoredPrimUpdate::from_rez(&child, &linkset, child.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&child);
+        scene.objects.insert_runtime(child, update, flags, false);
+        let member = |id: u32| {
+            let view = scene.objects.view(id).expect("the rezzed part");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(
+            scene
+                .objects
+                .commit_link(vec![member(5001), member(5002)], (Uuid::nil(), None))
+        );
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        // The premise, asserted rather than assumed: the presence is seated on
+        // the child and the claim map does not know it.
+        let seated = scene.presences.get(&agent).unwrap();
+        assert!(
+            seated.seat.is_some(),
+            "the engine branch seated the avatar on the linkset's child"
+        );
+        assert_eq!(seated.seat.as_ref().unwrap().part, child_uuid);
+        assert!(
+            !scene.sit_claims.contains_key(&child_uuid),
+            "a part with no sit target records no claim, as seat_avatar's `if explicit` says"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs —
+        // rides `delete_without_trash`, whose stand-up walk reads
+        // `root_of_uuid`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![5001],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(5001).is_none(), "the linkset left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the child part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter on the runtime linkset's child stands up with the group, as the pin stands every sitter up"
+        );
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents()` (`ScenePresence.cs` 3426): the seated
+        // block names the group the sitter sits in, and the stand-up's
+        // corrected block releases the parent.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let parents: Vec<u32> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full.parent),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            parents.contains(&5001),
+            "the seated block names the seat group's root: {parents:?}"
+        );
+        assert_eq!(
+            parents.last().copied(),
+            Some(0),
+            "the stand-up's corrected block releases the parent"
+        );
+    }
+
+    /// The `enqueue_family` side of the same resolution. The pin's
+    /// `RequestObjectPropertiesFamily` resolves the named part to its group
+    /// (`SceneGraph.cs` 1596–1601, `GetGroupByPrim`) and answers with the
+    /// ROOT part's family whichever part was named
+    /// (`SceneObjectGroup.cs` 3989–3991, `SendObjectPropertiesFamilyData`
+    /// over `RootPart`), and the frame's `enqueue_family` reads
+    /// [`StoredScene::root_of_uuid`] for that resolution. Before the fix a
+    /// runtime linkset's child answered its own local id, so the family went
+    /// out for the child instead of the root that stands for the linkset. The
+    /// two prims are rezzed since startup — the store never carried their
+    /// uuids — which is what sends `root_of_uuid` to its runtime fallback; the
+    /// second first-pass review of Q656 found this reader asserted only in
+    /// prose. Reverting the fallback to the part's own local id reddens this
+    /// test on the family's `object_id` alone.
+    #[test]
+    fn a_family_request_on_a_runtime_linkset_child_gets_the_root() {
+        let agent = Uuid::from_u128(7307);
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let root_uuid = Uuid::from_u128(0x7198_0031);
+        let child_uuid = Uuid::from_u128(0x7198_0032);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.local_id = 5011;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.owner_id = agent;
+        root.last_owner_id = agent;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.local_id = 5012;
+        child.group_position = [128.0, 128.0, 25.0];
+        child.owner_id = agent;
+        child.last_owner_id = agent;
+        let linkset = LinksetPermissions::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&root);
+        scene.objects.insert_runtime(root, update, flags, false);
+        let linkset = LinksetPermissions::from_parts(&child, &[]);
+        let update = StoredPrimUpdate::from_rez(&child, &linkset, child.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&child);
+        scene.objects.insert_runtime(child, update, flags, false);
+        let member = |id: u32| {
+            let view = scene.objects.view(id).expect("the rezzed part");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(
+            scene
+                .objects
+                .commit_link(vec![member(5011), member(5012)], (Uuid::nil(), None))
+        );
+
+        // The viewer names the linkset's child; the pin answers the root.
+        apply(
+            Inbound::PropertiesFamily {
+                agent,
+                object_id: child_uuid,
+                request_flags: 0x1,
+            },
+            &mut scene,
+        );
+
+        let drained = feed.drain_properties(10_000);
+        assert_eq!(drained.families.len(), 1, "the family the pin enqueues");
+        let payload = &drained.families[0];
+        let (_, len) = ferroan_protocol::MsgId::decode(payload).unwrap();
+        use ferroan_protocol::Msg;
+        let family =
+            ferroan_protocol::msgs::ObjectPropertiesFamily::decode(&payload[len..]).unwrap();
+        assert_eq!(
+            family.object_data.object_id, root_uuid,
+            "the family is the root's, whichever part was asked"
+        );
+    }
+
+    /// An attachment is not counted (`AddObject` 169–170 skips `IsAttachment`).
+    /// The attachment registry is the flag's writer (Q571a); a rezzed prim the
+    /// registry carries leaves the parcel tally until it is cleared.
+    #[test]
+    fn an_attachment_is_not_counted_on_the_parcel_tally() {
+        let owner = Uuid::from_u128(93);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        frame.objects.set_attachment(local_id, 4);
+        let attached = ask();
+        assert!(
+            attached.contains("<key>OwnerPrims</key><integer />"),
+            "{attached}"
+        );
+        frame.objects.clear_attachment(local_id);
+        let cleared = ask();
+        assert!(
+            cleared.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{cleared}"
+        );
+    }
+
+    /// A buy's `SetOwner` moves the prim between the owner and other buckets on
+    /// the parcel it occupies: the parcel owner buys a stranger's for-sale prim,
+    /// and the next parcel properties count it as the owner's. The pin's
+    /// `PrimCountModule` keeps its stale tally here — `SetOwner`
+    /// (SceneObjectGroup.cs 3918–3944) writes no taint — so Ferroan's on-read
+    /// recount is the fresh one (Q656, docs/found).
+    #[test]
+    fn a_buy_moves_the_count_from_others_to_owner() {
+        let owner = Uuid::from_u128(97);
+        let stranger = Uuid::from_u128(98);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(99);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            frame.objects.parts_of(root).unwrap().0.owner_id,
+            owner,
+            "the transfer moves the owner to the buyer"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OtherPrims</key><integer />"),
+            "{after}"
+        );
+    }
+
+    /// A linkset that moves across a boundary: both parcels' counts follow the
+    /// root, where the group counts. The runtime linkset counts once at its root
+    /// with its member count (Q71), so moving the root moves the whole count
+    /// from the parcel it left to the parcel it entered.
+    #[test]
+    fn a_linkset_moved_across_the_boundary_moves_both_counts() {
+        let owner = Uuid::from_u128(91);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let root = link_part(81, owner, [10.0, 2.0, 30.0]);
+        let child = link_part(82, owner, [12.0, 2.0, 30.0]);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_east_west(owner, flags),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 2.0, 30.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = |west: f32, east: f32| {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west,
+                        south: 0.0,
+                        east,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        let west_before = ask(0.0, 8.0);
+        assert!(
+            west_before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{west_before}"
+        );
+        let east_before = ask(132.0, 140.0);
+        assert!(
+            east_before.contains("<key>OwnerPrims</key><integer />"),
+            "{east_before}"
+        );
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(owner, vec![prim_edit(root_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(root_id).unwrap().part.group_position == crossed
+        });
+        let west_after = ask(0.0, 8.0);
+        assert!(
+            west_after.contains("<key>OwnerPrims</key><integer />"),
+            "{west_after}"
+        );
+        let east_after = ask(132.0, 140.0);
+        assert!(
+            east_after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{east_after}"
         );
     }
 
