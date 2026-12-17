@@ -125,21 +125,27 @@ const ORDER_LSL: [Option<u8>; 128] = {
 /// `IndexOf` answers -1.
 ///
 /// The non-ASCII arm is measured, not reasoned. `char.ToUpperInvariant` at
-/// .NET 10.0.114 over every code point but the surrogates leaves 1,089,981
-/// non-ASCII characters alone and sends 19,890 to a non-ASCII character, and
-/// exactly **one** character's upper-case form is ASCII: U+017F (ſ, the long
-/// s), which .NET sends to 'S' — Unicode's own simple upper-case mapping for
-/// that code point, place 57 in the table. The characters a reading of the
-/// rule would have named are not among them: U+0131 (ı) upper-cases to itself,
-/// U+00DF (ß) to itself and not to "SS", and U+212A (K) to itself, so all
-/// three read -1 at the pin as they do here. The measurement is
-/// `.scratch/casemap`'s whole-space scan, recorded in docs/found/Q447.md.
+/// .NET SDK 10.0.114 (runtime .NET 10.0.15) leaves 62,189 of the 65,408
+/// non-ASCII UTF-16 code units alone and the 2,048 surrogates alone with
+/// them, sends 1,170 to a non-ASCII character, and sends exactly **one** into
+/// ASCII: U+017F (ſ, the long s), which .NET sends to 'S' — Unicode's own
+/// simple upper-case mapping for that code point, place 57 in the table. The
+/// characters a reading of the rule would have named are not among them:
+/// U+0131 (ı) upper-cases to itself, U+00DF (ß) to itself and not to "SS",
+/// and U+212A (K) to itself, so all three read -1 at the pin as they do here.
+/// The scan is `tools/casemap-oracle`, which re-runs it over the unit space
+/// the pin's `Compare` walks and compares the answers against a table
+/// committed in the program; docs/found/Q447.md carries the recorded run.
 ///
-/// .NET also answers 'S' for the sixteen supplementary code points whose low
-/// sixteen bits are 0x017F (U+1017F through U+10017F), all of them unassigned,
-/// which is a table-stride artifact rather than a mapping; this port does not
-/// reproduce it, as no item name a viewer can carry reaches one and following
-/// it would be following a bug (AGENTS.md 1).
+/// No supplementary code point is in the space, and none reaches the pin
+/// either: a `char` is one UTF-16 code unit, so an astral name arrives at
+/// `name1[x]` as its surrogate pair and both halves read -1, as `unit_place`
+/// answers for both. The row's first scratch probe walked code points and
+/// cast with `(char)cp`, which truncates, so it measured each unit of the
+/// sixteen supplementary planes again, printed the iteration counts
+/// (1,089,981 / 19,890 / 17) as characters, and read 'ſ' re-measured sixteen
+/// times as a mapping of the table. The port's answers do not move; the unit
+/// walk is the pin's.
 fn order_place(c: char) -> Option<u8> {
     if c.is_ascii() {
         // An ASCII character upper-cases to an ASCII character, so the cast
