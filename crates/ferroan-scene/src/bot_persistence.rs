@@ -4408,6 +4408,10 @@ mod tests {
         parts: HashSet<Uuid>,
         banned: HashSet<Uuid>,
         owners: HashMap<Uuid, Uuid>,
+        /// A parcel that replaces the create-bit default inside the band, so a
+        /// test can drive a rez refusal (Q633, self-review finding 3). `None`
+        /// keeps the default every other test relies on.
+        parcel: Option<BotParcel>,
     }
 
     impl TestWorld {
@@ -4423,6 +4427,10 @@ mod tests {
             self.owners.insert(bot, owner);
             self
         }
+        fn with_parcel(mut self, parcel: BotParcel) -> Self {
+            self.parcel = Some(parcel);
+            self
+        }
     }
 
     impl BotPersistenceWorld for TestWorld {
@@ -4434,11 +4442,11 @@ mod tests {
         }
         fn parcel_at(&self, x: f32, _y: f32) -> Option<BotParcel> {
             if (0.0..1000.0).contains(&x) {
-                Some(BotParcel {
+                Some(self.parcel.unwrap_or(BotParcel {
                     owner_id: Uuid::nil(),
                     group_id: Uuid::nil(),
                     flags: PARCEL_FLAG_CREATE_OBJECTS,
-                })
+                }))
             } else {
                 None
             }
@@ -4538,6 +4546,27 @@ mod tests {
             row.try_get::<f64, _>("position_x").expect("x"),
             row.try_get::<f64, _>("position_y").expect("y"),
             row.try_get::<f64, _>("position_z").expect("z"),
+        )
+    }
+
+    /// The four rotation columns the pin's save writes (743–752), read back as
+    /// the f64 the REAL columns store, the way [`position_of`] reads the
+    /// position. A save that bound a rotation to the wrong column would not read
+    /// back as the pose's rotation.
+    async fn rotation_of(store: &BotPersistenceStore, bot: Uuid) -> (f64, f64, f64, f64) {
+        let row = sqlx::query(
+            "SELECT rotation_x, rotation_y, rotation_z, rotation_w \
+             FROM persistent_bots WHERE bot_id = ?",
+        )
+        .bind(bot.to_string())
+        .fetch_one(&pool(store).await)
+        .await
+        .expect("a row");
+        (
+            row.try_get::<f64, _>("rotation_x").expect("x"),
+            row.try_get::<f64, _>("rotation_y").expect("y"),
+            row.try_get::<f64, _>("rotation_z").expect("z"),
+            row.try_get::<f64, _>("rotation_w").expect("w"),
         )
     }
 
@@ -4654,6 +4683,24 @@ mod tests {
             "bot2_position",
             position_of(&store, obot(2)).await,
         );
+        // The pin wrote bot 1's four rotation components and the fixture records
+        // that verdict (`bot1_rotation_written`); the store wrote the pose's
+        // rotation to the same four columns, read back here so a wrong bind or
+        // column cannot stay green.
+        let rotation1 = rotation_of(&store, obot(1)).await;
+        let pose_rotation = Quat::from_xyzw(0.5, 0.25, 0.125, 0.0625);
+        assert!(
+            (rotation1.0 - f64::from(pose_rotation.x)).abs() < 1e-6
+                && (rotation1.1 - f64::from(pose_rotation.y)).abs() < 1e-6
+                && (rotation1.2 - f64::from(pose_rotation.z)).abs() < 1e-6
+                && (rotation1.3 - f64::from(pose_rotation.w)).abs() < 1e-6,
+            "the store did not write the pose's rotation to rotation_x..w: {rotation1:?}"
+        );
+        assert!(recorded_bool(
+            &table,
+            "save-positions",
+            "bot1_rotation_written"
+        ));
         // The dirty bot's appearance was rewritten to the pose's bytes; the clean
         // bot's still carries what its create wrote. The fixture records the same
         // two verdicts as flags, against the pin's packed form.
@@ -4854,12 +4901,20 @@ mod tests {
             order.join(","),
             recorded(&table, "respawn-pass", "queue_order")
         );
+        // The stagger and the loaded bot's active flag are read off the fixture,
+        // not hardcoded from the port's own `1000 / max(1, RespawnRate)` formula,
+        // so a divergent interval or a different pinned `RespawnRate` fails here.
         let interval = plan.interval_ms.expect("a timer was started");
+        let recorded_interval = recorded_number(&table, "respawn-pass", "interval_ms") as f64;
         assert!(
-            (interval - 500.0).abs() < 1e-6,
-            "the interval is {interval}"
+            (interval - recorded_interval).abs() < 1e-6,
+            "the interval is {interval}, the pin recorded {recorded_interval}"
         );
-        assert_eq!(active_flag(&store, obot(1)).await, 1);
+        assert_eq!(
+            active_flag(&store, obot(1)).await,
+            recorded_number(&table, "respawn-pass", "bot1_active_after_load"),
+            "the loaded bot's active flag"
+        );
         // The dequeue answers the same order and drains.
         assert_eq!(store.respawn_next().expect("first").bot_id, obot(1));
         assert_eq!(store.respawn_next().expect("second").bot_id, obot(2));
@@ -4893,6 +4948,129 @@ mod tests {
             reason_of(&store, obot(4)).await,
             recorded(&table, "respawn-pass", "bad_bot4_reason")
         );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// `check_rez_rights` (571–592) directly: the three clauses in the pin's
+    /// order, the two parcel-flag constants and the refusal. The oracle records
+    /// no `CheckRezRights` verdict — it is a private method the doubles reach
+    /// only through `ValidateForRespawn` — so the clauses are checked against the
+    /// cited C# lines the port transcribes, and `permission_denied` is exercised
+    /// end to end by the refusal test below.
+    #[test]
+    fn the_rez_rights_clauses_match_the_pin() {
+        let owner = obot(1);
+        let stranger = obot(2);
+        let group = oparcel(9);
+        // 576–577: the parcel's owner may always rez, whatever the flags.
+        assert!(check_rez_rights(
+            owner,
+            &BotParcel {
+                owner_id: owner,
+                group_id: Uuid::nil(),
+                flags: 0
+            },
+            Uuid::nil()
+        ));
+        // 587–588: anyone on a parcel carrying the create bit.
+        assert!(check_rez_rights(
+            owner,
+            &BotParcel {
+                owner_id: Uuid::nil(),
+                group_id: Uuid::nil(),
+                flags: PARCEL_FLAG_CREATE_OBJECTS
+            },
+            Uuid::nil()
+        ));
+        // 580–585: a group member whose group carries the group rez bit.
+        assert!(check_rez_rights(
+            owner,
+            &BotParcel {
+                owner_id: Uuid::nil(),
+                group_id: group,
+                flags: PARCEL_FLAG_CREATE_GROUP_OBJECTS
+            },
+            group
+        ));
+        // The group bit alone does not rez a non-member: the group clause needs
+        // the agent's own group to match, and with no create bit there is no
+        // third clause to fall through to.
+        assert!(!check_rez_rights(
+            owner,
+            &BotParcel {
+                owner_id: Uuid::nil(),
+                group_id: group,
+                flags: PARCEL_FLAG_CREATE_GROUP_OBJECTS
+            },
+            Uuid::nil()
+        ));
+        // The refusal: not the owner, in no group, no create bit.
+        assert!(!check_rez_rights(
+            owner,
+            &BotParcel {
+                owner_id: stranger,
+                group_id: Uuid::nil(),
+                flags: 0
+            },
+            Uuid::nil()
+        ));
+    }
+
+    /// The `permission_denied` refusal end to end (1031–1032): a record under a
+    /// parcel that grants no rez rights is deactivated `permission_denied` and
+    /// never queued. The default `TestWorld` parcel always grants the create bit,
+    /// so this is the world that denies it.
+    #[tokio::test]
+    async fn the_rez_refusal_deactivates_the_record() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-rez-denied");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&oracle_write(5, 1, 1)).await,
+            BotPersistError::Ok
+        );
+        // A parcel owned by no one, in no group, with neither rez bit.
+        let world = TestWorld::default()
+            .with_part(oobject(5))
+            .with_parcel(BotParcel {
+                owner_id: Uuid::nil(),
+                group_id: Uuid::nil(),
+                flags: 0,
+            });
+        let plan = store.load_persistent_bots(&world).await;
+        assert!(plan.queue.is_empty());
+        assert_eq!(active_flag(&store, obot(5)).await, 0);
+        assert_eq!(reason_of(&store, obot(5)).await, "permission_denied");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The region-cap refusal in `ValidateForRespawn` (1038–1043), at the load:
+    /// the clause reads the in-memory persistent set `SetPersistent` filled, so a
+    /// reload of a store already at its cap refuses the record `cap_exceeded`
+    /// rather than queueing it. `the_region_cap_refuses_at_the_cap_and_admits_below_it`
+    /// tests the same clause at the write; this is its load-side half.
+    #[tokio::test]
+    async fn the_region_cap_refuses_a_reload_when_the_set_is_full() {
+        let mut config = enabled();
+        config.max_per_region = 1;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-respawn-cap");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&oracle_write(1, 1, 1)).await,
+            BotPersistError::Ok
+        );
+        // The set now holds the one record the cap allows, so the reload's
+        // validation sees `count >= cap` and refuses it.
+        let world = TestWorld::default().with_part(oobject(1));
+        let plan = store.load_persistent_bots(&world).await;
+        assert!(plan.queue.is_empty());
+        assert_eq!(active_flag(&store, obot(1)).await, 0);
+        assert_eq!(reason_of(&store, obot(1)).await, "cap_exceeded");
         store.close().await;
         dir.assert_removed();
     }

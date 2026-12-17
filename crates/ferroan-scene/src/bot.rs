@@ -1568,6 +1568,29 @@ mod tests {
         let lines = list_persistent_bots(&[no_expiry]);
         assert!(lines[3].ends_with("never"), "a null expiry reads never");
 
+        // The `F0` position rounds ties to even, as .NET 10's `F0` does — the
+        // pin runs on net10.0 and this was measured on 10.0.114, where
+        // `128.5f.ToString("F0")` is "128", `2.5f` is "2" and `0.5f` is "0",
+        // not the away-from-zero "129"/"3"/"1". Rust's `{:.0}` rounds the same
+        // way, so a position of 128.5 renders `<128,…>` here and at the pin
+        // alike; a rounding that went away from zero would write `<129,3,1>`.
+        let tie = ActiveBot {
+            bot_id,
+            owner_id,
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            position: glam::Vec3::new(128.5, 2.5, 0.5),
+            parcel_id: Uuid::nil(),
+            created_at: moment,
+            expires_at: Some(moment),
+        };
+        let lines = list_persistent_bots(&[tie]);
+        assert!(
+            lines[3].contains("<128,2,0>"),
+            "the F0 tie rounds to even, as .NET 10 and Rust both do: {}",
+            lines[3]
+        );
+
         // The clear, with and without the owner filter (1877–1886).
         assert_eq!(clear_persistent_bots(3, None), "Cleared 3 persistent bots");
         assert_eq!(
