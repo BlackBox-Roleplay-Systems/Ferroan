@@ -26,8 +26,8 @@
 //! to the one commit that moved the run,
 //! `83becf414210cffdb4c595c7585e70114d731774`, and refuses any other: the
 //! run's bounds `RUN_START`/`RUN_END` are line numbers in that commit's
-//! parent, and no later image — the branch tip after the two merge rounds,
-//! where main's additions grew the run to 563 lines and moved it — has them.
+//! parent, and no later image — the branch tip after the four merge rounds,
+//! where main's additions grew the run to 567 lines and moved it — has them.
 //!
 //! `verify-sort <commit>` re-proves the sort the same way: every
 //! `enum Request` variant and every `match request` arm is hashed — the hash
@@ -37,7 +37,7 @@
 //! lists must be in name order afterwards. It is pinned to the one commit
 //! that wrote the sort, `8c579463738415842f7831e7780cc3694b109c4d`, and
 //! refuses any other: `VARIANTS`, `ARMS` and `SORTED_LINES` are that
-//! commit's counts, and the merged images hold 144 variants and 143 arms,
+//! commit's counts, and the merged images hold 148 variants and 147 arms,
 //! so a later commit would report failures that mean nothing.
 //!
 //! None of the three is part of `cargo xtask check`; the record names the
@@ -2182,11 +2182,24 @@ mod tests {
         // A clean checkout has no `.scratch/`, and the record's `--json`
         // path sits under one: the write creates the directory instead of
         // failing after the whole measurement.
+        //
+        // The guard removes the scratch directory on every path, including
+        // a panicking assertion below, so a failed run leaves nothing behind
+        // in the system temp root; the final line proves the success path's
+        // cleanup rather than trusting the guard silently.
         let dir = std::env::temp_dir().join(format!("q795a-json-report-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
+        struct ScratchDir(std::path::PathBuf);
+        impl Drop for ScratchDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let guard = ScratchDir(dir.clone());
         let path = dir.join(".scratch").join("q795-measure.json");
         write_json_report(&path, "{}").expect("the report writes into a directory it creates");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
-        std::fs::remove_dir_all(&dir).expect("the scratch dir cleans up");
+        drop(guard);
+        assert!(!dir.exists(), "the guard left the scratch directory behind");
     }
 }
