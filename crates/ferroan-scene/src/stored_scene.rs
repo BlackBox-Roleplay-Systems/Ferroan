@@ -446,6 +446,17 @@ fn scene_prim(
         // (`SceneObjectPart.cs` 5074–5075).
         friction: part.friction,
         restitution: part.restitution,
+        // `AddToPhysics` hands the byte to the root part only
+        // (`SceneObjectPart.cs` 5078–5082), and `SetAxisRotation` writes the
+        // root's part only (`SceneObjectGroup.cs` 6147–6183), so a child
+        // never carries locks of its own: the stored byte is the root's
+        // (`ObjectPart.rotation_axis_locks`, the `RotationAxisLocks` column),
+        // and the scene masks it as `LockAngularMotion` masks it.
+        rotation_axis_locks: if part.local_id == root.local_id {
+            part.rotation_axis_locks
+        } else {
+            0
+        },
     })
 }
 
@@ -8974,6 +8985,44 @@ mod backup_tests {
         let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
         assert_eq!(prims.len(), 1);
         assert!(prims[0].physical && prims[0].shape_none && !prims[0].convex);
+    }
+
+    /// Q125 (P3.44): the stored `RotationAxisLocks` byte reaches physics on
+    /// the root alone. `AddToPhysics` hands the locks to the root only
+    /// (`SceneObjectPart.cs` 5078–5082), and `SetAxisRotation` writes the
+    /// byte to `RootPart` and nowhere else (`SceneObjectGroup.cs`
+    /// 6147–6183), so a child never holds one in the pin: its physics entry
+    /// stays at zero whatever the stored part says, and the worker's
+    /// forwarding has no child byte to find.
+    #[test]
+    fn stored_locks_reach_the_root_prim_only() {
+        let mut root = box_part(1, [1.0; 3]);
+        root.flags = super::PHYSICS;
+        root.rotation_axis_locks = 0x0E;
+        let mut child = box_part(2, [1.0; 3]);
+        child.offset = [2.0, 0.0, 0.0];
+        child.rotation_axis_locks = 0x04;
+        let scene = admit(vec![root, child]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let prims = scene.physics_prims(root_id);
+        assert_eq!(prims.len(), 2);
+        let root_prim = prims
+            .iter()
+            .find(|prim| prim.local == root_id)
+            .expect("the root's prim");
+        let child_prim = prims
+            .iter()
+            .find(|prim| prim.local == child_id)
+            .expect("the child's prim");
+        assert_eq!(
+            root_prim.rotation_axis_locks, 0x0E,
+            "the root did not carry its stored byte"
+        );
+        assert_eq!(
+            child_prim.rotation_axis_locks, 0,
+            "a child carried a byte to physics"
+        );
     }
 
     /// A deleted group is marked for the frame's next physics sync, and then
