@@ -47450,10 +47450,14 @@ mod tests {
     /// owner asking the access bit, the mask gate (689-690),
     /// `CanEditParcelProperties` (716-717), `UpdateAccessList` (719) and the
     /// `UpdateLandObject` map replace (721-723) — and the instant is the
-    /// injected wall clock (Q510's seam), so the reap's `< now` edge is the
-    /// fixture's and not the host's. Without the reap this update is refused
-    /// under `region.parcel-access-update` and the parcel keeps all 65,536 rows
-    /// it can never reply with, which is the starvation the reap ends.
+    /// injected wall clock (Q510's seam), so the rows are expired by
+    /// construction and not by the host clock's accident. Without the reap this
+    /// update is refused under `region.parcel-access-update` and the parcel
+    /// keeps all 65,536 rows it can never reply with, which is the starvation
+    /// the reap ends. The predicate's `< now` edge is
+    /// `parcels::access::tests::the_reap_is_the_pins_removal_predicate`'s, not
+    /// this case's: a row ten seconds past the instant is expired under any
+    /// reading of the edge.
     #[tokio::test]
     async fn an_update_reaches_a_parcel_full_of_expired_rows() {
         let parcels = loaded_region_parcels().await;
@@ -47471,10 +47475,21 @@ mod tests {
         let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
         // At the cap, and every row ten seconds past the injected instant: no
         // reply carries them (1085) and the pin's reap would have taken them.
+        //
+        // They stand under the **ban** word while the packet asks the access
+        // one, and that is what reaches the cap at all. The transaction id is
+        // new to this parcel, so the pin's first-packet clear runs (1126-1139)
+        // and it keeps a row only where the stored flags do not touch the
+        // packet's; seed them under the packet's own word and the clear empties
+        // the list before the cap is ever measured. The unit case in
+        // `parcels::access` reaches it the other way, priming the cache so the
+        // clear does not run. The reap itself is flag-blind — 2126-2129 removes
+        // by expiry alone — so a ban parcel's expired rows go under an access
+        // update exactly as an access parcel's would.
         seeded.access = (0..crate::parcels::access::MAX_PARCEL_ACCESS)
             .map(|index| LandAccess {
                 agent: Uuid::from_u128(index as u128 + 1),
-                flags: 1,
+                flags: 2,
                 expires: (REF - 10) as i32,
             })
             .collect();
