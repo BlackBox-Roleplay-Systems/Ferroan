@@ -14513,10 +14513,11 @@ impl Scene {
         let Some(parcels) = &self.parcels else {
             return HashMap::new();
         };
-        let (selected, live, shadowed) = self.objects.count_inputs();
+        let (selected, live, shadowed, attached) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
+                root: prim.root,
                 local_id: prim.local_id,
                 position: prim.position,
                 owner: prim.owner,
@@ -14526,8 +14527,48 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        let posed = self.objects.posed_root_positions();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed, &shadowed)
+        let posed = self.objects.posed_roots();
+        let sitting = self.sitting_roots();
+        crate::parcels::prim_counts(
+            parcels,
+            &self.groups,
+            &selected,
+            &live,
+            &posed,
+            &shadowed,
+            &sitting,
+            &attached,
+        )
+    }
+
+    /// The roots of the groups a sitting avatar occupies, across the viewer's
+    /// `avatar.seat` and the NPC door's body seat, keyed by root local id. The
+    /// parcel tally counts a group as selected when its `GetSittingAvatarsCount`
+    /// is non-zero (`PrimCountModule.AddObject` 209–210), and that count covers
+    /// every sitter on any part of the group, so a seat on a child part resolves
+    /// to the root here as [`Self::sitters_of_group`] does. Both the stored
+    /// branch and the runtime fallback of [`StoredScene::root_of_uuid`] resolve
+    /// the linkset root — the fallback through `link_of` (Q656) — so a sitter
+    /// on a rezzed linkset's child counts the group like an admitted one's.
+    fn sitting_roots(&self) -> HashSet<u32> {
+        let mut roots = HashSet::new();
+        for avatar in self.presences.values() {
+            if avatar.body.child_agent() {
+                continue;
+            }
+            let part = avatar
+                .seat
+                .as_ref()
+                .map(|seat| seat.part)
+                .or_else(|| avatar.body.sitting_on().map(|sitting| sitting.part));
+            let Some(part) = part else {
+                continue;
+            };
+            if let Some(root) = self.objects.root_of_uuid(part) {
+                roots.insert(root);
+            }
+        }
+        roots
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -15157,10 +15198,11 @@ impl Scene {
         // (`select_over`) — and sorted by local id so a replay is
         // deterministic (the pin's `primsOverMe` is an insertion-ordered list
         // a rebuild reshuffles).
-        let (_, live, shadowed) = self.objects.count_inputs();
+        let (_, live, shadowed, _) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
+                root: prim.root,
                 local_id: prim.local_id,
                 position: prim.position,
                 owner: prim.owner,
@@ -15170,7 +15212,12 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        let posed = self.objects.posed_root_positions();
+        let posed: HashMap<u32, [f32; 3]> = self
+            .objects
+            .posed_roots()
+            .into_iter()
+            .map(|(root_id, posed_root)| (root_id, posed_root.position))
+            .collect();
         let mut roots = crate::parcels::select_over(
             &map,
             &self.groups,
@@ -63212,6 +63259,927 @@ mod tests {
         assert!(
             after.contains("<key>OwnerPrims</key><integer>2</integer>"),
             "{after}"
+        );
+    }
+
+    /// A sitting avatar counts the prim as selected (`AddObject` 209–210:
+    /// `IsSelected || GetSittingAvatarsCount() > 0`). The seat carries an
+    /// explicit sit target with no range limit, so the sit succeeds without a
+    /// proximity check, and the sitter does not remove the prim from the
+    /// owner's tally.
+    #[test]
+    fn a_sitting_avatar_counts_the_prim_as_selected() {
+        let owner = Uuid::from_u128(95);
+        let mut seat = crate::xml::blank_part();
+        seat.uuid = Uuid::from_u128(96);
+        seat.owner_id = owner;
+        seat.group_position = [10.0, 2.0, 30.0];
+        seat.shape.pcode = 9;
+        seat.shape.scale = [1.0, 1.0, 1.0];
+        seat.sit_target_position = [0.0, 0.0, 1.0];
+        seat.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        seat.sit_target_active = true;
+        seat.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 12.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, Uuid::from_u128(96), [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitter on a child part selects the whole linkset: the pin's
+    /// `GetSittingAvatarsCount` covers every sitter on any part of the group,
+    /// and the fixture's `sitting-on-child-counts` case answers Selected += 2
+    /// for a two-part group with a sitter on the child. The resolution under
+    /// test is `sitting_roots`' `root_of_uuid` — the seated part's own local
+    /// id would key a set the group's root never reads, and every other test
+    /// here seats the root or hands the root-keyed set in directly (the
+    /// second self-review's coverage gap).
+    #[test]
+    fn a_sitter_on_a_child_part_selects_the_whole_linkset() {
+        let owner = Uuid::from_u128(85);
+        let root = link_part(83, owner, [10.0, 2.0, 30.0]);
+        let mut child = link_part(84, owner, [12.0, 2.0, 30.0]);
+        child.sit_target_position = [0.0, 0.0, 1.0];
+        child.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child.sit_target_active = true;
+        child.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 14.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, Uuid::from_u128(84), [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitting NPC counts the prim as selected through the body-seat branch
+    /// of `sitting_roots`: the NPC door's sit writes `body.set_sit`, not the
+    /// viewer's `avatar.seat`, so dropping the `sitting_on()` fallback would
+    /// silently drop every NPC sitter from the tally while the viewer test
+    /// above stays green (the second self-review's coverage gap). The seat
+    /// carries an explicit sit target with no range limit, so the sit needs
+    /// no proximity check, as the pin's manual sit does not.
+    #[test]
+    fn an_npc_sitter_counts_the_prim_as_selected() {
+        let owner = Uuid::from_u128(86);
+        let mut seat = crate::xml::blank_part();
+        seat.uuid = Uuid::from_u128(87);
+        seat.owner_id = owner;
+        seat.group_position = [10.0, 2.0, 30.0];
+        seat.shape.pcode = 9;
+        seat.shape.scale = [1.0, 1.0, 1.0];
+        seat.sit_target_position = [0.0, 0.0, 1.0];
+        seat.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        seat.sit_target_active = true;
+        seat.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 12.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        let npc = frame
+            .create_npc(npc_input(
+                Some(Uuid::from_u128(65601)),
+                "Sitter",
+                "Npc",
+                [10.0, 2.0, 30.0],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc's id");
+        assert!(
+            frame
+                .npc_sit(npc, Uuid::from_u128(87))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the sit"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitter on a child part of a runtime linkset — two prims rezzed after
+    /// startup and linked with `ObjectLink` — counts the group as selected
+    /// through `sitting_roots`' `root_of_uuid` runtime fallback, which must
+    /// apply the linkset's `link_of` root as `describe` does: `count_inputs`
+    /// keys the live record by the linkset root and drops every runtime
+    /// member, so the member's own local id would key a sitting set no record
+    /// reads, while the pin counts the group whenever any of its parts holds
+    /// a sitter (`PrimCountModule.AddObject` 209–210, over
+    /// `GetSittingAvatarsCount` 6777). The admitted-linkset test above
+    /// resolves through the stored branch of `root_of_uuid` and cannot see
+    /// this; the first-pass review of Q656 found it.
+    #[test]
+    fn a_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected() {
+        let owner = Uuid::from_u128(88);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let ids = frame.objects.runtime_ids();
+        let (parent, child) = (ids[0], ids[1]);
+        let child_uuid = frame.objects.view(child).unwrap().part.uuid;
+        frame.object_link(owner, parent, vec![child]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// The same runtime-linkset child seat through the NPC door's body seat:
+    /// `sitting_roots`' `sitting_on()` fallback feeds the same
+    /// `root_of_uuid`, so the NPC direction reddens on the same missing
+    /// `link_of` resolution; the first-pass review of Q656 asked for both
+    /// seat directions pinned. The NPC stands at the child's rezzed point,
+    /// inside the pin's direct-sit reach, and the rezzed prim carries the
+    /// `PhysShapeType.prim` shape the no-actor physics branch answers.
+    #[test]
+    fn an_npc_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected() {
+        let owner = Uuid::from_u128(89);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let ids = frame.objects.runtime_ids();
+        let (parent, child) = (ids[0], ids[1]);
+        let child_uuid = frame.objects.view(child).unwrap().part.uuid;
+        frame.object_link(owner, parent, vec![child]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        let npc = frame
+            .create_npc(npc_input(
+                Some(Uuid::from_u128(65602)),
+                "Sitter",
+                "Npc",
+                [128.0, 130.0, 22.25],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc's id");
+        assert!(
+            frame
+                .npc_sit(npc, child_uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the sit"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// The removal stand-up side of the same resolution: the pin's
+    /// `DeleteGroupFromScene` stands every presence a part of the group holds
+    /// (`SceneObjectGroup.cs` 3024-3032), and both stand-up walks read
+    /// [`StoredScene::root_of_uuid`] — so before the fix a sitter on a child
+    /// of a runtime linkset kept its seat reference to a part that had left,
+    /// while the admitted-part stand-up tests resolve through the stored
+    /// branch. The premise and the assertions mirror
+    /// `an_engine_branch_sitter_stands_up_when_its_part_is_deleted`: an
+    /// engine-branch sit (no sit target, so no claim), a plain delete without
+    /// trash, and the presence released. The two prims are rezzed since
+    /// startup — the store never carried their uuids — which is what sends
+    /// `root_of_uuid` to its runtime fallback.
+    #[test]
+    fn a_sitter_on_a_runtime_linkset_child_stands_up_when_the_linkset_is_deleted() {
+        let agent = Uuid::from_u128(7306);
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let root_uuid = Uuid::from_u128(0x7198_0027);
+        let child_uuid = Uuid::from_u128(0x7198_0028);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.local_id = 5001;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.owner_id = agent;
+        root.last_owner_id = agent;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.local_id = 5002;
+        child.group_position = [128.0, 128.0, 25.0];
+        child.owner_id = agent;
+        child.last_owner_id = agent;
+        // No sit target on either part, so the sit takes the engine branch,
+        // whose `PhysicsSit` has no Ferroan host and answers false — as the
+        // pin's BasicPhysics run does, the base `PhysicsScene.SitAvatar`
+        // returning 0 (380-383).
+        let linkset = LinksetPermissions::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&root);
+        scene.objects.insert_runtime(root, update, flags, false);
+        let linkset = LinksetPermissions::from_parts(&child, &[]);
+        let update = StoredPrimUpdate::from_rez(&child, &linkset, child.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&child);
+        scene.objects.insert_runtime(child, update, flags, false);
+        let member = |id: u32| {
+            let view = scene.objects.view(id).expect("the rezzed part");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(
+            scene
+                .objects
+                .commit_link(vec![member(5001), member(5002)], (Uuid::nil(), None))
+        );
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        // The premise, asserted rather than assumed: the presence is seated on
+        // the child and the claim map does not know it.
+        let seated = scene.presences.get(&agent).unwrap();
+        assert!(
+            seated.seat.is_some(),
+            "the engine branch seated the avatar on the linkset's child"
+        );
+        assert_eq!(seated.seat.as_ref().unwrap().part, child_uuid);
+        assert!(
+            !scene.sit_claims.contains_key(&child_uuid),
+            "a part with no sit target records no claim, as seat_avatar's `if explicit` says"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs —
+        // rides `delete_without_trash`, whose stand-up walk reads
+        // `root_of_uuid`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![5001],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(5001).is_none(), "the linkset left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the child part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter on the runtime linkset's child stands up with the group, as the pin stands every sitter up"
+        );
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents()` (`ScenePresence.cs` 3426): the seated
+        // block names the group the sitter sits in, and the stand-up's
+        // corrected block releases the parent.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let parents: Vec<u32> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full.parent),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            parents.contains(&5001),
+            "the seated block names the seat group's root: {parents:?}"
+        );
+        assert_eq!(
+            parents.last().copied(),
+            Some(0),
+            "the stand-up's corrected block releases the parent"
+        );
+    }
+
+    /// The `enqueue_family` side of the same resolution. The pin's
+    /// `RequestObjectPropertiesFamily` resolves the named part to its group
+    /// (`SceneGraph.cs` 1596–1601, `GetGroupByPrim`) and answers with the
+    /// ROOT part's family whichever part was named
+    /// (`SceneObjectGroup.cs` 3989–3991, `SendObjectPropertiesFamilyData`
+    /// over `RootPart`), and the frame's `enqueue_family` reads
+    /// [`StoredScene::root_of_uuid`] for that resolution. Before the fix a
+    /// runtime linkset's child answered its own local id, so the family went
+    /// out for the child instead of the root that stands for the linkset. The
+    /// two prims are rezzed since startup — the store never carried their
+    /// uuids — which is what sends `root_of_uuid` to its runtime fallback; the
+    /// second first-pass review of Q656 found this reader asserted only in
+    /// prose. Reverting the fallback to the part's own local id reddens this
+    /// test on the family's `object_id` alone.
+    #[test]
+    fn a_family_request_on_a_runtime_linkset_child_gets_the_root() {
+        let agent = Uuid::from_u128(7307);
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let root_uuid = Uuid::from_u128(0x7198_0031);
+        let child_uuid = Uuid::from_u128(0x7198_0032);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.local_id = 5011;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.owner_id = agent;
+        root.last_owner_id = agent;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.local_id = 5012;
+        child.group_position = [128.0, 128.0, 25.0];
+        child.owner_id = agent;
+        child.last_owner_id = agent;
+        let linkset = LinksetPermissions::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&root);
+        scene.objects.insert_runtime(root, update, flags, false);
+        let linkset = LinksetPermissions::from_parts(&child, &[]);
+        let update = StoredPrimUpdate::from_rez(&child, &linkset, child.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&child);
+        scene.objects.insert_runtime(child, update, flags, false);
+        let member = |id: u32| {
+            let view = scene.objects.view(id).expect("the rezzed part");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(
+            scene
+                .objects
+                .commit_link(vec![member(5011), member(5012)], (Uuid::nil(), None))
+        );
+
+        // The viewer names the linkset's child; the pin answers the root.
+        apply(
+            Inbound::PropertiesFamily {
+                agent,
+                object_id: child_uuid,
+                request_flags: 0x1,
+            },
+            &mut scene,
+        );
+
+        let drained = feed.drain_properties(10_000);
+        assert_eq!(drained.families.len(), 1, "the family the pin enqueues");
+        let payload = &drained.families[0];
+        let (_, len) = ferroan_protocol::MsgId::decode(payload).unwrap();
+        use ferroan_protocol::Msg;
+        let family =
+            ferroan_protocol::msgs::ObjectPropertiesFamily::decode(&payload[len..]).unwrap();
+        assert_eq!(
+            family.object_data.object_id, root_uuid,
+            "the family is the root's, whichever part was asked"
+        );
+    }
+
+    /// An attachment is not counted (`AddObject` 169–170 skips `IsAttachment`).
+    /// The attachment registry is the flag's writer (Q571a); a rezzed prim the
+    /// registry carries leaves the parcel tally until it is cleared.
+    #[test]
+    fn an_attachment_is_not_counted_on_the_parcel_tally() {
+        let owner = Uuid::from_u128(93);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        frame.objects.set_attachment(local_id, 4);
+        let attached = ask();
+        assert!(
+            attached.contains("<key>OwnerPrims</key><integer />"),
+            "{attached}"
+        );
+        frame.objects.clear_attachment(local_id);
+        let cleared = ask();
+        assert!(
+            cleared.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{cleared}"
+        );
+    }
+
+    /// A buy's `SetOwner` moves the prim between the owner and other buckets on
+    /// the parcel it occupies: the parcel owner buys a stranger's for-sale prim,
+    /// and the next parcel properties count it as the owner's. The pin's
+    /// `PrimCountModule` keeps its stale tally here — `SetOwner`
+    /// (SceneObjectGroup.cs 3918–3944) writes no taint — so Ferroan's on-read
+    /// recount is the fresh one (Q656, docs/found).
+    #[test]
+    fn a_buy_moves_the_count_from_others_to_owner() {
+        let owner = Uuid::from_u128(97);
+        let stranger = Uuid::from_u128(98);
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(99);
+        part.name = "stranger's box".to_owned();
+        part.owner_id = stranger;
+        part.group_id = Uuid::nil();
+        part.group_position = [130.0, 130.0, 30.0];
+        part.shape.pcode = 9;
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        part.sale_price = 0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }],
+        );
+        frame
+            .set_money_config(crate::money::MoneyModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.set_propagate_permissions(false);
+        frame.set_bypass_permissions(true);
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([130.0, 130.0, 25.0]));
+        frame
+            .arrive(owner, pose_at([130.0, 130.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 6);
+        let root = frame.stored_groups()[0].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .object_buy(
+                owner,
+                Uuid::nil(),
+                vec![(root, crate::buy::SALE_TYPE_ORIGINAL, 0)],
+            )
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            frame.objects.parts_of(root).unwrap().0.owner_id,
+            owner,
+            "the transfer moves the owner to the buyer"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OtherPrims</key><integer />"),
+            "{after}"
+        );
+    }
+
+    /// A linkset that moves across a boundary: both parcels' counts follow the
+    /// root, where the group counts. The runtime linkset counts once at its root
+    /// with its member count (Q71), so moving the root moves the whole count
+    /// from the parcel it left to the parcel it entered.
+    #[test]
+    fn a_linkset_moved_across_the_boundary_moves_both_counts() {
+        let owner = Uuid::from_u128(91);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let root = link_part(81, owner, [10.0, 2.0, 30.0]);
+        let child = link_part(82, owner, [12.0, 2.0, 30.0]);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_east_west(owner, flags),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 2.0, 30.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = |west: f32, east: f32| {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west,
+                        south: 0.0,
+                        east,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+        let west_before = ask(0.0, 8.0);
+        assert!(
+            west_before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{west_before}"
+        );
+        let east_before = ask(132.0, 140.0);
+        assert!(
+            east_before.contains("<key>OwnerPrims</key><integer />"),
+            "{east_before}"
+        );
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(owner, vec![prim_edit(root_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(root_id).unwrap().part.group_position == crossed
+        });
+        let west_after = ask(0.0, 8.0);
+        assert!(
+            west_after.contains("<key>OwnerPrims</key><integer />"),
+            "{west_after}"
+        );
+        let east_after = ask(132.0, 140.0);
+        assert!(
+            east_after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{east_after}"
         );
     }
 
