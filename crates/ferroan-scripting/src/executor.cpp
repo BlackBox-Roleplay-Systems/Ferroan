@@ -9533,6 +9533,7 @@ int ran_code(int event) {
     // 542-549 at Pin10), delivered by the start sequence between the
     // state_entry and the arrival changed.
     case Luau::LSLEvent::OnRez: return FERROAN_RAN_ON_REZ;
+    case Luau::LSLEvent::LinkMessage: return FERROAN_RAN_LINK_MESSAGE;
     default: return 0;
     }
 }
@@ -10614,6 +10615,20 @@ struct HeadEvent {
     // fits. The pointer stays valid for the call only, as the others do.
     const uint8_t *email = nullptr;
     size_t email_len = 0;
+    // The `link_message` event's four arguments (Q243): the sender prim's
+    // link number, `num`, `str` and `id`. The pin builds them in this order
+    // (LSLSystemAPI.cs 3081-3082 at Pin10 — `m_host.LinkNum`, `num`,
+    // `str ?? string.Empty`, `id ?? UUID.Zero.ToString()`) and the handler's
+    // own parameters are the same four in the same order
+    // (SupportedEventList.cs 181-186's `{Integer, Integer, String, Key}`, the
+    // engine's declaration the same, builtins.txt 1640 at SLua a02d459a). The
+    // event's detect array is the empty one the call builds
+    // (`new DetectParams[0]`, 3083), so the head carries no array.
+    int32_t lm_sender = 0;
+    int32_t lm_num = 0;
+    const uint8_t *lm_text = nullptr;
+    size_t lm_text_len = 0;
+    const uint8_t *lm_key = nullptr; // 16 bytes
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -10775,6 +10790,31 @@ void push_email_args(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, num_left);
 }
 
+// The `link_message()` handler's four arguments (integer sender_num, integer
+// num, string str, key id), pushed from the head the drive was handed (Q243).
+// The order and the types are the pin's: `LSLSystemAPI.cs` 3081-3082 builds
+// them as `m_host.LinkNum`, `num`, `str ?? string.Empty` and
+// `id ?? UUID.Zero.ToString()`, the pin's Phlox event table declares the
+// handler `link_message(integer sender_num, integer num, string str, key id)`
+// (`SupportedEventList.cs` 181-186 at Pin10,
+// `{Integer, Integer, String, Key}`), and the engine's own declaration is the
+// same (`builtins.txt` 1640 at SLua a02d459a). The sender is the sender prim's
+// link number, not the link number the call targeted, and Phlox sends it as it
+// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a
+// divergence from the Phlox reference this row does not reproduce (D124). The
+// key is the caller's 16 bytes, pushed the way the listen handler's key is
+// (`luaSL_pushuuidbytes`), so the handler's own `(string)id` and `==` behave as
+// the pin's: the text formats back to the hyphenated UUID and the comparison
+// compares the interned userdata. The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_link_message_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->lm_sender);
+    luaSL_pushnativeinteger(handler, head->lm_num);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
+    luaSL_pushuuidbytes(handler, head->lm_key);
+}
+
 // Why a drive stopped.
 struct DriveOutcome {
     // The start sequence ran to its end: no pending event, no active
@@ -10929,13 +10969,16 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // fetch answer's DATASERVER (Q375), the query key and the
                 // answer's text the region's notecard fan-out posted — or the
                 // prim's EMAIL (Q273a), the mail one script took off the
-                // queue every script of the prim shares. A timer request
-                // recorded during this drive already removed a TIMER —
-                // SetTimer's RemovePendingTimerEvent
-                // (PhloxExecutionScheduler.cs 1248) runs while the handler
-                // is in flight, before this delivery point — and a state
-                // without the handler drops it, as the pin's delivery does
-                // (ProcessEventQueue's FindEventHandler null, 1811).
+                // queue every script of the prim shares — or the region's
+                // LINK_MESSAGE (Q243), which every script of the targeted prim
+                // is posted. A timer request recorded during this drive
+                // already removed a TIMER — SetTimer's RemovePendingTimerEvent
+                // (PhloxExecutionScheduler.cs 1248) runs while the handler is
+                // in flight, before this delivery point — and a state without
+                // the handler drops it, as the pin's delivery does
+                // (ProcessEventQueue's FindEventHandler null, 1811): the plain
+                // script of P4.19e's recording, which has no link_message
+                // handler, is dropped that way.
                 if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
                     out.head_outcome = FERROAN_HEAD_REPLACED;
                     // The drive ends only when nothing is left: a dataserver
@@ -10970,6 +11013,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     // head, as the dispatch below reads them.
                     bit = Luau::LSLEventBit::Dataserver;
                     event = Luau::LSLEvent::Dataserver;
+                    break;
+                case FERROAN_HEAD_LINK_MESSAGE:
+                    // The link message's mask bit is the engine's own too
+                    // (Q243), and the entry validated the kind at the
+                    // boundary, as the object case's index is.
+                    bit = Luau::LSLEventBit::LinkMessage;
+                    event = Luau::LSLEvent::LinkMessage;
                     break;
                 default:
                     // FERROAN_HEAD_EMAIL: the boundary above refused every
@@ -11090,6 +11140,8 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // The three land events (Q272): the handler reads the ground
             // position the pin posts with them.
             result = script->callEventHandler(event, push_object_pos_args, &head);
+        } else if (event == Luau::LSLEvent::LinkMessage) {
+            result = script->callEventHandler(event, push_link_message_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -13276,6 +13328,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_ds_data,
                                                 size_t head_ds_data_len,
                                                 const uint8_t *head_email, size_t head_email_len,
+                                                int32_t head_lm_sender, int32_t head_lm_num,
+                                                const uint8_t *head_lm_text,
+                                                size_t head_lm_text_len,
+                                                const uint8_t *head_lm_key,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -13331,9 +13387,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // The posted head is the boundary's input: its kind and lengths are
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
-    // script.chat-name / script.chat-bytes, and a longer remote_data text
-    // under script.remote-data-post-bytes (Q443); these are the same caps at
-    // the C boundary.
+    // script.chat-name / script.chat-bytes, a longer remote_data text under
+    // script.remote-data-post-bytes (Q443) and a longer link_message text
+    // under script.link-message-bytes (Q243); these are the same caps at the
+    // C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -13360,10 +13417,15 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.ds_data_len = head_ds_data_len;
     head.email = head_email;
     head.email_len = head_email_len;
+    head.lm_sender = head_lm_sender;
+    head.lm_num = head_lm_num;
+    head.lm_text = head_lm_text;
+    head.lm_text_len = head_lm_text_len;
+    head.lm_key = head_lm_key;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
-        head_kind != FERROAN_HEAD_EMAIL) {
+        head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -13398,6 +13460,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_EMAIL && !email_wire_fits(head_email, head_email_len)) {
         write_cstr(err, err_cap, "posted email event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_LINK_MESSAGE &&
+        (head_lm_text == nullptr || head_lm_key == nullptr ||
+         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
+        write_cstr(err, err_cap, "posted link_message event is not valid");
         return 1;
     }
     *lane_parked = 0;
