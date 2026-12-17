@@ -48421,6 +48421,75 @@ mod tests {
         );
     }
 
+    /// Q162 (P3.20c), the self-review's finding on the body params: registering
+    /// a vehicle type wakes the body. `ApplyVehicleBodyParams` ends with the
+    /// pin's `ActivateBody` (`JoltPrim.cs` 2765, synchronous, so "a resting one
+    /// wakes so the drive steps with it"), and a body the engine had put to
+    /// sleep is the one case that shows it: the carturn run registers a body
+    /// that is already awake, so the call is a no-op there, and the three
+    /// `wakes` tests count the notes of the float, rotation and flag setters,
+    /// not of the type. The wake is a raw `JPH_BodyInterface_ActivateBody` on
+    /// the apply path rather than the noted `activate_body`, so the note
+    /// counter cannot see it either. The awake bit read with no step between
+    /// the registration and the read is the witness, so neither the rest rule
+    /// nor the drive stands in.
+    #[test]
+    fn the_vehicle_type_wakes_a_body_that_fell_asleep() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+            // The warm-up step the harness runs before Setup.
+            scene.advance(1, heartbeat, 6)?;
+            let prim = ScenePrim {
+                local: 9203,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [128.0, 128.0, 26.25],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9203,
+                friction: 0.6,
+                restitution: 0.0,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+            // Let the body fall, land and fall asleep: the script-force test's
+            // box sleeps at heartbeat 42 on this ground, so 120 beats is
+            // generous.
+            let mut slept = None;
+            for beat in 0..120 {
+                scene.advance(1, heartbeat, 6)?;
+                let states = scene.read_prims()?;
+                assert_eq!(states.len(), 1, "the placed box left the scene");
+                if !states[0].2 {
+                    slept = Some(beat);
+                    break;
+                }
+            }
+            assert!(slept.is_some(), "the box never fell asleep");
+            // The car type registers on the sleeping body (code 2,
+            // `VEHICLE_TYPE_CAR`), and 2765 wakes it.
+            assert!(scene.set_prim_vehicle_type(9203, 2));
+            let active = scene.prim_read(9203).expect("the read").active;
+            assert!(
+                active,
+                "the registration did not wake the body: it slept at beat {slept:?}"
+            );
+            Ok(())
+        });
+    }
+
     /// Q162 (P3.20c), the first-pass review's finding on the body params:
     /// `ApplyVehicleContactMaterial` (`JoltPrim.cs` 2777-2792, Pin9) gives a
     /// registered vehicle's body the contact friction the `[Jolt]` section
