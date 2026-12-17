@@ -254,11 +254,15 @@ if (nanOutcome.Bytes is not null)
 // The seed-cell NaN. `SaveStream` reads `map[0, 0]` first (Terragen.cs 228)
 // and seeds both bounds from it, so a NaN there moves neither bound (228-241)
 // and both stay NaN; the scale conversion at ALTW (279) is then the first to
-// throw and the refusal names the scale. This is the map that tells a
-// [0, 0]-seeded scan apart from a sentinel-seeded one: sentinels skip the NaN,
-// find finite bounds from the rest of the map and throw at an elevation
-// instead. The cell reaches the pin through `GetTerrainData()` for the same
-// reason the [7, 3] one does - the channel indexer discards NaN (150-155).
+// throw and the refusal names the scale. The recorded line proves only that
+// the pin refuses the map - it carries the same Int32 message as the [7, 3]
+// line, and a sentinel-seeded scan refuses both maps too. What tells a
+// [0, 0]-seeded scan apart from a sentinel-seeded one is Ferroan's named
+// refusal, standing on the pin's write order: 279 precedes every elevation
+// write at 296, and sentinels skip the NaN, find finite bounds from the rest
+// of the map and throw at an elevation instead. The cell reaches the pin
+// through `GetTerrainData()` for the same reason the [7, 3] one does - the
+// channel indexer discards NaN (150-155).
 TerrainChannel nanSeedMap = Map("flat:21");
 nanSeedMap.GetTerrainData()[0, 0] = float.NaN;
 Oracle.Outcome nanSeedOutcome = Oracle.Save(terragen, nanSeedMap);

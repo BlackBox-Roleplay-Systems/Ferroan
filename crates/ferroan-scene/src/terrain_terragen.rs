@@ -1436,12 +1436,14 @@ mod tests {
         // The scan seeds both bounds from `map[0, 0]` (`Terragen.cs` 228-229),
         // so a NaN there moves neither and both stay NaN: the scale conversion
         // at ALTW (279) is the first to throw and Ferroan's refusal names the
-        // scale. The fixture's `save Terragen nan-seed` is the measurement that
-        // tells a [0, 0]-seeded scan apart from a sentinel-seeded one - sentinels
-        // skip the NaN, find finite bounds from the rest of the map and refuse at
-        // an elevation instead, which the [7, 3] NaN test above asserts. The pin's
-        // own line carries the NaN's Int32 message either way, so the refusal's
-        // named value is what separates the two seedings, and it is measured here.
+        // scale. The fixture's `save Terragen nan-seed` line is credited with
+        // the refusal only - it carries the same Int32 message as the [7, 3]
+        // line, and a sentinel-seeded scan refuses both maps too. What tells a
+        // [0, 0]-seeded scan apart from a sentinel-seeded one is the named
+        // value asserted here, standing on the pin's write order: 279 precedes
+        // every elevation write at 296, so a sentinel-seeded scan - skipping
+        // the NaN, finding finite bounds from the rest of the map - refuses at
+        // an elevation instead, which the [7, 3] NaN test above asserts.
         let cases = cases();
         let nan_seed_line = recorded(&cases, "save Terragen nan-seed ").join(" ");
         assert!(
