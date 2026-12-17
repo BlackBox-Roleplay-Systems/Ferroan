@@ -24,32 +24,51 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (303-352, 376-522, 691-696, 1173-1226, 1234-1276)
+//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (303-352, 376-522, 524-628, 691-696, 699-914, 1173-1226, 1234-1276)
 //   Source/OpenSim.Services.Interfaces/IAuthenticationService.cs (67-68)
+//   Source/OpenSim.Services.Interfaces/IInventoryService.cs (53, 60)
+//   Source/OpenSim.Services.Interfaces/IGridService.cs (63, 80, 104-108)
+//   Source/OpenSim.Services.Interfaces/IPresenceService.cs (68)
+//   Source/OpenSim.Framework/Constants.cs (109-154)
+//   Source/OpenSim.Framework/Culture.cs (86-89)
+//   Source/OpenSim.Framework/Util.cs (450-453)
 //   Source/OpenSim.Services.AuthenticationService/PasswordAuthenticationService.cs (139)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `LLLoginService`'s admission, its `SetLevel` and its three console
-//! commands.
+//! `LLLoginService`'s admission and its continuation through the destination
+//! decision, its `SetLevel` and its three console commands.
 //!
 //! `LLLoginService.cs` at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the admission (376–522) with
-//! the exception path (691–696), `SetLevel` (303–352), the console commands
-//! (1173–1226) and the two duplicate-presence helpers (1234–1276). The
-//! constructor's reads are [`super::startup`]'s and the god-kill sender is
-//! [`super::god_kill`]'s.
+//! the continuation that follows it (524–628 — the inventory gate, the HG
+//! suitcase call, the skeleton fetch, the presence `LoginAgent`, the home
+//! region lookup, the destination call and its null path, and the `Godlike`
+//! join), `FindDestination` (701–898) with `FindAlternativeRegion` (900–914)
+//! and the `URIRegex` (699), the exception path (691–696), `SetLevel`
+//! (303–352), the console commands (1173–1226) and the two duplicate-presence
+//! helpers (1234–1276). The constructor's reads are [`super::startup`]'s and
+//! the god-kill sender is [`super::god_kill`]'s.
 //!
-//! The admission stops where the row stops. What follows 522 — the inventory
-//! gate (524–533), the skeleton fetch (539–546), the presence `LoginAgent`
-//! (548–562), the home region (564–598), `FindDestination` (600–621), the
-//! avatar read and the launch (629–654) — is P1.13c and P1.13d, and the
-//! reply a passed admission would answer is P1.13f's. So [`admit`] answers
-//! either a failed reply the pin answers, or [`Admitted`], which carries what
-//! the continuation needs and no reply of its own; [`LLLoginService`] does
-//! not implement [`super::service::LoginService`] until that continuation
-//! lands, and the wire layer keeps answering the way Q36a left it.
+//! The admission runs to 628 and stops there. What follows — the avatar read
+//! (629–636), the launch (641–651) and `LoggedIn` (653–654) — is P1.13d, and
+//! the reply a passed admission would answer is P1.13f's. So [`admit`] runs
+//! the pin's whole `try` block up to 628 under the one catch at 691–696 and
+//! answers either a failed reply the pin answers or [`Admitted`], which
+//! carries the destination decision and no reply of its own;
+//! [`LLLoginService`] does not implement [`super::service::LoginService`]
+//! until P1.13d lands, and the wire layer keeps answering the way Q36a left
+//! it.
+//!
+//! The continuation reads through [`LoginStores`], the same seam the admission
+//! reads through. Three of the pin's null-service guards have no counterpart
+//! in the seam and are recorded in `docs/found/Q36c.md`: the presence service
+//! at 551, the grid service at 577 and 717–718, and the HG inventory service
+//! at 537, which Ferroan never holds before P1.14 so the pin's `?.` is a
+//! no-op here. The inventory service's own state the seam does carry —
+//! [`LoginStores::inventory_configured`] mirrors the `m_InventoryService ==
+//! null` test at 527 the row names.
 //!
 //! The call sequence is the pin's and the order is part of it: the
 //! client-name rule (381–385) before allowed and denied (387–417), the mac
@@ -72,10 +91,46 @@ use uuid::Uuid;
 
 use ferroan_http::XmlValue;
 
+use crate::inventory::FolderBase;
+
 use super::failed::FailedLoginResponse;
 use super::god_kill::{self, Outcome};
+use super::response::Vector3;
 use super::service::LoginRequest;
 use super::startup::{DEFAULT_MAX_AGENT_GROUPS, Startup};
+
+/// `TeleportFlags.ViaHome` (`Constants.cs` 119): the home branch's flag
+/// (730).
+pub const TELEPORT_VIA_HOME: u32 = 1 << 5;
+/// `TeleportFlags.ViaLogin` (`Constants.cs` 123): the flag every decision
+/// starts from (706).
+pub const TELEPORT_VIA_LOGIN: u32 = 1 << 7;
+/// `TeleportFlags.Godlike` (`Constants.cs` 125): joined at 627–628 when the
+/// account's level is 200 or above.
+pub const TELEPORT_GODLIKE: u32 = 1 << 9;
+/// `TeleportFlags.ViaRegionID` (`Constants.cs` 141): the flag the default,
+/// alternative and `uri:` branches join (737, 747, 768, 778, 777).
+pub const TELEPORT_VIA_REGION_ID: u32 = 1 << 12;
+
+/// `(int)Util.RegionToWorldLoc(1000)` (902, 908): the world coordinate
+/// `FindAlternativeRegion` asks for on both axes — `1000 << 8`, or 256000
+/// (`Util.cs` 450–453).
+const WORLD_ALTERNATIVE_COORDINATE: i32 = 1000i32 << 8;
+
+/// The `maxCount` the pin's `GetOnlineRegions` call passes (908).
+const ONLINE_REGION_COUNT: i32 = 10;
+
+/// `URIRegex` (699): the `uri:` start-location form. The pin compiles it
+/// once and matches it under a lock at 802–803; Ferroan matches it through
+/// [`ferroan_regex::captures`], which parses per call. `RegexOptions.Compiled`
+/// is a performance property and not a behavioural one, and the engine's own
+/// 250 ms bound ([D131], `regex.match-timeout`) applies to the search as it
+/// does to the client patterns — a subject the bound refuses is the
+/// exception path, as [`super::startup`]'s patterns record.
+///
+/// [D131]: ../../../DECISIONS.md
+pub const URI_REGEX: &str =
+    r"^uri:(?<region>[^&]+)&(?<x>\d+[.]?\d*)&(?<y>\d+[.]?\d*)&(?<z>\d+[.]?\d*)$";
 
 /// `lifetime = 30` at `LLLoginService.cs` 487 and 333: the token lifetime the
 /// login and `SetLevel` both ask for.
@@ -158,17 +213,100 @@ pub trait LoginStores: Send + Sync {
         &self,
         session: Uuid,
     ) -> super::service::LoginFuture<'_, Result<bool, Failure>>;
+
+    /// The inventory service's state (524–533): whether the login was
+    /// configured with one at all. This is the one state query the seam
+    /// carries and not a service read — the pin tests its
+    /// `m_InventoryService == null` field at 527 before any call, and the
+    /// gate answers `InventoryProblem` on that state alone. The pin's other
+    /// null-service guards (the presence service at 551, the grid service at
+    /// 577 and 717–718, the HG inventory service at 537) have no counterpart
+    /// here: the seam always holds those services, and
+    /// `docs/found/Q36c.md` records the divergence.
+    fn inventory_configured(&self) -> bool;
+
+    /// `IInventoryService.GetInventorySkeleton(PrincipalIDstr)` (539,
+    /// `IInventoryService.cs` 53). `None` is the pin's null skeleton, which
+    /// 540's test reads differently depending on `RequireInventory`.
+    fn inventory_skeleton(
+        &self,
+        principal: Uuid,
+    ) -> super::service::LoginFuture<'_, Result<Option<Vec<FolderBase>>, Failure>>;
+
+    /// `IPresenceService.LoginAgent(PrincipalIDstr, session, secureSession)`
+    /// (553, `IPresenceService.cs` 68). A `false` answers `GridProblem`
+    /// (555–561).
+    fn presence_login_agent(
+        &self,
+        principal: &str,
+        session: Uuid,
+        secure_session: Uuid,
+    ) -> super::service::LoginFuture<'_, Result<bool, Failure>>;
+
+    /// `IGridService.GetRegionByName(scopeID, regionName)` (820,
+    /// `IGridService.cs` 80): the `uri:` form's region-name lookup.
+    fn region_by_name(
+        &self,
+        scope: Uuid,
+        name: &str,
+    ) -> super::service::LoginFuture<'_, Result<Option<RegionRow>, Failure>>;
+
+    /// `IGridService.GetDefaultRegions(scopeID)` (734, 765, 825, 883,
+    /// `IGridService.cs` 104). `None` is the pin's null list; the pin's own
+    /// service builds its list and never answers null, so the check at 735
+    /// is defensive on both sides.
+    fn default_regions(
+        &self,
+        scope: Uuid,
+    ) -> super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>;
+
+    /// `IGridService.GetFallbackRegions(scopeID, x, y)` (902,
+    /// `IGridService.cs` 106): the world coordinates the pin passes are
+    /// `(int)Util.RegionToWorldLoc(1000)` on both axes (`Util.cs` 450–453 —
+    /// `1000 << 8`, or 256000).
+    fn fallback_regions(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+    ) -> super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>;
+
+    /// `IGridService.GetOnlineRegions(scopeID, x, y, maxCount)` (908,
+    /// `IGridService.cs` 108), reached only when
+    /// `AllowLoginFallbackToAnyRegion` is on (906).
+    fn online_regions(
+        &self,
+        scope: Uuid,
+        x: i32,
+        y: i32,
+        max_count: i32,
+    ) -> super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>;
 }
 
-/// `UserAccount`, the three members the admission reads.
+/// `UserAccount`, the members the admission and the continuation read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountRow {
     /// `PrincipalID` (458, 487, 497).
     pub principal_id: Uuid,
     /// `ScopeID` (466–477).
     pub scope_id: Uuid,
-    /// `UserLevel` (450, 454).
+    /// `UserLevel` (450, 454, 627).
     pub user_level: i32,
+    /// `FirstName` — the home lookup's two warnings name `Name`, which the
+    /// pin's `UserAccount` computes as `FirstName + " " + LastName`
+    /// (`IUserAccountService.cs` 102–105).
+    pub first_name: String,
+    /// `LastName`, as above.
+    pub last_name: String,
+}
+
+impl AccountRow {
+    /// `UserAccount.Name` (`IUserAccountService.cs` 102–105): the two names
+    /// joined with one space, which the home lookup's warnings (570–575,
+    /// 584–589) and `FindDestination`'s debug line (708–710) print.
+    pub fn name(&self) -> String {
+        format!("{} {}", self.first_name, self.last_name)
+    }
 }
 
 /// The token and the `out realID` of the four-argument `Authenticate`.
@@ -180,24 +318,68 @@ pub struct AuthToken {
     pub real_id: Uuid,
 }
 
-/// `GridUserInfo`, the five members the duplicate-presence branch reads.
+/// `GridUserInfo`, the members the duplicate-presence branch and the
+/// continuation read. The four positions are the grid-user service's text
+/// form (Q36b's seam carries them as text because [`LoginStores::logged_out`]
+/// renders them back into the call log); the continuation parses them with
+/// [`crate::griduser::parse_vector`], the grid-user wire's own rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridUserInfoRow {
     /// `Online` (502, 511).
     pub online: bool,
-    /// `LastRegionID` (502, 511, 509, 519).
+    /// `LastRegionID` (502, 511, 509, 519, 763).
     pub last_region: Uuid,
-    /// `LastPosition` (509, 519, 1273).
+    /// `LastPosition` (509, 519, 785, 1273).
     pub last_position: String,
-    /// `LastLookAt` (509, 519, 1273).
+    /// `LastLookAt` (509, 519, 788, 1273).
     pub last_look: String,
+    /// `HomeRegionID` (573, 582, 588).
+    pub home_region: Uuid,
+    /// `HomePosition` (728).
+    pub home_position: String,
+    /// `HomeLookAt` (729).
+    pub home_look: String,
 }
 
-/// `GridRegion`, the one member the god-kill reads.
+impl GridUserInfoRow {
+    /// The empty record 592–598 fabricates when the fetch answered null:
+    /// `new GridUserInfo()` with `LastPosition = HomePosition =
+    /// new Vector3(128, 128, 30)` (596–597). The other fields keep the
+    /// struct's defaults — both region ids nil, both looks zero, `Online`
+    /// false (`IGridUserService.cs` 35–51).
+    pub fn fabricated() -> Self {
+        Self {
+            online: false,
+            last_region: Uuid::nil(),
+            last_position: "128, 128, 30".to_string(),
+            last_look: "0, 0, 0".to_string(),
+            home_region: Uuid::nil(),
+            home_position: "128, 128, 30".to_string(),
+            home_look: "0, 0, 0".to_string(),
+        }
+    }
+}
+
+/// `GridRegion`, the members the god-kill and the destination decision read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionRow {
-    /// `ServerURI` (1249).
+    /// `ServerURI` (1249, 619).
     pub server_uri: String,
+    /// `RegionID` (619's row, 731's return): the destination the decision
+    /// carries.
+    pub region_id: Uuid,
+    /// `RegionName` (619, 742–743's log line names the account, not this).
+    pub region_name: String,
+    /// `RegionSizeX` (786): the clamp's upper bound beside 0.5.
+    pub region_size_x: i32,
+    /// `RegionSizeY` (787).
+    pub region_size_y: i32,
+    /// `RegionLocX` (IGridService.cs 213–221): the world coordinate, which
+    /// P1.13d's fallback relaunch reads (995–996) and the reply's destination
+    /// section carries.
+    pub region_loc_x: i32,
+    /// `RegionLocY`.
+    pub region_loc_y: i32,
 }
 
 /// A store the admission could not read: the pin's exception, which the
@@ -206,8 +388,34 @@ pub struct RegionRow {
 #[error("the login service could not read its store")]
 pub struct Failure;
 
+/// What [`LLLoginService::find_destination`] answers: the pin's five `out`
+/// parameters of `FindDestination` (701–704).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    /// The destination region (731, 739, 749, 791, 822, 829, 838, 887), or
+    /// `None` when the start location found none — which 607–615 refuses with
+    /// `LogoutAgent` then `GridProblem`.
+    pub destination: Option<RegionRow>,
+    /// The gatekeeper (712). Always `None` at this pin: the only assignment
+    /// that could set it is the commented-out `FindForeignRegion` (916–947),
+    /// and P1.14 owns the hypergrid path.
+    pub gatekeeper: Option<RegionRow>,
+    /// `where` (713, 738, 748, 756, 770, 779, 828, 837, 886): `"home"` by
+    /// default, `"safe"` on a default or alternative region, `"last"` on the
+    /// last branch and `"url"` on the `uri:` branch.
+    pub where_: String,
+    /// `position` (714, 728, 785–787, 811–813).
+    pub position: Vector3,
+    /// `lookAt` (715, 729, 788).
+    pub look_at: Vector3,
+    /// `flags` (706, 730, 737, 747, 768, 777–778): the `TeleportFlags` bits
+    /// as the pin's uint, before the `Godlike` join at 627–628, which the
+    /// caller applies.
+    pub flags: u32,
+}
+
 /// What a passed admission hands the continuation (P1.13c and P1.13d).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Admitted {
     /// `session = UUID.Random()` (367).
     pub session: Uuid,
@@ -219,18 +427,32 @@ pub struct Admitted {
     pub account: AccountRow,
     /// The scope the rule at 464–479 settled on.
     pub scope_id: Uuid,
-    /// The GridUser record, or `None` when the fetch answered null — which
-    /// 592–598 fabricates an empty one for.
+    /// The GridUser record the continuation settled on. The fetch answered
+    /// `None` for the record 592–598 fabricates, so after the continuation
+    /// runs this is always `Some` — the fabricated empty record included.
     pub grid_user: Option<GridUserInfoRow>,
+    /// The inventory skeleton the gate let through (539–546), which the
+    /// reply's inventory section carries (P1.13f).
+    pub skeleton: Vec<FolderBase>,
+    /// The home region the lookup at 564–598 settled on, or `None`.
+    pub home: Option<RegionRow>,
+    /// The destination decision (606), with the `Godlike` join at 627–628
+    /// applied to its `flags`.
+    pub decision: Decision,
+    /// `destinationIsLocal` (625): the gatekeeper is null at this pin, so
+    /// this is always `true` until P1.14 lands a gatekeeper.
+    pub destination_is_local: bool,
 }
 
 /// What [`LLLoginService::admit`] answers.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Admission {
     /// One of the pin's failed replies (376–522).
     Refused(FailedLoginResponse),
-    /// The admission passed; the reply is the continuation's.
-    Admitted(Admitted),
+    /// The admission passed; the reply is the continuation's. Boxed because
+    /// `Admitted` carries the settled decision and dwarfs the two failures,
+    /// which would otherwise size every refusal the same as a pass.
+    Admitted(Box<Admitted>),
     /// The catch at 691–696: `LogoutAgent` ran and `InternalError` answers.
     InternalError,
 }
@@ -568,14 +790,403 @@ impl LLLoginService {
             }
         }
 
-        Ok(Admission::Admitted(Admitted {
+        // 524–533: the inventory gate. The pin's `m_InventoryService` is
+        // null when the section names no plugin, and the gate answers on
+        // that state alone when `RequireInventory` is on.
+        if self.startup.require_inventory && !self.stores.inventory_configured() {
+            tracing::warn!(
+                "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: inventory service not set up",
+                request.first,
+                request.last
+            );
+            return Ok(Admission::Refused(FailedLoginResponse::inventory_problem()));
+        }
+
+        // 535–537: the HG suitcase. Recorded only — Ferroan holds no HG
+        // inventory service before P1.14, so the pin's `?.` is a no-op here
+        // and makes no call (`docs/found/Q36c.md`).
+
+        // 539: the skeleton fetch. The pin's call on a null service throws
+        // when `RequireInventory` is off — the gate above answered when it
+        // is on — and Ferroan takes the same exception path without a call
+        // the pin never made.
+        if !self.stores.inventory_configured() {
+            return Err(());
+        }
+        let skeleton = self
+            .stores
+            .inventory_skeleton(account.principal_id)
+            .await
+            .map_err(|_| ())?;
+        // 540: `(RequireInventory && null) || Count == 0`, in the pin's
+        // order: the null list with the flag on answers here, the null list
+        // with the flag off throws on `.Count`, and an empty list answers
+        // here whatever the flag says.
+        let skeleton = match skeleton {
+            None if self.startup.require_inventory => {
+                tracing::info!(
+                    "[LLOGIN SERVICE]: Login failed, for {0} {1}, reason: unable to retrieve user inventory",
+                    request.first,
+                    request.last
+                );
+                return Ok(Admission::Refused(FailedLoginResponse::inventory_problem()));
+            }
+            None => return Err(()),
+            Some(list) if list.is_empty() => {
+                tracing::info!(
+                    "[LLOGIN SERVICE]: Login failed, for {0} {1}, reason: unable to retrieve user inventory",
+                    request.first,
+                    request.last
+                );
+                return Ok(Admission::Refused(FailedLoginResponse::inventory_problem()));
+            }
+            Some(list) => list,
+        };
+
+        // 548–562: the presence login. The seam always holds the presence
+        // service (`docs/found/Q36c.md`), so the pin's 551 guard has no
+        // counterpart and the read runs unconditionally.
+        let principal = account.principal_id.to_string();
+        let presence = self
+            .stores
+            .presence_login_agent(&principal, session, secure_session)
+            .await
+            .map_err(|_| ())?;
+        if !presence {
+            tracing::info!(
+                "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: could not login presence",
+                request.first,
+                request.last
+            );
+            return Ok(Admission::Refused(FailedLoginResponse::grid_problem()));
+        }
+
+        // 564–598: the home region. The two missing-home warnings are the
+        // pin's own text and print the account's `Name`; the fabrication at
+        // 592–598 stands in for a fetch that answered null, and the record
+        // it fabricates is the one the decision and the reply read.
+        let mut grid_user = grid_user;
+        let mut home: Option<RegionRow> = None;
+        if let Some(info) = grid_user.as_ref() {
+            if info.home_region.is_nil() {
+                // 570–576: the first missing-home warning.
+                if request.start_location == "home" {
+                    tracing::warn!(
+                        "User {0} tried to login to a 'home' start location but they have none set",
+                        account.name()
+                    );
+                }
+            } else {
+                // 577–590: the fetch.
+                home = self
+                    .stores
+                    .region_by_uuid(scope_id, info.home_region)
+                    .await
+                    .map_err(|_| ())?;
+                if home.is_none() && request.start_location == "home" {
+                    // 584–589: the second missing-home warning.
+                    tracing::warn!(
+                        "User {0} tried to login to a 'home' start location with ID {1} but this was not found.",
+                        account.name(),
+                        info.home_region
+                    );
+                }
+            }
+        } else {
+            // 592–598: the fabrication.
+            tracing::debug!("Failed to fetch GridUserInfo. Creating empty GridUserInfo as home");
+            grid_user = Some(GridUserInfoRow::fabricated());
+        }
+
+        // 600–621: the destination call and its null path.
+        let mut decision = self
+            .find_destination(
+                &account,
+                scope_id,
+                grid_user.as_ref(),
+                &request.start_location,
+                home.as_ref(),
+            )
+            .await
+            .map_err(|_| ())?;
+        if decision.destination.is_none() {
+            // 607–615: the null path. The pin's 609 logout is unconditional
+            // (unlike the exception path's `?.` at 694), and a refusal from
+            // it throws into the catch at 691–696 like the pin's does.
+            self.stores.presence_logout(session).await.map_err(|_| ())?;
+            tracing::info!(
+                "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: destination not found",
+                request.first,
+                request.last
+            );
+            return Ok(Admission::Refused(FailedLoginResponse::grid_problem()));
+        }
+        if let Some(destination) = &decision.destination {
+            // 616–621: the debug line. The pin's `{1}` is
+            // `destination.ExternalEndPoint` (`IGridService.cs` 473–476),
+            // which the seam does not carry — the endpoint policy is
+            // deferred (`docs/found/Q36e.md`) — so the server URI stands in
+            // for a line nothing records.
+            tracing::debug!(
+                "[LLOGIN SERVICE]: Found destination {0}, endpoint {1} for {2} {3}",
+                destination.region_name,
+                destination.server_uri,
+                request.first,
+                request.last
+            );
+        }
+
+        // 623–625: the gatekeeper is null at this pin, so the destination is
+        // local until P1.14 lands a gatekeeper.
+        let destination_is_local = decision.gatekeeper.is_none();
+
+        // 627–628: the Godlike join.
+        if account.user_level >= 200 {
+            decision.flags |= TELEPORT_GODLIKE;
+        }
+
+        Ok(Admission::Admitted(Box::new(Admitted {
             session,
             secure_session,
             real_id: token.real_id,
             account,
             scope_id,
             grid_user,
-        }))
+            skeleton,
+            home,
+            decision,
+            destination_is_local,
+        })))
+    }
+
+    /// `FindDestination` (701–898): the destination decision for one start
+    /// location. The pin's signature carries `sessionID` (702) and its body
+    /// never reads it, so the port does not; the gatekeeper is the pin's
+    /// `out` (703) and is always null at this pin.
+    ///
+    /// The grid reads answer a [`Failure`] rather than throwing: the pin's
+    /// service calls throw, `FindDestination` does not catch, and the catch
+    /// at 691–696 turns any of them into `LogoutAgent` then `InternalError`
+    /// — the same shape with the exception named. The `uri:` branch's parse
+    /// refusal (811–813) and the clamp's ascending-order refusal (786–787)
+    /// take the same path, because the pin throws there too.
+    pub async fn find_destination(
+        &self,
+        account: &AccountRow,
+        scope: Uuid,
+        grid_user: Option<&GridUserInfoRow>,
+        start_location: &str,
+        home: Option<&RegionRow>,
+    ) -> Result<Decision, Failure> {
+        // 706–715: the defaults every branch starts from, held as the pin's
+        // out parameters.
+        let mut decision = Decision {
+            destination: None,
+            gatekeeper: None,
+            where_: "home".to_string(),
+            position: Vector3 {
+                x: 128.0,
+                y: 128.0,
+                z: 0.0,
+            },
+            look_at: Vector3 {
+                x: 0.0,
+                y: 1.0,
+                z: 0.0,
+            },
+            flags: TELEPORT_VIA_LOGIN,
+        };
+        tracing::debug!(
+            "[LLOGIN SERVICE]: Finding destination matching start location {0} for {1}",
+            start_location,
+            account.name()
+        );
+
+        // 717–718: the pin's null grid service answers null. The seam always
+        // holds one (`docs/found/Q36c.md`), so the guard has no counterpart.
+
+        if start_location == "home" {
+            // 720–752: logging into the home region.
+            let Some(info) = grid_user else {
+                // 723–724.
+                return Ok(decision);
+            };
+            if let Some(home) = home {
+                // 726–732: the home branch.
+                decision.position = position_vector(&info.home_position)?;
+                decision.look_at = position_vector(&info.home_look)?;
+                decision.flags |= TELEPORT_VIA_HOME;
+                decision.destination = Some(home.clone());
+                return Ok(decision);
+            }
+            // 734–740: the default regions.
+            let defaults = self.stores.default_regions(scope).await?;
+            if let Some(list) = defaults.as_ref().filter(|list| !list.is_empty()) {
+                decision.flags |= TELEPORT_VIA_REGION_ID;
+                decision.where_ = "safe".to_string();
+                decision.destination = Some(list[0].clone());
+                return Ok(decision);
+            }
+            // 742–750: the alternative.
+            tracing::warn!(
+                "[LLOGIN SERVICE]: User {0} {1} does not have a valid home and this grid does not have default locations. Attempting to find random region",
+                account.first_name,
+                account.last_name
+            );
+            if let Some(region) = self.find_alternative_region(scope).await? {
+                decision.flags |= TELEPORT_VIA_REGION_ID;
+                decision.where_ = "safe".to_string();
+                decision.destination = Some(region);
+                return Ok(decision);
+            }
+            return Ok(decision);
+        }
+        if start_location == "last" {
+            // 753–792: logging into the last visited region.
+            decision.where_ = "last".to_string();
+            let Some(info) = grid_user else {
+                // 758–759.
+                return Ok(decision);
+            };
+            // 763: the short-circuit — a nil `LastRegionID` never reaches the
+            // fetch, and a fetch that answers null takes the fallback path.
+            let region = if info.last_region.is_nil() {
+                None
+            } else {
+                self.stores.region_by_uuid(scope, info.last_region).await?
+            };
+            let Some(region) = region else {
+                // 765–781: the defaults, then the alternative.
+                let defaults = self.stores.default_regions(scope).await?;
+                if let Some(list) = defaults.as_ref().filter(|list| !list.is_empty()) {
+                    decision.flags |= TELEPORT_VIA_REGION_ID;
+                    decision.where_ = "safe".to_string();
+                    decision.destination = Some(list[0].clone());
+                    return Ok(decision);
+                }
+                tracing::info!(
+                    "[LLOGIN SERVICE]: Last Region Not Found Attempting to find random region"
+                );
+                if let Some(region) = self.find_alternative_region(scope).await? {
+                    decision.flags |= TELEPORT_VIA_REGION_ID;
+                    decision.where_ = "safe".to_string();
+                    decision.destination = Some(region);
+                }
+                // 791: the null alternative answers null with `where` still
+                // "last" — the pin sets "safe" only inside the not-null test
+                // at 776.
+                return Ok(decision);
+            };
+            // 783–789: the clamp, against the region's own sizes.
+            decision.position = position_vector(&info.last_position)?;
+            decision.position.x =
+                clamp_coordinate(decision.position.x, 0.5, region.region_size_x as f32 - 0.5)?;
+            decision.position.y =
+                clamp_coordinate(decision.position.y, 0.5, region.region_size_y as f32 - 0.5)?;
+            decision.look_at = position_vector(&info.last_look)?;
+            decision.destination = Some(region);
+            return Ok(decision);
+        }
+
+        // 775–892: the `uri:` form.
+        decision.flags |= TELEPORT_VIA_REGION_ID;
+        decision.where_ = "url".to_string();
+        // 799–803: the match. `Regex.Match` does not return null, so the
+        // pin's guard at 804–808 is dead and its log line at 806 never runs;
+        // a start location matching none of the three forms reaches the
+        // parse below with the empty group values and throws there, which
+        // the recording answers `InternalError` — the case that tells the
+        // dead null guard from a real one.
+        let found = ferroan_regex::captures(URI_REGEX, start_location, 0).map_err(|_| Failure)?;
+        // The groups of a successful match in `Match.Groups` order: the whole
+        // match, then `region`, `x`, `y` and `z` (699's declaration order).
+        // A non-match answers no captures, and the empty values below are
+        // what the pin's `float.Parse` throws on.
+        let group = |index: usize| -> String {
+            found
+                .get(index)
+                .map(|capture| String::from_utf16_lossy(&capture.units))
+                .unwrap_or_default()
+        };
+        // 811–813: the parse, before the region name is read.
+        decision.position = Vector3 {
+            x: parse_uri_float(&group(2))?,
+            y: parse_uri_float(&group(3))?,
+            z: parse_uri_float(&group(4))?,
+        };
+        // 815–816: the region name. `Group.ToString()` never answers null and
+        // the pattern's `[^&]+` makes the group participate in every
+        // successful match, so the pin's `is not null` test holds on every
+        // path that reaches it and its else branch at 881–891 is dead, like
+        // the 804 guard. The port keeps the branch's shape so the two read
+        // alike; the empty-name path below is the dead one.
+        let region_name = group(1);
+        if region_name.is_empty() {
+            // 881–891: the dead branch — the defaults, and no alternative
+            // fallback (the pin's 831–844 shape is only on the live path).
+            let defaults = self.stores.default_regions(scope).await?;
+            if let Some(list) = defaults.as_ref().filter(|list| !list.is_empty()) {
+                decision.where_ = "safe".to_string();
+                decision.destination = Some(list[0].clone());
+            }
+            return Ok(decision);
+        }
+        if region_name.contains('@') {
+            // 847–851: the `@`-bearing name, answered "no longer supported".
+            // The commented-out direct-HG path below it (853–878) is P1.14's.
+            tracing::info!("[LLLOGIN SERVICE]: Got Custom direct HG Login URI no longer supported");
+            return Ok(decision);
+        }
+        // 818–846: the region-name lookup, with the default and alternative
+        // fallbacks.
+        if let Some(region) = self.stores.region_by_name(scope, &region_name).await? {
+            decision.destination = Some(region);
+            return Ok(decision);
+        }
+        tracing::info!(
+            "[LLLOGIN SERVICE]: Got Custom Login URI {0}, can't locate region {1}. Trying defaults.",
+            start_location,
+            region_name
+        );
+        let defaults = self.stores.default_regions(scope).await?;
+        if let Some(list) = defaults.as_ref().filter(|list| !list.is_empty()) {
+            decision.where_ = "safe".to_string();
+            decision.destination = Some(list[0].clone());
+            return Ok(decision);
+        }
+        tracing::info!("[LLOGIN SERVICE]: Last Region Not Found Attempting to find random region");
+        if let Some(region) = self.find_alternative_region(scope).await? {
+            decision.where_ = "safe".to_string();
+            decision.destination = Some(region);
+            return Ok(decision);
+        }
+        tracing::info!(
+            "[LLLOGIN SERVICE]: Got Custom Login URI {0}, Grid does not provide default regions and no alternative found.",
+            start_location
+        );
+        Ok(decision)
+    }
+
+    /// `FindAlternativeRegion` (900–914): the fallback regions at world
+    /// (1000, 1000) — `(int)Util.RegionToWorldLoc(1000)` on both axes, or
+    /// 256000 (`Util.cs` 450–453) — and then the online regions, cut at the
+    /// pin's 10 (908), when `AllowLoginFallbackToAnyRegion` is on (906).
+    async fn find_alternative_region(&self, scope: Uuid) -> Result<Option<RegionRow>, Failure> {
+        let world = WORLD_ALTERNATIVE_COORDINATE;
+        let regions = self.stores.fallback_regions(scope, world, world).await?;
+        if let Some(list) = regions.as_ref().filter(|list| !list.is_empty()) {
+            return Ok(Some(list[0].clone()));
+        }
+        if self.startup.allow_login_fallback_to_any_region {
+            let regions = self
+                .stores
+                .online_regions(scope, world, world, ONLINE_REGION_COUNT)
+                .await?;
+            if let Some(list) = regions.as_ref().filter(|list| !list.is_empty()) {
+                return Ok(Some(list[0].clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// `SendAgentGodKillToRegion` (1242–1276): the region's `ServerURI`, the
@@ -881,6 +1492,57 @@ fn parse_level(text: &str) -> Option<i32> {
     ferroan_http::parse_int32(text).ok()
 }
 
+/// One position text as the seam carries it, parsed with the grid-user
+/// wire's own rule ([`crate::griduser::parse_vector`], which accepts the
+/// angle-bracketed and the bare forms and the infinity spellings) into the
+/// [`Vector3`] the pin's `Vector3` holds. A text the rule refuses is the
+/// exception path: the pin's field holds three floats and cannot be
+/// malformed, so a refusal is a seam fault and not a pin behaviour.
+fn position_vector(text: &str) -> Result<Vector3, Failure> {
+    crate::griduser::parse_vector(text)
+        .map(|vector| Vector3 {
+            x: vector.x,
+            y: vector.y,
+            z: vector.z,
+        })
+        .ok_or(Failure)
+}
+
+/// `float.Parse(group, Culture.NumberFormatInfo)` (811–813): en-US
+/// (`Culture.cs` 86–89). The regex's grammar (699) admits only digits and at
+/// most one dot, so the two parsers agree on every value the group can hold
+/// except the ones past `f32::MAX`, where .NET throws `OverflowException`
+/// and Rust answers infinity; the infinite result is the overflow and takes
+/// the same exception path. The empty group — what a non-match leaves — is
+/// the `FormatException` the recording's `InternalError` cases throw on.
+fn parse_uri_float(text: &str) -> Result<f32, Failure> {
+    let value: f32 = text.parse().map_err(|_| Failure)?;
+    if !value.is_finite() {
+        return Err(Failure);
+    }
+    Ok(value)
+}
+
+/// `Math.Clamp(value, 0.5f, regionSize - 0.5f)` (786–787). The pin's clamp
+/// throws `ArgumentException` when the bounds are not ascending — a region
+/// smaller than one metre — and the catch answers `InternalError`; Ferroan
+/// takes the same path. The comparison is written out because the pin's
+/// `Math.Clamp` orders through `CompareTo`, which places NaN above every
+/// number, so a NaN position clamps to the maximum; Rust's `clamp` panics on
+/// a NaN bound and answers NaN for a NaN value.
+fn clamp_coordinate(value: f32, min: f32, max: f32) -> Result<f32, Failure> {
+    if max < min {
+        return Err(Failure);
+    }
+    if value < min {
+        Ok(min)
+    } else if value > max || value.is_nan() {
+        Ok(max)
+    } else {
+        Ok(value)
+    }
+}
+
 /// The lines a console command writes, and the error a command this build
 /// does not know answers. `ferroan-robust` has no `MainConsole` to write to,
 /// as `account::commands` records for the same reason.
@@ -935,6 +1597,39 @@ mod tests {
         RegionByUuid(Uuid),
         PresenceAgents(Vec<String>),
         PresenceLogout(Uuid),
+        InventorySkeleton(Uuid),
+        PresenceLoginAgent(String),
+        RegionByName(Uuid, String),
+        DefaultRegions(Uuid),
+        FallbackRegions(Uuid, i32, i32),
+        OnlineRegions(Uuid, i32, i32, i32),
+    }
+
+    /// One folder of the skeleton the gate lets through (539–546). The
+    /// continuation reads the count and nothing else, so the fields are the
+    /// fixture's and not a store's.
+    fn folder() -> FolderBase {
+        FolderBase {
+            parent_id: Uuid::nil(),
+            kind: 0,
+            version: 0,
+            name: "My Inventory".to_string(),
+            owner: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+            id: Uuid::parse_str("00000000-0000-4000-8000-000000000010").unwrap(),
+        }
+    }
+
+    /// One region row, the fixture's sizes and location.
+    fn region(id: Uuid, name: &str) -> RegionRow {
+        RegionRow {
+            server_uri: "http://127.0.0.1:9000/".to_string(),
+            region_id: id,
+            region_name: name.to_string(),
+            region_size_x: 256,
+            region_size_y: 256,
+            region_loc_x: 0,
+            region_loc_y: 0,
+        }
     }
 
     /// A store that answers what a case sets and records every call.
@@ -946,6 +1641,13 @@ mod tests {
         agents: Result<Option<Vec<super::super::god_kill::Session>>, Failure>,
         region: Result<Option<RegionRow>, Failure>,
         account_fails: bool,
+        inventory_configured: bool,
+        skeleton: Result<Option<Vec<FolderBase>>, Failure>,
+        login_agent: Result<bool, Failure>,
+        defaults: Result<Option<Vec<RegionRow>>, Failure>,
+        fallbacks: Result<Option<Vec<RegionRow>>, Failure>,
+        online: Result<Option<Vec<RegionRow>>, Failure>,
+        region_by_name: Result<Option<RegionRow>, Failure>,
     }
 
     impl Mock {
@@ -956,6 +1658,8 @@ mod tests {
                     principal_id: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
                     scope_id: Uuid::nil(),
                     user_level: 0,
+                    first_name: "Fixture".to_string(),
+                    last_name: "Resident".to_string(),
                 }),
                 token: Ok(AuthToken {
                     token: "00000000-0000-4000-8000-000000000002".to_string(),
@@ -965,6 +1669,16 @@ mod tests {
                 agents: Ok(Some(Vec::new())),
                 region: Ok(None),
                 account_fails: false,
+                inventory_configured: true,
+                skeleton: Ok(Some(vec![folder()])),
+                login_agent: Ok(true),
+                defaults: Ok(Some(vec![region(
+                    Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                    "Default Region",
+                )])),
+                fallbacks: Ok(Some(Vec::new())),
+                online: Ok(Some(Vec::new())),
+                region_by_name: Ok(None),
             }
         }
 
@@ -983,6 +1697,12 @@ mod tests {
                     Call::RegionByUuid(_) => "region_by_uuid",
                     Call::PresenceAgents(_) => "presence_agents",
                     Call::PresenceLogout(_) => "presence_logout",
+                    Call::InventorySkeleton(_) => "inventory_skeleton",
+                    Call::PresenceLoginAgent(_) => "presence_login_agent",
+                    Call::RegionByName(_, _) => "region_by_name",
+                    Call::DefaultRegions(_) => "default_regions",
+                    Call::FallbackRegions(_, _, _) => "fallback_regions",
+                    Call::OnlineRegions(_, _, _, _) => "online_regions",
                 })
                 .collect()
         }
@@ -1081,6 +1801,85 @@ mod tests {
                 .push(Call::PresenceLogout(session));
             Box::pin(std::future::ready(Ok(true)))
         }
+
+        fn inventory_configured(&self) -> bool {
+            self.inventory_configured
+        }
+
+        fn inventory_skeleton(
+            &self,
+            principal: Uuid,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<Vec<FolderBase>>, Failure>>
+        {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::InventorySkeleton(principal));
+            Box::pin(std::future::ready(self.skeleton.clone()))
+        }
+
+        fn presence_login_agent(
+            &self,
+            principal: &str,
+            _session: Uuid,
+            _secure_session: Uuid,
+        ) -> super::super::service::LoginFuture<'_, Result<bool, Failure>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::PresenceLoginAgent(principal.to_string()));
+            Box::pin(std::future::ready(self.login_agent))
+        }
+
+        fn region_by_name(
+            &self,
+            scope: Uuid,
+            name: &str,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<RegionRow>, Failure>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::RegionByName(scope, name.to_string()));
+            Box::pin(std::future::ready(self.region_by_name.clone()))
+        }
+
+        fn default_regions(
+            &self,
+            scope: Uuid,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>
+        {
+            self.calls.lock().unwrap().push(Call::DefaultRegions(scope));
+            Box::pin(std::future::ready(self.defaults.clone()))
+        }
+
+        fn fallback_regions(
+            &self,
+            scope: Uuid,
+            x: i32,
+            y: i32,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>
+        {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::FallbackRegions(scope, x, y));
+            Box::pin(std::future::ready(self.fallbacks.clone()))
+        }
+
+        fn online_regions(
+            &self,
+            scope: Uuid,
+            x: i32,
+            y: i32,
+            max_count: i32,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>
+        {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::OnlineRegions(scope, x, y, max_count));
+            Box::pin(std::future::ready(self.online.clone()))
+        }
     }
 
     fn startup() -> Startup {
@@ -1099,7 +1898,11 @@ mod tests {
             first: "Fixture".into(),
             last: "Resident".into(),
             passwd: "secret".into(),
-            start_location: String::new(),
+            // The continuation reaches the destination decision, and the
+            // empty string throws at the pin's dead null guard (804–808)
+            // instead of deciding one; "last" with the fixture's nil last
+            // region falls to the default regions (765).
+            start_location: "last".into(),
             scope_id: Uuid::nil(),
             client_version: "Unknown".into(),
             channel: "Unknown".into(),
@@ -1164,9 +1967,18 @@ mod tests {
         assert_eq!(admitted.real_id, admitted.account.principal_id);
         assert!(admitted.scope_id.is_nil());
         // 442, 487, 498: the account, the authentication, the GridUser fetch.
+        // 539, 553: the skeleton and the presence login. 763 short-circuits
+        // the nil last region, and 765's default regions answer the decision.
         assert_eq!(
             stores.names(),
-            vec!["user_account", "authenticate", "grid_user_info"]
+            vec![
+                "user_account",
+                "authenticate",
+                "grid_user_info",
+                "inventory_skeleton",
+                "presence_login_agent",
+                "default_regions"
+            ]
         );
     }
 
@@ -1237,13 +2049,12 @@ mod tests {
             1,
             "exactly one request line per admission, the pin's 371–372: {logged:?}"
         );
-        // The pin's own text at 371–372 over this request's values. `{5}` is
-        // the address without the port, the fixture's empty `start_location`
-        // leaves the pin's one space after "at" standing alone, and the pin's
-        // literal ends with a space after `{7}`.
+        // The pin's own text at 371–372 over this request's values. `{2}` is
+        // the start location, `{5}` is the address without the port, and the
+        // pin's literal ends with a space after `{7}`.
         assert_eq!(
             requests[0].as_str(),
-            "[LLOGIN SERVICE]: Login request for Fixture Resident at  using viewer Unknown, channel Unknown, IP 192.0.2.10, Mac Unknown, Id0 Unknown "
+            "[LLOGIN SERVICE]: Login request for Fixture Resident at last using viewer Unknown, channel Unknown, IP 192.0.2.10, Mac Unknown, Id0 Unknown "
         );
     }
 
@@ -1268,8 +2079,10 @@ mod tests {
             ..login_request()
         };
         let _ = login.admit(&marked).await;
-        let Call::Authenticate { passwd, .. } = &stores.calls()[4] else {
-            panic!("the fifth call is the second authentication");
+        // The first admission ends at the default regions (765), so the
+        // second one's authentication is the eighth recorded call.
+        let Call::Authenticate { passwd, .. } = &stores.calls()[7] else {
+            panic!("the eighth call is the second authentication");
         };
         assert_eq!(passwd, "$1$abc");
     }
@@ -1327,6 +2140,8 @@ mod tests {
                 principal_id: Uuid::new_v4(),
                 scope_id: Uuid::nil(),
                 user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         let mut config = Config::default();
@@ -1355,6 +2170,8 @@ mod tests {
                 principal_id: services_god_agent_id(),
                 scope_id: Uuid::nil(),
                 user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         let login = service(stores.clone());
@@ -1375,6 +2192,8 @@ mod tests {
                 principal_id: Uuid::new_v4(),
                 scope_id: account_scope,
                 user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         let mut request = login_request();
@@ -1397,6 +2216,8 @@ mod tests {
                 principal_id: Uuid::new_v4(),
                 scope_id: scope,
                 user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         let mut request = login_request();
@@ -1412,6 +2233,8 @@ mod tests {
                 principal_id: Uuid::new_v4(),
                 scope_id: Uuid::nil(),
                 user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         request.scope_id = scope;
@@ -1533,6 +2356,9 @@ mod tests {
                 last_region: Uuid::parse_str("00000000-0000-4000-8000-000000000020").unwrap(),
                 last_position: "128, 128, 30".into(),
                 last_look: "0, 0, 0".into(),
+                home_region: Uuid::nil(),
+                home_position: "128, 128, 30".into(),
+                home_look: "0, 0, 0".into(),
             }));
             m.agents = Ok(Some(Vec::new()))
         });
@@ -1542,7 +2368,10 @@ mod tests {
         };
         assert!(admitted.grid_user.is_some());
         // 502–509: the presence read, then the clear. No god-kill and no
-        // refusal.
+        // refusal. 539 onward is the continuation the Q36b boundary stopped
+        // at: the skeleton, the presence login, the record's last region
+        // (763, which the fixture's grid service does not know), and the
+        // default regions (765) that answer the decision.
         assert_eq!(
             stores.names(),
             vec![
@@ -1550,7 +2379,11 @@ mod tests {
                 "authenticate",
                 "grid_user_info",
                 "presence_agents",
-                "logged_out"
+                "logged_out",
+                "inventory_skeleton",
+                "presence_login_agent",
+                "region_by_uuid",
+                "default_regions"
             ]
         );
         assert_eq!(
@@ -1572,6 +2405,9 @@ mod tests {
                 last_region: region,
                 last_position: "128, 128, 30".into(),
                 last_look: "0, 0, 0".into(),
+                home_region: Uuid::nil(),
+                home_position: "128, 128, 30".into(),
+                home_look: "0, 0, 0".into(),
             }));
             // A live session: presence answers one session, so the flag is
             // not stale and the god-kill branch runs.
@@ -1612,6 +2448,9 @@ mod tests {
                 last_region: region,
                 last_position: "128, 128, 30".into(),
                 last_look: "0, 0, 0".into(),
+                home_region: Uuid::nil(),
+                home_position: "128, 128, 30".into(),
+                home_look: "0, 0, 0".into(),
             }));
             // A live session, so the flag is not stale and the god-kill
             // branch runs (511–520).
@@ -1622,6 +2461,12 @@ mod tests {
             // the row carries a `ServerURI`, so a POST is attempted.
             m.region = Ok(Some(RegionRow {
                 server_uri: "http://127.0.0.1:9000/".into(),
+                region_id: region,
+                region_name: "Last Region".to_string(),
+                region_size_x: 256,
+                region_size_y: 256,
+                region_loc_x: 0,
+                region_loc_y: 0,
             }));
         });
         let sender = sender();
@@ -1807,6 +2652,8 @@ mod tests {
                 principal_id: Uuid::new_v4(),
                 scope_id: Uuid::nil(),
                 user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         let login = LLLoginService::new(startup, stores.clone(), sender());
@@ -1903,6 +2750,8 @@ mod tests {
                 principal_id: Uuid::new_v4(),
                 scope_id: Uuid::nil(),
                 user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
             })
         });
         let mut config = startup();
