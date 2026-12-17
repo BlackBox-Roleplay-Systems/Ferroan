@@ -224,6 +224,17 @@ pub enum AvatarPacket {
     /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
     /// not zero-coded.
     AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
+    /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
+    /// floater's reply to this client — the `estateupdateinfo` packet or one
+    /// `setaccess` list, built by the scene's `estate_floater`. C# writes both
+    /// through `LLClientView.OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6563 and 6724), so this is reliable and zero-coded
+    /// as the template marks 260. The `setaccess` packets carry the viewer's
+    /// agent id and leave `SessionID` for this side to stamp (6518-6519); the
+    /// `estateupdateinfo` packet carries neither id (6698-6701) and must not
+    /// be stamped, so `take_avatar_packets` tells the two apart on the
+    /// method name.
+    EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

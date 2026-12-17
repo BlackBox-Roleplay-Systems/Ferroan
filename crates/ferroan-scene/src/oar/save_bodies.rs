@@ -531,6 +531,7 @@ mod tests {
             &options,
             std::slice::from_ref(&region),
             stamp,
+            &[],
             |member| match member.kind {
                 MemberKind::Terrain => Some(terrain_body(&map)),
                 MemberKind::Object => Some(object_body(&group, handle).into_bytes()),
@@ -1010,6 +1011,7 @@ mod tests {
             &options,
             &[region],
             stamp,
+            &[],
             |member| match member.kind {
                 MemberKind::Terrain => Some(terrain_body(&map)),
                 _ => None,

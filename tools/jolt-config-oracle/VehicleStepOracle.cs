@@ -83,7 +83,7 @@ namespace Ferroan.JoltConfigOracle;
 
 static class VehicleStepOracle
 {
-    const float Update = 1f / 45f;
+    internal const float Update = 1f / 45f;
     static readonly DateTime T0 = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     internal static string Capture()
@@ -104,12 +104,13 @@ static class VehicleStepOracle
 
         text.Append("format 1\n");
         text.Append("byte_order little-endian\n");
-        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 906-1010 1018-1249 1251-1343 1357-1520 1640-1670 1817-1875 2032-2078 2122-2383 2407-2543 2659-2756 2966-2977 3040-3115 3122-3413 3438-3540\n");
+        text.Append("source VehicleController.cs 1-65 184 232-273 292-301 307 312 328 375-382 388-391 394-430 462-505 822-874 875-901 906-1010 1018-1249 1251-1343 1357-1520 1636-1698 1817-1875 2032-2078 2122-2383 2407-2543 2659-2756 2966-2977 3040-3115 3122-3413 3438-3540\n");
         text.Append("source HalcyonVehicleLaws.cs 79-102 536-578 623-647\n");
         text.Append("source VehicleSpring.cs 12-82\n");
         text.Append("source VehicleStepProvider.cs 30-160\n");
-        text.Append("source JoltPrim.cs 2663-2678\n");
+        text.Append("source JoltPrim.cs 944-958 2536 2663-2678\n");
         text.Append("source VehicleStepSplitTests.cs 24-156\n");
+        text.Append("source VehicleStateQueueTests.cs 14-129\n");
         text.Append("source VehicleBehaviourRig.cs 19-137\n");
         text.Append("source IVehicleBody.cs 42-100\n");
         text.Append("source Harness.cs 385-389 599-603\n");
@@ -969,13 +970,347 @@ static class VehicleStepOracle
                 });
         }
 
+        // ---- 24. The failed crossing's motor stop on the host that steps inside
+        // its collision steps (VehicleStateQueueTests.cs 61-81, the stop the
+        // crossing failure queues, JoltPrim.cs 944-958): StopMotors is reported
+        // off at once - LinearMotorSet reads the pending stop - but it lands at
+        // the next Update, never inside one. The car runs under its motors for
+        // 0.8 s (a gap of over a second would let CheckResetMotors release them
+        // by itself, and ResetDynamics 1661-1698 would zero the deltas the stop
+        // keeps), the stop is queued mid-Update, the car is driven through the
+        // Update, and the next Update takes it: both decay clocks read positive
+        // infinity, the four target words and the banking pair zero, and the
+        // directions and the deltas are kept as settings (StopMotorsNow
+        // 875-901 writes neither them nor the banking turn's rate). Two more
+        // collision steps run with the motors off. ----
+        foreach (int n in new[] { 1, 3 })
+        {
+            var rig = RunningCar(defer: true);
+            for (int i = 0; i < 36; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Car.BeginUpdate(Update);
+            float age = Internal(rig.Car, "LinearMotorAge");
+            rig.Body.Log = true;
+            rig.Car.StopMotors();
+            for (int i = 0; i < n; i++)
+            {
+                rig.Car.StepOnce(Update / n, rig.Body);
+                rig.Body.Advance(Update / n);
+                rig.Body.RecordState();
+            }
+            float speedBeforeLanding = rig.Body.ViewLinearVelocity.X;
+            bool midLinearSet = rig.Car.LinearMotorSet;
+            rig.Car.GetRunningMotors(out MotorRunningState? midLinear, out MotorRunningState? midAngular);
+            DynWords mid = new DynWords(Dyn(rig.Car));
+            rig.Car.BeginUpdate(Update);
+            for (int i = 0; i < 2; i++)
+            {
+                rig.Car.StepOnce(Update / 2, rig.Body);
+                rig.Body.Advance(Update / 2);
+                rig.Body.RecordState();
+            }
+            rig.Body.Log = false;
+            DynWords landed = new DynWords(Dyn(rig.Car));
+            rig.Car.GetRunningMotors(out MotorRunningState? offLinear, out MotorRunningState? offAngular);
+            Case(
+                "stop-motors-during-update-n" + n.ToString(CultureInfo.InvariantCulture),
+                "running car documented secondlife gravity=false (linear (8,0,0), angular (0,0,1) set, 2 collision steps); "
+                    + "36x StepUpdate(Update,1) as run-up (the clock reaches 0.8 s, then is frozen by the manual loops); "
+                    + "BeginUpdate(Update); StopMotors(); " + n + "x{StepOnce(Update/" + n.ToString(CultureInfo.InvariantCulture)
+                    + ");Advance;RecordState}; BeginUpdate(Update); 2x{StepOnce(Update/2);Advance;RecordState}",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "age_before_stop " + Fx(age),
+                    "speed_before_landing " + Fx(speedBeforeLanding),
+                    "speed_after_off_steps " + Fx(rig.Body.ViewLinearVelocity.X),
+                    "mid_linear_motor_set " + (midLinearSet ? "1" : "0"),
+                    "mid_running_linear " + Running(midLinear),
+                    "mid_running_angular " + Running(midAngular),
+                    "mid_linear_decay " + Fx(mid.LinearDecayIndex),
+                    "mid_angular_decay " + Fx(mid.AngularDecayIndex),
+                    "mid_linear_direction " + Fx3(mid.LinearDirection),
+                    "mid_linear_delta " + Fx3(mid.TargetLinearDelta),
+                    "landed_linear_motor_set " + (rig.Car.LinearMotorSet ? "1" : "0"),
+                    "landed_angular_motor_set " + (InternalBool(rig.Car, "AngularMotorSet") ? "1" : "0"),
+                    "landed_running_linear " + Running(offLinear),
+                    "landed_running_angular " + Running(offAngular),
+                    "landed_linear_decay " + Fx(landed.LinearDecayIndex),
+                    "landed_angular_decay " + Fx(landed.AngularDecayIndex),
+                    "landed_linear_target " + Fx3(landed.LinearTargetVelocity),
+                    "landed_angular_target " + Fx3(landed.AngularTargetVelocity),
+                    "landed_banking " + Fx(landed.BankingDirection) + " " + Fx(landed.BankingTargetVelocity),
+                    "landed_linear_direction " + Fx3(landed.LinearDirection),
+                    "landed_angular_direction " + Fx3(landed.AngularDirection),
+                    "landed_linear_delta " + Fx3(landed.TargetLinearDelta),
+                    "landed_angular_delta " + Fx3(landed.TargetAngularDelta),
+                });
+        }
+
+        // ---- 25. The same stop on a host that does not defer acts at once
+        // (VehicleStateQueueTests.cs 83-93): the words are off when the call
+        // returns, and the Update and the steps that follow run with the motors
+        // off and the directions and the deltas kept. ----
+        {
+            var rig = RunningCar(defer: false);
+            for (int i = 0; i < 36; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = true;
+            rig.Car.StopMotors();
+            DynWords stopped = new DynWords(Dyn(rig.Car));
+            bool setAfterCall = rig.Car.LinearMotorSet;
+            rig.Car.BeginUpdate(Update);
+            for (int i = 0; i < 2; i++)
+            {
+                rig.Car.StepOnce(Update / 2, rig.Body);
+                rig.Body.Advance(Update / 2);
+                rig.Body.RecordState();
+            }
+            rig.Body.Log = false;
+            DynWords after = new DynWords(Dyn(rig.Car));
+            Case(
+                "stop-motors-acts-at-once",
+                "running car documented secondlife gravity=false, no defer (the motor sets act at once); "
+                    + "36x StepUpdate(Update,1) as run-up; StopMotors(); BeginUpdate(Update); "
+                    + "2x{StepOnce(Update/2);Advance;RecordState}; clock frozen by the manual loops",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "set_after_call " + (setAfterCall ? "1" : "0"),
+                    "stopped_linear_decay " + Fx(stopped.LinearDecayIndex),
+                    "stopped_angular_decay " + Fx(stopped.AngularDecayIndex),
+                    "stopped_linear_target " + Fx3(stopped.LinearTargetVelocity),
+                    "stopped_angular_target " + Fx3(stopped.AngularTargetVelocity),
+                    "stopped_banking " + Fx(stopped.BankingDirection) + " " + Fx(stopped.BankingTargetVelocity),
+                    "stopped_linear_direction " + Fx3(stopped.LinearDirection),
+                    "stopped_linear_delta " + Fx3(stopped.TargetLinearDelta),
+                    "after_linear_decay " + Fx(after.LinearDecayIndex),
+                    "after_angular_decay " + Fx(after.AngularDecayIndex),
+                    "after_linear_direction " + Fx3(after.LinearDirection),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
+        // ---- 26. The order of the calls is the order they act in (VehicleStateQueueTests.cs
+        // 95-105, the first half): a motor set made after a queued stop starts the motor at
+        // the next Update. The stop lands first, then MoveLinear restarts the linear motor's
+        // decay clock and keeps its new direction; the angular motor stays off. ----
+        {
+            var rig = RunningCar(defer: true);
+            rig.Body.Log = true;
+            rig.Car.StopMotors();
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(3f, 0f, 0f));   // after the stop
+            rig.Car.BeginUpdate(Update);
+            bool linearSet = rig.Car.LinearMotorSet;
+            bool angularSet = InternalBool(rig.Car, "AngularMotorSet");
+            DynWords landed = new DynWords(Dyn(rig.Car));
+            for (int i = 0; i < 2; i++)
+            {
+                rig.Car.StepOnce(Update / 2, rig.Body);
+                rig.Body.Advance(Update / 2);
+                rig.Body.RecordState();
+            }
+            rig.Body.Log = false;
+            Case(
+                "stop-then-motor-set-runs",
+                "running car documented secondlife gravity=false deferred; StopMotors(); "
+                    + "LINEAR_MOTOR_DIRECTION=(3,0,0) after the stop; BeginUpdate(Update); "
+                    + "2x{StepOnce(Update/2);Advance;RecordState}",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "linear_motor_set " + (linearSet ? "1" : "0"),
+                    "angular_motor_set " + (angularSet ? "1" : "0"),
+                    "landed_linear_decay " + Fx(landed.LinearDecayIndex),
+                    "landed_angular_decay " + Fx(landed.AngularDecayIndex),
+                    "landed_linear_direction " + Fx3(landed.LinearDirection),
+                    "landed_linear_delta " + Fx3(landed.TargetLinearDelta),
+                    "landed_angular_direction " + Fx3(landed.AngularDirection),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
+        // ---- 27. The same test's second half (VehicleStateQueueTests.cs 107-111): a
+        // motor set made before a queued stop is dropped when the stop is made
+        // (StopMotors 878-891 clears the pending sets), so the next Update lands
+        // the stop alone: both motors off, and the direction and the delta the
+        // dropped set never reached - still the running motor's (8,0,0) and its
+        // (8,0,0). ----
+        {
+            var rig = RunningCar(defer: true);
+            rig.Body.Log = true;
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(3f, 0f, 0f));   // before the stop
+            rig.Car.StopMotors();
+            rig.Car.BeginUpdate(Update);
+            bool linearSet = rig.Car.LinearMotorSet;
+            bool angularSet = InternalBool(rig.Car, "AngularMotorSet");
+            DynWords landed = new DynWords(Dyn(rig.Car));
+            for (int i = 0; i < 2; i++)
+            {
+                rig.Car.StepOnce(Update / 2, rig.Body);
+                rig.Body.Advance(Update / 2);
+                rig.Body.RecordState();
+            }
+            rig.Body.Log = false;
+            Case(
+                "motor-set-then-stop-dropped",
+                "running car documented secondlife gravity=false deferred; LINEAR_MOTOR_DIRECTION=(3,0,0) before the stop; "
+                    + "StopMotors(); BeginUpdate(Update); 2x{StepOnce(Update/2);Advance;RecordState}",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "linear_motor_set " + (linearSet ? "1" : "0"),
+                    "angular_motor_set " + (angularSet ? "1" : "0"),
+                    "landed_linear_decay " + Fx(landed.LinearDecayIndex),
+                    "landed_angular_decay " + Fx(landed.AngularDecayIndex),
+                    "landed_linear_direction " + Fx3(landed.LinearDirection),
+                    "landed_linear_delta " + Fx3(landed.TargetLinearDelta),
+                    "landed_angular_direction " + Fx3(landed.AngularDirection),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
+        // ---- 28. The banking pair the stop zeroes, on the mode the row proves: an
+        // InWorldz car banked by its roll (SimulateBanking 2659-2726 writes
+        // BankingDirection from the roll in every collision step), with the queued
+        // stop landing at the next Update. The words are recorded before the call,
+        // after it (still banked while the stop waits), after it lands (both zero,
+        // with the decay clocks at positive infinity and the directions kept), and
+        // after two more steps - InWorldz re-derives the banking word from the roll
+        // every step, and the recording carries what the pin then does. The linear
+        // motor asks 0.4 m/s and the run is three steps, so the car stays under the
+        // motor-height rule's 0.5 m/s (3071-3077): the rule is off below it and the
+        // motors are still the stop's to stop. The capture refuses a rig that did
+        // not bank. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.DeferStateChanges = true;
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_MIX, 0f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 2f);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(0.4f, 0f, 0f));
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1f));
+            rig.Tilt(15, 0);
+            for (int i = 0; i < 3; i++)
+                rig.StepUpdate(Update, 1);
+            DynWords banked = new DynWords(Dyn(rig.Car));
+            if (banked.BankingDirection == 0f)
+                throw new InvalidOperationException("the rig did not bank");
+            rig.Body.Log = true;
+            rig.Car.StopMotors();
+            DynWords queued = new DynWords(Dyn(rig.Car));
+            rig.Car.BeginUpdate(Update);
+            DynWords landed = new DynWords(Dyn(rig.Car));
+            for (int i = 0; i < 2; i++)
+            {
+                rig.Car.StepOnce(Update / 2, rig.Body);
+                rig.Body.Advance(Update / 2);
+                rig.Body.RecordState();
+            }
+            rig.Body.Log = false;
+            DynWords ended = new DynWords(Dyn(rig.Car));
+            Case(
+                "stop-motors-banking-inworldz",
+                "rig car inworldz gravity=false deferred; BANKING_EFFICIENCY=0.5; BANKING_MIX=0; BANKING_TIMESCALE=2; "
+                    + "LINEAR_MOTOR_DIRECTION=(0.4,0,0) (under the motor-height rule's 0.5 m/s); ANGULAR_MOTOR_DIRECTION=(0,0,1); "
+                    + "Tilt(15,0); 3x StepUpdate(Update,1); StopMotors(); BeginUpdate(Update); 2x{StepOnce(Update/2);Advance;RecordState}",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "banked_before " + Fx(banked.BankingDirection) + " " + Fx(banked.BankingTargetVelocity),
+                    "queued_after_call " + Fx(queued.BankingDirection) + " " + Fx(queued.BankingTargetVelocity),
+                    "landed_banking " + Fx(landed.BankingDirection) + " " + Fx(landed.BankingTargetVelocity),
+                    "landed_linear_decay " + Fx(landed.LinearDecayIndex),
+                    "landed_angular_decay " + Fx(landed.AngularDecayIndex),
+                    "landed_linear_target " + Fx3(landed.LinearTargetVelocity),
+                    "landed_angular_target " + Fx3(landed.AngularTargetVelocity),
+                    "landed_linear_direction " + Fx3(landed.LinearDirection),
+                    "landed_angular_direction " + Fx3(landed.AngularDirection),
+                    "landed_linear_motor_set " + (rig.Car.LinearMotorSet ? "1" : "0"),
+                    "end_banking " + Fx(ended.BankingDirection) + " " + Fx(ended.BankingTargetVelocity),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
 
+    // The pin's own running car (VehicleStateQueueTests.cs 23-31): a documented car
+    // with both motor directions set and two collision steps run, so the motors
+    // are set and running when the case starts.
+    static Rig RunningCar(bool defer)
+    {
+        var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+        rig.Car.DeferStateChanges = defer;
+        rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+        rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1f));
+        rig.StepUpdate(Update, 2);
+        return rig;
+    }
+
+    // VehicleDynamicsState is a class: Dyn hands out the controller's live state,
+    // and a show array is built after the sequence runs, so a word read from the
+    // live state at show time would be read at the end of the sequence - after a
+    // later Update landed a queued stop, for instance - instead of at the moment
+    // the show names. DynWords copies the words at the moment it is made; its
+    // field names are the state's, so the shows read the names they always read.
+    readonly struct DynWords
+    {
+        internal readonly float LinearDecayIndex;
+        internal readonly float AngularDecayIndex;
+        internal readonly Vector3 LinearDirection;
+        internal readonly Vector3 AngularDirection;
+        internal readonly Vector3 LinearTargetVelocity;
+        internal readonly Vector3 AngularTargetVelocity;
+        internal readonly float BankingDirection;
+        internal readonly float BankingTargetVelocity;
+        internal readonly Vector3 TargetLinearDelta;
+        internal readonly Vector3 TargetAngularDelta;
+
+        internal DynWords(VehicleDynamicsState d)
+        {
+            LinearDecayIndex = d.LinearDecayIndex;
+            AngularDecayIndex = d.AngularDecayIndex;
+            LinearDirection = d.LinearDirection;
+            AngularDirection = d.AngularDirection;
+            LinearTargetVelocity = d.LinearTargetVelocity;
+            AngularTargetVelocity = d.AngularTargetVelocity;
+            BankingDirection = d.BankingDirection;
+            BankingTargetVelocity = d.BankingTargetVelocity;
+            TargetLinearDelta = d.TargetLinearDelta;
+            TargetAngularDelta = d.TargetAngularDelta;
+        }
+    }
+
+    // The controller's live dynamics words. _props is private, as FlagsOf reads it;
+    // Dynamics and its fields are public.
+    internal static VehicleDynamicsState Dyn(VehicleController car)
+    {
+        FieldInfo props = typeof(VehicleController).GetField("_props", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("missing _props");
+        object value = props.GetValue(car)!;
+        FieldInfo dynamics = value.GetType().GetField("Dynamics")
+            ?? throw new InvalidOperationException("missing Dynamics");
+        return (VehicleDynamicsState)dynamics.GetValue(value)!;
+    }
+
+    // An internal bool property (AngularMotorSet), read as Internal reads a float one.
+    internal static bool InternalBool(VehicleController car, string name)
+    {
+        PropertyInfo p = car.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? throw new InvalidOperationException("missing " + name);
+        return (bool)p.GetValue(car)!;
+    }
+
     // A motor's running state as a show: present, then the age, direction and
     // target as bits; absent as a single 0.
-    static string Running(MotorRunningState? state)
+    internal static string Running(MotorRunningState? state)
         => state is MotorRunningState m
             ? "1 " + Fx(m.Age) + " " + Fx3(m.Direction) + " " + Fx3(m.Target)
             : "0";
@@ -1081,7 +1416,7 @@ static class VehicleStepOracle
     }
 
     // The recorded ordered accesses, the engine-side writebacks and the per-advance state.
-    sealed class CaseLog
+    internal sealed class CaseLog
     {
         public readonly System.Collections.Generic.List<string> Access = new();
         public readonly System.Collections.Generic.List<string> Engine = new();
@@ -1115,7 +1450,7 @@ static class VehicleStepOracle
     }
 
     // The non-logging view Final12 reads, so a case's final state does not itself log.
-    interface IVehicleBodyView
+    internal interface IVehicleBodyView
     {
         Quaternion ViewOrientation { get; }
         Vector3 ViewAngularVelocity { get; }
@@ -1129,7 +1464,7 @@ static class VehicleStepOracle
     // and turns by its angular velocity (System.Numerics, as the pin does), on a
     // simulated clock. The access log is added; Advance and State read the backing
     // fields, so neither logs.
-    sealed class LoggingBody : IVehicleBody, IVehicleBodyView
+    internal sealed class LoggingBody : IVehicleBody, IVehicleBodyView
     {
         public readonly CaseLog Logs = new();
 
@@ -1429,7 +1764,7 @@ static class VehicleStepOracle
 
     // A mirror of the pin's BehaviourRig: the body, the controller on the injected
     // clock, and the step helpers. The constructor's disables run in the pin's order.
-    sealed class Rig
+    internal sealed class Rig
     {
         public readonly LoggingBody Body = new();
         public readonly VehicleController Car;

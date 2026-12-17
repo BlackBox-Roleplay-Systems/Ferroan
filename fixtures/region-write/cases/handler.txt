@@ -1,0 +1,15 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+handler identity -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler block_land_resell_true -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=False restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_1 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_0 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_negative -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler max_agents_101 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler mature_13 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=0
+handler mature_14 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler mature_21 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=1
+handler mature_22 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=1.5 maturity=2
+handler object_bonus_0.1 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=0.10000000149011612 maturity=1
+handler object_bonus_2.5 -> block_terraform=True block_fly=False allow_damage=True allow_land_resell=True restrict_pushing=True allow_land_join_divide=False block_show_in_search=False agent_limit=100 object_bonus=2.5 maturity=1

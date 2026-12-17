@@ -43,6 +43,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Framework.Serialization;
 using OpenSim.Region.CoreModules.Framework.UserManagement;
@@ -55,6 +56,7 @@ using OpenSim.Region.CoreModules.World.Terrain.FileLoaders;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
+using OpenSim.Services.Interfaces;
 using RegionInfo = OpenSim.Framework.RegionInfo;
 
 namespace Ferroan.OarSaveOracle;
@@ -75,9 +77,12 @@ static class Program
     static readonly UUID ParcelB = new("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
 
     /// <summary>
-    /// The files the recorded values came from: the five the layout and the
-    /// console observations call, and the three Q677 adds for the object
-    /// writer's two options.
+    /// The files the recorded values came from: the eight the layout, the
+    /// console observations and the object writer's two options call, the three
+    /// Q679 adds for the gatherer and the two asset writers, and — since the
+    /// review round of 16 December — <c>DAMap.cs</c>, whose <c>ToXml</c> is the
+    /// document the placed part's <c>DynAttrs</c> carries and whose
+    /// <c>TryGetStore</c> is the store the gatherer's materials read opens.
     /// </summary>
     static readonly string[] Sources =
     {
@@ -89,6 +94,10 @@ static class Program
         "Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs",
         "Source/OpenSim.Framework.Serialization/External/ExternalRepresentationUtils.cs",
         "Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs",
+        "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
+        "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
+        "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
+        "Source/OpenSim.Framework/DAMap.cs",
     };
 
     static int Main(string[] args)
@@ -335,9 +344,9 @@ static class Program
         Progress("tall");
         var tall = TallCase(scratch, archiver, scene);
 
-        // Q677: the serialise group runs last, after every group that records the
-        // placed part, and with `BodyCase` the only two of the nine that write
-        // it. `Serialise` gives the part the group id, local id and creation date
+        // Q677: the serialise group runs after every group that records the
+        // placed part's text, `BodyCase` being one of the two that write it.
+        // `Serialise` gives the part the group id, local id and creation date
         // this row's comparison needs; the P5.64 groups above record what the pin
         // wrote from the part as `PlacePrim` left it, so `bodies` pins the object
         // member's text with the zero group id the helper gives and `perms`
@@ -352,6 +361,11 @@ static class Program
                 + ((List<Dictionary<string, object>>)serialise["cases"]).Count
                 + " cases, seed "
                 + (serialise["setup_error"] == null ? "loaded" : "failed"));
+
+        // Q679 (P5.65): last, because it adds a second part to the scene,
+        // deletes every group the rows above recorded and replaces the asset
+        // service the scene caches — and the groups above walk `GetEntities()`.
+        var assetCases = AssetCases(scratch, archiver, scene);
 
         var fixture = new Dictionary<string, object>
         {
@@ -380,6 +394,7 @@ static class Program
             ["filters"] = filters,
             ["perms"] = perms,
             ["tall"] = tall,
+            ["assets"] = assetCases,
         };
 
         string json = JsonSerializer.Serialize(fixture, new JsonSerializerOptions { WriteIndented = true })
@@ -417,7 +432,7 @@ static class Program
             $"oar-save: {saves.Count} saves, {grammar.Count} grammar lines, "
             + $"{controls.Count} control files, "
             + $"{((List<Dictionary<string, object>>)fixture["names"]).Count} names, "
-            + "bodies, filters, perms and tall recorded, "
+            + "bodies, filters, perms, tall, serialise and assets recorded, "
             + $"{args[0]} passed");
         return 0;
     }
@@ -593,6 +608,16 @@ static class Program
                 if (path == ArchiveConstants.CONTROL_FILE_PATH)
                 {
                     member["control"] = body == null ? null : StampTime(Encoding.UTF8.GetString(body));
+                }
+                // Q679: the `assets/` bodies this row owns. The compressed bytes
+                // are not recorded — flate2's deflate output is not .NET
+                // GZipStream's — so an asset member carries its declared size and
+                // the digest of its own bytes, which is what tells two archives
+                // holding the same name apart.
+                if (path.StartsWith(ArchiveConstants.ASSETS_PATH, StringComparison.Ordinal) && body != null)
+                {
+                    member["size"] = body.Length;
+                    member["digest"] = Digest(body);
                 }
                 members.Add(member);
             }
@@ -802,6 +827,7 @@ static class Program
                 (double)group.AbsolutePosition.Z,
             };
             record["added"] = true;
+            placed = group;
         }
         catch (Exception error)
         {
@@ -909,9 +935,9 @@ static class Program
     /// The prim has no task inventory, so <c>WriteTaskInventory</c>'s own reads of
     /// the same two dictionaries (1907–1914, 1920, 1928, 1934 and 1944) are not
     /// recorded here. The order of the groups is not the obstacle, which an earlier
-    /// wording of this comment said it was: this one runs last, so an item built
-    /// here cannot move what <c>bodies</c>, <c>filters</c>, <c>perms</c> or
-    /// <c>tall</c> recorded. The obstacle is the comparison this group feeds.
+    /// wording of this comment said it was: this one runs after all four, so an
+    /// item built here cannot move what <c>bodies</c>, <c>filters</c>, <c>perms</c>
+    /// or <c>tall</c> recorded. The obstacle is the comparison this group feeds.
     /// <c>the_object_writer_matches_the_pin_under_publish_and_home</c> reads the
     /// <c>plain</c> document back with <c>from_xml2</c> and requires that read to
     /// write back byte for byte before it compares any case, and
@@ -1448,6 +1474,37 @@ static class Program
     }
 
     /// <summary>
+    /// The <c>Scene.m_AssetService</c> field (Scene.cs 335) behind the
+    /// <c>AssetService</c> property (609–623). The property resolves
+    /// <c>RequestModuleInterface</c> only while the field is null and then
+    /// caches what it found, and every save touches the property before its
+    /// members are written — the gatherer is built from <c>scene.AssetService</c>
+    /// at ArchiveWriteRequest.cs 253, outside the <c>SaveAssets</c> gate — so by
+    /// the time the asset cases run, the scene caches the connector
+    /// <c>SceneHelpers.SetupScene</c> registered. Registering a second service
+    /// replaces the module entry, not the cached field, and both readers of the
+    /// property (the gatherer at 253 and <c>AssetsRequest</c> at 193) would keep
+    /// querying the connector. The cases overwrite the field; a rename in the
+    /// reference turns the run red here rather than silently recording the
+    /// connector's answers, the way <see cref="DeletedField"/> does.
+    /// </summary>
+    static readonly FieldInfo AssetServiceField = FindAssetServiceField();
+
+    static FieldInfo FindAssetServiceField()
+    {
+        for (Type type = typeof(Scene); type != null; type = type.BaseType)
+        {
+            FieldInfo field = type.GetField(
+                "m_AssetService", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (field != null)
+            {
+                return field;
+            }
+        }
+        throw new InvalidOperationException("Scene has no m_AssetService field to set");
+    }
+
+    /// <summary>
     /// One prim through the pin's own helper with one mark the archive filter
     /// reads: none, an attachment, a temporary root flag, an in-transit group
     /// or a deleted entity. The state the pin then reports is recorded with
@@ -1784,6 +1841,271 @@ static class Program
         Console.WriteLine(JsonSerializer.Serialize(result));
         return 0;
     }
+
+    // -------------------------------------------------------- asset members
+
+    /// <summary>
+    /// The ids the asset cases seed. <c>AssetSkipped</c> is
+    /// <c>UuidGatherer.ToSkip</c>'s first literal (UuidGatherer.cs 55), which
+    /// <c>AddForInspection</c> refuses without counting an error (330–331);
+    /// <c>AssetMissing</c> is seeded as a part's collision sound and the
+    /// scripted service answers nothing for it, which is the pin's null asset
+    /// (AssetsRequest.cs 146–150) recorded and not fatal.
+    /// <c>AssetNormMap</c> and <c>AssetSpecMap</c> are the legacy materials the
+    /// part's <c>DynAttrs</c> store carries and
+    /// <c>RecordMaterialsUuids</c> (UuidGatherer.cs 711–766) gathers as
+    /// textures. <c>AssetDecoyMaterials</c> sits in a second store of the same
+    /// namespace under the same <c>Materials</c> key: the pin's
+    /// <c>TryGetStore("OpenSim", "Materials")</c> (717) never opens it, so a
+    /// gather that read any <c>Materials</c> array it found rather than the one
+    /// named store would ask for this id too and the recording would carry an
+    /// ask and a member the pin never made.
+    /// </summary>
+    static readonly UUID AssetTexture = new("aaaaaaaa-0000-4000-8000-0000000000a1");
+    static readonly UUID AssetSound = new("aaaaaaaa-0000-4000-8000-0000000000a2");
+    static readonly UUID AssetMissing = new("aaaaaaaa-0000-4000-8000-0000000000a3");
+    static readonly UUID AssetNormMap = new("aaaaaaaa-0000-4000-8000-0000000000a4");
+    static readonly UUID AssetSpecMap = new("aaaaaaaa-0000-4000-8000-0000000000a5");
+    static readonly UUID AssetDecoyMaterials = new("aaaaaaaa-0000-4000-8000-0000000000a6");
+    static readonly UUID AssetSkipped = new("11111111-1111-0000-0000-000100bba000");
+
+    /// <summary>
+    /// The group <c>PlacePrim</c> added, so the asset cases can seed the ids the
+    /// gatherer reads off it. Null when the helper failed.
+    /// </summary>
+    static SceneObjectGroup placed;
+
+    /// <summary>
+    /// Q679: the <c>assets/</c> members the pinned writer produces. Two parts
+    /// are seeded — the one <c>PlacePrim</c> added, whose default texture, sound
+    /// and collision sound the gatherer reads (UuidGatherer.cs 382–430), and a
+    /// second whose default texture is in <c>ToSkip</c> — and each save runs a
+    /// console line with and without <c>--noassets</c>. This group runs last, so
+    /// the second part cannot reach the entity walk the groups above record, and
+    /// every other group in the scene is deleted first: those prims carry the
+    /// shape default's plywood texture (<c>PrimitiveBaseShape.cs</c> 81, 236),
+    /// which the gatherer would collect from each of them, and the recording's
+    /// asset contribution is then the two seeded parts alone — the scene the
+    /// Rust replay rebuilds. The scripted asset service replaces the scene's own
+    /// through the cached field (<see cref="AssetServiceField"/>), or the save
+    /// would keep querying the connector <c>SceneHelpers</c> registered and the
+    /// recording would show no ask at all.
+    /// </summary>
+    static Dictionary<string, object> AssetCases(
+        string scratch, ArchiverModule archiver, Scene scene)
+    {
+        var assets = new ScriptedAssets();
+        scene.RegisterModuleInterface<IAssetService>(assets);
+        AssetServiceField.SetValue(scene, assets);
+        assets.Seed(AssetTexture, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("texture-bytes"));
+        assets.Seed(AssetSound, (sbyte)AssetType.Sound, Encoding.UTF8.GetBytes("sound-bytes"));
+        assets.Seed(AssetNormMap, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("norm-map-bytes"));
+        assets.Seed(AssetSpecMap, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("spec-map-bytes"));
+        assets.Seed(
+            AssetDecoyMaterials, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("decoy-bytes"));
+
+        var seeded = new List<Dictionary<string, object>>();
+        string seededError = null;
+        SceneObjectGroup skip = null;
+        string dynAttrsXml = null;
+        try
+        {
+            if (placed != null)
+            {
+                placed.RootPart.Shape.TextureEntry =
+                    new Primitive.TextureEntry(AssetTexture).GetBytes();
+                placed.RootPart.Sound = AssetSound;
+                placed.RootPart.CollisionSound = AssetMissing;
+                dynAttrsXml = SeedLegacyMaterials(placed);
+                seeded.Add(Seeded(placed, AssetTexture, AssetSound, AssetMissing, dynAttrsXml));
+            }
+            // A free tail: `filters` holds 0xc–0x10 and `perms` 0x11–0x19, and a
+            // duplicate tail's group never joins the scene — `AddNewSceneObject`
+            // answers false against an existing entity (SceneGraph.cs 540ff) —
+            // which once recorded a part the archive then did not hold.
+            skip = SceneHelpers.AddSceneObject(scene, 1, PrimOwner, "Skip", 0x1a);
+            skip.RootPart.Shape.TextureEntry = new Primitive.TextureEntry(AssetSkipped).GetBytes();
+            seeded.Add(Seeded(skip, AssetSkipped, UUID.Zero, UUID.Zero));
+        }
+        catch (Exception error)
+        {
+            seededError = error.GetType().FullName + ": " + error.Message;
+        }
+
+        var removed = new List<Dictionary<string, object>>();
+        string removedError = null;
+        try
+        {
+            foreach (SceneObjectGroup group in scene.GetEntities().OfType<SceneObjectGroup>().ToList())
+            {
+                if ((placed != null && group.UUID == placed.UUID)
+                    || (skip != null && group.UUID == skip.UUID))
+                {
+                    continue;
+                }
+                removed.Add(new Dictionary<string, object>
+                {
+                    ["name"] = group.Name,
+                    ["id"] = group.UUID.ToString(),
+                });
+                scene.DeleteSceneObject(group, true);
+            }
+        }
+        catch (Exception error)
+        {
+            removedError = error.GetType().FullName + ": " + error.Message;
+        }
+        int remainingGroups = scene.GetEntities().Count(entity => entity is SceneObjectGroup);
+
+        var saves = new List<Dictionary<string, object>>
+        {
+            RunSave("assets-on", scratch, archiver, new[] { "save", "oar" }),
+            RunSave("assets-noassets", scratch, archiver, new[] { "save", "oar", "--noassets" }),
+        };
+        Progress("assets");
+
+        return new Dictionary<string, object>
+        {
+            ["seeded"] = seeded,
+            ["seed_error"] = seededError,
+            ["removed"] = removed,
+            ["removed_error"] = removedError,
+            ["remaining_groups"] = remainingGroups,
+            ["texture"] = AssetTexture.ToString(),
+            ["sound"] = AssetSound.ToString(),
+            ["missing"] = AssetMissing.ToString(),
+            ["norm_map"] = AssetNormMap.ToString(),
+            ["spec_map"] = AssetSpecMap.ToString(),
+            ["decoy_store"] = "MaterialsDecoy",
+            ["decoy"] = AssetDecoyMaterials.ToString(),
+            ["skipped"] = AssetSkipped.ToString(),
+            ["asked"] = assets.Asked,
+            ["saves"] = saves,
+        };
+    }
+
+    /// <summary>
+    /// The legacy materials store on the placed part's <c>DynAttrs</c>: the
+    /// namespace <c>OpenSim</c>, the store <c>Materials</c>, and that store's
+    /// own <c>Materials</c> key holding the array — the three levels
+    /// <c>RecordMaterialsUuids</c> (UuidGatherer.cs 711–727) reads through
+    /// <c>DAMap.TryGetStore</c> (DAMap.cs 275–294) and the one
+    /// <c>MaterialsModule.GetLegacyStoredMaterialsInPart</c> (MaterialsModule.cs
+    /// 282 and 286) uses. The second store, <c>MaterialsDecoy</c>, holds an array
+    /// under the same <c>Materials</c> key and an id the pin must not gather, so
+    /// a gather that took any <c>Materials</c> array it met rather than the named
+    /// store would show an ask and a member the pin never made. The recorded text
+    /// is the part's own <c>DAMap.ToXml()</c> — the LLSD the pin stores in the
+    /// <c>DynAttrs</c> column and writes into the archive's <c>objects/</c>
+    /// member (SceneObjectSerializer.cs 1742–1745) — so the replay reads the
+    /// pin's document through the parser the column and the OAR object reader
+    /// use, and not through a shape the test built.
+    /// </summary>
+    static string SeedLegacyMaterials(SceneObjectGroup group)
+    {
+        var material = new OSDMap
+        {
+            ["NormMap"] = AssetNormMap,
+            ["SpecMap"] = AssetSpecMap,
+        };
+        var store = new OSDMap
+        {
+            ["Materials"] = new OSDArray { new OSDMap { ["Material"] = material } },
+        };
+        var decoy = new OSDMap
+        {
+            ["Materials"] = new OSDArray
+            {
+                new OSDMap
+                {
+                    ["Material"] = new OSDMap { ["NormMap"] = AssetDecoyMaterials },
+                },
+            },
+        };
+        group.RootPart.DynAttrs ??= new DAMap();
+        group.RootPart.DynAttrs.SetStore("OpenSim", "Materials", store);
+        group.RootPart.DynAttrs.SetStore("OpenSim", "MaterialsDecoy", decoy);
+        return group.RootPart.DynAttrs.ToXml();
+    }
+
+    static Dictionary<string, object> Seeded(
+        SceneObjectGroup group, UUID texture, UUID sound, UUID collisionSound,
+        string dynAttrsXml = null) => new()
+    {
+        ["name"] = group.Name,
+        ["id"] = group.UUID.ToString(),
+        // The position the `objects/` member name carries, in the prim
+        // record's own spelling, so the Rust replay rebuilds the same names.
+        ["position"] = new[]
+        {
+            (double)group.AbsolutePosition.X,
+            (double)group.AbsolutePosition.Y,
+            (double)group.AbsolutePosition.Z,
+        },
+        ["texture"] = texture.ToString(),
+        ["sound"] = sound.ToString(),
+        ["collision_sound"] = collisionSound.ToString(),
+        // The part's own DynAttrs document, or null where it carries none. The
+        // gatherer reads the legacy materials out of it, so the replay parses
+        // this text rather than rebuilding the shape.
+        ["dyn_attrs_xml"] = dynAttrsXml,
+    };
+
+    /// <summary>
+    /// An <c>IAssetService</c> that answers the ids it is seeded with and nothing
+    /// else. <c>ArchiveWriteRequest.Save</c> takes <c>m_rootScene.AssetService</c>
+    /// (193) and <c>UuidGatherer.GetAsset</c> is
+    /// <c>m_assetService.Get(uuid.ToString())</c> (777), so this is the whole of
+    /// what the save can reach. Every call is recorded, because the order the
+    /// gatherer asks in is part of what the row claims.
+    /// </summary>
+    sealed class ScriptedAssets : IAssetService
+    {
+        public readonly List<string> Asked = new();
+        readonly Dictionary<UUID, AssetBase> answered = new();
+
+        public void Seed(UUID id, sbyte type, byte[] data) =>
+            answered[id] = new AssetBase(id, "seeded", type, UUID.Zero.ToString()) { Data = data };
+
+        public AssetBase Get(string id)
+        {
+            Asked.Add(id);
+            return UUID.TryParse(id, out UUID parsed) && answered.TryGetValue(parsed, out AssetBase asset)
+                ? asset
+                : null;
+        }
+
+        public AssetBase Get(string id, string foreignAssetService, bool storeOnLocalGrid)
+            => Get(id);
+
+        public AssetMetadata GetMetadata(string id) => null;
+
+        public byte[] GetData(string id) => Get(id)?.Data;
+
+        public AssetBase GetCached(string id) => Get(id);
+
+        public bool Get(string id, object sender, AssetRetrieved handler) => false;
+
+        public void Get(string id, string foreignAssetService, bool storeOnLocalGrid,
+            SimpleAssetRetrieved callBack)
+        {
+        }
+
+        public bool[] AssetsExist(string[] ids)
+        {
+            var answer = new bool[ids.Length];
+            for (int i = 0; i < ids.Length; i++)
+                answer[i] = UUID.TryParse(ids[i], out UUID parsed) && answered.ContainsKey(parsed);
+            return answer;
+        }
+
+        public string Store(AssetBase asset) => asset?.FullID.ToString();
+
+        public bool UpdateContent(string id, byte[] data) => false;
+
+        public bool Delete(string id) => false;
+    }
+
 }
 
 // Only the membership input is supplied; an unexpected call fails the run.
