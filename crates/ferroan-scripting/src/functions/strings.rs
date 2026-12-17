@@ -1896,8 +1896,7 @@ pub fn strict_utf8_text(src: &[u8]) -> Cow<'_, [u8]> {
             // `ED` fixes the top nibble at 0xD, so the second byte's range
             // leaves the unit in D800-DFFF and the subtraction below cannot
             // underflow.
-            let unit =
-                0xD000 | (((src[i + 1] & 0x3F) as u32) << 6) | ((src[i + 2] & 0x3F) as u32);
+            let unit = 0xD000 | (((src[i + 1] & 0x3F) as u32) << 6) | ((src[i + 2] & 0x3F) as u32);
             // A high surrogate whose next three bytes are a well-formed low
             // one is the pair the pin's .NET string holds as one code point,
             // and its encoder writes those four bytes.
@@ -2485,9 +2484,24 @@ mod tests {
         // four bytes.
         assert_eq!(strict_utf8(engine_pair).len(), 6);
         assert_eq!(String::from_utf8_lossy(engine_pair).as_bytes().len(), 18);
+        // The same lossy read for each lone half, which is what the chat path
+        // carried for them before the conversion: one replacement character per
+        // byte of the three-byte encoding, so nine where the pin's encoder
+        // writes three, and eleven where the half sits between two ASCII bytes.
+        assert_eq!(String::from_utf8_lossy(b"\xED\xA0\xBD").as_bytes().len(), 9);
+        assert_eq!(
+            String::from_utf8_lossy(b"a\xED\xA0\xBDb").as_bytes().len(),
+            11
+        );
         // Each lone half on its own, high and low.
-        assert_eq!(strict_utf8_text(b"\xED\xA0\xBD"), b"\xEF\xBF\xBD".as_slice());
-        assert_eq!(strict_utf8_text(b"\xED\xB8\x80"), b"\xEF\xBF\xBD".as_slice());
+        assert_eq!(
+            strict_utf8_text(b"\xED\xA0\xBD"),
+            b"\xEF\xBF\xBD".as_slice()
+        );
+        assert_eq!(
+            strict_utf8_text(b"\xED\xB8\x80"),
+            b"\xEF\xBF\xBD".as_slice()
+        );
         // A lone half beside ASCII on both sides, mid-string as the chat cases
         // put it.
         assert_eq!(
@@ -2507,7 +2521,10 @@ mod tests {
         // A `ED` triple cut short by the end of the text is not a surrogate
         // encoding, and every byte of it passes through.
         assert_eq!(strict_utf8_text(b"\xED\xA0"), b"\xED\xA0".as_slice());
-        assert_eq!(strict_utf8_text(b"\xED\xC0\x80"), b"\xED\xC0\x80".as_slice());
+        assert_eq!(
+            strict_utf8_text(b"\xED\xC0\x80"),
+            b"\xED\xC0\x80".as_slice()
+        );
         // A pair truncated at the end leaves its high half alone.
         assert_eq!(
             strict_utf8_text(b"\xED\xA0\xBD\xED\xB8"),
@@ -2515,7 +2532,10 @@ mod tests {
         );
         // Valid text is never rewritten, and a two-byte character passes.
         let text = "a\u{E9}b\u{1F600}c";
-        assert!(matches!(strict_utf8_text(text.as_bytes()), Cow::Borrowed(_)));
+        assert!(matches!(
+            strict_utf8_text(text.as_bytes()),
+            Cow::Borrowed(_)
+        ));
         assert_eq!(strict_utf8_text(text.as_bytes()), text.as_bytes());
         // The conversion never grows: three bytes to three for a lone unit and
         // six to four for a pair, so a caller's bound still bounds it.
