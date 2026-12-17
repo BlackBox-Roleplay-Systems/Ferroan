@@ -3931,6 +3931,8 @@ mod step_oracle {
     const P_ATTRACTION_TIMESCALE: i32 = 37;
     const P_BANKING_EFFICIENCY: i32 = 38;
     const P_BANKING_MIX: i32 = 39;
+    /// The script-level code of `BANKING_TIMESCALE` (VehicleParamCodes.cs 40).
+    const P_BANKING_TIMESCALE: i32 = 40;
     const P_DISABLE_ABOVE: i32 = 11_004;
     const P_DISABLE_AFTER: i32 = 11_005;
     const P_LINEAR_WIND: i32 = 12_001;
@@ -5777,6 +5779,384 @@ mod step_oracle {
         )
     }
 
+    /// The pin's own running car (VehicleStateQueueTests.cs 23-31): a documented
+    /// car with both motor directions set and two collision steps run, so the
+    /// motors are set and running when the case starts.
+    fn running_car(defer: bool) -> Rig {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        rig.car.defer_state_changes = defer;
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut rig.body);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.0], &mut rig.body);
+        rig.step_update(f64::from(UPDATE), 2);
+        rig
+    }
+
+    /// The controller's live dynamics words, as the C# `Dyn()` snapshot reads
+    /// them (`_props.Dynamics`).
+    #[derive(Clone, Copy)]
+    struct Words {
+        linear_decay: f32,
+        angular_decay: f32,
+        linear_direction: Vec3,
+        angular_direction: Vec3,
+        linear_target: Vec3,
+        angular_target: Vec3,
+        banking_direction: f32,
+        banking_target: f32,
+        linear_delta: Vec3,
+        angular_delta: Vec3,
+    }
+
+    impl Words {
+        fn of(car: &VehicleController) -> Self {
+            let d = &car.dynamics;
+            Self {
+                linear_decay: d.linear_decay_index,
+                angular_decay: d.angular_decay_index,
+                linear_direction: d.linear_direction,
+                angular_direction: d.angular_direction,
+                linear_target: d.linear_target_velocity,
+                angular_target: d.angular_target_velocity,
+                banking_direction: d.banking_direction,
+                banking_target: d.banking_target_velocity,
+                linear_delta: d.target_linear_delta,
+                angular_delta: d.target_angular_delta,
+            }
+        }
+    }
+
+    /// The banking words as one show line: the direction and the rate, in bits.
+    fn banking_line(w: &Words) -> String {
+        format!("{} {}", fx(w.banking_direction), fx(w.banking_target))
+    }
+
+    /// The failed crossing's motor stop on the host that steps inside its
+    /// collision steps (VehicleStateQueueTests.cs 61-81): reported off at once,
+    /// landed at the next Update, never inside one, with the directions and the
+    /// deltas kept (StopMotorsNow, VehicleController.cs 875-901).
+    fn stop_motors_during_update(n: i32) -> CaseResult {
+        let mut rig = running_car(true);
+        for _ in 0..36 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.car.begin_update(UPDATE, &mut rig.body);
+        let age = rig.car.linear_motor_age();
+        rig.body.log_on = true;
+        rig.car.stop_motors();
+        let sub = UPDATE / n as f32;
+        for _ in 0..n {
+            rig.car.step_once(sub, &mut rig.body);
+            rig.body.advance(f64::from(sub));
+            rig.body.record_state();
+        }
+        let speed_before_landing = rig.body.linear[0];
+        let mid_set = rig.car.linear_motor_set();
+        let (mid_linear, mid_angular) = rig.car.get_running_motors();
+        let mid = Words::of(&rig.car);
+        rig.car.begin_update(UPDATE, &mut rig.body);
+        let half = UPDATE / 2.0;
+        for _ in 0..2 {
+            rig.car.step_once(half, &mut rig.body);
+            rig.body.advance(f64::from(half));
+            rig.body.record_state();
+        }
+        rig.body.log_on = false;
+        let landed = Words::of(&rig.car);
+        let (off_linear, off_angular) = rig.car.get_running_motors();
+        logging_result(
+            &rig.body,
+            vec![
+                ("age_before_stop".to_string(), fx(age)),
+                ("speed_before_landing".to_string(), fx(speed_before_landing)),
+                ("speed_after_off_steps".to_string(), fx(rig.body.linear[0])),
+                (
+                    "mid_linear_motor_set".to_string(),
+                    if mid_set { "1" } else { "0" }.to_string(),
+                ),
+                ("mid_running_linear".to_string(), running(mid_linear)),
+                ("mid_running_angular".to_string(), running(mid_angular)),
+                ("mid_linear_decay".to_string(), fx(mid.linear_decay)),
+                ("mid_angular_decay".to_string(), fx(mid.angular_decay)),
+                (
+                    "mid_linear_direction".to_string(),
+                    fx3(mid.linear_direction),
+                ),
+                ("mid_linear_delta".to_string(), fx3(mid.linear_delta)),
+                (
+                    "landed_linear_motor_set".to_string(),
+                    if rig.car.linear_motor_set() { "1" } else { "0" }.to_string(),
+                ),
+                (
+                    "landed_angular_motor_set".to_string(),
+                    if rig.car.angular_motor_set() {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                    .to_string(),
+                ),
+                ("landed_running_linear".to_string(), running(off_linear)),
+                ("landed_running_angular".to_string(), running(off_angular)),
+                ("landed_linear_decay".to_string(), fx(landed.linear_decay)),
+                ("landed_angular_decay".to_string(), fx(landed.angular_decay)),
+                (
+                    "landed_linear_target".to_string(),
+                    fx3(landed.linear_target),
+                ),
+                (
+                    "landed_angular_target".to_string(),
+                    fx3(landed.angular_target),
+                ),
+                ("landed_banking".to_string(), banking_line(&landed)),
+                (
+                    "landed_linear_direction".to_string(),
+                    fx3(landed.linear_direction),
+                ),
+                (
+                    "landed_angular_direction".to_string(),
+                    fx3(landed.angular_direction),
+                ),
+                ("landed_linear_delta".to_string(), fx3(landed.linear_delta)),
+                (
+                    "landed_angular_delta".to_string(),
+                    fx3(landed.angular_delta),
+                ),
+            ],
+        )
+    }
+
+    /// The same stop on a host that does not defer acts at once
+    /// (VehicleStateQueueTests.cs 83-93).
+    fn stop_motors_acts_at_once() -> CaseResult {
+        let mut rig = running_car(false);
+        for _ in 0..36 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = true;
+        rig.car.stop_motors();
+        let stopped = Words::of(&rig.car);
+        let set_after_call = rig.car.linear_motor_set();
+        rig.car.begin_update(UPDATE, &mut rig.body);
+        let half = UPDATE / 2.0;
+        for _ in 0..2 {
+            rig.car.step_once(half, &mut rig.body);
+            rig.body.advance(f64::from(half));
+            rig.body.record_state();
+        }
+        rig.body.log_on = false;
+        let after = Words::of(&rig.car);
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "set_after_call".to_string(),
+                    if set_after_call { "1" } else { "0" }.to_string(),
+                ),
+                ("stopped_linear_decay".to_string(), fx(stopped.linear_decay)),
+                (
+                    "stopped_angular_decay".to_string(),
+                    fx(stopped.angular_decay),
+                ),
+                (
+                    "stopped_linear_target".to_string(),
+                    fx3(stopped.linear_target),
+                ),
+                (
+                    "stopped_angular_target".to_string(),
+                    fx3(stopped.angular_target),
+                ),
+                ("stopped_banking".to_string(), banking_line(&stopped)),
+                (
+                    "stopped_linear_direction".to_string(),
+                    fx3(stopped.linear_direction),
+                ),
+                (
+                    "stopped_linear_delta".to_string(),
+                    fx3(stopped.linear_delta),
+                ),
+                ("after_linear_decay".to_string(), fx(after.linear_decay)),
+                ("after_angular_decay".to_string(), fx(after.angular_decay)),
+                (
+                    "after_linear_direction".to_string(),
+                    fx3(after.linear_direction),
+                ),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
+    /// A motor set made after a queued stop runs at the next Update
+    /// (VehicleStateQueueTests.cs 95-105).
+    fn stop_then_motor_set_runs() -> CaseResult {
+        let mut rig = running_car(true);
+        rig.body.log_on = true;
+        rig.car.stop_motors();
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [3.0, 0.0, 0.0], &mut rig.body);
+        rig.car.begin_update(UPDATE, &mut rig.body);
+        let linear_set = rig.car.linear_motor_set();
+        let angular_set = rig.car.angular_motor_set();
+        let landed = Words::of(&rig.car);
+        let half = UPDATE / 2.0;
+        for _ in 0..2 {
+            rig.car.step_once(half, &mut rig.body);
+            rig.body.advance(f64::from(half));
+            rig.body.record_state();
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "linear_motor_set".to_string(),
+                    if linear_set { "1" } else { "0" }.to_string(),
+                ),
+                (
+                    "angular_motor_set".to_string(),
+                    if angular_set { "1" } else { "0" }.to_string(),
+                ),
+                ("landed_linear_decay".to_string(), fx(landed.linear_decay)),
+                ("landed_angular_decay".to_string(), fx(landed.angular_decay)),
+                (
+                    "landed_linear_direction".to_string(),
+                    fx3(landed.linear_direction),
+                ),
+                ("landed_linear_delta".to_string(), fx3(landed.linear_delta)),
+                (
+                    "landed_angular_direction".to_string(),
+                    fx3(landed.angular_direction),
+                ),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
+    /// A motor set made before a queued stop is dropped when the stop is made
+    /// (VehicleStateQueueTests.cs 107-111): the direction and the delta the
+    /// dropped set never reached stay the running motor's.
+    fn motor_set_then_stop_dropped() -> CaseResult {
+        let mut rig = running_car(true);
+        rig.body.log_on = true;
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [3.0, 0.0, 0.0], &mut rig.body);
+        rig.car.stop_motors();
+        rig.car.begin_update(UPDATE, &mut rig.body);
+        let linear_set = rig.car.linear_motor_set();
+        let angular_set = rig.car.angular_motor_set();
+        let landed = Words::of(&rig.car);
+        let half = UPDATE / 2.0;
+        for _ in 0..2 {
+            rig.car.step_once(half, &mut rig.body);
+            rig.body.advance(f64::from(half));
+            rig.body.record_state();
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "linear_motor_set".to_string(),
+                    if linear_set { "1" } else { "0" }.to_string(),
+                ),
+                (
+                    "angular_motor_set".to_string(),
+                    if angular_set { "1" } else { "0" }.to_string(),
+                ),
+                ("landed_linear_decay".to_string(), fx(landed.linear_decay)),
+                ("landed_angular_decay".to_string(), fx(landed.angular_decay)),
+                (
+                    "landed_linear_direction".to_string(),
+                    fx3(landed.linear_direction),
+                ),
+                ("landed_linear_delta".to_string(), fx3(landed.linear_delta)),
+                (
+                    "landed_angular_direction".to_string(),
+                    fx3(landed.angular_direction),
+                ),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
+    /// The banking pair the stop zeroes, on the mode the row proves: an InWorldz
+    /// car banked by its roll, under the motor-height rule's 0.5 m/s so the rule
+    /// is off and the motors are the stop's to stop. The capture refuses a rig
+    /// that did not bank; the replay asserts the same.
+    fn stop_motors_banking_inworldz() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_CAR,
+            false,
+        );
+        rig.car.defer_state_changes = true;
+        rig.car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_MIX, 0.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_TIMESCALE, 2.0, &mut rig.body);
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [0.4, 0.0, 0.0], &mut rig.body);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.0], &mut rig.body);
+        rig.tilt(15.0, 0.0);
+        for _ in 0..3 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let banked = Words::of(&rig.car);
+        assert!(banked.banking_direction != 0.0, "the rig did not bank");
+        rig.body.log_on = true;
+        rig.car.stop_motors();
+        let queued = Words::of(&rig.car);
+        rig.car.begin_update(UPDATE, &mut rig.body);
+        let landed = Words::of(&rig.car);
+        let half = UPDATE / 2.0;
+        for _ in 0..2 {
+            rig.car.step_once(half, &mut rig.body);
+            rig.body.advance(f64::from(half));
+            rig.body.record_state();
+        }
+        rig.body.log_on = false;
+        let ended = Words::of(&rig.car);
+        logging_result(
+            &rig.body,
+            vec![
+                ("banked_before".to_string(), banking_line(&banked)),
+                ("queued_after_call".to_string(), banking_line(&queued)),
+                ("landed_banking".to_string(), banking_line(&landed)),
+                ("landed_linear_decay".to_string(), fx(landed.linear_decay)),
+                ("landed_angular_decay".to_string(), fx(landed.angular_decay)),
+                (
+                    "landed_linear_target".to_string(),
+                    fx3(landed.linear_target),
+                ),
+                (
+                    "landed_angular_target".to_string(),
+                    fx3(landed.angular_target),
+                ),
+                (
+                    "landed_linear_direction".to_string(),
+                    fx3(landed.linear_direction),
+                ),
+                (
+                    "landed_angular_direction".to_string(),
+                    fx3(landed.angular_direction),
+                ),
+                (
+                    "landed_linear_motor_set".to_string(),
+                    if rig.car.linear_motor_set() { "1" } else { "0" }.to_string(),
+                ),
+                ("end_banking".to_string(), banking_line(&ended)),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -5888,6 +6268,13 @@ mod step_oracle {
         results.push(motor_height_ray_hit());
         results.push(motor_height_ray_miss());
         results.push(physx_spike_cut());
+        for n in [1, 3] {
+            results.push(stop_motors_during_update(n));
+        }
+        results.push(stop_motors_acts_at_once());
+        results.push(stop_then_motor_set_runs());
+        results.push(motor_set_then_stop_dropped());
+        results.push(stop_motors_banking_inworldz());
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
@@ -5908,6 +6295,308 @@ mod step_oracle {
             all.update(result.final_state.as_bytes());
         }
         assert_eq!(hex_bytes(&all.finalize()), digest, "the global digest");
+    }
+
+    /// One snapshot of the controller's words, as `CrossingOracle.CarText`
+    /// spells it: the decay clocks, the set flags, the directions, the targets,
+    /// the banking pair, the deltas and the two running motors, in that order.
+    fn car_lines(prefix: &str, car: &VehicleController) -> Vec<String> {
+        let d = &car.dynamics;
+        let (running_linear, running_angular) = car.get_running_motors();
+        vec![
+            format!("{prefix}_linear_decay {}", fx(d.linear_decay_index)),
+            format!("{prefix}_angular_decay {}", fx(d.angular_decay_index)),
+            format!(
+                "{prefix}_linear_set {}",
+                if car.linear_motor_set() { "1" } else { "0" }
+            ),
+            format!(
+                "{prefix}_angular_set {}",
+                if car.angular_motor_set() { "1" } else { "0" }
+            ),
+            format!("{prefix}_linear_direction {}", fx3(d.linear_direction)),
+            format!("{prefix}_angular_direction {}", fx3(d.angular_direction)),
+            format!("{prefix}_linear_target {}", fx3(d.linear_target_velocity)),
+            format!("{prefix}_angular_target {}", fx3(d.angular_target_velocity)),
+            format!(
+                "{prefix}_banking {} {}",
+                fx(d.banking_direction),
+                fx(d.banking_target_velocity)
+            ),
+            format!("{prefix}_linear_delta {}", fx3(d.target_linear_delta)),
+            format!("{prefix}_angular_delta {}", fx3(d.target_angular_delta)),
+            format!("{prefix}_running_linear {}", running(running_linear)),
+            format!("{prefix}_running_angular {}", running(running_angular)),
+        ]
+    }
+
+    fn field<'a>(text: &'a str, prefix: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix}"))
+    }
+
+    fn hex_bits(text: &str) -> u32 {
+        u32::from_str_radix(text, 16).unwrap_or_else(|_| panic!("bits {text}"))
+    }
+
+    fn vec3(text: &str) -> Vec3 {
+        let mut words = text
+            .split_whitespace()
+            .map(|word| f32::from_bits(hex_bits(word)));
+        [
+            words.next().expect("x"),
+            words.next().expect("y"),
+            words.next().expect("z"),
+        ]
+    }
+
+    fn quat4(text: &str) -> Quat {
+        let mut words = text
+            .split_whitespace()
+            .map(|word| f32::from_bits(hex_bits(word)));
+        [
+            words.next().expect("x"),
+            words.next().expect("y"),
+            words.next().expect("z"),
+            words.next().expect("w"),
+        ]
+    }
+
+    fn away(text: &str) -> crate::crossing::RegionAway {
+        match text {
+            "None" => crate::crossing::RegionAway::None,
+            "Crossing" => crate::crossing::RegionAway::Crossing,
+            "OutOfBounds" => crate::crossing::RegionAway::OutOfBounds,
+            other => panic!("away {other}"),
+        }
+    }
+
+    fn away_name(away: crate::crossing::RegionAway) -> &'static str {
+        match away {
+            crate::crossing::RegionAway::None => "None",
+            crate::crossing::RegionAway::Crossing => "Crossing",
+            crate::crossing::RegionAway::OutOfBounds => "OutOfBounds",
+        }
+    }
+
+    /// Q204 (P3.84): the vehicle variant of `CrossingFailure` — `JoltPrim.cs`
+    /// 944–958 with `_vehicle?.StopMotors()` at 954 and the deferred stepping
+    /// host at 2536 — replays through the ported
+    /// `crate::crossing::crossing_failure_vehicle` and the ported
+    /// [`VehicleController::stop_motors`]. Every recorded word is recomputed
+    /// here: the controller's words before the call, after it and after the
+    /// host's next Update, the prim's pose after it, the per-case digests over
+    /// those lines and the global digest over the case digests. The test lives
+    /// in this module because the rig doubles are this module's.
+    #[test]
+    fn the_vehicle_crossing_failure_stops_the_motors() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/jolt-file");
+        let manifest = std::fs::read_to_string(root.join("manifest.txt")).expect("manifest");
+        assert!(manifest.lines().any(|line| line == "crossing"));
+        let text =
+            std::fs::read_to_string(root.join("crossing/motor-stop.txt")).expect("motor stop");
+        assert!(text.starts_with("format 1\n"));
+        assert!(text.contains("method CrossingFailure\n"));
+        assert!(text.contains("method StopMotors\n"));
+        assert!(text.contains("source JoltPrim.cs 944-958\n"));
+        assert!(text.contains("source JoltPrim.cs 2536\n"));
+        assert!(text.contains("source VehicleController.cs 875-901\n"));
+        assert!(text.contains("source VehicleStateQueueTests.cs 23-31\n"));
+        assert!(text.contains("source VehicleBehaviourRig.cs 19-137\n"));
+        assert!(text.contains("native not_called\n"));
+        assert!(text.contains("byte_order little-endian\n"));
+        assert!(text.contains("update 3CB60B61\n"));
+        assert!(text.contains("clock 2000-01-01T00:00:00Z\n"));
+        let header = text.split("\ncase ").next().expect("header");
+        let want_global = field(header, "digest ").to_string();
+
+        /// One recorded case: the inputs the replay builds its rig and prim
+        /// from, the 53 word lines the digests cover, in block order, and the
+        /// verdict words around them.
+        struct MotorCase {
+            name: String,
+            defer: bool,
+            banking: bool,
+            region_x: i32,
+            region_y: i32,
+            before_position: Vec3,
+            before_linear: Vec3,
+            before_angular: Vec3,
+            before_orientation: Quat,
+            before_away: crate::crossing::RegionAway,
+            before_body: u32,
+            before_parked: u32,
+            lines: Vec<String>,
+            threw: String,
+            removed: bool,
+            rebuilds: i32,
+            digest: String,
+        }
+        let mut cases: Vec<MotorCase> = Vec::new();
+        for chunk in text.split("\ncase ").skip(1) {
+            let name = chunk.lines().next().expect("case name").to_string();
+            assert_eq!(field(chunk, "kind "), "vehicle-stop", "{name}");
+            let mut region = field(chunk, "region ").split_whitespace();
+            let region_x: i32 = region.next().expect("region x").parse().expect("region x");
+            let region_y: i32 = region.next().expect("region y").parse().expect("region y");
+            let lines: Vec<String> = chunk
+                .lines()
+                .filter(|line| {
+                    line.starts_with("before_")
+                        || line.starts_with("after_")
+                        || line.starts_with("car_")
+                })
+                .map(str::to_string)
+                .collect();
+            assert_eq!(lines.len(), 53, "{name}");
+            cases.push(MotorCase {
+                name,
+                defer: field(chunk, "defer ") == "1",
+                banking: field(chunk, "banking ") == "1",
+                region_x,
+                region_y,
+                before_position: vec3(field(chunk, "before_position ")),
+                before_linear: vec3(field(chunk, "before_linear ")),
+                before_angular: vec3(field(chunk, "before_angular ")),
+                before_orientation: quat4(field(chunk, "before_orientation ")),
+                before_away: away(field(chunk, "before_away ")),
+                before_body: field(chunk, "before_body ").parse().expect("body"),
+                before_parked: field(chunk, "before_parked ").parse().expect("parked"),
+                lines,
+                threw: field(chunk, "threw ").to_string(),
+                removed: field(chunk, "removed ") == "true",
+                rebuilds: field(chunk, "rebuilds ").parse().expect("rebuilds"),
+                digest: field(chunk, "digest ").to_string(),
+            });
+        }
+        assert_eq!(
+            cases
+                .iter()
+                .map(|case| case.name.as_str())
+                .collect::<Vec<&str>>(),
+            [
+                "vehicle-stop-deferred",
+                "vehicle-stop-now",
+                "vehicle-stop-banking",
+                "vehicle-stop-ignored"
+            ]
+        );
+
+        let mut global = String::new();
+        for case in &cases {
+            let name = case.name.clone();
+            // The controller the pin's capture builds (CrossingOracle.cs
+            // MakeVehicleRig): the banking rig is an InWorldz car banked by its
+            // roll under the motor-height rule's 0.5 m/s; the documented rig
+            // runs 0.8 s, under CheckResetMotors' one-second staleness.
+            let mut rig = if case.banking {
+                let mut rig = Rig::new(
+                    VehicleSettings {
+                        behaviour: VehicleBehaviour::InWorldz,
+                        ..Default::default()
+                    },
+                    TYPE_CAR,
+                    false,
+                );
+                rig.car.defer_state_changes = case.defer;
+                rig.car
+                    .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut rig.body);
+                rig.car
+                    .process_float_param(P_BANKING_MIX, 0.0, &mut rig.body);
+                rig.car
+                    .process_float_param(P_BANKING_TIMESCALE, 2.0, &mut rig.body);
+                rig.car
+                    .process_vector_param(P_LINEAR_MOTOR, [0.4, 0.0, 0.0], &mut rig.body);
+                rig.car
+                    .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 1.0], &mut rig.body);
+                rig.tilt(15.0, 0.0);
+                for _ in 0..3 {
+                    rig.step_update(f64::from(UPDATE), 1);
+                }
+                rig
+            } else {
+                let mut rig = running_car(case.defer);
+                for _ in 0..36 {
+                    rig.step_update(f64::from(UPDATE), 1);
+                }
+                rig
+            };
+            // The prim the pin's capture builds: away as given, moving,
+            // spinning, outside the region, body 0 with the parked body 1.
+            assert_eq!(case.before_orientation, [0.0, 0.0, 0.0, 1.0], "{name}");
+            let prim = crate::crossing::EdgePrim {
+                region_x: case.region_x,
+                region_y: case.region_y,
+                away: case.before_away,
+                position: case.before_position,
+                linear: case.before_linear,
+                angular: case.before_angular,
+                body: case.before_body,
+                parked: case.before_parked,
+            };
+
+            // The words before the call, then the call itself.
+            let before_lines = car_lines("car_before", &rig.car);
+            let (after, outcome) =
+                crate::crossing::crossing_failure_vehicle(prim, Some(&mut rig.car))
+                    .expect(name.as_str());
+            assert_eq!(case.threw, "none", "{name}");
+            assert!(!case.removed, "{name}");
+            let want_rebuilds = match outcome {
+                crate::crossing::Unpark::Rebuild => 1,
+                crate::crossing::Unpark::Unchanged | crate::crossing::Unpark::Restored => 0,
+            };
+            assert_eq!(case.rebuilds, want_rebuilds, "{name}");
+
+            // The words after the call, then the host's next Update, then the
+            // pose after it.
+            let call_lines = car_lines("car_call", &rig.car);
+            rig.car.begin_update(UPDATE, &mut rig.body);
+            let update_lines = car_lines("car_update", &rig.car);
+
+            let mut rebuilt: Vec<String> = Vec::with_capacity(53);
+            rebuilt.push(format!("before_position {}", fx3(case.before_position)));
+            rebuilt.push(format!("before_linear {}", fx3(case.before_linear)));
+            rebuilt.push(format!("before_angular {}", fx3(case.before_angular)));
+            rebuilt.push(format!(
+                "before_orientation {}",
+                fx4(case.before_orientation)
+            ));
+            rebuilt.push(format!("before_away {}", away_name(case.before_away)));
+            rebuilt.push(format!("before_body {}", case.before_body));
+            rebuilt.push(format!("before_parked {}", case.before_parked));
+            rebuilt.extend(before_lines);
+            rebuilt.push(format!("after_position {}", fx3(after.position)));
+            rebuilt.push(format!("after_linear {}", fx3(after.linear)));
+            rebuilt.push(format!("after_angular {}", fx3(after.angular)));
+            rebuilt.push(format!(
+                "after_orientation {}",
+                fx4(case.before_orientation)
+            ));
+            rebuilt.push(format!("after_away {}", away_name(after.away)));
+            rebuilt.push(format!("after_body {}", after.body));
+            rebuilt.push(format!("after_parked {}", after.parked));
+            rebuilt.extend(call_lines);
+            rebuilt.extend(update_lines);
+            for (got, want) in rebuilt.iter().zip(case.lines.iter()) {
+                assert_eq!(got, want, "{name}");
+            }
+
+            // The case digest over those lines, then the global digest over the
+            // case digests, both as the capture spells them.
+            let mut case_hash = Sha256::new();
+            for line in &rebuilt {
+                case_hash.update(line.as_bytes());
+                case_hash.update(b"\n");
+            }
+            let case_digest = hex_bytes(&case_hash.finalize());
+            assert_eq!(case_digest, case.digest, "{name}");
+            global.push_str(&case_digest);
+        }
+        let mut global_hash = Sha256::new();
+        global_hash.update(global.as_bytes());
+        assert_eq!(hex_bytes(&global_hash.finalize()), want_global);
     }
 
     /// The cap and the non-finite reset, at the clock itself.

@@ -175,6 +175,8 @@ pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
 pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
+pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
+pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -611,6 +613,16 @@ pub const LINKSET_PATTERN_MATCH_TIMEOUT: &str = "linkset.pattern-match-timeout";
 pub const LINKSET_SUBJECT_UNITS: &str = "linkset.subject-units";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
+/// Text fields of the estate floater's `estateupdateinfo` packet (260), cut
+/// the way `region.info-text` cuts the `RegionInfo` packet's (Q715). The
+/// (260) template gives every `ParamList` parameter a one-byte length
+/// (`message_template.msg` 5761-5780), so the estate name and the abuse email
+/// — the two parameters `LLClientView.SendDetailedEstateData` (6710, 6720)
+/// fills from text — hold 254 bytes and the NUL. `Utils.StringToBytes`'
+/// one-argument overload has no limit and would write a count the field cannot
+/// hold, as TB298 records for `RegionInfo.SimName`; Ferroan cuts at the same
+/// 255 and reports it here.
+pub const ESTATE_FLOATER_TEXT: &str = "estate.floater-text";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
 pub const IM_NAME_BYTES: &str = "im.name-bytes";
 pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
@@ -640,6 +652,8 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Prims one `jolt vehiclestatus` report may hold.
+pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
@@ -726,6 +740,11 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The bytes a posted `link_message` event's `str` may carry (Q243): the
+/// script-chunk buffer bound, the same number `script.chunk-bytes` uses for
+/// the script-supplied text another boundary copies. Ferroan's own bound —
+/// the pin's `llMessageLinked` caps no text — refused before the copy.
+pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
 /// The bytes a posted `email` event's four texts may carry together (Q273a):
 /// the time, the sender, the subject and the message. Ferroan's own bound — the
 /// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
