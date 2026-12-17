@@ -223,6 +223,26 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Outfit entries one owner may hold in the region's bot session (Q515). The
+/// name bound above bounds each entry's text and not their number, and the pin
+/// reads no count cap at all: `BotManager.cs` 1611-1622 inserts under the owner's
+/// entry for the folded key with no test on how many it holds, so a script that
+/// varies the name grows both maps and a copy of the owner's look with every
+/// entry. 1024 is the class `region.bot-nav-points` keeps and is far past any
+/// avatar's wardrobe. An owner already holding the key is replacing an entry and
+/// is never refused. Charged before the write, under the route `bot.create` by
+/// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
+pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
+/// Bytes one stored outfit entry's copied look may carry at the two
+/// `os*SaveAppearance` doors (Q515). Every entry owns a copy of the owner's
+/// look — `BotManager.cs` 1610 copies the whole `AvatarAppearance` per entry
+/// and 1611-1622 keeps every copy — and the entry bound above counts entries
+/// and not their bytes, while the pin reads no cap on any of it. 1 MiB is the
+/// measurement and the value the NPC create door's `region.npc-appearance-bytes`
+/// keeps, the same the avatar service puts on stored appearance rows
+/// (`avatar.row-bytes`). Charged on the copied look's visual-parameter and
+/// baked-texture bytes before the write, under the route `bot.save-appearance`.
+pub const BOT_OUTFIT_APPEARANCE_BYTES: &str = "region.bot-outfit-appearance-bytes";
 /// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
 /// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
 /// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
