@@ -819,10 +819,18 @@ mod tests {
             "nothing was cut on the way"
         );
 
-        // One byte more does not fit, which is why the bound refuses it.
+        // One byte more does not fit, which is why the bound refuses it, and
+        // what the bound is for: a 256-byte field through `Writer::var1` goes
+        // out as a length of 255 and the first 255 bytes, so the byte dropped
+        // is the NUL and the field arrives with no terminator and nothing
+        // reported. That is the silent truncation `MAX_NAME_BYTES` prevents.
         let over = name_field(&"a".repeat(MAX_NAME_BYTES + 1));
         assert_eq!(over.len(), 256);
-        assert_eq!(over.len().min(usize::from(u8::MAX)), 255);
+        let mut writer = ferroan_protocol::Writer::new();
+        writer.var1(&over);
+        assert_eq!(writer.buf.len(), 256, "one length byte and 255 of the 256");
+        assert_eq!(writer.buf[0], 255, "the length the field's one byte holds");
+        assert_eq!(writer.buf[255], b'a', "the NUL is the byte the field lost");
         assert!(XferUpload::begin(&"a".repeat(MAX_NAME_BYTES + 1), 1000).is_err());
     }
 

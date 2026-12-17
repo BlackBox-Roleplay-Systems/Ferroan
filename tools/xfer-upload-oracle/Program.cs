@@ -127,11 +127,12 @@ public static class Program
             // The byte pattern every case fills a file with, the same one
             // tools/xfer-oracle records: byte i of the file is i % modulus.
             ["pattern"] = "byte i of the file is (i % modulus) as a byte; the modulus names the pattern",
-            // Util.GetNextXferID (Util.cs 691-698) is a process-wide static
-            // counter that starts at 0, so the id each case's ask carries
-            // depends on how many uploads ran before it in this process. The
-            // recording carries the id the pin actually took and the replay
-            // uses it rather than generating one.
+            // Util.GetNextXferID (Util.cs 691-700) hands out the value before
+            // the increment of a process-wide static that Util.cs 159 seeds at
+            // 5000, so the id each case's ask carries depends on how many
+            // uploads ran before it in this process. The recording carries the
+            // id the pin actually took and the replay uses it rather than
+            // generating one.
             ["cases"] = new JsonArray(),
         };
         var cases = (JsonArray)document["cases"];
