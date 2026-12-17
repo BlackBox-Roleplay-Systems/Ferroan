@@ -207,8 +207,15 @@ impl Run {
                     }
                 }
                 RegionNote::Ran(ran) => {
-                    for event in ran {
-                        self.events.push(format!("{event} ran"));
+                    // A completion the pin dropped without running it is not a
+                    // "ran" line (Q245): the note carries the event and whether
+                    // its handler ran, so the trace takes the completed ones
+                    // only, as `touchcollision.rs`'s `push_trace` does. The
+                    // handlerless drop below is what that guard is for.
+                    for (event, ran_ok) in ran {
+                        if ran_ok {
+                            self.events.push(format!("{event} ran"));
+                        }
                     }
                 }
                 other => panic!("the session handed {other:?}"),

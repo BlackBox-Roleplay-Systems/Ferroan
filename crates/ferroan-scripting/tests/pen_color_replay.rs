@@ -330,8 +330,8 @@ fn the_forms_section_matches_the_phlox_recording() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
-        "the forms section's ran events are not the state entry alone"
+        vec![vec![(RanEvent::StateEntry, true)]],
+        "the forms section's ran events are not the state entry alone, completed"
     );
     assert!(
         notes

@@ -34,6 +34,13 @@
 //!
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
+//! `login flow generate` and `login flow verify` construct the pinned
+//! `LLLoginService` itself from a `[LoginService]` shaped config with recorder
+//! stub services and record what its constructor read, what its admission
+//! answered and in what order it called its services, and what its exception
+//! path does, into `fixtures/login/flow`. The god-kill and the welcome
+//! download land on a loopback listener the tool runs, so neither starts a
+//! server or a region.
 //!
 //! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
 //! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
@@ -356,6 +363,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask login generate
        cargo xtask login verify
+       cargo xtask login flow generate
+       cargo xtask login flow verify
        cargo xtask remote-admin generate
        cargo xtask remote-admin verify
        cargo xtask compressed-split generate
@@ -494,14 +503,18 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
+       cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
+       cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
+       cargo xtask sit-pose generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
@@ -673,14 +686,20 @@ fn main() -> ExitCode {
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
         }
+        ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
+        ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["access-list", "generate"] => access_oracle::run("access-list", "AccessListOracle", true),
+        ["access-list", "verify"] => access_oracle::run("access-list", "AccessListOracle", false),
         ["parcel-select", "generate"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", true)
         }
         ["parcel-select", "verify"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", false)
         }
+        ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
+        ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -717,12 +736,16 @@ fn main() -> ExitCode {
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
-        // The Q198a sit oracles: the AvatarSitResponse wire layout (the
-        // package-version gate keeps it honest across a pin move) and the
-        // engine-seat height chain from the pin's own AvatarAppearance.
+        // The Q198 sit oracles: the AvatarSitResponse wire layout (the
+        // package-version gate keeps it honest across a pin move), the
+        // engine-seat height chain from the pin's own AvatarAppearance (Q198a)
+        // and the explicit-target seat pose from the pin's own
+        // ScenePresence.HandleAgentSit (Q198).
         ["sit-oracle", "verify"] => access_oracle::run_sit_oracle_verify(),
         ["sit-height", "generate"] => access_oracle::run("sit-height", "SitHeightOracle", true),
         ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
+        ["sit-pose", "generate"] => access_oracle::run("sit-pose", "SitPoseOracle", true),
+        ["sit-pose", "verify"] => access_oracle::run("sit-pose", "SitPoseOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -770,6 +793,18 @@ fn main() -> ExitCode {
             "LoginOracle.csproj",
             &repo_root().join("fixtures/login"),
             "verify",
+        ),
+        ["login", "flow", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/flow"),
+            "flow-generate",
+        ),
+        ["login", "flow", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/flow"),
+            "flow-verify",
         ),
         ["xmlrpc", "generate"] => fixture_oracle::run(
             "xmlrpc",
@@ -1368,7 +1403,7 @@ mod tests {
         // docs-only condition, and the Linux job, which has no needs edge;
         // macOS keeps its schedule- and manual-only condition, which already
         // excludes drafts. In live.yml it guards scope and the gate; the
-        // seven work jobs instead carry `github.event_name != 'pull_request'
+        // nine work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
         // only in the merge queue, on the push a landing produces, nightly or
         // by hand.
@@ -1380,7 +1415,13 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 2);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        assert_eq!(live.matches(work_guard).count(), 7);
+        // Nine, where this counted seven before Q591c split the `scenarios`
+        // job into `scenarios_region`, `scenarios_services` and
+        // `scenarios_harness`. The count moves with the split, and that is the
+        // point of asserting it: a work job that loses the guard drops the
+        // count and fails here instead of running a live harness on a pull
+        // request, which is the load Q793 cut.
+        assert_eq!(live.matches(work_guard).count(), 9);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -1483,6 +1524,9 @@ mod tests {
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
             "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
+            "       cargo xtask live run script-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run script-teleport grid --region ferroan\n",
+            "       cargo xtask live script-teleport-fixtures <capture-dir>\n",
             "       cargo xtask live run parcel-timing grid --physics basicphysics\n",
             "       cargo xtask live run parcel-timing grid --region ferroan\n",
             "       cargo xtask live parcel-timing-fixtures <capture-dir>\n",

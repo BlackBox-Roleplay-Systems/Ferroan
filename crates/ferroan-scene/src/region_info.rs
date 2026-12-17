@@ -812,6 +812,29 @@ fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
+/// The scene state one `setregiondebug` request leaves behind (Q741): the
+/// three stored disable flags of `HandleEstateDebugRegionRequest`
+/// (`EstateManagementModule.cs` 1637-1639) and `Scene.ScriptsEnabled` after
+/// 1644 ran. This is what [`crate::TerrainFrame::write_region_debug`] answers
+/// with, and it is the value alone — Ferroan holds no script suspension, so
+/// nothing pauses or resumes when `scripts_enabled` moves.
+///
+/// The physics worker is not in here: `ISceneCommandsModule.SetSceneDebugOptions`
+/// (1646-1656) runs after this and reaches it through
+/// [`crate::TerrainFrame::estate_debug`], which changes the worker only when
+/// the commands module is present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionDebugState {
+    /// `RegionSettings.DisableScripts` (205) after the assignment.
+    pub disable_scripts: bool,
+    /// `RegionSettings.DisableCollisions` (212) after the assignment.
+    pub disable_collisions: bool,
+    /// `RegionSettings.DisablePhysics` (219) after the assignment.
+    pub disable_physics: bool,
+    /// `Scene.ScriptsEnabled` after `!disableScripts` (1644).
+    pub scripts_enabled: bool,
+}
+
 /// `Utils.StringToBytes` with the template's one-byte length: the UTF-8 text
 /// cut on a character boundary at 254 bytes, a U+0000 ending the text before
 /// it is encoded, one NUL appended, and nothing written for an empty field.
@@ -1792,7 +1815,7 @@ mod tests {
     }
 
     /// The args the pin's own `HandleRegionInfoRequest` handed the client, as
-    /// `fixtures/region-write/cases.txt` records them (Q714).
+    /// `fixtures/region-write/cases/request.txt` records them (Q714).
     #[derive(Debug, PartialEq)]
     struct RecordedArgs {
         calls: i32,
@@ -1830,7 +1853,7 @@ mod tests {
     fn recorded_request_args() -> Vec<(String, RecordedArgs)> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/region-write/cases.txt"
+            "/../../fixtures/region-write/cases/request.txt"
         );
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
@@ -2015,8 +2038,8 @@ mod tests {
 
     /// The Region tab's read against the pin's own arguments (Q714).
     ///
-    /// Every `request` row of `fixtures/region-write/cases.txt` is the pinned
-    /// `EstateManagementModule.HandleRegionInfoRequest`
+    /// Every `request` row of `fixtures/region-write/cases/request.txt` is
+    /// the pinned `EstateManagementModule.HandleRegionInfoRequest`
     /// (`EstateManagementModule.cs` 1894-1920) run over a scene the oracle
     /// seeds, with a dispatch proxy standing in for the viewer so the
     /// `RegionInfoForEstateMenuArgs` the pin built are recorded rather than

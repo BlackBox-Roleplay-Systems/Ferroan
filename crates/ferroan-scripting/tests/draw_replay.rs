@@ -381,8 +381,8 @@ fn replay_section(name: &str, item: u128) {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
-        "the {name} section's ran events are not the state entry alone"
+        vec![vec![(RanEvent::StateEntry, true)]],
+        "the {name} section's ran events are not the state entry alone, completed"
     );
     assert!(
         notes

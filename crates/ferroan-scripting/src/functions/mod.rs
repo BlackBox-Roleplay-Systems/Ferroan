@@ -188,6 +188,13 @@ pub use omv::uuid_try_parse;
 // way Q506's rules reach the two parsers above.
 pub use strings::string_to_bytes_no_term;
 
+// The pin's UTF-8 encoder's answer for the string the engine holds (Q364):
+// an unpaired UTF-16 unit leaves as U+FFFD's `EF BF BD` and a joined pair as
+// its four UTF-8 bytes. The scene's chat path reaches it for `llWhisper` and
+// `llShout`, the two calls whose message the frame reads as text; the shim's
+// own `strict_utf8_text` is the same rule on the say's side of the boundary.
+pub use strings::strict_utf8_text;
+
 pub(crate) use regex::{
     ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
     os_regex_is_match, os_replace_string,

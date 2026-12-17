@@ -90,6 +90,7 @@ mod bits;
 pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
+pub mod chat;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
@@ -150,6 +151,7 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod server_teleport;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
@@ -215,8 +217,8 @@ pub use estate::{
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
-    EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite, WaterApplied, WaterDone,
-    WaterWrite,
+    EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
+    WaterApplied, WaterDone, WaterWrite,
 };
 pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
@@ -247,6 +249,7 @@ pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
+    object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
@@ -287,6 +290,7 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
+pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,

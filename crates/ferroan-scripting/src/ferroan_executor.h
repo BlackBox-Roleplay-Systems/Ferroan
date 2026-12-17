@@ -185,17 +185,29 @@ extern "C" {
  * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END,
  * 16 DATASERVER (Q375; the lane's own dataserver events report it too, the
  * code having been 0 — unreported — until the row, and 8 having been Q272's
- * TOUCH by the time this merge landed), 17 EMAIL (Q273a), and 18 CONTROL
- * (Q432d; code 8 was Q272's TOUCH by the time the row arrived and 17 the
- * email kind's by the time of this merge, so the chase renumbered CONTROL
- * off both). The minimum event delay's post entry
- * (P4.10) takes the TOUCH_START and CHANGED codes as its two posted
- * stimulus kinds, and the drive report's handler starts name their events
- * with the same codes, so the Rust side never reads the engine's own event
- * numbers. The pin posts a touch with the detected count 1 (`PhloxEngine.cs`
- * PostTouchEvent, `new object[] { 1 }`, at Pin10 `7dbaf74dd6`); a changed
- * event carries its mask. Keep these equal to RAN_TOUCH_START / RAN_CHANGED
- * and the ran codes in src/executor.rs. */
+ * TOUCH by the time this merge landed), the email event Q273a delivers:
+ * 17 EMAIL, 18 ON_REZ (Q450b: the rez's own post, which the pin raises
+ * with the load — `PhloxExecutionScheduler.cs` 542-549 at Pin10
+ * `7dbaf74dd6` — and which a region start never carries; code 17 was the
+ * email's by the time this merge landed, so the rez's post moved to 18
+ * behind it) and 19 CONTROL (Q432d: the viewer's control input the frame
+ * posts to the scripts holding the controls; code 8 was Q272's TOUCH by
+ * the time the row arrived, 17 the email kind's and 18 the rez's by the
+ * time of this merge, so the chase renumbered CONTROL off all three).
+ * A drive's completion list writes the codes positive for an
+ * event that ran to completion and negative for one the pin dropped without
+ * running it (Q245): a state change's posted STATE_EXIT when the departing
+ * state has no handler, and its posted STATE_ENTRY when the new state has
+ * none — the pin posts both and its delivery drops them
+ * (`FindEventHandler`'s null, the `Completed` firing), so the trace keeps
+ * their place. The minimum event delay's post entry
+ * (P4.10) takes the TOUCH_START and CHANGED codes as its two posted stimulus
+ * kinds, and the drive report's handler starts name their events with the same
+ * codes, so the Rust side never reads the engine's own event numbers. The pin
+ * posts a touch with the detected count 1 (`PhloxEngine.cs` PostTouchEvent,
+ * `new object[] { 1 }`, at Pin10 `7dbaf74dd6`); a changed event carries its
+ * mask. Keep these equal to RAN_TOUCH_START / RAN_CHANGED and the ran codes
+ * in src/executor.rs. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -213,7 +225,8 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION_END 15
 #define FERROAN_RAN_DATASERVER 16
 #define FERROAN_RAN_EMAIL 17
-#define FERROAN_RAN_CONTROL 18
+#define FERROAN_RAN_ON_REZ 18
+#define FERROAN_RAN_CONTROL 19
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -307,13 +320,31 @@ typedef struct FerroanUrlBridge {
 } FerroanUrlBridge;
 
 /*
- * One fresh region start of one LSL script. Compiles the source, builds the
- * image and instantiates the script, and keeps them in the returned handle:
+ * One fresh start of one LSL script — a region start or a rez (Q450b).
+ * Compiles the source, builds the image and instantiates the script, and
+ * keeps them in the returned handle:
  * the queued events are the state_entry every fresh start posts plus changed
- * when the default state handles it. run != 0 also drives the start sequence
- * as far as it goes: the staged main, then the pending state bits (a state
- * change runs the departing state's state_exit when the engine pended it and
- * commits with the engine's nextState()), then the posted changed while no
+ * when the start brings an arrival change (a non-zero `change`) and the
+ * default state handles it. `start_parameter` and `post_on_rez` are the
+ * rez's two load facts (the pin's `PhloxLoadRequest.StartParam` and
+ * `PostOnRez`, `PhloxEngine.cs` OnRezScript at Pin10 `7dbaf74dd6`): the
+ * instance keeps `start_parameter` for its whole life — the pin's
+ * `ScriptState.StartParameter`, `PhloxExecutionScheduler.cs` 368, which
+ * `llGetStartParameter` (Q508) will read — and a non-zero `post_on_rez`
+ * posts the `on_rez` with it after `state_entry` and before the changed
+ * (542-549), whether or not the state handles it: the pin posts unconditionally
+ * and the delivery drops a post no handler takes, and a state change takes
+ * the pending post with it. The two doors: a region start passes
+ * `post_on_rez` 0, `change` = `CHANGED_REGION_START` (0x400) and a zero
+ * `start_parameter` — it runs the `state_entry` and the arrival changed
+ * when the default state handles it, and no `on_rez`; a rez passes
+ * `post_on_rez` 1, a zero `change` (the `NewRez` arrival change defaults
+ * to 0) and the rez's start parameter — the agent door's is 0
+ * (`InventoryAccessModule.cs` 1114). run != 0 also drives
+ * the start sequence as far as it goes: the staged main, then the pending
+ * state bits (a state change runs the departing state's state_exit when the
+ * engine pended it and commits with the engine's nextState()), then the
+ * posted on_rez while the load posted one, then the posted changed while no
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
@@ -330,9 +361,10 @@ typedef struct FerroanUrlBridge {
  * *timer_seconds is its raw LSL seconds (the last request of the drive, the
  * host applies it after the drive). *ran_count arrives as the length of the
  * *ran_kinds array — the capacity crosses the boundary the way says_cap and
- * err_cap do — and leaves as how many of the drive's completed events were
+ * err_cap do — and leaves as how many of the drive's event completions were
  * written into it, at most FERROAN_EXECUTOR_RAN_EVENTS codes (the ran-event
- * codes above) and never more than the array's length, in order. Null on a
+ * codes above, negative for a dropped completion) and never more than the
+ * array's length, in the pin's completion order. Null on a
  * compile error or a fault (text in err); *killed is 1 when the fault is
  * the script being killed by an unhandled error, as the pin's
  * TerminateWithError kills it, and err then carries the engine's message
@@ -356,6 +388,20 @@ typedef struct FerroanUrlBridge {
  * change, which clears the scheduler's held queue as the pin's
  * StateChangePrep does.
  *
+ * The reset and state-change observations (Q245, P4.11): *reset is 1 when
+ * the drive ran an llResetScript — the shim ran the engine half of the
+ * pin's ResetNow inside the drive (the handler is destroyed with its
+ * event, the script reloaded to its default state with a fresh
+ * state_entry pending), and the scheduler half (the queue clear with its
+ * drops, the reset throttle, the sleep heap) runs on this report.
+ * *timer_carried is 1 when the drive committed a state change into a
+ * state that has timer(): the pin's FindEventHandler re-arms the carried
+ * timer there (CheckAndResetTimer), and the host arms it from this flag
+ * with the interval the timer row keeps. *listens is the session's active
+ * listen count after the drive: llListen registrations, zeroed by the
+ * state change's release and by the reset's (OnStateChange and
+ * OnScriptReset), and re-armed by the new state's own registrations.
+ *
  * `bridge` is the region's URL module for this session's four URL calls
  * (P4.F3.9, Q373), or null for the missing module: the calls then answer
  * the pin's no-module returns (LSLSystemAPI.cs 15393-15422). The struct is
@@ -366,18 +412,22 @@ typedef struct FerroanUrlBridge {
  * counter back drained.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
-                                            int run, float sim_fps, float time_dilation,
+                                            int32_t start_parameter, int post_on_rez, int run,
+                                            float sim_fps, float time_dilation,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
-                                            int *queued_changed, int *ran_state_entry,
-                                            int *ran_changed, float *sleep, int *finished,
+                                            int *queued_changed, int *queued_on_rez,
+                                            int *ran_state_entry, int *ran_changed,
+                                            int *ran_on_rez, float *sleep, int *finished,
                                             int *killed, int *min_delay_ms, int *start_count,
                                             int *start_events, int *start_floors,
                                             int *state_changed, int *timer_requested,
                                             double *timer_seconds, int *ran_count,
                                             int *ran_kinds, int *compile_refused,
-                                            int *lane_parked, char *err, size_t err_cap,
+                                            int *lane_parked, int *reset,
+                                            int *timer_carried, int *listens,
+                                            char *err, size_t err_cap,
                                             const FerroanUrlBridge *bridge,
                                             uint64_t *url_dropped);
 
@@ -420,6 +470,10 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * `run == 0` or the document's Running flag clear — leaves them at their
  * zeros, as region_open's paused start does.
  *
+ * The reset and state-change observations (Q245, P4.11) are
+ * ferroan_executor_region_open's as well: *reset, *timer_carried and
+ * *listens, read off the record of the drive the import runs.
+ *
  * The blob's caps are FERROAN_EXECUTOR_SNAPSHOT_BYTES at the byte bound, as
  * in ferroan_executor_run_snapshot_script; the source is not read when len
  * is above FERROAN_EXECUTOR_CHUNK_BYTES. Every other output, the say record,
@@ -443,6 +497,8 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
                                                      int *timer_requested, double *timer_seconds,
                                                      int *ran_count, int *ran_kinds,
                                                      int *compile_refused, int *lane_parked,
+                                                     int *reset, int *timer_carried,
+                                                     int *listens,
                                                      int *current_state, int *imported,
                                                      int *parse_fault, size_t *parse_observed,
                                                      char *err, size_t err_cap,
@@ -488,7 +544,8 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
- * observations. Returns 0 when the drive ran,
+ * observations and the reset and state-change observations (Q245):
+ * *reset, *timer_carried and *listens. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap, and 3 when the script was killed by an unhandled error
  * (Q336); err then carries the engine's message. `url_dropped` receives
@@ -520,14 +577,17 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
-                                     int *queued_changed, int *ran_state_entry,
-                                     int *ran_changed, float *sleep, int *finished,
+                                     int *queued_changed, int *queued_on_rez,
+                                     int *ran_state_entry, int *ran_changed,
+                                     int *ran_on_rez, float *sleep, int *finished,
                                      int *min_delay_ms, int *start_count,
                                      int *start_events, int *start_floors,
                                      int *state_changed, int *head_outcome,
                                      int *timer_requested, double *timer_seconds,
                                      int *ran_count, int *ran_kinds,
-                                     int *lane_parked, char *err, size_t err_cap,
+                                     int *lane_parked, int *reset,
+                                     int *timer_carried, int *listens,
+                                     char *err, size_t err_cap,
                                      uint64_t *url_dropped);
 
 /*
@@ -546,6 +606,8 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
  * OnStateChange clears the queue. The sleep is not cleared here: the
  * scheduler delivers only to a session it holds idle, and a sleep this
  * drive finds parks the script again instead of silently resuming it.
+ * The reset and state-change observations (Q245) are here as well:
+ * *reset, *timer_carried and *listens, as region_open's.
  * Returns 0 when the drive ran, 1 on a fault, a refusal or an unknown kind
  * (text in err), 2 when the record does not fit says_cap, and 3 when the
  * script was killed by an unhandled error (Q336); err then carries the
@@ -556,13 +618,15 @@ int ferroan_executor_region_post(FerroanRegion *region, int32_t kind, int32_t ar
                                  uint8_t *says, size_t says_cap, size_t *says_len,
                                  int *truncated, int *trunc_says, int *trunc_bytes,
                                  size_t *trunc_observed, int *queued_state_entry,
-                                 int *queued_changed, int *ran_state_entry,
-                                 int *ran_changed, float *sleep, int *finished,
+                                 int *queued_changed, int *queued_on_rez,
+                                 int *ran_state_entry, int *ran_changed,
+                                 int *ran_on_rez, float *sleep, int *finished,
                                  int *min_delay_ms, int *start_count,
                                  int *start_events, int *start_floors,
                                  int *state_changed, int *timer_requested,
                                  double *timer_seconds, int *ran_count,
                                  int *ran_kinds, int *lane_parked,
+                                 int *reset, int *timer_carried, int *listens,
                                  char *err, size_t err_cap,
                                  uint64_t *url_dropped);
 

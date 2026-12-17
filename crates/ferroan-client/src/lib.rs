@@ -26,6 +26,7 @@ mod handshake;
 mod json_rpc_root;
 mod names;
 mod return_hop;
+mod server_teleport;
 mod source_hop;
 mod teleport;
 mod throttle;
@@ -43,7 +44,9 @@ pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
     CapsServer, SeedFlags, UploaderRoutes,
 };
-pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_script_say};
+pub use chat::{
+    AudienceSource, ChatAudience, ChatListener, deliver_object_chat, deliver_script_say,
+};
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
@@ -58,7 +61,8 @@ pub use entity_feed::{
     blue_box_message, coarse_update, kill_packets, triggered_sound,
 };
 pub use estate_owner_message::{
-    RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
+    RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage, TerrainHeightsMessage,
+    TerrainTextureMessage,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
@@ -67,6 +71,10 @@ pub use names::{
     UserName,
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
+pub use server_teleport::{
+    HomeInfo, HomeOutcome, HomeSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand,
+    ServerTeleportHub,
+};
 pub use source_hop::{
     CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,
     SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
