@@ -1351,10 +1351,24 @@ fn run_measure(
     if let Some(path) = json {
         let text = serde_json::to_string_pretty(&serde_json::Value::Object(results))
             .map_err(|e| format!("could not serialise the report: {e}"))?;
-        std::fs::write(path, text)
-            .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+        write_json_report(path, &text)?;
     }
     Ok(())
+}
+
+/// Writes the JSON report, creating the directory it goes in when the
+/// recorded command's `--json` path sits under one a clean checkout does
+/// not have: the ignored `.scratch/` is not committed, and without this the
+/// command would fail after the whole measurement with a path it cannot
+/// open.
+fn write_json_report(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+    }
+    std::fs::write(path, text).map_err(|e| format!("could not write {}: {e}", path.display()))
 }
 
 /// The record's "place" column, rendered from the raw kind, label and
@@ -2109,5 +2123,18 @@ mod tests {
             .expect("a branch tip that is not pinned is refused");
         assert!(text.contains("origin/main"), "{text}");
         assert!(text.contains("90c872efe"), "{text}");
+    }
+
+    #[test]
+    fn the_json_report_creates_the_directory_it_writes_into() {
+        // A clean checkout has no `.scratch/`, and the record's `--json`
+        // path sits under one: the write creates the directory instead of
+        // failing after the whole measurement.
+        let dir = std::env::temp_dir().join(format!("q795a-json-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join(".scratch").join("q795-measure.json");
+        write_json_report(&path, "{}").expect("the report writes into a directory it creates");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+        std::fs::remove_dir_all(&dir).expect("the scratch dir cleans up");
     }
 }
