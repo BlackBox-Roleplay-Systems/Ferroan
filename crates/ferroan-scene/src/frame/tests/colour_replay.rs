@@ -1003,6 +1003,81 @@ fn a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not() {
     );
 }
 
+/// The two resolvers of `GetLinkParts` name the same part, observed through the
+/// handler that reaches the frame's. `Scene::get_link_parts` is private and the
+/// frame builds its `Scene` inside request handling, so this cannot call it
+/// directly; `llIsLinkGLTFMaterial`'s handler can, and it answers `1` only for
+/// the part the resolver selected. A render material is therefore set on the one
+/// part the pin names and nowhere else, and the answer says which part the
+/// frame's resolver reached: `1` is the part it should, `0` is a resolver that
+/// reached another. [`StoredScene::link_parts`]'s own selection is asserted
+/// beside it, so the pair is held to naming one part rather than each being
+/// checked alone.
+///
+/// The two orders are the review's: `[2, 3, 2]` in storage order fails the
+/// position check on the part carrying 3 and falls to the scan, which answers
+/// the root; `[2, 2, 1]` has the position check hit on the second part. A
+/// resolver that sorted first reaches the root in the first case and the root in
+/// the second, so neither answers `1` here.
+#[test]
+fn the_frame_resolver_reaches_the_part_the_stored_one_names() {
+    const MATERIAL: u128 = 0x4990_0131;
+    let material = Uuid::from_u128(MATERIAL);
+    for (link_nums, named) in [([2, 3, 2], 0usize), ([2, 2, 1], 1usize)] {
+        let uuids: Vec<Uuid> = link_nums
+            .iter()
+            .enumerate()
+            .map(|(index, _)| Uuid::from_u128(0x4990_0121 + index as u128))
+            .collect();
+        let mut parts: Vec<ObjectPart> = Vec::new();
+        for (index, (&link_num, uuid)) in link_nums.iter().zip(&uuids).enumerate() {
+            let mut part = colour_part(*uuid, link_num, None);
+            if index == named {
+                assert!(
+                    crate::gltf::set_render_material(&mut part, 0, material),
+                    "the material did not land on the part the pin names"
+                );
+            }
+            parts.push(part);
+        }
+        let frame = colour_frame(parts);
+        let root_local = frame
+            .objects
+            .local_id_of_uuid(uuids[0])
+            .expect("the frame holds the root");
+        let named_local = frame
+            .objects
+            .local_id_of_uuid(uuids[named])
+            .expect("the frame holds the part the pin names");
+
+        // The stored resolver, which is what this row's handlers reach.
+        assert_eq!(
+            frame.objects.link_parts(root_local, 2),
+            vec![named_local],
+            "the stored resolver does not name the part the pin names for {link_nums:?}"
+        );
+        // And the frame's, through the handler that reads the selected part.
+        assert_eq!(
+            scene_call_answer(
+                &frame,
+                SceneCall {
+                    func: SCENE_IS_LINK_GLTF_MATERIAL,
+                    owner: SceneOwner::Part(uuids[0]),
+                    session: SessionId::Item(Uuid::nil()),
+                    item: None,
+                    args: SceneArgs {
+                        ints: vec![2, 0],
+                        ..SceneArgs::default()
+                    },
+                },
+            ),
+            SceneAnswer::Value(SceneValue::Int(1)),
+            "the frame's resolver reached a part other than the one the pin names \
+             for {link_nums:?}, so the two resolvers of GetLinkParts disagree"
+        );
+    }
+}
+
 /// One scene call on the frame's request channel — the bridge's own shape
 /// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
 fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {

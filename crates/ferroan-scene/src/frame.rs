@@ -20280,48 +20280,73 @@ impl Scene {
     // changed handler and no delay — and docs/found/Q505.md records each.
 
     /// `GetLinkParts` (`LSLSystemAPI.cs` 7050-7080): the prims a link number
-    /// names, in `LinkNum` order. The host is the script's own part; a link
-    /// that names several prims, one past the last prim, or a gone host names
-    /// none.
+    /// names. The host is the script's own part; a link that names several
+    /// prims, one past the last prim, or a gone host names none. The pin keeps
+    /// two orders apart and so does this: the three set-shaped cases walk
+    /// `group.Parts.OrderBy(p => p.LinkNum)` (7057, 7060 and 7063) and sort,
+    /// while the numeric branch's `GetLinkNumPart` reads `m_parts.GetArray()` —
+    /// the group's storage order, `MapAndArray.cs` 168-179 — for both its
+    /// position check and its scan (`SceneObjectGroup.cs` 4201-4213).
+    /// [`StoredScene::link_parts`] resolves the same function over local ids and
+    /// reads the same two orders, so the two name the same part.
     fn get_link_parts(&self, owner_local: u32, link: i32) -> Vec<ObjectPart> {
         let Some(root_id) = self.objects.root_local(owner_local) else {
             return Vec::new();
         };
         // `group.Parts`: the live group walk, root first, as the pin's group
         // method sees it (Q71). A hidden member fails the view, as a gone part
-        // does.
-        let Some(mut all) = self.live_group_parts(root_id) else {
+        // does. The list is `StoredScene::group_local_ids`, which answers the
+        // store-facing group's own array for a group admitted from storage and
+        // `PartsInLinkOrder` for a runtime linkset; either way it is the same
+        // list [`StoredScene::link_parts`] reads, so the two resolvers of
+        // `GetLinkParts` cannot name different parts, and the sort the three
+        // set-shaped cases apply is the pin's and not this list's.
+        let Some(stored) = self.live_group_parts(root_id) else {
             return Vec::new();
         };
-        // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is admission
-        // order, and the sort is the pin's for a group whose numbers do not
-        // follow its order.
-        all.sort_by_key(|part| part.link_num);
         match link {
-            LINK_SET => all,
-            LINK_ALL_OTHERS => all
-                .into_iter()
-                .filter(|p| p.local_id != owner_local)
-                .collect(),
-            LINK_ALL_CHILDREN => all.into_iter().filter(|p| p.local_id != root_id).collect(),
-            LINK_THIS => all
+            LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN => {
+                // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is
+                // admission order, and the sort is the pin's for a group whose
+                // numbers do not follow its order.
+                let mut all = stored;
+                all.sort_by_key(|part| part.link_num);
+                match link {
+                    LINK_SET => all,
+                    LINK_ALL_OTHERS => all
+                        .into_iter()
+                        .filter(|p| p.local_id != owner_local)
+                        .collect(),
+                    LINK_ALL_CHILDREN => {
+                        all.into_iter().filter(|p| p.local_id != root_id).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            LINK_THIS => stored
                 .into_iter()
                 .filter(|p| p.local_id == owner_local)
                 .collect(),
-            0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
-            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
+            0 | LINK_ROOT => stored
+                .into_iter()
+                .filter(|p| p.local_id == root_id)
+                .collect(),
+            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= stored.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n. The pin's
-                // position check reads the raw parts array
-                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
-                // sorted one; where the link numbers are unique the
-                // by-number scan under either position answers the one part
-                // the number names, and the two converge.
+                // number matches, else the one whose number is n. Both of the
+                // pin's reads are unsorted — the position check
+                // `parts[linknum - 1]` at `SceneObjectGroup.cs` 4201-4207 and
+                // the scan under it at 4209-4213 — so both read `stored`, and
+                // where two parts share a link number this answers the same
+                // part [`StoredScene::link_parts`] does, which reads the same
+                // list. Sorting first would answer a different one, and that is
+                // how the two resolvers disagreed before this row read one order
+                // in both.
                 let at = (n - 1) as usize;
-                let found = if all[at].link_num == n {
-                    Some(all[at].clone())
+                let found = if stored[at].link_num == n {
+                    Some(stored[at].clone())
                 } else {
-                    all.iter().find(|p| p.link_num == n).cloned()
+                    stored.iter().find(|p| p.link_num == n).cloned()
                 };
                 found.into_iter().collect()
             }
