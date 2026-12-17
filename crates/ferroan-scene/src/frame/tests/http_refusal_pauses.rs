@@ -226,7 +226,7 @@ fn refusal_call(frame: &TerrainFrame, url: &str, options: &[Vec<u8>]) -> SceneAn
 ///
 /// The digest is checked first, so the figures are the pinned recording's and
 /// not an edited copy's, and the pin header is checked beside it for the same
-/// reason `sleeps.rs` 122-123 checks it.
+/// reason `sleeps.rs` 130-131 checks it.
 fn the_pin_s_refusal_pauses() -> BTreeMap<String, (Option<u32>, String)> {
     let text = include_str!("../../../../../fixtures/script-oracle/sleeps.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/sleeps.sha256");

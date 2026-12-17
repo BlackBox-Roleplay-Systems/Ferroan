@@ -6,7 +6,7 @@
 //!
 //! `fixtures/script-oracle/sleeps.txt`'s `http-pressure` section (Q271, P4.19o)
 //! fills a script's posted queue from the harness side — 64, 40 and 39 posted
-//! touches (`Sleeps.cs` 694-696) — and reads the park the pin's body puts in
+//! touches (`Sleeps.cs` 767-769) — and reads the park the pin's body puts in
 //! front of the call: 48 ms at 63 queued, 1 ms at 39 and none at 38, the 0.4
 //! threshold's edge either side. Those three are this test's three, beside the
 //! two readings the pin answers for a depth it has none of.
