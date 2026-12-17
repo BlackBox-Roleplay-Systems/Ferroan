@@ -52,7 +52,8 @@
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
 //      11017–11042, the `setregioninfo` case at 11030–11039, the
 //      `texturedetail` case at 11056–11073, the `textureheights` case at
-//      11074–11091, the `setregionterrain` case at 11095–11125 (Q622), the
+//      11074–11091, the `texturecommit` case at 11092–11094, the
+//      `setregionterrain` case at 11095–11125 (Q622), the
 //      `estatechangecovenantid` case at 11137–11146 (Q724), the
 //      `setregiondebug` case at 11202–11214 and the `refreshmapvisibility`
 //      case at 11290–11316)
@@ -78,7 +79,9 @@
 //! The estate owner message (260) methods this crate decodes, converted at the circuit:
 //! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
 //! (Q621), `setregionterrain` (Q622), `estatechangecovenantid` (Q724),
-//! `setregiondebug` (Q741) and `refreshmapvisibility` (Q740).
+//! `refreshmapvisibility` (Q740), `texturecommit` (Q623) and `setregiondebug`
+//! (Q741). `texturecommit` reads nothing beyond the method name and its handler is
+//! empty, so the commit changes no setting and resends no handshake.
 //! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
 //! method name and, for `setregioninfo`, gates on `CanIssueEstateCommand`
 //! and then converts the nine parameter blocks into the `SetEstateFlagsRequest`
@@ -448,6 +451,25 @@ pub fn set_region_debug(message: &msgs::EstateOwnerMessage) -> Option<RegionDebu
     })
 }
 
+/// Whether a (260) message carries the `texturecommit` method
+/// (LLClientView.cs 11092–11094). The case reads no parameter block and no
+/// other field of the message: the method name, decoded by [`bytes_to_string`]
+/// like every other case's, is the whole input. Unlike `setregioninfo` (11031),
+/// `texturedetail` (11057) and `textureheights` (11075), which gate on
+/// `CanIssueEstateCommand` first, the case carries no gate, so any client's
+/// commit reaches the handler. The pin fires
+/// `OnCommitEstateTerrainTextureRequest`, whose only subscriber is
+/// `HandleCommitEstateTerrainTextureRequest` (EstateManagementModule.cs
+/// 715–718, subscribed at 2339): an empty handler whose one line is the
+/// commented-out `sendRegionHandshakeToAll()` (717). The commit therefore
+/// changes no setting and resends no handshake; the region's arm is that empty
+/// handler (Q623, P5.18d). A name that differs by case, by a second trailing
+/// NUL or by any other byte is another method: the pin's `switch` falls to its
+/// `default` (11329–11341), which logs the unknown method and answers nothing.
+pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool {
+    bytes_to_string(&message.method_data.method) == "texturecommit"
+}
+
 /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902): the empty field is
 /// the empty string; one trailing NUL byte is dropped; what remains decodes
 /// as UTF-8 with the bytes that do not decode replaced. Embedded NULs stay.
@@ -560,9 +582,10 @@ fn dotnet_trim(text: &str) -> &str {
 /// and 5 (LLClientView.cs 11035–11036): the field decodes, trims, takes one
 /// optional sign, then ASCII digits, group commas the parser skips wherever
 /// a digit came before them in the integer part, and one decimal point. The
-/// fixture's `convert260` rows (`fixtures/region-write/cases.txt`, generated
-/// at Pin10 `7dbaf74dd6` through the same `Convert` calls the pin makes)
-/// fix the grammar:
+/// fixture's `convert260` rows
+/// (`fixtures/region-write/cases/convert260.txt`, generated at Pin10
+/// `7dbaf74dd6` through the same `Convert` calls the pin makes) fix the
+/// grammar:
 ///
 /// - `1,00`, `10,00`, `1,000,`, `1,,00`, `1,2,3`, `5,,` and `0,0` parse;
 ///   `,100`, `+,100`, `-,100`, `,5`, `,,5`, `1.000,5` and `1,000.5,` throw.
@@ -815,11 +838,11 @@ fn single_en_us(field: &str) -> Result<f32, ConversionError> {
 ///
 /// This is the same measured grammar
 /// `ferroan-region`'s `region_info_write` carries for the cap's String
-/// coercions, recorded in `fixtures/region-write/cases.txt`'s `coerce real
-/// String` rows and re-measured here by the `terrain260 single` rows. The
-/// copy stays in this crate because the (260) decode runs on the circuit and
-/// `ferroan-client` sits below `ferroan-region`; docs/found/Q621.md records
-/// it.
+/// coercions, recorded in `fixtures/region-write/cases/coerce.txt`'s
+/// `coerce real String` rows and re-measured here by the `terrain260 single`
+/// rows. The copy stays in this crate because the (260) decode runs on the
+/// circuit and `ferroan-client` sits below `ferroan-region`;
+/// docs/found/Q621.md records it.
 fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
     // The symbol retry runs first: the two stages are disjoint, so the order
     // is unobservable, and the fixture pins both sides of it.
@@ -962,10 +985,10 @@ mod tests {
     use super::{
         ConversionError, Decimal, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
         TerrainHeightsMessage, TerrainTextureMessage, bytes_to_string,
-        convert_param_string_to_bool, decimal_en_us, estate_covenant_change, int16_from_text,
-        parse_uuid_ctor, refresh_map_visibility, set_region_debug, set_region_info,
-        set_region_terrain, single_en_us, split_fields, terrain_heights, terrain_textures,
-        to_int16_plain,
+        commit_estate_terrain_texture, convert_param_string_to_bool, decimal_en_us,
+        estate_covenant_change, int16_from_text, parse_uuid_ctor, refresh_map_visibility,
+        set_region_debug, set_region_info, set_region_terrain, single_en_us, split_fields,
+        terrain_heights, terrain_textures, to_int16_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -1533,6 +1556,54 @@ mod tests {
         }
     }
 
+    /// The `texturecommit` name match (Q623): the case at LLClientView.cs
+    /// 11092–11094 reads nothing beyond the method name, so the recognizer is
+    /// the exact decoded string and nothing else decides it. The two gated
+    /// terrain methods are other names — `texturecommit` is its own case, not a
+    /// prefix or a variant of `texturedetail` or `textureheights`.
+    #[test]
+    fn commit_estate_terrain_texture_matches_only_its_name() {
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit",
+            &[]
+        )));
+        // The case reads no parameter block: none, one or many all match.
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit",
+            &[b"anything", b"at all"]
+        )));
+        // One trailing NUL drops (Utils.BytesToString); two do not.
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit\0",
+            &[]
+        )));
+        assert!(!commit_estate_terrain_texture(&message(
+            b"texturecommit\0\0",
+            &[]
+        )));
+        // The switch compares the decoded string exactly: case, padding, a
+        // prefix and a suffix are other names.
+        for other in [
+            "TextureCommit",
+            "texturecommit ",
+            " texturecommit",
+            "texturecommi",
+            "texturecommitx",
+            "texturedetail",
+            "textureheights",
+            "setregionterrain",
+            "setregioninfo",
+            "getinfo",
+            "refreshmapvisibility",
+            "",
+        ] {
+            assert!(
+                !commit_estate_terrain_texture(&message(other.as_bytes(), &[])),
+                "{other:?} is another method"
+            );
+        }
+    }
+
     /// The fixture's name rows, measured row by row against
     /// `fixtures/map-refresh/cases.txt`: the method hex each row ran is the
     /// decoder's input, and whether the pin answered a datagram is what the
@@ -1975,8 +2046,8 @@ mod tests {
     /// can produce that are not finite numbers ride through: `nan` is the
     /// culture's symbol word and `1e400` saturates past the `float` range, and
     /// the estate module's elevation properties clamp both to the maximum
-    /// (`fixtures/region-write/cases.txt`, `terrain260 heights low_nan` and
-    /// `high_infinite`).
+    /// (`fixtures/region-write/cases/terrain260.txt`, `terrain260 heights
+    /// low_nan` and `high_infinite`).
     #[test]
     fn textureheights_converts_the_prefix_and_stops_at_the_throw() {
         let first = b"0 11.5 61.25".to_vec();

@@ -32,10 +32,14 @@
 // test harness (SceneHelpers.SetupScene), with a fresh RegionSettings before
 // every case so each observation starts from the C# initialisers.
 //
-// generate writes fixtures/region-write/{cases.txt,digest.txt,revision.txt};
-// verify recomputes and compares. The culture is pinned to en-US: the pin's
-// String coercions parse under the current culture, and Ferroan always
-// parses en-US (docs/found/Q616.md).
+// Q796 writes one file per group: fixtures/region-write/cases/<group>.txt
+// with its own digest at fixtures/region-write/digests/<group>.txt, and
+// revision.txt beside them. The single cases.txt and digest.txt this oracle
+// wrote are gone, so two rows adding cases to different groups write nothing
+// in common. verify recomputes every group and compares each file byte for
+// byte, each digest, the pairing of the two folders and the pin. The culture
+// is pinned to en-US: the pin's String coercions parse under the current
+// culture, and Ferroan always parses en-US (docs/found/Q616.md).
 
 using System.Globalization;
 using System.Reflection;
@@ -216,12 +220,6 @@ public static class Program
         // fixture path is absolute by then, so the switch is safe.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-        var cases = new List<string>
-        {
-            "# Q616 region-write oracle: the pinned estate module, permissions gate,",
-            "# OSD coercions and parser sniff. en-US culture pinned.",
-            $"# pin {revision}",
-        };
         World world;
         try
         {
@@ -232,68 +230,241 @@ public static class Program
             Console.Error.WriteLine($"region-write: the fixture scene failed: {error}");
             return 1;
         }
-        CoerceCases(cases);
-        UnicodeCases(cases);
-        Convert260Cases(cases);
-        Param260Cases(cases);
-        CapCases(cases, world);
-        HandlerCases(cases, world);
-        GateCases(cases, world);
-        CovenantCases(cases, world);
-        FlagsCases(cases, world);
-        TerrainCases(cases, world);
-        TerrainConvertCases(cases);
-        DebugCases(cases);
-        SniffCases(cases);
-        RequestCases(cases, world);
 
-        // Last, so the group is a pure addition to the fixture: every line the
-        // groups above it write keeps its offset and its text.
-        WaterCases(cases, world);
+        // Q796: one group, one file. The groups keep the order they were
+        // emitted in while the recording was one file, so concatenating their
+        // rows reproduces the `cases.txt` this replaced line for line; what
+        // changes is that two rows adding cases to different groups now write
+        // different files and different digests.
+        var coerce = new CaseGroup("coerce");
+        CoerceCases(coerce.Rows);
+        var unicode = new CaseGroup("unicode");
+        UnicodeCases(unicode.Rows);
+        var convert260 = new CaseGroup("convert260");
+        Convert260Cases(convert260.Rows);
+        var param260 = new CaseGroup("param260");
+        Param260Cases(param260.Rows);
+        var cap = new CaseGroup("cap");
+        CapCases(cap.Rows, world);
+        var handler = new CaseGroup("handler");
+        HandlerCases(handler.Rows, world);
+        var gate = new CaseGroup("gate");
+        GateCases(gate.Rows, world);
+        // Q724: the covenant groups sit where the single-file recording
+        // emitted them, between gate and flags.
+        var covenant260 = new CaseGroup("covenant260");
+        var covenantreply = new CaseGroup("covenantreply");
+        CovenantCases(covenant260, covenantreply, world);
+        var flags = new CaseGroup("flags");
+        FlagsCases(flags.Rows, world);
+        var terrain260 = new CaseGroup("terrain260");
+        TerrainCases(terrain260.Rows, world);
+        TerrainConvertCases(terrain260.Rows);
+        var debug = new CaseGroup("debug");
+        DebugCases(debug.Rows);
+        var sniff = new CaseGroup("sniff");
+        SniffCases(sniff.Rows);
+        var request = new CaseGroup("request");
+        RequestCases(request.Rows, world);
 
-        string text = string.Join("\n", cases) + "\n";
-        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
-            .ToLowerInvariant();
-        Directory.CreateDirectory(directory);
-        string casesPath = Path.Combine(directory, "cases.txt");
-        string digestPath = Path.Combine(directory, "digest.txt");
+        // Last, so the group is a pure addition to the recording: every row
+        // the groups above it write keeps its place in the concatenation.
+        var water260 = new CaseGroup("water260");
+        WaterCases(water260.Rows, world);
+
+        CaseGroup[] groups =
+        {
+            coerce, unicode, convert260, param260, cap, handler, gate, covenant260,
+            covenantreply, flags, terrain260, debug, sniff, request, water260,
+        };
+        foreach (CaseGroup group in groups)
+        {
+            // A group that recorded nothing means its call stopped adding
+            // rows, which the single-file recording would have hidden inside
+            // the next group's block.
+            if (group.Rows.Count == 0)
+            {
+                Console.Error.WriteLine($"region-write: the {group.Name} group recorded no rows");
+                return 1;
+            }
+        }
+
+        // Every group file carries the same three header lines: the
+        // recording's title, its culture and the pin the run is at.
+        List<string> header = new()
+        {
+            "# Q616 region-write oracle: the pinned estate module, permissions gate,",
+            "# OSD coercions and parser sniff. en-US culture pinned.",
+            $"# pin {revision}",
+        };
+        var files = new List<CaseFile>(groups.Length);
+        foreach (CaseGroup group in groups)
+        {
+            string text = string.Join("\n", header.Concat(group.Rows)) + "\n";
+            string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
+                .ToLowerInvariant();
+            files.Add(new CaseFile(group, text, digest));
+        }
+
+        string casesDirectory = Path.Combine(directory, "cases");
+        string digestsDirectory = Path.Combine(directory, "digests");
         if (action == "generate")
         {
-            File.WriteAllText(casesPath, text, new UTF8Encoding(false));
-            File.WriteAllText(digestPath, digest + "\n", new UTF8Encoding(false));
+            Directory.CreateDirectory(casesDirectory);
+            Directory.CreateDirectory(digestsDirectory);
+            int rows = 0;
+            foreach (CaseFile file in files)
+            {
+                File.WriteAllText(
+                    Path.Combine(casesDirectory, file.Group.Name + ".txt"),
+                    file.Text,
+                    new UTF8Encoding(false));
+                File.WriteAllText(
+                    Path.Combine(digestsDirectory, file.Group.Name + ".txt"),
+                    file.Digest + "\n",
+                    new UTF8Encoding(false));
+                Console.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt {file.Group.Rows.Count} rows {file.Digest}");
+                rows += file.Group.Rows.Count;
+            }
             File.WriteAllText(
                 Path.Combine(directory, "revision.txt"), revision + "\n", new UTF8Encoding(false));
-            Console.WriteLine($"region-write: {cases.Count} lines, digest {digest}");
+            Console.WriteLine($"region-write: {files.Count} groups, {rows} rows written");
             return 0;
         }
-        if (!File.Exists(casesPath) || !File.Exists(digestPath))
+
+        // The single-file recording Q796 removed must not sit beside the
+        // per-group folders: an old citation would point a reader at it and
+        // nothing would check its bytes.
+        foreach (string stale in new[] { "cases.txt", "digest.txt" })
+        {
+            if (File.Exists(Path.Combine(directory, stale)))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: {stale} is the pre-Q796 single-file recording; remove it and regenerate");
+                return 1;
+            }
+        }
+
+        string revisionPath = Path.Combine(directory, "revision.txt");
+        if (!File.Exists(revisionPath))
         {
             Console.Error.WriteLine($"region-write: fixture missing under {directory}");
             return 1;
         }
-        string stored = File.ReadAllText(casesPath);
-        string storedDigest = File.ReadAllText(digestPath).Trim();
-        if (!stored.Equals(text, StringComparison.Ordinal) || storedDigest != digest)
+        string storedRevision = File.ReadAllText(revisionPath).Trim();
+        if (!string.Equals(storedRevision, revision, StringComparison.Ordinal))
         {
-            Console.Error.WriteLine($"region-write: fixture differs, expected {digest}");
-            string[] expectedLines = text.Split('\n');
-            string[] storedLines = stored.Split('\n');
-            for (int index = 0; index < Math.Max(expectedLines.Length, storedLines.Length); index++)
-            {
-                string expectedLine = index < expectedLines.Length ? expectedLines[index] : "<missing>";
-                string storedLine = index < storedLines.Length ? storedLines[index] : "<missing>";
-                if (!string.Equals(expectedLine, storedLine, StringComparison.Ordinal))
-                {
-                    Console.Error.WriteLine($"  line {index + 1}:");
-                    Console.Error.WriteLine($"    expected: {expectedLine}");
-                    Console.Error.WriteLine($"    stored:   {storedLine}");
-                    break;
-                }
-            }
+            Console.Error.WriteLine(
+                $"region-write: revision.txt records {storedRevision}, not the pin {revision}");
             return 1;
         }
-        Console.WriteLine($"region-write: {digest} verified");
+
+        HashSet<string> expected = new(
+            files.Select(file => file.Group.Name + ".txt"), StringComparer.Ordinal);
+        foreach (string stray in Strays(casesDirectory, expected))
+        {
+            Console.Error.WriteLine(
+                $"region-write: cases/{stray} is not a group this run recorded; remove it or add the group");
+            return 1;
+        }
+        foreach (string stray in Strays(digestsDirectory, expected))
+        {
+            Console.Error.WriteLine(
+                $"region-write: digests/{stray} is not a group this run recorded; remove it or add the group");
+            return 1;
+        }
+
+        int verified = 0;
+        foreach (CaseFile file in files)
+        {
+            string casesPath = Path.Combine(casesDirectory, file.Group.Name + ".txt");
+            string digestPath = Path.Combine(digestsDirectory, file.Group.Name + ".txt");
+            if (!File.Exists(casesPath) || !File.Exists(digestPath))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt or digests/{file.Group.Name}.txt is missing under {directory}");
+                return 1;
+            }
+            string stored = File.ReadAllText(casesPath);
+            string storedDigest = File.ReadAllText(digestPath).Trim();
+            if (!stored.Equals(file.Text, StringComparison.Ordinal)
+                || !string.Equals(storedDigest, file.Digest, StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt differs, expected {file.Digest}");
+                string[] expectedLines = file.Text.Split('\n');
+                string[] storedLines = stored.Split('\n');
+                for (int index = 0; index < Math.Max(expectedLines.Length, storedLines.Length); index++)
+                {
+                    string expectedLine = index < expectedLines.Length ? expectedLines[index] : "<missing>";
+                    string storedLine = index < storedLines.Length ? storedLines[index] : "<missing>";
+                    if (!string.Equals(expectedLine, storedLine, StringComparison.Ordinal))
+                    {
+                        Console.Error.WriteLine($"  line {index + 1}:");
+                        Console.Error.WriteLine($"    expected: {expectedLine}");
+                        Console.Error.WriteLine($"    stored:   {storedLine}");
+                        break;
+                    }
+                }
+                return 1;
+            }
+            verified += file.Group.Rows.Count;
+        }
+        Console.WriteLine($"region-write: {files.Count} groups, {verified} rows verified");
         return 0;
+    }
+
+    /// One group's rows, in the order the oracle emits them (Q796). The
+    /// recording is one file per group, so a group is the unit two pull
+    /// requests stop sharing.
+    sealed class CaseGroup
+    {
+        public CaseGroup(string name)
+        {
+            Name = name;
+        }
+
+        public string Name { get; }
+
+        public List<string> Rows { get; } = new();
+    }
+
+    /// One group's recomputed file text and its SHA-256, the two things
+    /// `verify` compares against the committed pair.
+    sealed class CaseFile
+    {
+        public CaseFile(CaseGroup group, string text, string digest)
+        {
+            Group = group;
+            Text = text;
+            Digest = digest;
+        }
+
+        public CaseGroup Group { get; }
+
+        public string Text { get; }
+
+        public string Digest { get; }
+    }
+
+    /// The `.txt` names `directory` holds that `expected` does not, sorted.
+    /// A group the oracle stopped emitting leaves its pair behind, and a
+    /// hand-written file would otherwise be read by nothing and checked by
+    /// nothing.
+    static string[] Strays(string directory, HashSet<string> expected)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return Array.Empty<string>();
+        }
+        return Directory
+            .GetFiles(directory)
+            .Select(Path.GetFileName)
+            .Where(name => name is not null && !expected.Contains(name))
+            .Select(name => name!)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
     }
 
     /// The ten fields both write methods touch, in the pin's assignment
@@ -1056,8 +1227,9 @@ public static class Program
         cases.Add($"gate nil -> {world.Scene.Permissions.CanIssueEstateCommand(UUID.Zero, false)}");
     }
 
-    /// Q724 (P5.17): the covenant write and the covenant reply, in three
-    /// groups. The write rows run the private
+    /// Q724 (P5.17): the covenant write and the covenant reply, in two
+    /// groups: `covenant260` carries the write and uuid rows, `covenantreply`
+    /// the reply rows. The write rows run the private
     /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
     /// 787-796) through reflection on a seeded `RegionSettings`, with the
     /// settings' `OnSave` event and the module's `OnRegionInfoChange` event
@@ -1079,11 +1251,11 @@ public static class Program
     /// `ToBytes()`, header included. The four assignments are one line each
     /// and are audited from the source; the casts and conversions in them run
     /// as .NET's own here.
-    static void CovenantCases(List<string> cases, World world)
+    static void CovenantCases(CaseGroup covenant260, CaseGroup covenantreply, World world)
     {
-        CovenantWriteCases(cases, world);
-        CovenantUuidCases(cases);
-        CovenantReplyCases(cases, world);
+        CovenantWriteCases(covenant260.Rows, world);
+        CovenantUuidCases(covenant260.Rows);
+        CovenantReplyCases(covenantreply.Rows, world);
     }
 
     /// A `RegionSettings` seeded with a covenant and a stamp the packet rows

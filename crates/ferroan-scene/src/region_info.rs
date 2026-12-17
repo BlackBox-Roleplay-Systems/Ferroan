@@ -1645,7 +1645,7 @@ mod tests {
     /// the (204): the stored covenant, the stored time through the pin's
     /// `(uint)` cast, the estate's name through the same `text_field` cut the
     /// region name takes, and the stored owner. The figures are the oracle's
-    /// `covenantreply default` row's (`fixtures/region-write/cases.txt`):
+    /// `covenantreply default` row's (`fixtures/region-write/cases/covenantreply.txt`):
     /// covenant `...d2`, stamp 1234567, owner `...2a`, name "My Estate".
     #[test]
     fn the_covenant_fields_round_trip_the_stored_row() {
@@ -2002,7 +2002,7 @@ mod tests {
     }
 
     /// The args the pin's own `HandleRegionInfoRequest` handed the client, as
-    /// `fixtures/region-write/cases.txt` records them (Q714).
+    /// `fixtures/region-write/cases/request.txt` records them (Q714).
     #[derive(Debug, PartialEq)]
     struct RecordedArgs {
         calls: i32,
@@ -2040,7 +2040,7 @@ mod tests {
     fn recorded_request_args() -> Vec<(String, RecordedArgs)> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/region-write/cases.txt"
+            "/../../fixtures/region-write/cases/request.txt"
         );
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
@@ -2225,8 +2225,8 @@ mod tests {
 
     /// The Region tab's read against the pin's own arguments (Q714).
     ///
-    /// Every `request` row of `fixtures/region-write/cases.txt` is the pinned
-    /// `EstateManagementModule.HandleRegionInfoRequest`
+    /// Every `request` row of `fixtures/region-write/cases/request.txt` is
+    /// the pinned `EstateManagementModule.HandleRegionInfoRequest`
     /// (`EstateManagementModule.cs` 1894-1920) run over a scene the oracle
     /// seeds, with a dispatch proxy standing in for the viewer so the
     /// `RegionInfoForEstateMenuArgs` the pin built are recorded rather than

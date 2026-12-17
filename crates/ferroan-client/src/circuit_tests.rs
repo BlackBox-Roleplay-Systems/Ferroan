@@ -1052,6 +1052,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::EstateCovenantRequest
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
+            | SceneCall::CommitEstateTerrainTexture
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -1402,7 +1403,7 @@ async fn a_fed_parcel_info_reply_is_the_pinned_datagram() {
 /// Q724: the `EstateCovenantReply` (204) the region frame puts on the feed
 /// leaves with the pinned packet's flags and body. The pinned bytes are the
 /// oracle's own `ToBytes()` for the packet class —
-/// `fixtures/region-write/cases.txt`, the `covenantreply` rows, the pin's
+/// `fixtures/region-write/cases/covenantreply.txt`, the `covenantreply` rows, the pin's
 /// `SendEstateCovenantInformation` (`LLClientView.cs` 6679-6689) over
 /// libopenmetaverse `a3596616c`'s `EstateCovenantReplyPacket`
 /// (`_Packets_.cs` 36303-36379) — with the sequence zeroed the way the pin's
@@ -1424,7 +1425,7 @@ async fn a_fed_estate_covenant_reply_is_the_pinned_datagram() {
     use ferroan_protocol::msgs::EstateCovenantReply;
 
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/region-write/cases.txt");
+        .join("../../fixtures/region-write/cases/covenantreply.txt");
     let text = std::fs::read_to_string(path).unwrap();
     let pinned_for = |name: &str| -> Vec<u8> {
         let prefix = format!("covenantreply {name} -> ");
@@ -7698,6 +7699,117 @@ fn set_region_debug_words(seen: &[SceneCall], index: usize) -> (bool, bool, bool
         debug.disable_collisions,
         debug.disable_physics,
     )
+}
+
+/// The 260 `texturecommit` packet (Q623) posts the parameterless commit call:
+/// `HandleEstateOwnerMessage`'s case (LLClientView.cs 11092–11094) reads no
+/// field of the packet beyond the method name and, unlike `texturedetail` and
+/// `textureheights`, carries no `CanIssueEstateCommand` gate, so the packet
+/// carries no parameter blocks and any client's commit posts. The pin fires
+/// `OnCommitEstateTerrainTextureRequest` into an empty handler
+/// (EstateManagementModule.cs 715–718); the region's arm is that empty handler,
+/// so this post changes no setting and resends no handshake. A packet whose
+/// AgentData does not name this circuit is dropped before the handler, and
+/// another method name posts nothing — the switch's `default` (11329–11341)
+/// logs the unknown method and answers nothing.
+#[tokio::test]
+async fn estate_owner_message_texture_commit_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"texturecommit".to_vec();
+    // The case reads no parameter block: none travel with the packet.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    // A mismatched AgentData never reaches the handler.
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The matching packet posts the call, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // One trailing NUL drops with the name (Utils.BytesToString); two do not.
+    message.method_data.method = b"texturecommit\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.method_data.method = b"texturecommit\0\0".to_vec();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing; `texturedetail` with no block that
+    // converts posts no write either (11059), so neither rides the commit call.
+    message.method_data.method = b"texturedetail".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        2,
+        "the matching and the NUL-dropped packets post, and only they"
+    );
+    assert!(matches!(seen[0], SceneCall::CommitEstateTerrainTexture));
+    assert!(matches!(seen[1], SceneCall::CommitEstateTerrainTexture));
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
