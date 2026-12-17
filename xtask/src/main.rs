@@ -503,7 +503,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
+       cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
@@ -683,8 +685,12 @@ fn main() -> ExitCode {
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
         }
+        ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
+        ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["access-list", "generate"] => access_oracle::run("access-list", "AccessListOracle", true),
+        ["access-list", "verify"] => access_oracle::run("access-list", "AccessListOracle", false),
         ["parcel-select", "generate"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", true)
         }
@@ -1392,7 +1398,7 @@ mod tests {
         // docs-only condition, and the Linux job, which has no needs edge;
         // macOS keeps its schedule- and manual-only condition, which already
         // excludes drafts. In live.yml it guards scope and the gate; the
-        // seven work jobs instead carry `github.event_name != 'pull_request'
+        // nine work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
         // only in the merge queue, on the push a landing produces, nightly or
         // by hand.
@@ -1404,7 +1410,13 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 2);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        assert_eq!(live.matches(work_guard).count(), 7);
+        // Nine, where this counted seven before Q591c split the `scenarios`
+        // job into `scenarios_region`, `scenarios_services` and
+        // `scenarios_harness`. The count moves with the split, and that is the
+        // point of asserting it: a work job that loses the guard drops the
+        // count and fails here instead of running a live harness on a pull
+        // request, which is the load Q793 cut.
+        assert_eq!(live.matches(work_guard).count(), 9);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -1507,6 +1519,9 @@ mod tests {
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
             "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
+            "       cargo xtask live run script-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run script-teleport grid --region ferroan\n",
+            "       cargo xtask live script-teleport-fixtures <capture-dir>\n",
             "       cargo xtask live run parcel-timing grid --physics basicphysics\n",
             "       cargo xtask live run parcel-timing grid --region ferroan\n",
             "       cargo xtask live parcel-timing-fixtures <capture-dir>\n",
