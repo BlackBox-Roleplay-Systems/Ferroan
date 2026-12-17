@@ -1361,8 +1361,10 @@ fn as_uuid(value: &ferroan_llsd::Llsd) -> Option<Uuid> {
 /// and 941–946), so each is the `if` it reads as. The first is reproduced: an
 /// escaped `<` advances the slice once and the scan goes on past it.
 ///
-/// The second is not, deliberately, and
-/// [docs/found/Q679.md](../../../../docs/found/Q679.md) records the difference.
+/// The second is not, deliberately: the decision is recorded in
+/// `D-Q679-the-asset-xml-escape-scan-diverges` under `docs/decisions/`, and the
+/// 22-case measurement that splits the two in
+/// [docs/found/Q679.md](../../../../docs/found/Q679.md).
 /// The pin tests `data[st - 1]` after incrementing
 /// `st`, and `st` still names the position in the slice the first loop may have
 /// advanced — so on ordinary input it re-tests the `<` it just consumed and the
