@@ -79,9 +79,10 @@ use ferroan_diag::{
     Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
     REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -99,7 +100,10 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
+    SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
+    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
+    SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
     SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
     SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
@@ -114,19 +118,21 @@ use ferroan_scripting::scene_ids::{
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
-    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC, SCENE_OS_GET_INVENTORY_ITEM_KEY,
+    SCENE_OS_GET_INVENTORY_ITEM_KEYS, SCENE_OS_GET_INVENTORY_LAST_OWNER,
+    SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_PARTICLE_SYSTEM,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
+    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
+    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
+    SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
     SCENE_WHISPER,
 };
@@ -136,7 +142,7 @@ use ferroan_scripting::{
     POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
     SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
     ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
-    timestamp_text, unix_seconds, wallclock_seconds,
+    parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -192,6 +198,7 @@ use crate::region_start::{
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::script_rez;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -526,6 +533,107 @@ fn cap_move(target: [f32; 3], anchor: [f32; 3], limit: f32) -> [f32; 3] {
     } else {
         target
     }
+}
+
+// ── Q535: the six inventory-name getters' pin rules ────────────────────────
+//
+// `OsslFullPerm` (`LSLSystemAPI.cs` 13949-13950 at Pin10): Copy, Transfer and
+// Modify all set. The mask is the pin's `PermissionMask` (`Util.cs`: Transfer
+// `1 << 13`, Modify `1 << 14`, Copy `1 << 15`), the values `ferroan_types`
+// already carries, so the test is the pin's own and not a Ferroan reading of
+// it. Two of the six getters apply it — `osGetInventoryItemKey` and
+// `osGetInventoryItemKeys` — and `osGetInventoryNames` does not, which is the
+// pin's asymmetry and not a Ferroan simplification.
+const OSS_FULL_PERMS: u32 =
+    ferroan_types::PERM_COPY | ferroan_types::PERM_TRANSFER | ferroan_types::PERM_MODIFY;
+
+/// `INVENTORY_ALL`, the `-1` the two list getters test for
+/// (`LSLSystemAPI.cs` 14255 and 14264; the constant is
+/// `DefaultConstants.cs` 191-202, and `type == -1` admits every row).
+const INVENTORY_ALL: i32 = -1;
+
+fn ossl_full_perm(item: &InventoryItem) -> bool {
+    (item.current_permissions & OSS_FULL_PERMS) == OSS_FULL_PERMS
+}
+
+/// One uuid as the pin renders it into a script answer: `UUID.ToString()` is
+/// the lowercase hyphenated 36-character form, `UUID.Zero` spelling
+/// `00000000-0000-0000-0000-000000000000`. Measured against the pinned
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 the server loads (`docs/REFERENCES.md`'s
+/// `libopenmetaverse` row, the NuGet the pin's `Directory.Build.props` 30-31
+/// names), whose spelling the uuid crate's `Display` matches.
+fn pin_uuid_text(id: Uuid) -> String {
+    id.to_string()
+}
+
+/// The zero key's text: what the pin answers when there is no such item, or
+/// the item is not full-permission (`LSLSystemAPI.cs` 14232 and 14239).
+fn zero_key_text() -> String {
+    pin_uuid_text(Uuid::nil())
+}
+
+/// The argument as an item id, through the pin's `UUID.TryParse`
+/// (`ferroan_scripting::parse_openmetaverse_uuid`, the port `ossl_gate.rs`
+/// carries and tests against that parser). An argument that is not UTF-8 text
+/// is no key: every spelling the pin's parser accepts is ASCII, so the
+/// refusal is the miss the pin answers — and `osGetInventoryName` answers the
+/// empty text for it, not a name lookup.
+fn inventory_key(text: &[u8]) -> Option<Uuid> {
+    std::str::from_utf8(text)
+        .ok()
+        .and_then(parse_openmetaverse_uuid)
+}
+
+/// `OsslItemByNameOrId` (`LSLSystemAPI.cs` 13951-13955): the empty text answers
+/// nothing, a text the pin's parser accepts is read as an item id alone, and
+/// one it refuses is read as an item name. The two are **not** tried in
+/// sequence — a text that parses finds nothing when no item carries that id,
+/// and does not fall back to the name — so an item whose name happens to spell
+/// a key is unreachable by name, and the recording carries that case.
+///
+/// The name lookup is the inventory's own: ordinal, case sensitive, over the
+/// enumeration order, answering the first match
+/// (`SceneObjectPartInventory.cs` 1158-1172, `StringComparison.Ordinal`).
+/// Ferroan compares the argument's bytes against the stored name's bytes,
+/// which is the same equality: UTF-8 is in one-to-one correspondence with the
+/// code points a .NET string holds, so equal strings have equal bytes and a
+/// byte equality cannot hold for unequal ones.
+fn inventory_item_by_name_or_id<'a>(
+    items: &'a [InventoryItem],
+    text: &[u8],
+) -> Option<&'a InventoryItem> {
+    if text.is_empty() {
+        return None;
+    }
+    match inventory_key(text) {
+        Some(id) => items.iter().find(|item| item.item_id == id),
+        None => items.iter().find(|item| item.name.as_bytes() == text),
+    }
+}
+
+/// `GetInventoryItem(name)` (`SceneObjectPartInventory.cs` 1158-1172) on its
+/// own: the name alone, never the id. `osGetInventoryItemKey` is the one
+/// getter of the six that reads by name only, with no empty-text guard of
+/// `OsslItemByNameOrId`'s, so an empty argument is an ordinary name lookup
+/// here and answers the empty text where `osGetInventoryDesc` answers nothing.
+fn inventory_item_by_name<'a>(
+    items: &'a [InventoryItem],
+    text: &[u8],
+) -> Option<&'a InventoryItem> {
+    items.iter().find(|item| item.name.as_bytes() == text)
+}
+
+/// One item id or name as a list element: the pin appends
+/// `item.ItemID.ToString()` and `item.Name` — both **strings** — into an
+/// `LSLList` (`LSLSystemAPI.cs` 14255 and 14264), so the answer's elements are
+/// text and not keys, and a script reading one gets the text the pin gives.
+fn list_text(text: String) -> ListValue {
+    ListValue::Text(text.into_bytes())
+}
+
+/// One item id as a list element, the pin's `ItemID.ToString()` spelling.
+fn list_key_text(id: Uuid) -> ListValue {
+    list_text(pin_uuid_text(id))
 }
 
 /// Queues one `ParcelProperties` element for an agent. The region passes
@@ -1297,6 +1405,23 @@ fn cross_channel() -> (
     tokio::sync::mpsc::channel(crate::crossing::CROSS_JOBS)
 }
 
+/// One admitted script rez and the answer it is owed (Q450d). The reply rides
+/// inside the job, so no second table keys an in-flight rez by an id.
+pub(crate) type ScriptRezSlot = (
+    script_rez::RezJob,
+    oneshot::Sender<script_rez::ScriptRezAnswer>,
+);
+
+/// The queue the region's script-rez worker drains.
+pub(crate) type ScriptRezQueue = tokio::sync::mpsc::Receiver<ScriptRezSlot>;
+
+fn script_rez_channel() -> (tokio::sync::mpsc::Sender<ScriptRezSlot>, ScriptRezQueue) {
+    // The queue the region's script-rez worker drains, bounded by
+    // [`SCRIPT_REZ_JOBS`]. Each entry carries the caller's reply, so no second
+    // table keys an in-flight job (Q450d).
+    tokio::sync::mpsc::channel(SCRIPT_REZ_JOBS)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -1855,6 +1980,16 @@ pub(crate) enum Request {
     SendRegionInfo {
         reply: oneshot::Sender<usize>,
     },
+    /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
+    /// (Q715): the estate floater's `estateupdateinfo` packet and the four
+    /// `setaccess` lists to **one** client — the one that opened the floater,
+    /// not every client the way `SendRegionInfoPacketToAll` reaches. The reply
+    /// carries how many packets were offered.
+    EstateFloater {
+        agent: Uuid,
+        invoice: Uuid,
+        reply: oneshot::Sender<usize>,
+    },
     /// One viewer write to the live model (Q616): `SetRegionInfobyCap`
     /// (`EstateManagementModule.cs` 571-631) and `EstateSetRegionInfoHandler`
     /// (540-568) mutate `Scene.RegionInfo.RegionSettings` before `Save()`,
@@ -2181,6 +2316,23 @@ pub(crate) enum Request {
         agent: Uuid,
         rez: Box<inventory_rez::RezFromInventory>,
         reply: oneshot::Sender<RezInventoryAnswer>,
+    },
+    /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
+    /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
+    /// that reaches the asset is queued to the region's script-rez worker with
+    /// its reply inside the job, so the answer rides back through
+    /// [`Request::ScriptRezAsset`] instead of a second table.
+    ScriptRez {
+        request: Box<crate::script_rez::ScriptRezRequest>,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+    },
+    /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
+    /// worker. The frame thread runs the plan and answers the reply the job
+    /// carried, which the worker holds alongside it in its queue.
+    ScriptRezAsset {
+        job: Box<crate::script_rez::RezJob>,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+        asset: crate::inventory_rez::RezAsset,
     },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
@@ -3423,6 +3575,17 @@ struct Scene {
     held_answered_pose: Option<Pose>,
     /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
     time_dilation: Arc<AtomicU32>,
+    /// `Scene.ScriptRezzedObjectsDieAtEdge` (`Scene.cs` 269), read from
+    /// `[EntityTransfer] ScriptRezzedObjectsDieAtEdge` at construction with a
+    /// false default (`Scene.cs` 1172) and false in the shipped ini
+    /// (`RegionServerDefaults.ini` 1023). Ferroan's config reads no
+    /// `[EntityTransfer]` section, so a script rez keeps the pin's default
+    /// until a row supplies the section; the field is the seam that row sets.
+    script_rez_die_at_edge: AtomicBool,
+    /// A clone of the handle [`TerrainFrame::script_rez`] sends on: the frame
+    /// thread admits a script rez job into the region's script-rez queue from
+    /// here, because the checks that decide whether to admit it run here (Q450d).
+    script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     backup: crate::persist::BackupPolicy,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -3629,6 +3792,15 @@ pub const NOTECARD_ASSET_JOBS: usize = 16;
 /// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
 pub const INVENTORY_REZ_JOBS: usize = 16;
+
+/// `region.script-rez-jobs`: script rez jobs waiting for the region's
+/// script-rez worker (Q450d). One job is one `llRezObject` or `llRezAtRoot`
+/// call that passed every check reading no asset and is waiting for the object
+/// asset, which the frame thread cannot fetch (D39). C# runs `Scene.RezObject`
+/// to completion on the script's own async worker, unqueued, so this is a
+/// Ferroan bound: a full queue answers [`script_rez::Refusal::JobQueue`] and
+/// the item stays.
+pub const SCRIPT_REZ_JOBS: usize = 16;
 
 /// Offers waiting for the region's give worker (`region.give-jobs`). C# runs
 /// `Scene.GiveInventoryItem` to completion on the packet's own handler thread
@@ -3939,6 +4111,12 @@ pub struct TerrainFrame {
     /// [`INVENTORY_REZ_JOBS`].
     inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
     inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
+    /// Script rez jobs [`Scene`] has admitted and the region's script-rez
+    /// worker has not taken yet, bounded by [`SCRIPT_REZ_JOBS`]. The sender
+    /// lives on [`Scene`], because the checks that decide whether to admit a
+    /// job run on the frame thread; the handle keeps only the receiver, to
+    /// hand the worker once (Q450d).
+    script_rez_rx: Mutex<Option<ScriptRezQueue>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -4226,6 +4404,7 @@ impl TerrainFrame {
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (save_tx, save_rx) = appearance_channel();
@@ -4315,6 +4494,8 @@ impl TerrainFrame {
             #[cfg(test)]
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -4410,6 +4591,7 @@ impl TerrainFrame {
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
+            script_rez_rx: Mutex::new(Some(script_rez_rx)),
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
@@ -5233,6 +5415,34 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
+    /// (Q715): the estate floater's `estateupdateinfo` packet and the four
+    /// `setaccess` lists to `agent`, the client that opened the floater.
+    ///
+    /// The gate is the caller's, as the pin's is: `LLClientView`'s `getinfo`
+    /// case asks `CanIssueEstateCommand` before it raises the event
+    /// (11024-11029), and the region asks its counterpart
+    /// (`crates/ferroan-region`'s `StaffGate`). This sends to one viewer and
+    /// checks nothing else.
+    ///
+    /// The answer counts the packets the reply offered. It is not a delivery
+    /// count: a viewer with no feed gets nothing, a full feed refuses a packet
+    /// and reports `region.avatar-packets` itself, and the region's routing
+    /// arm ignores the answer.
+    pub fn estate_floater(
+        &self,
+        agent: Uuid,
+        invoice: Uuid,
+    ) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateFloater {
+            agent,
+            invoice,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// One viewer write to the live model (Q616). The C# writes mutate
     /// `Scene.RegionInfo.RegionSettings` in place
     /// (`EstateManagementModule.cs` 543-563 and 580-627) before `Save()`, the
@@ -5922,6 +6132,56 @@ impl TerrainFrame {
             reply,
         })?;
         Ok(answer)
+    }
+
+    /// One `llRezObject` or `llRezAtRoot` (Q450d): the internal call Q450
+    /// binds, and the production flow behind it. The frame thread runs
+    /// `RezChecked`'s asset-free checks — the null host, the NaN rotation, the
+    /// 10 m rule, the task-inventory lookup and its type — and answers a
+    /// refusal at once. A call that reaches the object asset is queued to the
+    /// region's script-rez worker, which fetches it and hands it back through
+    /// [`Self::script_rez_asset`]; the frame thread does no I/O (D39).
+    ///
+    /// The answer is the caller's to carry. The pin's `llRezObject` and
+    /// `llRezAtRoot` are `RunAsync` calls: the script parks and its key reaches
+    /// it through `SysReturn` (`LSLSystemAPI.cs` 2198–2211, 6510–6515), which
+    /// is Q273a's lane and Q450's binding, not this row. A scene-call handler
+    /// running on the frame thread must not block on this answer — the frame
+    /// thread is what produces it — so the binding takes the lane's path.
+    pub fn script_rez(
+        &self,
+        request: crate::script_rez::ScriptRezRequest,
+    ) -> Result<Pending<crate::script_rez::ScriptRezAnswer>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptRez {
+            request: Box::new(request),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The object asset a [`Self::script_rez`] job asked for, back from the
+    /// region's script-rez worker. The frame thread runs the plan and answers
+    /// the reply the job carried.
+    pub fn script_rez_asset(
+        &self,
+        job: crate::script_rez::RezJob,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+        asset: inventory_rez::RezAsset,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::ScriptRezAsset {
+            job: Box::new(job),
+            reply,
+            asset,
+        })
+    }
+
+    /// The region's script-rez worker takes this once.
+    pub fn script_rez_inbox(&self) -> Option<ScriptRezQueue> {
+        self.script_rez_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// `ObjectName`. One inbound slot, no answer.
@@ -8628,6 +8888,13 @@ fn answer(
         Request::SendRegionInfo { reply } => {
             let _ = reply.send(scene.send_region_info_to_all());
         }
+        Request::EstateFloater {
+            agent,
+            invoice,
+            reply,
+        } => {
+            let _ = reply.send(scene.send_estate_floater(agent, invoice));
+        }
         Request::WriteRegionInfo { write, reply } => {
             write.apply(&mut scene.region_info.settings);
             // The post-write model, which the worker persists: the pin's
@@ -9301,6 +9568,13 @@ fn answer(
         },
         Request::RezInventory { agent, rez, reply } => {
             let answer = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(answer);
+        }
+        Request::ScriptRez { request, reply } => {
+            scene.script_rez_call(*request, reply);
+        }
+        Request::ScriptRezAsset { job, reply, asset } => {
+            let answer = scene.script_rez_place(*job, asset);
             let _ = reply.send(answer);
         }
         Request::DerezScript { id, reply } => {
@@ -10838,6 +11112,19 @@ struct FrameRez<'a> {
     ray_end: [f32; 3],
     ray_target: Uuid,
     ray_end_is_intersection: u8,
+}
+
+/// The scene input a script rez's plan reads that the job does not carry: the
+/// parcel rule, with the region's own object bound folded in as a refusal the
+/// way the agent path's [`FrameRez`] does (Q450d).
+struct ScriptRezPlace<'a> {
+    scene: &'a Scene,
+}
+
+impl script_rez::ScriptRezScene for ScriptRezPlace<'_> {
+    fn can_rez(&mut self, count: usize, owner: Uuid, position: [f32; 3]) -> bool {
+        self.scene.can_rez_at(owner, position) && self.scene.objects.room_for_parts(count)
+    }
 }
 
 impl inventory_rez::RezScene for FrameRez<'_> {
@@ -14463,6 +14750,34 @@ impl Scene {
         sent
     }
 
+    /// `ClientSendDetailedEstateData`'s body (Q715): the estate floater's
+    /// reply to the one viewer that asked.
+    ///
+    /// `EstateManagementModule.ClientSendDetailedEstateData`
+    /// (`EstateManagementModule.cs` 495-499) is subscribed to the client's
+    /// `OnDetailedEstateDataRequest` by `EventManager_OnNewClient` (2335) and
+    /// runs on that client alone, so there is no fan-out and no `is_open`
+    /// check here: the viewer raised the (260) `getinfo` this answers, and
+    /// [`Self::send`] drops the packets when its circuit has gone, which is
+    /// the pin's packet going to a client that is no longer there.
+    ///
+    /// The answer counts the packets the reply offered, which is five for a
+    /// region whose four lists each fit one packet and more when a list passes
+    /// [`crate::estate_floater::LIST_IDS_PER_PACKET`]. It is not a delivery
+    /// count and the pin counts nothing: [`Self::send`] drops every packet
+    /// when the viewer has no feed, a full feed refuses one and reports
+    /// `region.avatar-packets` itself, and the region's routing arm ignores
+    /// the answer, so only the frame test reads it.
+    fn send_estate_floater(&self, agent: Uuid, invoice: Uuid) -> usize {
+        let packets = crate::estate_floater::estate_floater(&self.region_info, agent, invoice);
+        let mut sent = 0_usize;
+        for packet in packets {
+            self.send(&agent, AvatarPacket::EstateOwnerMessage(Box::new(packet)));
+            sent = sent.saturating_add(1);
+        }
+        sent
+    }
+
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
     /// parameters and height. The region's worker re-reads the stored row and
     /// writes it back through `setavatar`. A full queue refuses the job and
@@ -16895,6 +17210,203 @@ impl Scene {
         }
     }
 
+    /// One `llRezObject` or `llRezAtRoot` on the frame thread (Q450d): resolve
+    /// the calling part, run `RezChecked`'s asset-free checks, and queue the
+    /// job whose asset the region's script-rez worker must read. A refusal
+    /// answers at once; an admitted job carries the caller's reply, so the
+    /// answer rides back through [`ScriptRezAsset`] and no second table keys
+    /// it by an id.
+    fn script_rez_call(
+        &self,
+        request: script_rez::ScriptRezRequest,
+        reply: oneshot::Sender<script_rez::ScriptRezAnswer>,
+    ) {
+        let local_id = self.scene_owner_local(&request.caller);
+        let host = local_id.and_then(|id| self.objects.script_part(id));
+        let source = host.as_ref().map_or(Uuid::nil(), |part| part.uuid);
+        // `SceneObjectPart.RootPart.Rotation` (`SceneObjectPart.cs` 1367–1374),
+        // the rotation a child part's offset is turned by. A part alone carries
+        // no root, so the scene resolves it; a part the linkset does not place
+        // has no rotated offset to add and keeps its own group position, which
+        // is what a root part reads anyway.
+        let root = local_id.and_then(|id| {
+            self.objects
+                .script_part(self.objects.root_local(id).unwrap_or(id))
+        });
+        let root_rotation = root
+            .as_ref()
+            .map_or([0.0, 0.0, 0.0, 1.0], |part| part.rotation);
+        // 6493 quotes `m_host.ParentGroup.Name`, and `SceneObjectGroup.Name` is
+        // `RootPart.Name` (`SceneObjectGroup.cs` 590–598), so the failure text
+        // names the caller's root and not the part the script lives in. The two
+        // differ for a linkset child, which is why the root is resolved here
+        // rather than read off the host.
+        let group_name = root.as_ref().map_or("", |part| part.name.as_str());
+        let config = script_rez::RezConfig {
+            bypass: self.objects.bypass_permissions(),
+            propagate: self.objects.propagate_permissions(),
+            die_at_edge: self.script_rez_die_at_edge.load(Ordering::Relaxed),
+        };
+        match script_rez::checked(
+            &request,
+            host.as_ref(),
+            root_rotation,
+            group_name,
+            source,
+            config,
+        ) {
+            script_rez::Stage::Refused(answer) => {
+                let _ = reply.send(answer);
+            }
+            script_rez::Stage::Job(job) => match self.script_rez_tx.try_send((job, reply)) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full((_, reply))) => {
+                    refuse(
+                        REGION_SCRIPT_REZ_JOBS,
+                        Kind::Hard,
+                        SCRIPT_REZ_JOBS as u64,
+                        SCRIPT_REZ_JOBS as u64 + 1,
+                        "script rez",
+                    );
+                    let _ = reply.send(script_rez::ScriptRezAnswer::job_queue());
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed((_, reply))) => {
+                    log::warn!(
+                        "ferroan-scene: no script-rez worker; item {} was not rezzed",
+                        request.item
+                    );
+                    let _ = reply.send(script_rez::ScriptRezAnswer::job_queue());
+                }
+            },
+        }
+    }
+
+    /// The asset a script-rez job asked for, back from the region's worker:
+    /// [`script_rez::plan`], then the stored-scene writes and the viewer offer
+    /// its result names. A part that left the scene inside the queue's window
+    /// answers the pin's null, [`script_rez::Refusal::RezFailed`], because the
+    /// item it would read is gone; the pin has no such window, its rez runs to
+    /// completion on the calling thread.
+    fn script_rez_place(
+        &self,
+        job: script_rez::RezJob,
+        asset: inventory_rez::RezAsset,
+    ) -> script_rez::ScriptRezAnswer {
+        let refused = |refusal: script_rez::Refusal| {
+            script_rez::ScriptRezAnswer::refused(
+                refusal,
+                &job.item.name,
+                &job.group_name,
+                job.position,
+            )
+        };
+        let Some(local_id) = self.scene_owner_local(&job.caller) else {
+            return refused(script_rez::Refusal::RezFailed);
+        };
+        // The source prim must still be in the scene, and the item it named
+        // must still be the one the plan reads. The pin has no such window:
+        // `Scene.RezObject` takes `sourcePart` and reads its inventory on the
+        // calling thread (`SceneObjectPartInventory.cs` 1241), so a prim or an
+        // item that left inside the queue answers the pin's null here rather
+        // than rezding something the script never asked for.
+        let Some(host) = self.objects.script_part(local_id) else {
+            return refused(script_rez::Refusal::RezFailed);
+        };
+        if host.uuid != job.source_part
+            || !host.items.iter().any(|item| item.item_id == job.item.id)
+        {
+            return refused(script_rez::Refusal::RezFailed);
+        }
+        let mut place = ScriptRezPlace { scene: self };
+        let Some(placed) = script_rez::plan(&job, &asset, &mut place) else {
+            return refused(script_rez::Refusal::RezFailed);
+        };
+        // `Scene.RezObject` 3364–3368 took a no-copy item out of the prim's
+        // inventory before placing anything: `RemoveInventoryItem` on
+        // `sourcePart.Inventory`, the calling part's own inventory — the same
+        // part the pin's lookup reads (`FindInventoryItem`,
+        // `LSLSystemAPI.cs` 19520–19527) and the same part the guard above
+        // checked. The stored removal takes that part's local id and revises
+        // that part's block, so a no-copy item a linkset child holds leaves
+        // the child and the answer reports the consumption. The row's next
+        // call then finds nothing in the part's inventory and answers the
+        // lookup's miss, which is the pin's close on rezzing the same no-copy
+        // item twice. The miss below cannot fire on the frame thread — the
+        // guard read this same inventory moments ago — and stays so the
+        // answer never reports a removal that did not happen.
+        let mut consumed = placed.consumed;
+        let mut consumed_id = placed.consumed_id;
+        if let Some(id) = consumed_id {
+            let removed = self
+                .objects
+                .remove_task_items(local_id, std::slice::from_ref(&id));
+            if removed == 0 {
+                log::warn!(
+                    "ferroan-scene: the no-copy item {} was not in the source prim's inventory; nothing was consumed",
+                    id
+                );
+                consumed = false;
+                consumed_id = None;
+            }
+        }
+        let mut roots = Vec::with_capacity(placed.placed.len());
+        for rezzed in placed.placed {
+            let script_rez::Placed {
+                group,
+                position,
+                rotation: _,
+            } = rezzed;
+            let Some(mut part) = group.parts.into_iter().next() else {
+                continue;
+            };
+            let local_id = self.local_ids.allocate();
+            part.local_id = local_id;
+            part.parent_id = 0;
+            // `AddSceneObject` clamps every part when ClampPrimSize is set, as
+            // the agent path's does.
+            self.objects.clamp_new_part(&mut part);
+            let linkset = LinksetPermissions::from_parts(&part, &[]);
+            let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, false);
+            let flags = crate::stored_scene::rezzed_update_flags(&part);
+            let id = part.uuid;
+            roots.push(id);
+            self.objects.insert_runtime(part, update, flags, false);
+            self.offer_new_prim(id, local_id, position);
+        }
+        if roots.is_empty() {
+            return refused(script_rez::Refusal::RezFailed);
+        }
+        // Two of the three seams this row leaves are logged here and named in
+        // docs/found/Q450d.md. The third is Q450c's `object_rez`: the answer's
+        // `roots` carries the rezzed root keys the pin posts to the calling
+        // prim (`LSLSystemAPI.cs` 6413-6420), and no frame log marks it because
+        // the row that owns it has not merged.
+        if !placed.scripts.is_empty() {
+            log::debug!(
+                "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
+                placed.scripts.len(),
+                job.parameter
+            );
+        }
+        if job.velocity != [0.0; 3] {
+            // `SceneGraph.cs` 415–420 applies it as an impulse to a physical
+            // root actor, and this path has no actor.
+            log::debug!(
+                "ferroan-scene: a rezzed object's velocity is not applied; the scene holds no actor for a post-startup rez"
+            );
+        }
+        script_rez::ScriptRezAnswer {
+            roots,
+            refusal: None,
+            error: None,
+            sleep_ms: script_rez::SLEEP_MS,
+            consumed,
+            consumed_id,
+            scripts: placed.scripts,
+            start_parameter: job.parameter,
+        }
+    }
+
     fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
         self.rez_follow
             .lock()
@@ -17275,6 +17787,19 @@ impl Scene {
             SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
             SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
             SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
+            // The eight inventory getters (Q447): every one reads the calling
+            // part's own task inventory (`m_host.TaskInventory`), so each arm
+            // is a plain read with no gate — the `ll` table carries no
+            // master-switch test — and the null host's answer is the frame's,
+            // not the shim's.
+            SCENE_GET_INVENTORY_NUMBER => self.scene_get_inventory_number(call),
+            SCENE_GET_INVENTORY_NAME => self.scene_get_inventory_name(call),
+            SCENE_GET_INVENTORY_TYPE => self.scene_get_inventory_type(call),
+            SCENE_GET_INVENTORY_KEY => self.scene_get_inventory_key(call),
+            SCENE_GET_INVENTORY_CREATOR => self.scene_get_inventory_creator(call),
+            SCENE_GET_INVENTORY_DESC => self.scene_get_inventory_desc(call),
+            SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
+            SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -17350,6 +17875,12 @@ impl Scene {
             SCENE_DETECTED_TOUCH_NORMAL => self.scene_detected_touch_normal(call),
             SCENE_DETECTED_TOUCH_BINORMAL => self.scene_detected_touch_binormal(call),
             SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
+            SCENE_OS_GET_INVENTORY_LAST_OWNER => self.scene_inventory_last_owner(call),
+            SCENE_OS_GET_INVENTORY_ITEM_KEY => self.scene_inventory_item_key(call),
+            SCENE_OS_GET_INVENTORY_NAME => self.scene_inventory_name(call),
+            SCENE_OS_GET_INVENTORY_DESC => self.scene_inventory_desc(call),
+            SCENE_OS_GET_INVENTORY_ITEM_KEYS => self.scene_inventory_item_keys(call),
+            SCENE_OS_GET_INVENTORY_NAMES => self.scene_inventory_names(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -20709,6 +21240,181 @@ impl Scene {
         }
     }
 
+    // ── Q535: the six inventory getters on the script's own prim ───────────
+    //
+    // The pin's bodies are the contract, cited per handler. `m_host` is the
+    // part the script belongs to (`LSLSystemAPI.cs` 199) and its `Inventory`
+    // is that part's task inventory (P2.4a2, Q54), so all six read the rows of
+    // the part this scene call's owner names, in the order the stored scene
+    // keeps them — the order the pin's walk answers, `m_items.Values` over a
+    // plain `Dictionary<UUID, TaskInventoryItem>` with no comparer and no
+    // ordering of its own (`SceneObjectPartInventory.cs` 1921-1928,
+    // `TaskInventoryDictionary.cs` 45). A part no live row carries, or a hidden
+    // one, is the pin's null host, and each handler answers the empty result
+    // the pin's body answers for it: the zero key, the empty text, the empty
+    // list. The frame thread answers all of them (D39), and a script the
+    // region did not start on a part never reaches here — the entry refuses
+    // that with its own text.
+
+    /// The stored view of the part a scene call's owner names, for Q535's six
+    /// getters. `None` for a part no live row carries or a hidden one, which
+    /// is the pin's null host. The view holds the part's rows by `Arc`, so a
+    /// getter that reads one item does not copy the part's whole inventory.
+    fn scene_owner_part(&self, call: &SceneCall) -> Option<Arc<ObjectPart>> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        Some(self.objects.view(local_id)?.part)
+    }
+
+    /// `osGetInventoryLastOwner` (Q535): `OsslItemByNameOrId(m_host,
+    /// itemNameorid)` answered with the zero key when there is no such item,
+    /// and otherwise `item.LastOwnerID != UUID.Zero ? item.LastOwnerID :
+    /// item.OwnerID` (`LSLSystemAPI.cs` 14229-14234 at Pin10). The null host
+    /// answers the zero key too, the helper answering `null` for it
+    /// (13951-13953). No permission test: an item whose key
+    /// `osGetInventoryItemKey` refuses still answers its last owner here.
+    fn scene_inventory_last_owner(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        };
+        let Some(text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its argument is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed(
+                "osGetInventoryLastOwner arrived without its argument".into(),
+            );
+        };
+        let Some(item) = inventory_item_by_name_or_id(&part.items, text) else {
+            return SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        };
+        // The pin's own fallback (14233): the last owner when there is one,
+        // the owner otherwise — and the zero key's text when both are nil,
+        // which is the same answer the no-item case gives.
+        let owner = if item.last_owner_id.is_nil() {
+            item.owner_id
+        } else {
+            item.last_owner_id
+        };
+        SceneAnswer::Value(SceneValue::Key(pin_uuid_text(owner).into_bytes()))
+    }
+
+    /// `osGetInventoryItemKey` (Q535): `m_host?.Inventory.GetInventoryItem(name)`
+    /// answered with the item's own id when `OsslFullPerm(item)` holds and the
+    /// zero key otherwise (`LSLSystemAPI.cs` 14236-14240). By name alone — the
+    /// one getter of the six that never reads its argument as an id — and
+    /// ordinal and case sensitive (`SceneObjectPartInventory.cs` 1158-1172).
+    fn scene_inventory_item_key(&self, call: &SceneCall) -> SceneAnswer {
+        let absent = SceneAnswer::Value(SceneValue::Key(zero_key_text().into_bytes()));
+        let Some(part) = self.scene_owner_part(call) else {
+            return absent;
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "osGetInventoryItemKey arrived without its argument".into(),
+            );
+        };
+        match inventory_item_by_name(&part.items, text) {
+            Some(item) if ossl_full_perm(item) => {
+                SceneAnswer::Value(SceneValue::Key(pin_uuid_text(item.item_id).into_bytes()))
+            }
+            // No item, or an item whose permissions are not all three: the
+            // zero key, as the pin answers (14239).
+            _ => absent,
+        }
+    }
+
+    /// `osGetInventoryName` (Q535): `UUID.TryParse(itemId, out id) ?
+    /// m_host?.Inventory.GetInventoryItem(id) : null` answered with
+    /// `item?.Name ?? string.Empty` (`LSLSystemAPI.cs` 14242-14246). The key
+    /// alone, with no name fallback: a string that does not parse answers the
+    /// empty text, and one that parses is read as an id alone, so an item whose
+    /// name spells a key is unreachable through this getter too.
+    fn scene_inventory_name(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("osGetInventoryName arrived without its argument".into());
+        };
+        let name = inventory_key(text)
+            .and_then(|id| part.items.iter().find(|item| item.item_id == id))
+            .map(|item| item.name.clone())
+            .unwrap_or_default();
+        SceneAnswer::Value(SceneValue::Text(name.into_bytes()))
+    }
+
+    /// `osGetInventoryDesc` (Q535): `OsslItemByNameOrId(m_host,
+    /// itemNameorid)?.Description ?? string.Empty`
+    /// (`LSLSystemAPI.cs` 14248). The same name-or-key read as
+    /// `osGetInventoryLastOwner`, and no permission test: the answer is the
+    /// empty text for a null host, for a missing item and for an item that
+    /// carries no description.
+    fn scene_inventory_desc(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        };
+        let Some(text) = call.args.texts.first() else {
+            return SceneAnswer::Failed("osGetInventoryDesc arrived without its argument".into());
+        };
+        let desc = inventory_item_by_name_or_id(&part.items, text)
+            .map(|item| item.description.clone())
+            .unwrap_or_default();
+        SceneAnswer::Value(SceneValue::Text(desc.into_bytes()))
+    }
+
+    /// `osGetInventoryItemKeys` (Q535): the empty list for a null host, and
+    /// otherwise every row of the part's own inventory where
+    /// `(item.Type == type || type == -1) && OsslFullPerm(item)`, appending the
+    /// row's item id (`LSLSystemAPI.cs` 14250-14257). The type the pin compares
+    /// is `TaskInventoryItem.Type`, which the pin fills from the
+    /// user-inventory item's `AssetType` (`SceneObjectGroup.Inventory.cs` 158)
+    /// and Ferroan's rows keep as `asset_type` — not `inv_type`, which is the
+    /// pin's separate `InvType` (`TaskInventoryItem.cs` 105-106); the recording
+    /// carries a row whose two differ, so the compare is proved and not
+    /// assumed. The order is the walk's, and the elements are the id's text as
+    /// strings, the spelling the pin appends.
+    fn scene_inventory_item_keys(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(wanted) = call.args.ints.first() else {
+            return SceneAnswer::Failed("osGetInventoryItemKeys arrived without its type".into());
+        };
+        let keys = part
+            .items
+            .iter()
+            .filter(|item| {
+                (item.asset_type == *wanted || *wanted == INVENTORY_ALL) && ossl_full_perm(item)
+            })
+            .map(|item| list_key_text(item.item_id))
+            .collect();
+        SceneAnswer::Value(SceneValue::List(keys))
+    }
+
+    /// `osGetInventoryNames` (Q535): the empty list for a null host, and
+    /// otherwise every row of the part's own inventory where
+    /// `item.Type == type || type == -1`, appending the row's name
+    /// (`LSLSystemAPI.cs` 14259-14266). No permission test — the asymmetry
+    /// with `osGetInventoryItemKeys` above is the pin's, and over one prim the
+    /// two answer different sets, which the recording carries. The script's own
+    /// item is a row of the same inventory, so the all-types answer carries it
+    /// where a typed one does not.
+    fn scene_inventory_names(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.scene_owner_part(call) else {
+            return SceneAnswer::Value(SceneValue::List(Vec::new()));
+        };
+        let Some(wanted) = call.args.ints.first() else {
+            return SceneAnswer::Failed("osGetInventoryNames arrived without its type".into());
+        };
+        let names = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == *wanted || *wanted == INVENTORY_ALL)
+            .map(|item| list_text(item.name.clone()))
+            .collect();
+        SceneAnswer::Value(SceneValue::List(names))
+    }
+
     /// The local id a scene call's owner names: a region-start session's
     /// part by UUID, a rezzed script's part by the local id the pin's
     /// `TriggerRezScript` posts (`SceneObjectPartInventory.cs` 557-558).
@@ -22045,6 +22751,305 @@ impl Scene {
             self.offer_animations(local_id);
         }
         nothing
+    }
+
+    // ── The Q447 inventory-getter bindings ───────────────────────────────────
+    //
+    // The pin's eight bodies are `LSLSystemAPI.cs` 5364-5516 at Pin10
+    // 7dbaf74dd6d4c520d31875b7e37a31fade29323a, every one inside
+    // `InventoryLock.Read(m_host.TaskInventory)` over the calling part's own
+    // task inventory: `llGetInventoryNumber` (5364-5372), `llGetInventoryName`
+    // (5373-5377 over `InventoryNameAt` 5426-5430 and `SortedInventoryNames`
+    // 5412-5425), `llGetInventoryType` (5431-5438), `llGetInventoryKey`
+    // (5446-5460 over `IsMyScript` 5443-5444 and `AssetKeyIfFullPerm`
+    // 7207-7208), `llGetInventoryCreator` (5461-5471), `llGetInventoryDesc`
+    // (5472-5480), `llGetInventoryAcquireTime` (5481-5494) and
+    // `llGetInventoryPermMask` (5495-5516). The frame thread answers every
+    // call (D39): the stored part the script belongs to carries the item rows
+    // (`TaskInventoryItem`'s fields as `objects::InventoryItem`), and the
+    // null host — the gone part — answers each body's own value before any
+    // read. The three miss shouts are the pin's `ShoutError` on DEBUG_CHANNEL
+    // (`SceneAnswer::ValueDelayed`, the Q375 notecard's shape): the creator's
+    // runs `ScriptShoutError` (269-273), the shout and then the 15 ms
+    // `ChatSleep` (258-261) under the engine's chat throttle, while the desc
+    // and acquire-time bodies reach the plain `ShoutError` (658-662) with no
+    // pause. The name order is `crates/ferroan-scene/src/inventory_order.rs`'
+    // port of Halcyon's `InvNameComparer`.
+
+    /// The calling part for one inventory-getter call, or `None` for the
+    /// pin's null host: a part the scene no longer resolves, or one it hides.
+    /// The eight bodies all read `m_host.TaskInventory`, so a gone part
+    /// answers before any read (5366, 5375, 5433, 5448, 5463, 5474, 5484,
+    /// 5497). The `Arc` is the view's own; the part is not cloned.
+    fn inventory_part(&self, call: &SceneCall) -> Option<Arc<crate::objects::ObjectPart>> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        Some(self.objects.view(local_id)?.part)
+    }
+
+    /// `IsFullPerm` (7193-7199): the mask carries modify, copy and transfer
+    /// together. The same rule gltf.rs's texture path runs against the part's
+    /// OwnerMask; here it runs against an item's CurrentPermissions, the field
+    /// `llGetInventoryKey` passes to `AssetKeyIfFullPerm` (7207-7208), so it
+    /// is local to this row rather than gltf's private one.
+    fn inventory_is_full_perm(perms: u32) -> bool {
+        const FULL: u32 =
+            ferroan_types::PERM_MODIFY | ferroan_types::PERM_COPY | ferroan_types::PERM_TRANSFER;
+        perms & FULL == FULL
+    }
+
+    /// `AssetKeyIfFullPerm` (7207-7208): the asset key shows only when the
+    /// item's owner permissions are copy, modify and transfer and the asset is
+    /// not the zero key; otherwise `NULL_KEY`.
+    fn inventory_asset_key(asset_id: Uuid, perms: u32) -> Uuid {
+        if !asset_id.is_nil() && Self::inventory_is_full_perm(perms) {
+            asset_id
+        } else {
+            Uuid::nil()
+        }
+    }
+
+    /// `llGetInventoryNumber` (5364-5372): the count of the part's task
+    /// inventory items whose `Type` — the asset type — is the argument, every
+    /// item for `type == -1` (`INVENTORY_ALL`, the same value as
+    /// `INVENTORY_NONE`), and 0 for the null host.
+    fn scene_get_inventory_number(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(part) = self.inventory_part(call) else {
+            return gone;
+        };
+        let Some(&type_) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetInventoryNumber arrived without its type".into());
+        };
+        let count = part
+            .items
+            .iter()
+            .filter(|item| type_ == -1 || item.asset_type == type_)
+            .count();
+        SceneAnswer::Value(SceneValue::Int(count as i32))
+    }
+
+    /// `llGetInventoryName` (5373-5377): the `number`th name of `type` (-1
+    /// any) in the LSL order, the empty string for an index outside
+    /// `0..count` and for the null host. The order is
+    /// [`SortedInventoryNames`](crate::inventory_order)' port of Halcyon's
+    /// `InvNameComparer`; the index rule is `InventoryNameAt` (5426-5430).
+    fn scene_get_inventory_name(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        let Some(part) = self.inventory_part(call) else {
+            return empty;
+        };
+        let Some(&type_) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetInventoryName arrived without its type".into());
+        };
+        let Some(&number) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llGetInventoryName arrived without its number".into());
+        };
+        let mut names: Vec<&str> = part
+            .items
+            .iter()
+            .filter(|item| type_ == -1 || item.asset_type == type_)
+            .map(|item| item.name.as_str())
+            .collect();
+        names.sort_by(|a, b| crate::inventory_order::lsl_name_order(a, b));
+        let answer = if number >= 0 && (number as usize) < names.len() {
+            names[number as usize]
+        } else {
+            ""
+        };
+        SceneAnswer::Value(SceneValue::Text(answer.as_bytes().to_vec()))
+    }
+
+    /// `llGetInventoryType` (5431-5438): the asset type of the first item
+    /// whose name is the argument, -1 for a name the inventory does not hold
+    /// and for the null host. The walk is ordinal and case-sensitive, as the
+    /// pin's `kvp.Value.Name == name` is.
+    fn scene_get_inventory_type(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Int(-1));
+        let Some(part) = self.inventory_part(call) else {
+            return gone;
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetInventoryType arrived without its name".into());
+        };
+        let decoded = String::from_utf8_lossy(arg);
+        let name: &str = &decoded;
+        let found = part.items.iter().find(|item| item.name == name);
+        SceneAnswer::Value(SceneValue::Int(
+            found.map(|item| item.asset_type).unwrap_or(-1),
+        ))
+    }
+
+    /// `llGetInventoryKey` (5446-5460): the calling script's own item gives
+    /// its own asset key whatever its permissions (`IsMyScript` 5443-5444 —
+    /// this part's LSLText item under the drive's item id); any other item
+    /// gives its asset key only when its CurrentPermissions are copy, modify
+    /// and transfer, `NULL_KEY` for anything less (`AssetKeyIfFullPerm`
+    /// 7207-7208, the row's "the key of an item the owner cannot copy"). The
+    /// null host and a missing name answer `UUID.Zero`.
+    fn scene_get_inventory_key(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.inventory_part(call) else {
+            return Self::nil_key_answer();
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetInventoryKey arrived without its name".into());
+        };
+        let decoded = String::from_utf8_lossy(arg);
+        let name: &str = &decoded;
+        let key = match part.items.iter().find(|item| item.name == name) {
+            None => Uuid::nil(),
+            Some(item) => {
+                // IsMyScript's `part == m_host` holds by construction — the
+                // walk is the part's own inventory — so the asset type and the
+                // item id are the whole test, and `ASSET_TYPE_LSL_TEXT` (10)
+                // is the constant the notecard fan-out already reads: the asset
+                // type a script item carries (`TaskInventoryHelpers.AddScript`
+                // sets `Type = (int)AssetType.LSLText`, TaskInventoryHelpers.cs
+                // 146-149 at Pin10) and the one `IsMyScript` (5443-5444)
+                // matches. The row's recorded path is the region start, whose
+                // drive carries the item, and the held-session drive too
+                // (`crates/ferroan-scripting/src/scene.rs` 280-286); a rezzed
+                // script's drive carries no item id, and there the item-id
+                // clause cannot fire. The divergence is recorded in
+                // `docs/found/Q447.md` rather than papered over with a refusal:
+                // a refusal here would also fail the by-name reads of items the
+                // clause has nothing to do with, which the pin answers.
+                let is_my_script =
+                    item.asset_type == ASSET_TYPE_LSL_TEXT && call.item == Some(item.item_id);
+                if is_my_script {
+                    item.asset_id
+                } else {
+                    Self::inventory_asset_key(item.asset_id, item.current_permissions)
+                }
+            }
+        };
+        SceneAnswer::Value(SceneValue::Key(key.to_string().into_bytes()))
+    }
+
+    /// `llGetInventoryCreator` (5461-5471): the item's creator id for a name
+    /// the inventory holds; for a miss the pin runs `ScriptShoutError` (the
+    /// DEBUG_CHANNEL shout and then the 15 ms `ChatSleep` under the chat
+    /// throttle) and answers the empty string — not `NULL_KEY`, the body's own
+    /// `string.Empty`. The null host answers `UUID.Zero` with no shout. The
+    /// stored creator text is the `CreatorIdentification` form the pin's
+    /// `CreatorID` parses, so the answer is the parsed id's canonical text, as
+    /// `CreatorID.ToString()` is.
+    fn scene_get_inventory_creator(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(part) = self.inventory_part(call) else {
+            return Self::nil_key_answer();
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetInventoryCreator arrived without its name".into());
+        };
+        let decoded = String::from_utf8_lossy(arg);
+        let name: &str = &decoded;
+        match part.items.iter().find(|item| item.name == name) {
+            Some(item) => {
+                let creator = crate::object_properties::creator_uuid(&item.creator_id);
+                SceneAnswer::Value(SceneValue::Key(creator.to_string().into_bytes()))
+            }
+            None => SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(Vec::new()),
+                // ScriptShoutError's ChatSleep (258-261): 15 ms under the
+                // engine's chat throttle, none without it.
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                shout: Some(script_error_shout(&format!("No item named '{name}'"))),
+            },
+        }
+    }
+
+    /// `llGetInventoryDesc` (5472-5480): the item's description for a name
+    /// the inventory holds (`Description ?? string.Empty`; the stored row's
+    /// is never null, so the empty one is the pin's own default); for a miss
+    /// the plain `ShoutError` with no pause and the empty string. The null
+    /// host answers the empty string with no shout.
+    fn scene_get_inventory_desc(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        let Some(part) = self.inventory_part(call) else {
+            return empty;
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetInventoryDesc arrived without its name".into());
+        };
+        let decoded = String::from_utf8_lossy(arg);
+        let name: &str = &decoded;
+        match part.items.iter().find(|item| item.name == name) {
+            Some(item) => {
+                SceneAnswer::Value(SceneValue::Text(item.description.as_bytes().to_vec()))
+            }
+            None => SceneAnswer::ValueDelayed {
+                value: SceneValue::Text(Vec::new()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&format!("No item named '{name}'"))),
+            },
+        }
+    }
+
+    /// `llGetInventoryAcquireTime` (5481-5494): the item's `CreationDate`
+    /// (Unix seconds) rendered as the pin renders it —
+    /// `DateTimeOffset.FromUnixTimeSeconds(...).UtcDateTime.ToString(
+    /// "yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'")`, the characters `llGetTimestamp`
+    /// (1884) spells bare and [`timestamp_text`] already produces; for a miss
+    /// the plain `ShoutError` with no pause and the empty string. The null host
+    /// answers the empty string with no shout.
+    fn scene_get_inventory_acquire_time(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        let Some(part) = self.inventory_part(call) else {
+            return empty;
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "llGetInventoryAcquireTime arrived without its name".into(),
+            );
+        };
+        let decoded = String::from_utf8_lossy(arg);
+        let name: &str = &decoded;
+        match part.items.iter().find(|item| item.name == name) {
+            Some(item) => {
+                // u32 seconds times 10^9 nanoseconds stays inside i64, and
+                // every u32 second count is inside DateTimeOffset's range, so
+                // the pin's conversion has no arm this cannot render.
+                let instant =
+                    WallNow::from_unix_nanos(i64::from(item.creation_date) * 1_000_000_000);
+                SceneAnswer::Value(SceneValue::Text(timestamp_text(instant).into_bytes()))
+            }
+            None => SceneAnswer::ValueDelayed {
+                value: SceneValue::Text(Vec::new()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&format!("No item named '{name}'"))),
+            },
+        }
+    }
+
+    /// `llGetInventoryPermMask` (5495-5516): the item's permission word the
+    /// mask index names — 0 Base, 1 Current, 2 Group, 3 Everyone, 4 Next,
+    /// each the pin's `(int)` cast, which wraps past 2^31 as `as i32` does. A
+    /// mask outside 0..4 falls out of the walk to the body's -1, as does a
+    /// missing name and the null host.
+    fn scene_get_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Int(-1));
+        let Some(part) = self.inventory_part(call) else {
+            return gone;
+        };
+        let Some(arg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetInventoryPermMask arrived without its name".into());
+        };
+        let Some(&mask) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetInventoryPermMask arrived without its mask".into());
+        };
+        let decoded = String::from_utf8_lossy(arg);
+        let name: &str = &decoded;
+        let Some(item) = part.items.iter().find(|item| item.name == name) else {
+            return gone;
+        };
+        let value = match mask {
+            0 => item.base_permissions as i32,
+            1 => item.current_permissions as i32,
+            2 => item.group_permissions as i32,
+            3 => item.everyone_permissions as i32,
+            4 => item.next_permissions as i32,
+            _ => return gone,
+        };
+        SceneAnswer::Value(SceneValue::Int(value))
     }
 
     // ── The Q496 object-details, permission-mask and bounds bindings ────────
@@ -25864,6 +26869,8 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_names_replay;
+    mod inventory_replay;
     mod keyframed_replay;
     mod link_replay;
     mod lookat_replay;
@@ -25880,6 +26887,7 @@ mod tests {
     mod remote_load_replay;
     mod scale_replay;
     mod script_accounting_replay;
+    mod script_rez_queue;
     mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;
@@ -25916,6 +26924,12 @@ mod tests {
         groups: Vec<crate::ObjectGroup>,
         interest: crate::culling::CullSettings,
     ) -> Scene {
+        // A scene built by hand has no region worker behind it: a script rez it
+        // admits waits on a queue nobody drains, and a test that wants the
+        // answer takes the receiver from [`script_rez_scene`] instead. The
+        // receiver is held for its drop, as the backup one is, so the channel
+        // stays open rather than closing under the sender.
+        let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let mut next = 1u32;
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
@@ -26013,6 +27027,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
@@ -44214,7 +45230,10 @@ mod tests {
                 | AvatarPacket::RegionHandshake(_)
                 // A parcel selection (Q705) forces ids on the viewer that
                 // asked for them, never on an arrival.
-                | AvatarPacket::ForceObjectSelect { .. } => None,
+                | AvatarPacket::ForceObjectSelect { .. }
+                // One viewer's estate floater reply (Q715) falls on the client
+                // that opened it, never on an arrival.
+                | AvatarPacket::EstateOwnerMessage(_) => None,
             })
             .collect()
     }
@@ -44300,6 +45319,197 @@ mod tests {
                 .all(|packet| !matches!(packet, AvatarPacket::RegionInfo(_))),
             "a circuit that has not opened gets nothing"
         );
+    }
+
+    /// `ClientSendDetailedEstateData` (Q715), through the real feed the
+    /// circuit drains: one `getinfo` from one viewer queues the
+    /// `estateupdateinfo` packet and the four `setaccess` lists onto **that**
+    /// viewer and onto no other, in the order
+    /// `EstateManagementModule.SendEstateLists` (518-538) writes them.
+    ///
+    /// The model is read when the send runs, as the `RegionInfo` test above
+    /// proves for the fan-out, and every parameter is read back out of the
+    /// queued packet, so a model installed but never read — or read before the
+    /// install landed — fails here.
+    #[test]
+    fn the_estate_floater_reaches_only_the_client_that_asked() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let asker = Uuid::from_u128(715);
+        let other = Uuid::from_u128(716);
+        let (_, asker_feed, _) = attach(&frame, asker);
+        let (_, other_feed, _) = attach(&frame, other);
+        let invoice = Uuid::from_u128(0x715);
+
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                estate_name: "Q715 Floater Estate".to_owned(),
+                owner: Uuid::from_u128(0xd1),
+                abuse_email: "abuse@example.test".to_owned(),
+                managers: vec![Uuid::from_u128(0xd3), Uuid::from_u128(0xd4)],
+                allowed: vec![Uuid::from_u128(0xd5)],
+                groups: vec![Uuid::from_u128(0xd8)],
+                bans: vec![
+                    ban(0xd9),
+                    // The zero row `SendBannedUserList` skips (6628-6629).
+                    ban(0x00),
+                    ban(0xda),
+                ],
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                covenant: Uuid::from_u128(0xd2),
+                covenant_changed: 1764720000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let queued = frame
+            .estate_floater(asker, invoice)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // Five packets: the detail and the four lists, each list fitting one
+        // packet here.
+        assert_eq!(queued, 5, "the detail packet and the four lists");
+
+        let packets: Vec<ferroan_protocol::msgs::EstateOwnerMessage> = asker_feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::EstateOwnerMessage(message) => Some(*message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(packets.len(), 5, "the asker's own feed holds the reply");
+        assert!(
+            other_feed
+                .take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::EstateOwnerMessage(_))),
+            "the other viewer gets nothing"
+        );
+
+        // The detail packet first, then managers (8), allowed (1), groups (2)
+        // and bans (4) — `SendEstateLists`' order (520-537).
+        assert_eq!(
+            packets[0].method_data.method,
+            crate::estate_floater::METHOD_ESTATE_UPDATE_INFO
+        );
+        assert_eq!(
+            packets[0].method_data.invoice, invoice,
+            "the invoice comes back"
+        );
+        let codes: Vec<String> = packets[1..]
+            .iter()
+            .map(|packet| floater_text(&packet.param_list, 1))
+            .collect();
+        assert_eq!(codes, ["8", "1", "2", "4"]);
+        for packet in &packets[1..] {
+            assert_eq!(
+                packet.method_data.method,
+                crate::estate_floater::METHOD_SET_ACCESS
+            );
+            assert_eq!(packet.method_data.invoice, invoice);
+            assert_eq!(packet.agent_data.agent_id, asker, "the recipient's own id");
+            // The frame holds no viewer's session; the circuit stamps it.
+            assert_eq!(packet.agent_data.session_id, Uuid::nil());
+        }
+        // `SendDetailedEstateData` writes no agent id and no session
+        // (6698-6701), so this packet carries two nils where the others carry
+        // the asker's id.
+        assert_eq!(packets[0].agent_data.agent_id, Uuid::nil());
+        assert_eq!(packets[0].agent_data.session_id, Uuid::nil());
+
+        // The ten parameters, from the installed model.
+        let params = &packets[0].param_list;
+        assert_eq!(params.len(), 10);
+        assert_eq!(floater_text(params, 0), "Q715 Floater Estate");
+        assert_eq!(
+            floater_text(params, 1),
+            "00000000-0000-0000-0000-0000000000d1"
+        );
+        assert_eq!(floater_text(params, 2), "120");
+        // `GetEstateFlags` (2360-2405), not `GetRegionFlags`: the fixture's
+        // `estateflags fresh` row measures this word at 336756774 and the
+        // region word at 335544326, which
+        // `region_info::tests::the_estate_word_is_the_measured_one_and_not_the_region_word`
+        // pins by number. Recomputing the expected value with
+        // `model.estate_flags()` would compare the packet against the method
+        // that fills it and could not see a wrong word; the literal is the
+        // fixture's own, and the contrast below is the region's.
+        assert_eq!(floater_text(params, 3), "336756774");
+        assert_ne!(
+            floater_text(params, 3),
+            model.region_flags().to_string(),
+            "the two words differ on this model"
+        );
+        assert_eq!(
+            floater_text(params, 4),
+            "0",
+            "the literal sunPosition of 511"
+        );
+        assert_eq!(floater_text(params, 5), "1");
+        assert_eq!(
+            floater_text(params, 6),
+            "00000000-0000-0000-0000-0000000000d2"
+        );
+        assert_eq!(floater_text(params, 7), "1764720000");
+        assert_eq!(floater_text(params, 8), "1");
+        assert_eq!(floater_text(params, 9), "abuse@example.test");
+
+        // The four lists carry the model's own ids in the store's order, and
+        // the zero ban is gone.
+        assert_eq!(
+            floater_ids(&packets[1]),
+            vec![Uuid::from_u128(0xd3), Uuid::from_u128(0xd4)]
+        );
+        assert_eq!(floater_ids(&packets[2]), vec![Uuid::from_u128(0xd5)]);
+        assert_eq!(floater_ids(&packets[3]), vec![Uuid::from_u128(0xd8)]);
+        assert_eq!(
+            floater_ids(&packets[4]),
+            vec![Uuid::from_u128(0xd9), Uuid::from_u128(0xda)],
+            "the zero ban is skipped"
+        );
+        assert_eq!(
+            floater_text(&packets[4].param_list, 4),
+            "2",
+            "the count of the two"
+        );
+    }
+
+    /// One `estateban` row for the floater test.
+    fn ban(id: u128) -> crate::estate_store::EstateBan {
+        crate::estate_store::EstateBan {
+            banned: Uuid::from_u128(id),
+            banner: Uuid::nil(),
+            time: 0,
+        }
+    }
+
+    /// One parameter's text, the inverse of the cut's NUL.
+    fn floater_text(
+        params: &[ferroan_protocol::msgs::estate_owner_message::ParamList],
+        index: usize,
+    ) -> String {
+        let field = &params[index].parameter;
+        let field = field.strip_suffix(&[0]).unwrap_or(field);
+        String::from_utf8_lossy(field).into_owned()
+    }
+
+    /// The id blocks of a `setaccess` packet, from index 6 as
+    /// `SendEstateList` writes them (6553-6560).
+    fn floater_ids(packet: &ferroan_protocol::msgs::EstateOwnerMessage) -> Vec<Uuid> {
+        packet.param_list[6..]
+            .iter()
+            .map(|block| Uuid::from_slice(&block.parameter).unwrap_or(Uuid::nil()))
+            .collect()
     }
 
     /// The model is read when the send runs, not when it is installed: a
@@ -45284,6 +46494,7 @@ mod tests {
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
+        let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -45375,6 +46586,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),

@@ -1,0 +1,264 @@
+format 1
+method CrossingFailure
+method StopMotors
+source JoltPrim.cs 944-958
+source JoltPrim.cs 2536
+source VehicleController.cs 232-273
+source VehicleController.cs 292-301
+source VehicleController.cs 394-430
+source VehicleController.cs 875-901
+source VehicleStateQueueTests.cs 23-31
+source VehicleBehaviourRig.cs 19-137
+native not_called
+byte_order little-endian
+update 3CB60B61
+clock 2000-01-01T00:00:00Z
+digest E77401ED0999B4E7221F54E3A33F59D04EAF7FA6327A09F4938493CC2A02F510
+case vehicle-stop-deferred
+kind vehicle-stop
+defer 1
+banking 0
+region 256 256
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+car_before_linear_decay 3F527D28
+car_before_angular_decay 3F527D28
+car_before_linear_set 1
+car_before_angular_set 1
+car_before_linear_direction 41000000 00000000 00000000
+car_before_angular_direction 00000000 00000000 3F800000
+car_before_linear_target 00000000 00000000 00000000
+car_before_angular_target 00000000 00000000 00000000
+car_before_banking 00000000 00000000
+car_before_linear_delta 41000000 00000000 00000000
+car_before_angular_delta 00000000 00000000 3F800000
+car_before_running_linear 1 3F527D28 41000000 00000000 00000000 00000000 00000000 00000000
+car_before_running_angular 1 3F527D28 00000000 00000000 3F800000 00000000 00000000 00000000
+after_position 3F000000 437F8000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+car_call_linear_decay 3F527D28
+car_call_angular_decay 3F527D28
+car_call_linear_set 0
+car_call_angular_set 0
+car_call_linear_direction 41000000 00000000 00000000
+car_call_angular_direction 00000000 00000000 3F800000
+car_call_linear_target 00000000 00000000 00000000
+car_call_angular_target 00000000 00000000 00000000
+car_call_banking 00000000 00000000
+car_call_linear_delta 41000000 00000000 00000000
+car_call_angular_delta 00000000 00000000 3F800000
+car_call_running_linear 1 3F527D28 41000000 00000000 00000000 00000000 00000000 00000000
+car_call_running_angular 1 3F527D28 00000000 00000000 3F800000 00000000 00000000 00000000
+car_update_linear_decay 7F800000
+car_update_angular_decay 7F800000
+car_update_linear_set 0
+car_update_angular_set 0
+car_update_linear_direction 41000000 00000000 00000000
+car_update_angular_direction 00000000 00000000 3F800000
+car_update_linear_target 00000000 00000000 00000000
+car_update_angular_target 00000000 00000000 00000000
+car_update_banking 00000000 00000000
+car_update_linear_delta 41000000 00000000 00000000
+car_update_angular_delta 00000000 00000000 3F800000
+car_update_running_linear 0
+car_update_running_angular 0
+threw none
+removed false
+rebuilds 0
+digest 363FEDB7E0ED8FDED85DB57D17B1F9C944E2830734F089269AB9FE39EBB2D9FA
+case vehicle-stop-now
+kind vehicle-stop
+defer 0
+banking 0
+region 256 256
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+car_before_linear_decay 3F527D28
+car_before_angular_decay 3F527D28
+car_before_linear_set 1
+car_before_angular_set 1
+car_before_linear_direction 41000000 00000000 00000000
+car_before_angular_direction 00000000 00000000 3F800000
+car_before_linear_target 00000000 00000000 00000000
+car_before_angular_target 00000000 00000000 00000000
+car_before_banking 00000000 00000000
+car_before_linear_delta 41000000 00000000 00000000
+car_before_angular_delta 00000000 00000000 3F800000
+car_before_running_linear 1 3F527D28 41000000 00000000 00000000 00000000 00000000 00000000
+car_before_running_angular 1 3F527D28 00000000 00000000 3F800000 00000000 00000000 00000000
+after_position 3F000000 437F8000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+car_call_linear_decay 7F800000
+car_call_angular_decay 7F800000
+car_call_linear_set 0
+car_call_angular_set 0
+car_call_linear_direction 41000000 00000000 00000000
+car_call_angular_direction 00000000 00000000 3F800000
+car_call_linear_target 00000000 00000000 00000000
+car_call_angular_target 00000000 00000000 00000000
+car_call_banking 00000000 00000000
+car_call_linear_delta 41000000 00000000 00000000
+car_call_angular_delta 00000000 00000000 3F800000
+car_call_running_linear 0
+car_call_running_angular 0
+car_update_linear_decay 7F800000
+car_update_angular_decay 7F800000
+car_update_linear_set 0
+car_update_angular_set 0
+car_update_linear_direction 41000000 00000000 00000000
+car_update_angular_direction 00000000 00000000 3F800000
+car_update_linear_target 00000000 00000000 00000000
+car_update_angular_target 00000000 00000000 00000000
+car_update_banking 00000000 00000000
+car_update_linear_delta 41000000 00000000 00000000
+car_update_angular_delta 00000000 00000000 3F800000
+car_update_running_linear 0
+car_update_running_angular 0
+threw none
+removed false
+rebuilds 0
+digest 3678D24DA79B8E4759C86C8D4407CF05DA4E53D3E4EBE775F93955C6A1EDF6CC
+case vehicle-stop-banking
+kind vehicle-stop
+defer 1
+banking 1
+region 256 256
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+car_before_linear_decay 3DA87B6D
+car_before_angular_decay 3DA87B6D
+car_before_linear_set 1
+car_before_angular_set 1
+car_before_linear_direction 3ECCCCCD 00000000 00000000
+car_before_angular_direction 00000000 00000000 3F800000
+car_before_linear_target 3D35249D B6C3A868 B7B68D1C
+car_before_angular_target 00000000 00000000 3D65266E
+car_before_banking BED02796 BD52B483
+car_before_linear_delta 3ECCCCCD 00000000 00000000
+car_before_angular_delta 00000000 00000000 3F800000
+car_before_running_linear 1 3DA87B6D 3ECCCCCD 00000000 00000000 3D35249D B6C3A868 B7B68D1C
+car_before_running_angular 1 3DA87B6D 00000000 00000000 3F800000 00000000 00000000 3D65266E
+after_position 3F000000 437F8000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+car_call_linear_decay 3DA87B6D
+car_call_angular_decay 3DA87B6D
+car_call_linear_set 0
+car_call_angular_set 0
+car_call_linear_direction 3ECCCCCD 00000000 00000000
+car_call_angular_direction 00000000 00000000 3F800000
+car_call_linear_target 3D35249D B6C3A868 B7B68D1C
+car_call_angular_target 00000000 00000000 3D65266E
+car_call_banking BED02796 BD52B483
+car_call_linear_delta 3ECCCCCD 00000000 00000000
+car_call_angular_delta 00000000 00000000 3F800000
+car_call_running_linear 1 3DA87B6D 3ECCCCCD 00000000 00000000 3D35249D B6C3A868 B7B68D1C
+car_call_running_angular 1 3DA87B6D 00000000 00000000 3F800000 00000000 00000000 3D65266E
+car_update_linear_decay 7F800000
+car_update_angular_decay 7F800000
+car_update_linear_set 0
+car_update_angular_set 0
+car_update_linear_direction 3ECCCCCD 00000000 00000000
+car_update_angular_direction 00000000 00000000 3F800000
+car_update_linear_target 00000000 00000000 00000000
+car_update_angular_target 00000000 00000000 00000000
+car_update_banking 00000000 00000000
+car_update_linear_delta 3ECCCCCD 00000000 00000000
+car_update_angular_delta 00000000 00000000 3F800000
+car_update_running_linear 0
+car_update_running_angular 0
+threw none
+removed false
+rebuilds 0
+digest 3BE72C77E13DA85ED92AC6F504A67D3B4A73202A4378F7E6C71E795FE98D3DF6
+case vehicle-stop-ignored
+kind vehicle-stop
+defer 1
+banking 0
+region 256 256
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away None
+before_body 0
+before_parked 1
+car_before_linear_decay 3F527D28
+car_before_angular_decay 3F527D28
+car_before_linear_set 1
+car_before_angular_set 1
+car_before_linear_direction 41000000 00000000 00000000
+car_before_angular_direction 00000000 00000000 3F800000
+car_before_linear_target 00000000 00000000 00000000
+car_before_angular_target 00000000 00000000 00000000
+car_before_banking 00000000 00000000
+car_before_linear_delta 41000000 00000000 00000000
+car_before_angular_delta 00000000 00000000 3F800000
+car_before_running_linear 1 3F527D28 41000000 00000000 00000000 00000000 00000000 00000000
+car_before_running_angular 1 3F527D28 00000000 00000000 3F800000 00000000 00000000 00000000
+after_position C0800000 43960000 41200000
+after_linear 3F800000 40000000 40400000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 0
+after_parked 1
+car_call_linear_decay 3F527D28
+car_call_angular_decay 3F527D28
+car_call_linear_set 1
+car_call_angular_set 1
+car_call_linear_direction 41000000 00000000 00000000
+car_call_angular_direction 00000000 00000000 3F800000
+car_call_linear_target 00000000 00000000 00000000
+car_call_angular_target 00000000 00000000 00000000
+car_call_banking 00000000 00000000
+car_call_linear_delta 41000000 00000000 00000000
+car_call_angular_delta 00000000 00000000 3F800000
+car_call_running_linear 1 3F527D28 41000000 00000000 00000000 00000000 00000000 00000000
+car_call_running_angular 1 3F527D28 00000000 00000000 3F800000 00000000 00000000 00000000
+car_update_linear_decay 3F527D28
+car_update_angular_decay 3F527D28
+car_update_linear_set 1
+car_update_angular_set 1
+car_update_linear_direction 41000000 00000000 00000000
+car_update_angular_direction 00000000 00000000 3F800000
+car_update_linear_target 00000000 00000000 00000000
+car_update_angular_target 00000000 00000000 00000000
+car_update_banking 00000000 00000000
+car_update_linear_delta 41000000 00000000 00000000
+car_update_angular_delta 00000000 00000000 3F800000
+car_update_running_linear 1 3F527D28 41000000 00000000 00000000 00000000 00000000 00000000
+car_update_running_angular 1 3F527D28 00000000 00000000 3F800000 00000000 00000000 00000000
+threw none
+removed false
+rebuilds 0
+digest 2EC2076F31950362B6659CD898C8CD79050EFD440ACEEAD22770CB35EDC41505
