@@ -52,6 +52,10 @@ fn settings(password: &str, addresses: &[&str]) -> RemoteAdminSettings {
         access_password: password.to_owned(),
         access_ip_addresses: addresses.iter().map(|text| (*text).to_owned()).collect(),
         enabled_methods: "all".to_owned(),
+        region_limit: None,
+        create_region_enable_voice: None,
+        create_region_public: None,
+        region_file_template: None,
     }
 }
 
@@ -110,7 +114,7 @@ async fn the_pins_failure_is_the_answer() {
             let caller: std::net::IpAddr = caller_text
                 .parse()
                 .unwrap_or_else(|e| panic!("{label}: {e}"));
-            let bytes = match admin.handle(request.as_bytes(), caller, false) {
+            let bytes = match admin.handle(request.as_bytes(), caller, false).await {
                 Reply::Xml { body, .. } => body,
                 Reply::NotFound => {
                     panic!(

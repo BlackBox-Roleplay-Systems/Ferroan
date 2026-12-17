@@ -61,6 +61,7 @@ use ferroan_client::{
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
+use ferroan_region::create_region::{CreateContext, KnownRegion, SceneRegistry};
 use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
@@ -432,6 +433,56 @@ async fn dedicated_admin_mount(
     ))
 }
 
+/// What `admin_create_region` runs on (P5.75, Q689), built for a bound
+/// listener. The registry starts with the one region this process holds, the
+/// way the pin's `SceneManager` starts with the regions its configuration
+/// loaded. The estate store is opened here and kept for the process, because
+/// every create call writes through it; a store that is not configured, is a
+/// SQLite file that is not there, or will not open leaves the context without
+/// one, and the create flow answers that with the pin's null-service text
+/// (docs/found/Q689.md records the decision).
+async fn build_create_context(config: &RegionConfig) -> CreateContext {
+    let estate = match (config.estate_store.as_deref(), config.estate_kind) {
+        (Some(connection), Some(kind)) => {
+            match ferroan_scene::open_create_pool(connection, kind).await {
+                Ok(pool) => pool,
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate store was not opened for remote-admin \
+                         create: {error}; admin_create_region will refuse until one is"
+                    );
+                    None
+                }
+            }
+        }
+        _ => {
+            tracing::warn!(
+                "ferroan-region: no estate store is configured; admin_create_region will \
+                 refuse until one is"
+            );
+            None
+        }
+    };
+    CreateContext::new(
+        SceneRegistry::new(vec![KnownRegion {
+            name: config.name.clone(),
+            id: config.id,
+            loc_x: config.location[0],
+            loc_y: config.location[1],
+            addr: config.udp_bind.ip(),
+            port: config.udp_bind.port(),
+            scope_id: config.scope_id,
+        }]),
+        estate,
+        config.user_account_server_uri.clone(),
+        config.regions_dir.clone(),
+        config.remote_admin.region_limit.clone(),
+        config.remote_admin.create_region_enable_voice.clone(),
+        config.remote_admin.create_region_public.clone(),
+        config.remote_admin.region_file_template.clone(),
+    )
+}
+
 /// The `SimulatorGeo` the region installs for `llGetEnv` and
 /// `llRequestSimulatorData` (Q460), composed from the region config: the world
 /// location is the config's location scaled by `Constants.RegionSize` (256),
@@ -629,10 +680,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // docs/found/Q688.md records.
     let remote_admin_policy =
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    // What admin_create_region runs on (P5.75, Q689), built only where a
+    // listener will serve the method.
+    let create_context = match &remote_admin_policy {
+        BindPolicy::Shared | BindPolicy::Listen { .. } => {
+            Some(Arc::new(build_create_context(&config).await))
+        }
+        BindPolicy::Off | BindPolicy::Refused(_) => None,
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound.
-        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Shared => Some(Arc::new(
+            RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()),
+        )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
                 "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
@@ -645,7 +706,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                Arc::new(
+                    RemoteAdmin::new(&config.remote_admin)?
+                        .with_create_context(create_context.clone()),
+                ),
                 *address,
                 *port,
                 config.http_bind.ip(),
@@ -8011,6 +8075,10 @@ mod tests {
             access_password: "s3cret-pass".to_owned(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         };
         let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -8103,6 +8171,10 @@ mod tests {
             access_password: "s3cret-pass".to_owned(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         };
         let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
 

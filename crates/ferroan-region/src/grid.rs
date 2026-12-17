@@ -48,6 +48,11 @@
 //   (account names and the GridUser UserID read at c401bceecd1684832ae8ba86a31b5ee01a4ded7b)
 // The getaccount locality field follows Source/OpenSim.Services.Interfaces/IUserAccountService.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The by-name lookup behind [`account_principal_by_name`] (Q689) follows the
+// same connector's `GetUserAccount(scopeID, firstName, lastName)` at 89-102
+// and `UserAccount.PrincipalID`'s `UUID.TryParse` in
+// Source/OpenSim.Services.Interfaces/IUserAccountService.cs at 133-134, at
+// Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
 // The grid range read and the dictionary constructor it mirrors follow
 // OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // (Pin10, docs/REFERENCES.md). The home read behind [`GridHomeSource`] follows
@@ -446,6 +451,58 @@ pub async fn user_exists(uri: &str, scope: Uuid, agent: Uuid) -> bool {
         get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await,
         Ok(Some(_))
     )
+}
+
+/// `UserAccountServicesConnector.GetUserAccount(scopeID, firstName, lastName)`
+/// (UserAccountServicesConnector.cs 89-102 at Pin10 `7dbaf74dd6`): the same
+/// `getaccount` post with `FirstName` and `LastName` in place of `UserID`, and
+/// the account's `PrincipalID` — which the create method stores as the estate
+/// owner (RemoteAdminPlugin.cs 868). The reply's `PrincipalID` goes through
+/// `UUID.TryParse` (IUserAccountService.cs 133-134): a missing or unreadable
+/// value is the zero id, as a failed parse leaves it. An empty service URI is
+/// a miss and so is a failed call, which the C# connector's catch answers with
+/// a null account; the caller reads both as "not found". The reply body is not
+/// logged.
+pub async fn account_principal_by_name(
+    uri: &str,
+    scope: Uuid,
+    first: &str,
+    last: &str,
+) -> Result<Option<Uuid>, GridError> {
+    let Some(result) =
+        get_account_named(uri, scope, first, last, std::time::Duration::from_secs(30)).await?
+    else {
+        return Ok(None);
+    };
+    let principal = match result.get("PrincipalID") {
+        Some(Field::Str(text)) => Uuid::parse_str(text).unwrap_or_default(),
+        _ => Uuid::nil(),
+    };
+    Ok(Some(principal))
+}
+
+/// The by-name half of [`get_account`]: the same endpoint, timeout and reply
+/// shape, with the name fields the connector posts.
+async fn get_account_named(
+    uri: &str,
+    scope: Uuid,
+    first: &str,
+    last: &str,
+    timeout: Duration,
+) -> Result<Option<FieldMap>, GridError> {
+    if uri.is_empty() {
+        return Ok(None);
+    }
+    let endpoint = format!("{}/accounts", uri.trim_end_matches('/'));
+    let mut fields = service_fields("getaccount");
+    fields.insert("ScopeID".into(), Field::Str(scope.to_string()));
+    fields.insert("FirstName".into(), Field::Str(first.to_owned()));
+    fields.insert("LastName".into(), Field::Str(last.to_owned()));
+    let mut reply = service_form_within(&endpoint, &fields, timeout).await?;
+    Ok(match reply.shift_remove("result") {
+        Some(Field::Map(result)) => Some(result),
+        _ => None,
+    })
 }
 
 /// The `result` map of `METHOD=getaccount`, or `Err` when the call itself

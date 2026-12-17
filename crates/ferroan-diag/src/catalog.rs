@@ -1027,3 +1027,13 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one existing region persistence file may hold when the remote-admin
+/// create merges a section into it (`RegionInfo.cs` `SaveRegionToFile`
+/// 885–906 at Pin10). The pin's Nini load reads the whole file with no cap,
+/// and a file past this bound refuses the create call under this id instead of
+/// merging: the merge re-emits every byte it read, and the bound keeps the
+/// retained bytes finite. The value is `config.ini-bytes`'s — the same Nini
+/// text at the same cap. Charged on the refusal, under the route
+/// `remote-admin`.
+pub const REGION_FILE_BYTES: &str = "region.region-file-bytes";

@@ -266,6 +266,14 @@ pub struct RegionConfig {
     pub library_name: String,
     /// Resolved by [`Self::load`] against the region directory. [`Self::from_configs`] leaves this empty.
     pub library_file: Option<PathBuf>,
+    /// The directory the region files load from and the remote-admin create
+    /// row (Q689) writes to: the config directory's `Regions`, or the
+    /// `Startup.regionload_regionsdir` override, trimmed — the value
+    /// `RemoteAdminPlugin.cs` 785–795 recomputes per create call and this
+    /// computes once, at load, from the same two keys. Resolved by
+    /// [`Self::load`] against the region directory. [`Self::from_configs`]
+    /// leaves this empty.
+    pub regions_dir: PathBuf,
     pub cap_grants: CapGrantSet,
     pub monitoring: MonitoringSettings,
     /// `[RemoteAdmin]`. The XML-RPC admin listener and its password and address
@@ -471,6 +479,21 @@ pub struct RemoteAdminSettings {
     /// (`RemoteAdminPlugin.cs` 170). Not trimmed and not lower-cased here: the
     /// pin lower-cases only the comparison against `"all"` (181).
     pub enabled_methods: String,
+    /// `[RemoteAdmin] region_limit`, as written. The pin reads it per create
+    /// call (`RemoteAdminPlugin.cs` 705) with Nini's `GetInt`, so an unreadable
+    /// value is a fault of that call and not a startup failure. Absent is 0,
+    /// which disables the capacity check (718).
+    pub region_limit: Option<String>,
+    /// `[RemoteAdmin] create_region_enable_voice`, as written. Read per create
+    /// call (706) with Nini's `GetBoolean`; absent is false.
+    pub create_region_enable_voice: Option<String>,
+    /// `[RemoteAdmin] create_region_public`, as written. Read per create call
+    /// (707) with Nini's `GetBoolean`; absent is true, the code default the
+    /// shipped file overrides with false (1889).
+    pub create_region_public: Option<String>,
+    /// `[RemoteAdmin] region_file_template`, as written. Read per create call
+    /// (813) with Nini's `GetString`; absent is `"{0}x{1}-{2}.ini"`.
+    pub region_file_template: Option<String>,
 }
 
 impl RegionConfig {
@@ -485,6 +508,7 @@ impl RegionConfig {
         let regions = load_regions(&regions_path)?;
         let mut region = Self::from_configs(&resolved.config, &regions)?;
         region.library_file = library_file(&load.config_dir, &resolved.config)?;
+        region.regions_dir = regions_path;
         Ok(region)
     }
 
@@ -785,6 +809,7 @@ impl RegionConfig {
             library_enabled,
             library_name,
             library_file: None,
+            regions_dir: PathBuf::new(),
             cap_grants: crate::caps_policy::cap_grants(server)?,
             monitoring: monitoring_settings(server)?,
             remote_admin: remote_admin_settings(server)?,
@@ -1625,9 +1650,17 @@ fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionC
             access_password: String::new(),
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
+            region_limit: None,
+            create_region_enable_voice: None,
+            create_region_public: None,
+            region_file_template: None,
         });
     }
     let raw = |key: &'static str| server.get("RemoteAdmin", key).unwrap_or("").to_owned();
+    // The four create keys keep their written form: the pin reads them per
+    // create call, so a value only Nini's readers can answer is a fault of
+    // that call. `get` keeps an empty value distinct from an absent key.
+    let written = |key: &'static str| server.get("RemoteAdmin", key).map(str::to_owned);
     Ok(RemoteAdminSettings {
         enabled,
         port: remote_admin_port(server)?,
@@ -1643,6 +1676,10 @@ fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionC
             .get("RemoteAdmin", "enabled_methods")
             .unwrap_or("all")
             .to_owned(),
+        region_limit: written("region_limit"),
+        create_region_enable_voice: written("create_region_enable_voice"),
+        create_region_public: written("create_region_public"),
+        region_file_template: written("region_file_template"),
     })
 }
 
