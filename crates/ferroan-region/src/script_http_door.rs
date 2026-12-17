@@ -249,7 +249,12 @@ impl ScriptHttpRequestDoor {
 
     /// The pin's `m_Dropped` (166, incremented at 87): the responses the
     /// ownership check dropped — a forgotten id's late response, or one whose
-    /// request Ferroan never tracked. The replay's reset section reads it.
+    /// request Ferroan never tracked. The door's own tests read it. A reset
+    /// counts here only for a response that completed before it ran and
+    /// drains after: the stop leaves the still-in-flight ones completing
+    /// nothing (`HttpRequestModule.cs` 766's `Removed` guard), and the
+    /// completed one drops through the forgotten map (`HttpRequest.cs` 215's
+    /// arm).
     #[must_use]
     pub fn dropped_count(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
@@ -466,10 +471,14 @@ impl HttpRequestDoor for ScriptHttpRequestDoor {
     /// own `Removed` guards do (`HttpRequestModule.cs` 608, 643, 648 and the
     /// `finally`'s 696).
     ///
-    /// Ferroan has no `llResetScript` yet (`docs/found/Q372.md`), so nothing
-    /// calls this in production; the door's own tests drive it the way the pin's
-    /// reset does, and the replay's sections all answer a script that is still
-    /// held.
+    /// The caller is the frame's release hook: installing the door puts the
+    /// hook on the script thread, and `apply_reset` runs it at every
+    /// `llResetScript` of a held session (Q372's review FIX — the pin's
+    /// `OnScriptReset` runs `ReleaseScriptResources(ScriptEnd.Reset)`,
+    /// `LSLSystemAPI.cs` 693, 826). The door's own tests drive it directly as
+    /// well, and the replay's sections all answer a script that is still
+    /// held; the reset's end-to-end run is
+    /// `crates/ferroan-region/tests/http_reset_release.rs`.
     fn forget(&self, local: u32, item: Uuid) {
         {
             let mut track = lock(&self.track);

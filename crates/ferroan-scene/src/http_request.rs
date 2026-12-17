@@ -197,10 +197,18 @@ pub trait HttpRequestDoor: Send + Sync {
     /// `AsyncCommand/Plugins/HttpRequest.cs` 231-256): the script is reset or
     /// removed — its outstanding requests are forgotten (kept 10 minutes so a
     /// late response from another engine's pump is dropped too) and the core
-    /// stops the ones still in flight. Ferroan has no `llResetScript` yet
-    /// (`frame.rs`, the Q375 notecard row records the gap), so nothing calls
-    /// this in production; the replay tests drive it the way the pin's reset
-    /// does (`docs/found/Q372.md`).
+    /// stops the ones still in flight.
+    ///
+    /// The caller is the frame (Q372's review FIX): installing this door
+    /// installs a release hook on the script thread, and the script thread's
+    /// `apply_reset` runs it at every `llResetScript` — the pin's
+    /// `OnScriptReset` place (`LSLSystemAPI.cs` 693, 826, 829-836). A state
+    /// change releases nothing: `ReleaseScriptResources`' StateChange arm
+    /// keeps the requests. A killed or faulted script's requests stay tracked
+    /// — the pin's `TerminateWithError` releases nothing
+    /// (`PhloxExecutionScheduler.cs` 3452-3476). An unload release has no
+    /// caller yet; Ferroan holds no path that unloads a held session
+    /// (`docs/found/Q372.md` records both).
     fn forget(&self, local: u32, item: Uuid);
 }
 

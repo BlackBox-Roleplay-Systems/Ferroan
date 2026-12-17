@@ -54,6 +54,16 @@
 //! and the frame answers the invalid record
 //! (`DetectVars`' out-of-range defaults, `detect.rs`).
 //!
+//! Q372's review FIX adds the one cell here that runs the other way: the
+//! HTTP release hook the frame writes when it installs or removes the
+//! request door, and the script thread's reset reads in `apply_reset`. The
+//! pin's `OnScriptReset` releases the item's HTTP requests on its own
+//! thread (`LSLSystemAPI.cs` 693, 807-838 at Pin10 `7dbaf74dd6`), and the
+//! release has to run before the fresh `state_entry` can start a new
+//! request — a queued note or a polled drain would both let a request the
+//! reset did not see slip past, and the pin's `RemoveEvents` snapshots the
+//! outstanding set at the reset itself.
+//!
 //! The map is bounded by the session bounds it mirrors: a mark goes in
 //! where a session is admitted and comes out where the session comes out,
 //! so it holds no more entries than the thread holds sessions, and those
@@ -238,6 +248,15 @@ impl SharedClock {
     }
 }
 
+/// The HTTP release hook (Q372's review FIX): the region frame installs it
+/// when it installs the request door, and the script thread's reset calls
+/// it with the part's local id and the script's item — the pin's
+/// `HttpRequestPlugin.RemoveEvents(m_localID, m_itemID, stopInCore: false)`
+/// plus `StopHttpRequestsInCore` (`LSLSystemAPI.cs` 826, 829-836 at Pin10
+/// `7dbaf74dd6`), which the pin runs on its scheduler thread inside
+/// `OnScriptReset`. The two identities are the pin's core call's own.
+pub type HttpReleaseHook = Arc<dyn Fn(u32, Uuid) + Send + Sync>;
+
 /// The run-time marks and their clock, shared between the script thread
 /// (which publishes a mark where a session is admitted and retires it
 /// where the session ends) and the region frame (which answers the three
@@ -255,6 +274,14 @@ pub struct SharedRuntime {
     /// replaces, a retire forgets, a stop clears.
     depths: Mutex<HashMap<SessionId, usize>>,
     detects: Mutex<HashMap<SessionId, Arc<DetectVars>>>,
+    /// The HTTP release hook (Q372's review FIX): the frame writes it when
+    /// it installs or removes the request door, and the script thread's
+    /// reset reads it in `apply_reset` — the one cell here the frame writes
+    /// and the thread reads, the wall clock's own shape. The hook runs on
+    /// the script thread, where the pin runs its reset release, and the
+    /// door's locks are short — the wire runs off both threads — so the
+    /// pin's synchronous shape needs no command round trip.
+    http_release: Mutex<Option<HttpReleaseHook>>,
 }
 
 impl SharedRuntime {
@@ -264,6 +291,7 @@ impl SharedRuntime {
             marks: Mutex::new(HashMap::new()),
             depths: Mutex::new(HashMap::new()),
             detects: Mutex::new(HashMap::new()),
+            http_release: Mutex::new(None),
         })
     }
 
@@ -474,6 +502,21 @@ impl SharedRuntime {
         depths.get(&id).copied()
     }
 
+    /// Installs or removes the HTTP release hook (Q372's review FIX). The
+    /// frame calls this when it installs or removes the request door: the
+    /// hook is the door's `forget`, and a reset with no hook releases
+    /// nothing, as a world that never registered the module keeps no
+    /// requests (`HttpRequestModule.cs` 224-226 registers it on every
+    /// region the pin loads).
+    pub fn set_http_release_hook(&self, hook: Option<HttpReleaseHook>) {
+        *self.lock_http_release() = hook;
+    }
+
+    /// The installed hook, for the script thread's reset to call.
+    pub(crate) fn http_release_hook(&self) -> Option<HttpReleaseHook> {
+        self.lock_http_release().clone()
+    }
+
     /// The engine-side reading behind codes 9, 12 and 10001 for one
     /// group's LSL items (Q772): [`ScriptTotals`] documents the three
     /// figures and the pin's arithmetic behind each.
@@ -528,6 +571,12 @@ impl SharedRuntime {
 
     fn lock_detects(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Arc<DetectVars>>> {
         self.detects
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_http_release(&self) -> std::sync::MutexGuard<'_, Option<HttpReleaseHook>> {
+        self.http_release
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }

@@ -130,11 +130,11 @@ use ferroan_scripting::scene_ids::{
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
-    HttpResponsePost, ItemFacts, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
-    POST_HTTP_BODY_BYTES, POST_KEY_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
-    lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
+    HttpReleaseHook, HttpResponsePost, ItemFacts, ListValue, NoWorld, OsslError, OsslGate,
+    POST_DATASERVER_BYTES, POST_HTTP_BODY_BYTES, POST_KEY_BYTES, RegionClock, RegionSink,
+    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
+    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -8889,6 +8889,26 @@ fn answer(
             let _ = reply.send(());
         }
         Request::HttpRequestDoor { door, reply } => {
+            // The reset's release hook (Q372's review FIX), installed with
+            // the door: the pin's `OnScriptReset` runs
+            // `HttpRequestPlugin.RemoveEvents` plus
+            // `StopHttpRequestsInCore` on its scheduler thread
+            // (`LSLSystemAPI.cs` 693, 826, 829-836 at Pin10
+            // `7dbaf74dd6`), and the script thread's reset runs the hook
+            // where the pin runs them. The hook is the door's `forget`, and
+            // its locks are short — the wire runs off both threads — so the
+            // pin's synchronous shape needs no command round trip; the
+            // removal clears the hook with the door, and a reset then
+            // releases nothing, as a world with no registered module keeps
+            // no requests.
+            if let Some(runtime) = scene.script_runtime.as_ref() {
+                runtime.set_http_release_hook(door.as_ref().map(|door| {
+                    let door = Arc::clone(door);
+                    let hook: HttpReleaseHook =
+                        Arc::new(move |local: u32, item: Uuid| door.forget(local, item));
+                    hook
+                }));
+            }
             scene.http_request = door;
             let _ = reply.send(());
         }
@@ -9300,6 +9320,17 @@ fn answer(
                         // so the frame answers the hold with the refusal.
                         Some((part, root, stored)) => {
                             let item_id = item.item_id;
+                            // The part's local id for the reset's HTTP
+                            // release (Q372's review FIX), resolved here as
+                            // the scene-call handler resolves the same
+                            // figure: the pin's API object keeps it for the
+                            // instance's life (`m_localID`,
+                            // `LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`). A
+                            // part the scene no longer holds answers
+                            // `None`, and the session releases nothing at
+                            // its reset — it answers no scene call the
+                            // request would ride in.
+                            let local = scene.objects.local_id_of_uuid(item.part_id);
                             let done = Arc::clone(&held);
                             let facts = root
                                 .as_ref()
@@ -9314,6 +9345,7 @@ fn answer(
                                 stored.flags,
                                 layout,
                                 facts,
+                                local,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -18775,9 +18807,14 @@ impl Scene {
         self.add_simulator_headers(&mut headers, &part, &root);
 
         // The start (15168-15180): the plugin's caps and tracking around the
-        // module's walk. The pin's `WhileOurs` has no counterpart — Ferroan
-        // has no `llResetScript` yet (`docs/found/Q372.md`), so nothing can
-        // reset the script inside the call.
+        // module's walk. The pin's `WhileOurs` (586-598) guards the setup
+        // against the region moving the item to another engine while the
+        // call runs; Ferroan has no engine hand-off holders — one script
+        // thread per region, and the calling thread is blocked inside this
+        // call, which the frame answers — so no reset or removal can
+        // interleave with the start, and the guard has nothing to guard. A
+        // reset releases the door after the call returns, through the hook
+        // `apply_reset` runs on the script thread (Q372's review FIX).
         let who = HttpStartWho {
             local,
             item,

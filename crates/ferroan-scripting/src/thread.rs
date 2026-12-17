@@ -722,6 +722,10 @@ enum Command {
         /// The host and item facts the OSSL gate reads for this session's
         /// gated calls (Q347). `None` drives with the nil host and no item.
         facts: Option<GateFacts>,
+        /// The part's local id, resolved by the frame at the admission
+        /// (Q372's review FIX), for the reset's HTTP release. `None` when
+        /// the scene no longer holds the part.
+        local: Option<u32>,
         url: Option<Arc<dyn executor::UrlHost>>,
         /// Runs on this worker with the record, after the start ran or was
         /// refused. A completion, not a reply channel (Q432c): the region
@@ -750,6 +754,8 @@ enum Command {
         /// The host and item facts the OSSL gate reads for this session's
         /// gated calls (Q347), as `RegionStart`'s does.
         facts: Option<GateFacts>,
+        /// The part's local id, as `RegionStart`'s (Q372's review FIX).
+        local: Option<u32>,
         url: Option<Arc<dyn executor::UrlHost>>,
         /// Runs on this worker with the record, after the start ran or was
         /// refused, as `RegionStart`'s does (Q432c).
@@ -1603,6 +1609,15 @@ struct RegionHeld {
     /// carry the routing a fresh start does (Q294), and P4.27c wires it; a
     /// restored script's scene calls are refused until then.
     owner: Option<SceneOwner>,
+    /// The part's local id, resolved by the frame at the admission (Q372's
+    /// review FIX) and carried for the reset's HTTP release: the pin's API
+    /// object keeps `m_localID` for the instance's life
+    /// (`LSLSystemAPI.cs` at Pin10 `7dbaf74dd6`), and the reset's release
+    /// hands the same identity to the door's `forget`. `None` on a restored
+    /// session and on a part the scene no longer holds: a restored session
+    /// holds no request — its scene calls are refused — and a part that is
+    /// gone answers no scene call the request would ride in.
+    local: Option<u32>,
     sink: RegionSink,
     state: RegionStart,
     /// The host and item facts the OSSL gate reads for this session's gated
@@ -2265,6 +2280,28 @@ fn apply_reset(
     // `llGetTime` keeps the refusal it answers today; every other path holds
     // the mark the region start's admission or the rez run published.
     let _ = runtime.reset(SessionId::Item(item));
+    // The reset's HTTP release (Q372's review FIX), in the pin's own place:
+    // `script.Reset()` runs `OnScriptReset`, whose
+    // `ReleaseScriptResources(ScriptEnd.Reset)` forgets the item's outstanding
+    // request ids (`HttpRequestPlugin.RemoveEvents(m_localID, m_itemID,
+    // stopInCore: false)`, `LSLSystemAPI.cs` 826 at Pin10 `7dbaf74dd6`) and
+    // stops the ones still in flight (`StopHttpRequestsInCore`, 829-836,
+    // `HttpRequestModule.StopHttpRequest` 465-486), all of it before the
+    // throttle counts and the queue clears (`ResetNow`,
+    // `PhloxExecutionScheduler.cs` 841-902). The frame's hook is the door's
+    // `forget`, run here on the script thread where the pin runs it on its
+    // scheduler thread — synchronously, because the release snapshots the
+    // outstanding set at the reset: a queued note or a polled drain would
+    // both land after the fresh `state_entry` has started its own requests,
+    // missing the ones the reset should forget and stopping ones the pin
+    // keeps. A late response is then dropped by the door's ownership check
+    // (`HttpRequest.cs` 81-86, 210-224), and a state change releases nothing
+    // (`ReleaseScriptResources`' StateChange arm, 807-838 — the requests
+    // stay). A session with no part local releases nothing: a restored one
+    // holds no request, its scene calls being refused.
+    if let (Some(local), Some(hook)) = (held.local, runtime.http_release_hook()) {
+        hook(local, item);
+    }
     let second = now / 1000;
     if held.throttle.second == second {
         held.throttle.count = held.throttle.count.saturating_add(1);
@@ -4499,6 +4536,7 @@ impl ScriptThread {
             sink,
             routing,
             None,
+            None,
             url,
             Box::new(move |result| {
                 let _ = reply.send(result);
@@ -4544,6 +4582,7 @@ impl ScriptThread {
             routing,
             facts,
             None,
+            None,
             Box::new(move |result| {
                 let _ = reply.send(result);
             }),
@@ -4579,6 +4618,13 @@ impl ScriptThread {
     /// `url` is the region's URL module for the session's four URL calls
     /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer
     /// the pin's no-module returns, as they do on [`Self::region_start`].
+    ///
+    /// `local` is the part's local id, which the frame resolves at the
+    /// admission (Q372's review FIX): the reset's HTTP release hands it to
+    /// the door with the item, the pin's `RemoveEvents(m_localID, m_itemID,
+    /// …)` shape (`LSLSystemAPI.cs` 826 at Pin10). The synchronous wrappers
+    /// pass `None` — their callers are the engine's own tests, and a
+    /// session without the figure releases nothing at its reset.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_async(
         &self,
@@ -4592,6 +4638,7 @@ impl ScriptThread {
         sink: RegionSink,
         routing: StartRouting,
         facts: Option<GateFacts>,
+        local: Option<u32>,
         url: Option<Arc<dyn executor::UrlHost>>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     ) -> Result<(), ScheduleError> {
@@ -4618,6 +4665,7 @@ impl ScriptThread {
             sink,
             routing,
             facts,
+            local,
             url,
             done,
         })?;
@@ -4668,6 +4716,7 @@ impl ScriptThread {
             sink,
             routing,
             facts,
+            None,
             url,
             Box::new(move |result| {
                 let _ = reply.send(result);
@@ -4685,6 +4734,10 @@ impl ScriptThread {
     /// refusal either: its bytes are never copied — the worker takes the
     /// observed length, answers the reader's own bound refusal, and the
     /// start runs fresh with the failure recorded.
+    ///
+    /// `local` is the part's local id for the reset's HTTP release, as
+    /// [`Self::region_start_async`]'s (Q372's review FIX); the synchronous
+    /// wrapper passes `None`.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_document_async(
         &self,
@@ -4697,6 +4750,7 @@ impl ScriptThread {
         sink: RegionSink,
         routing: StartRouting,
         facts: Option<GateFacts>,
+        local: Option<u32>,
         url: Option<Arc<dyn executor::UrlHost>>,
         done: Box<dyn FnOnce(Result<DocumentStart, ScheduleError>) + Send>,
     ) -> Result<(), ScheduleError> {
@@ -4731,6 +4785,7 @@ impl ScriptThread {
             sink,
             routing,
             facts,
+            local,
             url,
             done,
         })?;
@@ -5937,6 +5992,7 @@ fn script_main(
                 mut sink,
                 routing,
                 facts,
+                local,
                 url,
                 done,
             } => {
@@ -6147,6 +6203,7 @@ fn script_main(
                                             paused: !run,
                                             asset,
                                             owner: Some(owner),
+                                            local,
                                             sink,
                                             state: state.clone(),
                                             facts,
@@ -6261,6 +6318,7 @@ fn script_main(
                 mut sink,
                 routing,
                 facts,
+                local,
                 url,
                 done,
             } => {
@@ -6541,6 +6599,7 @@ fn script_main(
                                             paused,
                                             asset,
                                             owner: Some(owner),
+                                            local,
                                             sink,
                                             state: state.start.clone(),
                                             facts,
@@ -6799,6 +6858,13 @@ fn script_main(
                                             // carries no host state for a
                                             // mark to restore from yet.
                                             owner: None,
+                                            // The restore carries no part
+                                            // local either (Q372's review
+                                            // FIX): a restored session
+                                            // holds no request, its scene
+                                            // calls being refused, so its
+                                            // reset releases nothing.
+                                            local: None,
                                             sink,
                                             state: state.clone(),
                                             // A restored thread carries no
@@ -10285,6 +10351,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 test_routing(),
                 None,
                 None,
+                None,
                 Box::new(move |result| {
                     let _ = reply.send(result);
                 }),
@@ -12776,6 +12843,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 paused: false,
                 asset: asset(40),
                 owner: None,
+                local: None,
                 sink: slow_sink,
                 state: slow_state,
                 facts: None,
@@ -12796,6 +12864,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 paused: false,
                 asset: asset(41),
                 owner: None,
+                local: None,
                 sink,
                 state,
                 facts: None,
