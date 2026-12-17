@@ -98,7 +98,7 @@ use ferroan_diag::{Action, Hit, Kind, REGION_INFO_TEXT, hit};
 use ferroan_protocol::msgs::{self, region_info};
 use uuid::Uuid;
 
-use crate::estate_store::StoredEstate;
+use crate::estate_store::{EstateBan, StoredEstate};
 use crate::settings::{
     MAX_TERRAIN_RAISE, MAX_WATER, MIN_TERRAIN_LOWER, MIN_TERRAIN_RAISE, MIN_WATER, RegionSettings,
     clamp_utils,
@@ -131,6 +131,31 @@ mod bit {
     /// Set when `AllowLandResell` is *false* (144-145).
     pub(super) const BLOCK_LAND_RESELL: u32 = 1 << 7;
     pub(super) const SANDBOX: u32 = 1 << 8;
+    // The bits [`RegionInfoModel::estate_flags`] reads and no other method here
+    // sets. `OpenMetaverse.RegionFlags` is not readable from this host, so every
+    // one of these is measured: `fixtures/region-write/cases/estateflags.txt`'s
+    // `estateflags` rows flip each `EstateSettings` bool the method tests and
+    // record the bits the flip moves (Q715).
+    /// Set when `EstateSettings.TaxFree` is *false* (2372-2373).
+    pub(super) const ALLOW_PARCEL_ACCESS_OVERRIDE: u32 = 1 << 5;
+    /// `RegionFlags.ExternallyVisible`, half of what `PublicAccess` sets
+    /// (2375-2376). The other half is `PUBLIC_ALLOWED`.
+    pub(super) const EXTERNALLY_VISIBLE: u32 = 1 << 15;
+    /// `RegionFlags.PublicAllowed`, the other half of `PublicAccess`
+    /// (2375-2376). Bit 17 is the one bit the estate word carries that the
+    /// handshake word does not.
+    pub(super) const PUBLIC_ALLOWED: u32 = 1 << 17;
+    pub(super) const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
+    pub(super) const ESTATE_SKIP_SCRIPTS: u32 = 1 << 21;
+    pub(super) const DENY_ANONYMOUS: u32 = 1 << 23;
+    pub(super) const DENY_IDENTIFIED: u32 = 1 << 24;
+    pub(super) const DENY_TRANSACTED: u32 = 1 << 25;
+    /// The bit `EstateSettings.AbuseEmailToEstateOwner` sets (2393-2394), under
+    /// the pin's comment "now is block fly".
+    pub(super) const ABUSE_EMAIL_TO_ESTATE_OWNER: u32 = 1 << 27;
+    /// The bit `EstateSettings.DenyMinors` sets (2398-2399); the enum name is
+    /// not the field's.
+    pub(super) const DENY_AGE_UNVERIFIED: u32 = 1 << 30;
 }
 
 /// Bytes of text one `RegionInfo` text field carries. The template gives both
@@ -186,6 +211,14 @@ pub struct RegionInfoSettings {
     pub terrain_raise_limit: f64,
     /// `TerrainLowerLimit` (357), default -100.
     pub terrain_lower_limit: f64,
+    /// `Covenant` (`RegionSettings.cs` 409-415), default the nil UUID. The
+    /// estate floater's `estateupdateinfo` parameter 6
+    /// (`LLClientView.cs` 6717).
+    pub covenant: Uuid,
+    /// `CovenantChangedDateTime` (417-423), default 0. The floater's
+    /// `estateupdateinfo` parameter 7 (6718), cast `(uint)` at the call site
+    /// (`EstateManagementModule.cs` 513).
+    pub covenant_changed: i32,
     /// `LoadedCreationDateTime` (425-430), default 0. The stamp the two
     /// creation-stamp script calls format; MySQL and PostgreSQL carry it in
     /// the row and the SQLite table has no column, so a SQLite load keeps 0
@@ -220,6 +253,8 @@ impl Default for RegionInfoSettings {
             water_height: 20.0,
             terrain_raise_limit: 100.0,
             terrain_lower_limit: -100.0,
+            covenant: Uuid::nil(),
+            covenant_changed: 0,
             loaded_creation_datetime: 0,
             loaded_creation_id: String::new(),
         }
@@ -250,6 +285,8 @@ impl RegionInfoSettings {
             water_height: settings.water_height,
             terrain_raise_limit: settings.terrain_raise_limit,
             terrain_lower_limit: settings.terrain_lower_limit,
+            covenant: settings.covenant,
+            covenant_changed: settings.covenant_datetime,
             loaded_creation_datetime: settings.loaded_creation_datetime,
             loaded_creation_id: settings.loaded_creation_id.clone(),
         }
@@ -303,18 +340,41 @@ impl RegionInfoSettings {
     }
 }
 
-/// `EstateSettings` fields the flags word and the packet read, each with the
-/// C# field initializer it starts from (`EstateSettings.cs` 45-242). A region
-/// with no estate row keeps these, as `Scene.RegionInfo` keeps a fresh
-/// `EstateSettings`.
+/// `EstateSettings` fields the flags word, the `RegionInfo` packet and the
+/// estate floater's `getinfo` reply read, each with the C# field initializer
+/// it starts from (`EstateSettings.cs` 45-278). A region with no estate row
+/// keeps these, as `Scene.RegionInfo` keeps a fresh `EstateSettings`
+/// (`RegionInfo.cs` 213-219).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EstateInfo {
     /// `EstateID` (45), default 0.
     pub estate_id: u32,
-    /// `EstateName` (52), default "My Estate" — the fresh settings' name,
+    /// `EstateName` (52-56), default "My Estate" — the fresh settings' name,
     /// which `llGetEnv`'s `estate_name` answers (LSLSystemAPI.cs 16926,
-    /// Q460). A stored row replaces it with the row's name.
+    /// Q460) and the floater's `estateupdateinfo` parameter 0 (`LLClientView.cs` 6710). A stored row replaces it with the row's name.
     pub estate_name: String,
+    /// `EstateOwner` (228-232), default the nil UUID. The floater's
+    /// `estateupdateinfo` parameter 1 (6711).
+    pub owner: Uuid,
+    /// `AbuseEmail` (220-225), default the empty string. The floater's
+    /// `estateupdateinfo` parameter 9 (6720).
+    pub abuse_email: String,
+    /// `EstateManagers` (251-256), the `estate_managers` rows in the order the
+    /// store returned. The floater's first `setaccess` list, code 8
+    /// (`EstateManagementModule.cs` 520-523).
+    pub managers: Vec<Uuid>,
+    /// `EstateAccess` (267-271), the allowed agents. The floater's second
+    /// `setaccess` list, code 1 (525-528).
+    pub allowed: Vec<Uuid>,
+    /// `EstateGroups` (274-278), the allowed groups. The floater's third
+    /// `setaccess` list, code 2 (530-533).
+    pub groups: Vec<Uuid>,
+    /// `EstateBans` (259-263), the `estateban` rows in the order the store
+    /// returned. `LLClientView.SendBannedUserList` (6621-6633) drops a null
+    /// row and a zero `BannedUserID` and sends the rest as code 4; a Rust row
+    /// is never null, so the zero test is the whole of what is left and
+    /// [`crate::estate_floater`] applies it.
+    pub bans: Vec<EstateBan>,
     /// `ParentEstateID` (80), default 1.
     pub parent_estate_id: u32,
     /// `PricePerMeter` (94), default 1.
@@ -337,13 +397,64 @@ pub struct EstateInfo {
     pub reset_home_on_teleport: bool,
     /// `AllowEnviromentOverride` (242), default false. The column's spelling.
     pub allow_environment_override: bool,
+    /// `AllowParcelChanges` (66), default true.
+    /// [`RegionInfoModel::estate_flags`] reads it;
+    /// [`RegionInfoModel::region_flags`] sets the same bit from
+    /// `RegionSettings.AllowLandJoinDivide` instead, because the two methods
+    /// read different objects (Q715).
+    pub allow_parcel_changes: bool,
+    /// `AllowDirectTeleport` (148), default true.
+    pub allow_direct_teleport: bool,
+    /// `DenyAnonymous` (155), default false.
+    pub deny_anonymous: bool,
+    /// `DenyIdentified` (163), default false.
+    pub deny_identified: bool,
+    /// `DenyTransacted` (171), default false.
+    pub deny_transacted: bool,
+    /// `AbuseEmailToEstateOwner` (178), default false.
+    pub abuse_email_to_estate_owner: bool,
+    /// `TaxFree` (206), default false.
+    /// [`RegionInfoModel::estate_flags`] sets
+    /// `AllowParcelAccessOverride` from its negation, as the pin's comment at
+    /// 2372 says ("this is now wrong means !ALLOW_ACCESS_OVERRIDE").
+    pub tax_free: bool,
+    /// `PublicAccess` (213), default true. Sets two bits (2375-2376).
+    pub public_access: bool,
+    /// `DenyMinors` (235), default false. Sets `DenyAgeUnverified` (2398-2399).
+    pub deny_minors: bool,
+    /// `DoDenyAnonymous` (EstateSettings.cs 308), the factor the
+    /// `DenyAnonymous` getter (156-159) folds into the stored bit: the
+    /// property answers `DoDenyAnonymous && m_DenyAnonymous`, and
+    /// `GetEstateFlags` (2385-2386) reads the property. The field starts at
+    /// its `true` initialiser and `EstateManagementModule.RegionLoaded`
+    /// (122-123) replaces it with the negation of the `[EstateManagement]`
+    /// `IgnoreEstatePaymentAccessControl` key at region load, so a stock
+    /// region — the shipped ini carries the key commented out (636-645) —
+    /// stores the bit and does not answer it. [`RegionInfoModel::estate_flags`]
+    /// applies the factor, and the region's `region_info_model_for` installs
+    /// the negation of `config.estate_ignore_anonymous`.
+    pub do_deny_anonymous: bool,
+    /// `DoDenyMinors` (EstateSettings.cs 307), the same factor for
+    /// `DenyMinors` (236-239), from `IgnoreEstateMinorAccessControl`.
+    pub do_deny_minors: bool,
+    /// `EstateSkipScripts` (192), default false.
+    pub estate_skip_scripts: bool,
 }
 
 impl Default for EstateInfo {
     fn default() -> Self {
         Self {
             estate_id: 0,
+            // `m_EstateName = "My Estate"` (EstateSettings.cs 52).
             estate_name: "My Estate".to_owned(),
+            // `m_EstateOwner = UUID.Zero` (228).
+            owner: Uuid::nil(),
+            // `m_AbuseEmail = String.Empty` (220).
+            abuse_email: String::new(),
+            managers: Vec::new(),
+            allowed: Vec::new(),
+            groups: Vec::new(),
+            bans: Vec::new(),
             parent_estate_id: 1,
             price_per_meter: 1,
             redirect_grid_x: 0,
@@ -355,6 +466,24 @@ impl Default for EstateInfo {
             block_dwell: false,
             reset_home_on_teleport: false,
             allow_environment_override: false,
+            // `m_AllowParcelChanges = true` (EstateSettings.cs 66).
+            allow_parcel_changes: true,
+            // `m_AllowDirectTeleport = true` (148).
+            allow_direct_teleport: true,
+            deny_anonymous: false,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            tax_free: false,
+            // `m_PublicAccess = true` (213).
+            public_access: true,
+            deny_minors: false,
+            // `DoDenyMinors = true` / `DoDenyAnonymous = true` (307-308),
+            // the state the fixture's `estateflags` rows measure in until
+            // `RegionLoaded` folds the config's ignores over them.
+            do_deny_anonymous: true,
+            do_deny_minors: true,
+            estate_skip_scripts: false,
         }
     }
 }
@@ -365,6 +494,12 @@ impl EstateInfo {
         Self {
             estate_id: estate.estate_id,
             estate_name: estate.name.clone(),
+            owner: estate.owner,
+            abuse_email: estate.abuse_email.clone(),
+            managers: estate.managers.clone(),
+            allowed: estate.users.clone(),
+            groups: estate.groups.clone(),
+            bans: estate.bans.clone(),
             parent_estate_id: estate.parent_estate_id,
             price_per_meter: estate.price_per_meter,
             redirect_grid_x: estate.redirect_grid_x,
@@ -376,6 +511,22 @@ impl EstateInfo {
             block_dwell: estate.block_dwell,
             reset_home_on_teleport: estate.reset_home_on_teleport,
             allow_environment_override: estate.allow_environment_override,
+            allow_parcel_changes: estate.allow_parcel_changes,
+            allow_direct_teleport: estate.allow_direct_teleport,
+            deny_anonymous: estate.deny_anonymous,
+            deny_identified: estate.deny_identified,
+            deny_transacted: estate.deny_transacted,
+            abuse_email_to_estate_owner: estate.abuse_email_to_estate_owner,
+            tax_free: estate.tax_free,
+            public_access: estate.public_access,
+            deny_minors: estate.deny_minors,
+            // The stored row carries no `DoDeny*`: the pin's object keeps its
+            // `true` initialisers (EstateSettings.cs 307-308) until
+            // `RegionLoaded` folds the config's ignores in, which is the
+            // region's install step (`region_info_model_for`), not the row's.
+            do_deny_anonymous: true,
+            do_deny_minors: true,
+            estate_skip_scripts: estate.estate_skip_scripts,
         }
     }
 }
@@ -514,6 +665,85 @@ impl RegionInfoModel {
         }
         if estate.reset_home_on_teleport {
             flags |= bit::RESET_HOME_ON_TELEPORT;
+        }
+        if estate.allow_environment_override {
+            flags |= bit::ALLOW_ENVIRONMENT_OVERRIDE;
+        }
+        flags
+    }
+
+    /// `EstateManagementModule.GetEstateFlags` (2360-2405 at Pin10
+    /// `7dbaf74dd6`): the word the estate floater's `estateupdateinfo` carries
+    /// as parameter 3 (`EstateManagementModule.cs` 510 through
+    /// `LLClientView.cs` 6713).
+    ///
+    /// It is **not** [`Self::region_flags`], which is the same module's
+    /// `GetRegionFlags` (134-191) and the word the `RegionInfo` packet sends.
+    /// The two read different objects and set different bits: this one reads
+    /// `EstateSettings` alone, takes `AllowParcelChanges` from the estate and
+    /// not from `RegionSettings.AllowLandJoinDivide`, sets `AllowParcelAccessOverride`
+    /// from `!TaxFree` and both halves of `PublicAccess`, and sets none of the
+    /// thirteen `RegionSettings` bits. The fixture's `estateflags` rows measure
+    /// every bit of it, and a port that reused [`Self::region_flags`] here
+    /// would send that other word: the two differ on a fresh estate, 336756774
+    /// against 335544326, which
+    /// `the_estate_word_is_the_measured_one_and_not_the_region_word` pins.
+    pub fn estate_flags(&self) -> u32 {
+        let estate = &self.estate;
+        let mut flags = 0_u32;
+        if estate.allow_landmark {
+            flags |= bit::ALLOW_LANDMARK;
+        }
+        if estate.allow_set_home {
+            flags |= bit::ALLOW_SET_HOME;
+        }
+        if estate.reset_home_on_teleport {
+            flags |= bit::RESET_HOME_ON_TELEPORT;
+        }
+        // 2372: `!TaxFree`, under the pin's comment "this is now wrong means
+        // !ALLOW_ACCESS_OVERRIDE".
+        if !estate.tax_free {
+            flags |= bit::ALLOW_PARCEL_ACCESS_OVERRIDE;
+        }
+        // 2375-2376: one condition, two bits.
+        if estate.public_access {
+            flags |= bit::PUBLIC_ALLOWED | bit::EXTERNALLY_VISIBLE;
+        }
+        if estate.block_dwell {
+            flags |= bit::BLOCK_DWELL;
+        }
+        if estate.allow_direct_teleport {
+            flags |= bit::ALLOW_DIRECT_TELEPORT;
+        }
+        if estate.estate_skip_scripts {
+            flags |= bit::ESTATE_SKIP_SCRIPTS;
+        }
+        // 2385-2386: the `DenyAnonymous` property, not the field — the
+        // getter (156-159) folds `DoDenyAnonymous` (308, replaced by
+        // `RegionLoaded` 122-123) into the stored bit.
+        if estate.deny_anonymous && estate.do_deny_anonymous {
+            flags |= bit::DENY_ANONYMOUS;
+        }
+        if estate.deny_identified {
+            flags |= bit::DENY_IDENTIFIED;
+        }
+        if estate.deny_transacted {
+            flags |= bit::DENY_TRANSACTED;
+        }
+        // 2391: the estate's own bit, not `RegionSettings.AllowLandJoinDivide`.
+        if estate.allow_parcel_changes {
+            flags |= bit::ALLOW_PARCEL_CHANGES;
+        }
+        if estate.abuse_email_to_estate_owner {
+            flags |= bit::ABUSE_EMAIL_TO_ESTATE_OWNER;
+        }
+        if estate.allow_voice {
+            flags |= bit::ALLOW_VOICE;
+        }
+        // 2398-2399: `DenyMinors` sets `DenyAgeUnverified`, under the
+        // property (236-239) that folds `DoDenyMinors` (307) in.
+        if estate.deny_minors && estate.do_deny_minors {
+            flags |= bit::DENY_AGE_UNVERIFIED;
         }
         if estate.allow_environment_override {
             flags |= bit::ALLOW_ENVIRONMENT_OVERRIDE;
@@ -812,6 +1042,29 @@ fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
+/// The scene state one `setregiondebug` request leaves behind (Q741): the
+/// three stored disable flags of `HandleEstateDebugRegionRequest`
+/// (`EstateManagementModule.cs` 1637-1639) and `Scene.ScriptsEnabled` after
+/// 1644 ran. This is what [`crate::TerrainFrame::write_region_debug`] answers
+/// with, and it is the value alone — Ferroan holds no script suspension, so
+/// nothing pauses or resumes when `scripts_enabled` moves.
+///
+/// The physics worker is not in here: `ISceneCommandsModule.SetSceneDebugOptions`
+/// (1646-1656) runs after this and reaches it through
+/// [`crate::TerrainFrame::estate_debug`], which changes the worker only when
+/// the commands module is present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionDebugState {
+    /// `RegionSettings.DisableScripts` (205) after the assignment.
+    pub disable_scripts: bool,
+    /// `RegionSettings.DisableCollisions` (212) after the assignment.
+    pub disable_collisions: bool,
+    /// `RegionSettings.DisablePhysics` (219) after the assignment.
+    pub disable_physics: bool,
+    /// `Scene.ScriptsEnabled` after `!disableScripts` (1644).
+    pub scripts_enabled: bool,
+}
+
 /// `Utils.StringToBytes` with the template's one-byte length: the UTF-8 text
 /// cut on a character boundary at 254 bytes, a U+0000 ending the text before
 /// it is encoded, one NUL appended, and nothing written for an empty field.
@@ -828,14 +1081,32 @@ fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
 ///
 /// This module is stricter than the pin in **two** places, and TB298 records
 /// both. The second is the U+0000 stop below. The one-argument overload counts
-/// the whole UTF-8 text and appends one NUL, so it does not stop at an
-/// embedded NUL even though the two-argument form beside it cuts; Ferroan
-/// stops both of its fields at the first U+0000 and reports that under the
-/// same limit id, because a region name carrying a NUL is an operator's typo
-/// rather than text a viewer depends on. A field with no U+0000 and no more
-/// than 254 bytes of UTF-8 is the only case that encodes exactly as the pin
-/// does.
+/// the whole UTF-8 text and allocates `nbytes + 1`, but the copy that fills it
+/// breaks at the first NUL and leaves the rest of the allocation at its own
+/// zeroes, so the two agree on `"ab\0"` at three bytes and differ on `"ab\0cd"`,
+/// where the pin answers `61 62 00 00 00 00` and Ferroan three
+/// (`fixtures/region-write/cases/stringtobytes.txt`, `stringtobytes trailing-nul` and
+/// `embedded-nul`). Ferroan stops both of its fields at the first U+0000 and
+/// reports that under the same limit id, because a region name carrying a NUL
+/// is an operator's typo rather than text a viewer depends on, and what the pin
+/// emits after one is zero padding no viewer reads. A field with no U+0000 and
+/// no more than 254 bytes of UTF-8 is the only case that encodes exactly as the
+/// pin does.
 fn text_field(text: &str) -> Vec<u8> {
+    string_to_bytes(text, REGION_INFO_TEXT, "region-info")
+}
+
+/// One `Utils.StringToBytes` field of a packet field whose template length is
+/// a single byte: the empty text is empty, and otherwise the UTF-8 bytes
+/// stopped at the first U+0000 and at [`TEXT_MAX_WITH_NUL`] − 1 bytes, with
+/// one NUL appended. A cut or a stop reports `id` on `route`.
+///
+/// [`RegionInfoModel::packet`] cuts its two text fields through this with
+/// `REGION_INFO_TEXT`; [`crate::estate_floater`] cuts the estate name and the
+/// abuse email the same way, under its own id, because both packets give the
+/// field a one-byte length (`message_template.msg` 2983, 3002-3003 and the
+/// (260) `ParamList`'s `Variable 1`).
+pub(crate) fn string_to_bytes(text: &str, id: &'static str, route: &'static str) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
     }
@@ -858,12 +1129,12 @@ fn text_field(text: &str) -> Vec<u8> {
     }
     if cut || stopped_at_nul {
         hit(&Hit {
-            id: REGION_INFO_TEXT,
+            id,
             kind: Kind::Hard,
             configured: TEXT_MAX_WITH_NUL as u64,
             observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
             action: Action::Truncate,
-            route: "region-info",
+            route,
             agent_id: None,
         });
     }
@@ -893,6 +1164,8 @@ mod tests {
     type SettingCase = (&'static str, fn(&mut RegionInfoSettings), u32);
     /// The same table for the estate fields.
     type EstateCase = (&'static str, fn(&mut EstateInfo), u32);
+    /// The same table again, for the bools a stored row carries.
+    type StoredCase = (&'static str, fn(&mut StoredEstate), u32);
 
     /// Every bit constant in [`bit`] against the literal read off
     /// `OpenMetaverse.RegionFlags` (`OpenMetaverse/Simulator.cs` 41–111 at
@@ -932,26 +1205,28 @@ mod tests {
         assert_eq!(bit::BLOCK_PARCEL_SEARCH, 1 << 29);
         // The four the estate module does not set, which
         // `the_word_never_sets_sun_fixed` asserts stay clear, and the deny bit
-        // `parcels/properties.rs` clears. None of them has a constant here, so
-        // they are literals in both places.
+        // `parcels/properties.rs` clears. `SUN_FIXED` is commented out of both
+        // estate methods (165–166 and 2370–2371) and stays a literal; the rest
+        // gained a constant in Q715, when `estate_flags` needed each one
+        // measured by the fixture's `estateflags` rows.
         const SUN_FIXED: u32 = 1 << 4;
-        const ALLOW_PARCEL_ACCESS_OVERRIDE: u32 = 1 << 5;
-        const EXTERNALLY_VISIBLE: u32 = 1 << 15;
-        const ALLOW_DIRECT_TELEPORT: u32 = 1 << 20;
-        const DENY_AGE_UNVERIFIED: u32 = 1 << 30;
         let word = plain_with_every_condition_on().region_flags();
         assert_eq!(word & SUN_FIXED, 0);
-        assert_eq!(word & ALLOW_PARCEL_ACCESS_OVERRIDE, 0);
-        assert_eq!(word & EXTERNALLY_VISIBLE, 0);
-        assert_eq!(word & ALLOW_DIRECT_TELEPORT, 0);
-        assert_eq!(word & DENY_AGE_UNVERIFIED, 0);
+        assert_eq!(word & bit::ALLOW_PARCEL_ACCESS_OVERRIDE, 0);
+        assert_eq!(word & bit::EXTERNALLY_VISIBLE, 0);
+        assert_eq!(word & bit::ALLOW_DIRECT_TELEPORT, 0);
+        assert_eq!(word & bit::DENY_AGE_UNVERIFIED, 0);
         // And the five the estate module leaves alone that a lookalike port
         // might reach for.
         assert_eq!(word & (1 << 16), 0, "MainlandVisible");
-        assert_eq!(word & (1 << 17), 0, "PublicAllowed");
-        assert_eq!(word & (1 << 21), 0, "EstateSkipScripts");
-        assert_eq!(word & (1 << 23), 0, "DenyAnonymous");
-        assert_eq!(word & (1 << 27), 0, "AbuseEmailToEstateOwner");
+        assert_eq!(word & bit::PUBLIC_ALLOWED, 0, "PublicAllowed");
+        assert_eq!(word & bit::ESTATE_SKIP_SCRIPTS, 0, "EstateSkipScripts");
+        assert_eq!(word & bit::DENY_ANONYMOUS, 0, "DenyAnonymous");
+        assert_eq!(
+            word & bit::ABUSE_EMAIL_TO_ESTATE_OWNER,
+            0,
+            "AbuseEmailToEstateOwner"
+        );
     }
 
     /// A model with every one of the nineteen conditions on.
@@ -1102,6 +1377,145 @@ mod tests {
             off.region_flags(),
             bit::BLOCK_LAND_RESELL,
             "the five default-on fields each clear their bit"
+        );
+    }
+
+    /// `EstateManagementModule.GetEstateFlags` (2360–2405), the word the estate
+    /// floater's `estateupdateinfo` carries as parameter 3, against the
+    /// fixture's `estateflags` rows: the fresh word, and every one of the
+    /// sixteen `EstateSettings` bools the method reads flipped to its other
+    /// value with the `delta` the flip moves.
+    ///
+    /// `OpenMetaverse.RegionFlags` is not readable from this host, so these deltas
+    /// are where the bit values are measured rather than assumed. The fresh row
+    /// is also the check that this is not [`RegionInfoModel::region_flags`]: the
+    /// two words
+    /// differ on a fresh estate, and a port that reused the region word for the
+    /// floater would send the four-bit word the pin's own estate method does
+    /// not produce.
+    #[test]
+    fn the_estate_word_is_the_measured_one_and_not_the_region_word() {
+        let fresh = 336_756_774;
+        let model = plain();
+        assert_eq!(model.estate_flags(), fresh, "the estateflags fresh row");
+        assert_eq!(
+            model.region_flags(),
+            335_544_326,
+            "the four default-on bits, which the row above pins by name"
+        );
+        assert_ne!(model.estate_flags(), model.region_flags());
+
+        // (field, the flip away from its fresh default, the measured delta)
+        let cases: Vec<EstateCase> = vec![
+            ("m_AllowLandmark", |e| e.allow_landmark = false, 1 << 1),
+            ("m_AllowSetHome", |e| e.allow_set_home = false, 1 << 2),
+            (
+                "m_ResetHomeOnTeleport",
+                |e| e.reset_home_on_teleport = true,
+                1 << 3,
+            ),
+            // 2372: the bit comes from `!TaxFree`, so turning the field on
+            // *clears* it and the delta is the same bit.
+            ("m_TaxFree", |e| e.tax_free = true, 1 << 5),
+            // 2375-2376: one condition, two bits.
+            (
+                "m_PublicAccess",
+                |e| e.public_access = false,
+                (1 << 15) | (1 << 17),
+            ),
+            ("m_BlockDwell", |e| e.block_dwell = true, 1 << 18),
+            (
+                "m_AllowDirectTeleport",
+                |e| e.allow_direct_teleport = false,
+                1 << 20,
+            ),
+            (
+                "m_EstateSkipScripts",
+                |e| e.estate_skip_scripts = true,
+                1 << 21,
+            ),
+            ("m_DenyAnonymous", |e| e.deny_anonymous = true, 1 << 23),
+            ("m_DenyIdentified", |e| e.deny_identified = true, 1 << 24),
+            ("m_DenyTransacted", |e| e.deny_transacted = true, 1 << 25),
+            // 2391: the estate's own bit, not `RegionSettings`'
+            // `AllowLandJoinDivide`, which is the bit `region_flags` reads.
+            (
+                "m_AllowParcelChanges",
+                |e| e.allow_parcel_changes = false,
+                1 << 26,
+            ),
+            (
+                "m_AbuseEmailToEstateOwner",
+                |e| e.abuse_email_to_estate_owner = true,
+                1 << 27,
+            ),
+            ("m_AllowVoice", |e| e.allow_voice = false, 1 << 28),
+            // 2398-2399: `DenyMinors` sets `DenyAgeUnverified`.
+            ("m_DenyMinors", |e| e.deny_minors = true, 1 << 30),
+            (
+                "m_AllowEnviromentOverride",
+                |e| e.allow_environment_override = true,
+                1 << 9,
+            ),
+        ];
+        assert_eq!(cases.len(), 16, "the sixteen the method reads");
+        for (name, flip, delta) in cases {
+            let mut model = plain();
+            flip(&mut model.estate);
+            assert_eq!(model.estate_flags() ^ fresh, delta, "{name}'s delta row");
+        }
+
+        // The two `DoDeny` factors and the fixture's last two `estateflags`
+        // rows: the getters (156-159, 236-239) answer `DoDeny* && m_Deny*`,
+        // and `RegionLoaded` (EstateManagementModule.cs 122-123) replaces
+        // the `true` initialisers (307-308) with the negations of the two
+        // ignore keys the shipped ini (636-645) comments out — so a stock
+        // region stores both bits and answers neither, which is what the
+        // rows measure with each factor off and its bit on. The region's
+        // production path folds the same two config keys in
+        // `region_info_model_for`; the main.rs test drives that mapping.
+        let mut suppressed = plain();
+        suppressed.estate.deny_anonymous = true;
+        suppressed.estate.deny_minors = true;
+        assert_eq!(
+            suppressed.estate_flags() ^ fresh,
+            (1 << 23) | (1 << 30),
+            "with the factors at their initialisers both stored bits answer"
+        );
+        suppressed.estate.do_deny_anonymous = false;
+        suppressed.estate.do_deny_minors = false;
+        assert_eq!(
+            suppressed.estate_flags() ^ fresh,
+            0,
+            "the two `DoDeny=false` rows: the factors suppress both stored bits"
+        );
+
+        // The thirteen `RegionSettings` conditions `GetRegionFlags` reads and
+        // `GetEstateFlags` does not: turning every one of them on leaves the
+        // estate word alone.
+        let mut settings = plain();
+        settings.settings.allow_damage = true;
+        settings.settings.block_terraform = true;
+        settings.settings.allow_land_resell = false;
+        settings.settings.disable_collisions = true;
+        settings.settings.disable_scripts = true;
+        settings.settings.disable_physics = true;
+        settings.settings.block_fly = true;
+        settings.settings.restrict_pushing = true;
+        settings.settings.allow_land_join_divide = false;
+        settings.settings.block_show_in_search = true;
+        settings.settings.god_block_search = true;
+        settings.settings.casino = true;
+        settings.settings.sandbox = true;
+        assert_eq!(
+            settings.estate_flags(),
+            fresh,
+            "no RegionSettings condition reaches the estate word"
+        );
+        assert_ne!(
+            settings.region_flags(),
+            settings.estate_flags(),
+            "the same thirteen conditions do move the region word"
         );
     }
 
@@ -1521,6 +1935,141 @@ mod tests {
         );
     }
 
+    /// The estate half of [`EstateInfo::from_stored`], which this row added:
+    /// the two text fields, the owner, the four lists and the ten bools the
+    /// estate word reads.
+    ///
+    /// Every other test in this file builds its model by hand — [`plain`], or a
+    /// row for the six fields Q616a already carried — so a source swapped
+    /// inside `from_stored` would ship the wrong word and the wrong lists with
+    /// all of them green: `allowed` reading `estate.managers`, or a bool taken
+    /// from the neighbouring `StoredEstate` field. This one hands the row to
+    /// [`RegionInfoModel::new`] and turns one of the ten on at a time against a
+    /// row whose other nine are clear, which catches a swap between any two of
+    /// them because each moves a different bit the fixture measured; then it
+    /// carries the four lists as four distinct ids and the two text fields as
+    /// two distinct strings, which catches a swap between those.
+    #[test]
+    fn the_estate_half_of_from_stored_carries_the_row() {
+        // (field, the bit its own value sets, the delta the `estateflags` rows
+        // measured for it)
+        let cases: [StoredCase; 10] = [
+            (
+                "allow_parcel_changes",
+                |estate| estate.allow_parcel_changes = true,
+                bit::ALLOW_PARCEL_CHANGES,
+            ),
+            (
+                "allow_direct_teleport",
+                |estate| estate.allow_direct_teleport = true,
+                bit::ALLOW_DIRECT_TELEPORT,
+            ),
+            (
+                "deny_anonymous",
+                |estate| estate.deny_anonymous = true,
+                bit::DENY_ANONYMOUS,
+            ),
+            (
+                "deny_identified",
+                |estate| estate.deny_identified = true,
+                bit::DENY_IDENTIFIED,
+            ),
+            (
+                "deny_transacted",
+                |estate| estate.deny_transacted = true,
+                bit::DENY_TRANSACTED,
+            ),
+            (
+                "abuse_email_to_estate_owner",
+                |estate| estate.abuse_email_to_estate_owner = true,
+                bit::ABUSE_EMAIL_TO_ESTATE_OWNER,
+            ),
+            (
+                "deny_minors",
+                |estate| estate.deny_minors = true,
+                bit::DENY_AGE_UNVERIFIED,
+            ),
+            (
+                "estate_skip_scripts",
+                |estate| estate.estate_skip_scripts = true,
+                bit::ESTATE_SKIP_SCRIPTS,
+            ),
+            // 2372-2373: the bit is `!TaxFree`, so turning the field on clears
+            // it, and the delta is the same bit either way.
+            (
+                "tax_free",
+                |estate| estate.tax_free = true,
+                bit::ALLOW_PARCEL_ACCESS_OVERRIDE,
+            ),
+            // 2375-2376: one condition, two bits.
+            (
+                "public_access",
+                |estate| estate.public_access = true,
+                bit::EXTERNALLY_VISIBLE | bit::PUBLIC_ALLOWED,
+            ),
+        ];
+
+        let mut row = estate_fixture();
+        clear_the_ten_estate_bools(&mut row);
+        let baseline = model_from(&row).estate_flags();
+        for (name, set, delta) in cases {
+            let mut turned = row.clone();
+            set(&mut turned);
+            assert_eq!(
+                model_from(&turned).estate_flags(),
+                baseline ^ delta,
+                "{name} did not reach the word through from_stored"
+            );
+        }
+
+        // The six fields the word does not read, each from its own column.
+        row.name = "Stored Estate".to_owned();
+        row.abuse_email = "stored@example.test".to_owned();
+        row.owner = Uuid::from_u128(0xA1);
+        row.managers = vec![Uuid::from_u128(0xA2)];
+        row.users = vec![Uuid::from_u128(0xA3), Uuid::from_u128(0xA4)];
+        row.groups = vec![Uuid::from_u128(0xA5)];
+        row.bans = vec![EstateBan {
+            banned: Uuid::from_u128(0xA6),
+            banner: Uuid::nil(),
+            time: 7,
+        }];
+        let estate = model_from(&row).estate;
+        assert_eq!(estate.estate_name, "Stored Estate");
+        assert_eq!(estate.abuse_email, "stored@example.test");
+        assert_eq!(estate.owner, Uuid::from_u128(0xA1));
+        assert_eq!(estate.managers, vec![Uuid::from_u128(0xA2)]);
+        assert_eq!(
+            estate.allowed,
+            vec![Uuid::from_u128(0xA3), Uuid::from_u128(0xA4)],
+            "allowed is the row's users column, not its managers"
+        );
+        assert_eq!(estate.groups, vec![Uuid::from_u128(0xA5)]);
+        assert_eq!(estate.bans.len(), 1);
+        assert_eq!(estate.bans[0].banned, Uuid::from_u128(0xA6));
+        assert_eq!(estate.bans[0].time, 7);
+    }
+
+    /// The model the production startup path builds from one stored row.
+    fn model_from(row: &StoredEstate) -> RegionInfoModel {
+        RegionInfoModel::new("Stored", "Full", 100, 15_000, None, Some(row))
+    }
+
+    /// The ten bools this row added, all off, so a case under test is the only
+    /// one of them in the word. `estate_fixture` leaves two of them on.
+    fn clear_the_ten_estate_bools(estate: &mut StoredEstate) {
+        estate.allow_parcel_changes = false;
+        estate.allow_direct_teleport = false;
+        estate.deny_anonymous = false;
+        estate.deny_identified = false;
+        estate.deny_transacted = false;
+        estate.abuse_email_to_estate_owner = false;
+        estate.tax_free = false;
+        estate.public_access = false;
+        estate.deny_minors = false;
+        estate.estate_skip_scripts = false;
+    }
+
     /// With no stored rows the model keeps the C# fresh defaults, including
     /// the two config defaults and the estate ids.
     #[test]
@@ -1611,6 +2160,36 @@ mod tests {
         assert_eq!(
             bare.settings.loaded_creation_time(),
             "12:00:00\u{202F}AM".as_bytes()
+        );
+    }
+
+    /// `RegionInfoSettings::from_stored` is the production mapping —
+    /// `RegionInfoModel::new` runs it over the loaded row at region_info.rs:568 —
+    /// that feeds the floater's covenant parameter (`estate_floater.rs:241`) and
+    /// covenant-changed stamp (`:243`, the pin's `(uint)
+    /// RegionSettings.CovenantChangedDateTime`). `settings_fixture`'s covenant is
+    /// nil and its stamp 0, the fresh defaults, and the floater tests set
+    /// `model.settings.covenant` by hand, so nothing else drives these two fields
+    /// through the mapping: one that read a wrong source field would answer nil or
+    /// 0 on every `getinfo` with the suite green. This drives it with values
+    /// distinct from every other field the fixture holds and reads the two back,
+    /// the way `the_stored_row_carries_the_stamps` does for the creation stamps.
+    #[test]
+    fn the_covenant_and_its_stamp_cross_from_stored() {
+        let covenant = Uuid::from_u128(0xC0FF_EE00_0000_0000_0000_0000_0000_0000);
+        let settings = RegionSettings {
+            covenant,
+            covenant_datetime: 1_234_567_890,
+            ..settings_fixture()
+        };
+        let model = RegionInfoModel::new("Covenant", "Basic", 40, 15_000, Some(&settings), None);
+        assert_eq!(
+            model.settings.covenant, covenant,
+            "the covenant UUID does not reach the model through from_stored"
+        );
+        assert_eq!(
+            model.settings.covenant_changed, settings.covenant_datetime,
+            "CovenantChangedDateTime does not reach the model as covenant_changed through from_stored"
         );
     }
 
@@ -1792,7 +2371,7 @@ mod tests {
     }
 
     /// The args the pin's own `HandleRegionInfoRequest` handed the client, as
-    /// `fixtures/region-write/cases.txt` records them (Q714).
+    /// `fixtures/region-write/cases/request.txt` records them (Q714).
     #[derive(Debug, PartialEq)]
     struct RecordedArgs {
         calls: i32,
@@ -1830,7 +2409,7 @@ mod tests {
     fn recorded_request_args() -> Vec<(String, RecordedArgs)> {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/region-write/cases.txt"
+            "/../../fixtures/region-write/cases/request.txt"
         );
         let text = std::fs::read_to_string(path)
             .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
@@ -2015,8 +2594,8 @@ mod tests {
 
     /// The Region tab's read against the pin's own arguments (Q714).
     ///
-    /// Every `request` row of `fixtures/region-write/cases.txt` is the pinned
-    /// `EstateManagementModule.HandleRegionInfoRequest`
+    /// Every `request` row of `fixtures/region-write/cases/request.txt` is
+    /// the pinned `EstateManagementModule.HandleRegionInfoRequest`
     /// (`EstateManagementModule.cs` 1894-1920) run over a scene the oracle
     /// seeds, with a dispatch proxy standing in for the viewer so the
     /// `RegionInfoForEstateMenuArgs` the pin built are recorded rather than

@@ -85,6 +85,9 @@ fast-body
 shape-type
 push-box
 push-scale
+angular-lock
 avatar-marker
 avatar-size
 boat
+script-force
+carturn

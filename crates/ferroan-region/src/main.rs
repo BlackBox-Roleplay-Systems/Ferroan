@@ -57,7 +57,7 @@ use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
     FlagUpdate, HandshakeConfig, LandLayer, NameSource, ObjectEdit, PermissionUpdate,
     RegionTerrainMessage, SceneAgentData, SceneAnswer, SceneCall, SceneRefused, SceneReply,
-    ShapeUpdate, TerrainHeightsMessage, TerrainTextureMessage, UserName,
+    ServerTeleportHub, ShapeUpdate, TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -536,7 +536,16 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the parcel allows the script. The started items' chat route stays
     // open while the region runs, for the says of their later drives, and
     // is closed on shutdown; on an early return its drop closes it.
-    let mut start_chat = None;
+    // The stored `DisableScripts` answer, read once: the region-start walk
+    // gates on it, and so does the rez worker, whose rezzed object's scripts
+    // the pin's `CreateScriptInstance` refuses under the same setting
+    // (`SceneObjectPartInventory.cs` 494, Q450b).
+    let scripts_disabled = region_settings
+        .as_deref()
+        .is_some_and(|settings| settings.disable_scripts);
+    // The chat route is shared under a mutex from here: the rez worker (Q450b)
+    // takes it for a rezzed object's `on_rez` says while the region runs.
+    let mut start_chat: Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>> = None;
     if let Some(frame) = &terrain {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -544,10 +553,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             .build()
             .ok();
         let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
-        let scripts_disabled = region_settings
-            .as_deref()
-            .is_some_and(|settings| settings.disable_scripts);
         let mut chat = ferroan_region::region_scripts::StartChat::new(frame);
+        // The frame's `llWhisper` and `llShout` scene calls hand the chat
+        // line they computed to this sink (Q364); it queues onto the route
+        // the walk's delivery thread drains. Installed before the walk so
+        // the first started item's first drive already has it; the delivery
+        // thread itself still spawns lazily on the first item, so a region
+        // that starts none spawns none.
+        if let Err(error) = chat.install_chat_sink(frame).await {
+            tracing::warn!(
+                "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
+            );
+        }
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
             assets.as_ref(),
@@ -557,7 +574,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         )
         .await;
         ferroan_region::region_scripts::log_summary(&records);
-        start_chat = Some(chat);
+        start_chat = Some(Arc::new(Mutex::new(chat)));
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let environment_module = load_environment_module(&config).await?;
@@ -593,7 +610,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the circuits seated for chat when each say is delivered, so a viewer
     // who arrives while a script sleeps hears it (ChatModule.cs 451-456).
     if let Some(chat) = &start_chat {
-        chat.set_audience(circuit.chat_audience_source());
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .set_audience(circuit.chat_audience_source());
     }
     let listener = TcpListener::bind(config.http_bind).await?;
     let metrics_listener = match config.monitoring.metrics_listen {
@@ -735,6 +754,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
+    let mut script_rez_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut notecard_drive = None;
@@ -951,6 +971,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
                         let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        // The script facts (Q450b): the region's engine
+                        // layout, the stored `DisableScripts` answer read
+                        // once above, and the chat route the region-start
+                        // walk opened — shared under the mutex, so a rezzed
+                        // object's `on_rez` says ride the same delivery
+                        // thread. A region that reached this block has a
+                        // frame, and a frame opened the route, so the clone
+                        // is always `Some`; `None` would start the scripts
+                        // with a sink that drops their notes.
                         rez_drive = Some(ferroan_region::rez_drive::spawn(
                             Arc::clone(frame),
                             inbox,
@@ -960,6 +989,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                             config.propagate_permissions,
                             bypass,
                             config.name.clone(),
+                            config.script_engines.clone(),
+                            scripts_disabled,
+                            start_chat.clone(),
                         ));
                     }
                     _ => tracing::warn!(
@@ -969,6 +1001,37 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the rez queue was already taken");
+            }
+        }
+        // The script-rez worker (Q450d). An admitted `llRezObject` or
+        // `llRezAtRoot` waits here for the object asset the frame thread cannot
+        // read (D39); the frame holds the sender and the worker is the queue's
+        // one receiver. A closed queue — no worker, or no asset URI — is not
+        // the bound: the frame logs its own warning and answers the same
+        // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
+        // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        match frame.script_rez_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        script_rez_drive = Some(ferroan_region::script_rez_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: script rezzes will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the script-rez queue was already taken");
             }
         }
         // The give worker (Q625). An admitted offer waits here for the
@@ -1117,6 +1180,35 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: the give sender was not installed: {error}");
+            }
+        }
+        // Q482c: the server-initiated teleport. One hub is the door between
+        // the two sides: the frame checks the presence and queues the spec to
+        // the agent's circuit seat (that sender), and the circuit seats each
+        // served agent when its circuit code opens and sends what the queue
+        // answers. Both halves install before logins are enabled, as the
+        // parcel and give sinks do. The home read is the region's —
+        // GridUser's `Home*` fields, then the grid's `GetRegionByUUID` for
+        // the handle — the same two reads the pin's `TeleportHome` runs
+        // (`EntityTransferModule.cs` 1722, 1742).
+        let teleport_hub = ServerTeleportHub::new();
+        circuit.install_server_teleport(
+            teleport_hub.clone(),
+            Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
+        );
+        let installed = frame.set_server_teleport_sender(Arc::new(move |agent, spec| {
+            teleport_hub.deliver(agent, spec)
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the teleport sender was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the teleport sender was not installed: {error}");
             }
         }
     }
@@ -1317,6 +1409,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // unconditionally, so a region that loaded no scene keeps the command and
     // prints the zeros the monitor page falls back to.
     ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
+    // Q482c: the server-initiated teleport's console surface. The pin has no
+    // teleport console command; this is the region's operational trigger over
+    // the frame's internal call, and the live harness's `script-teleport`
+    // scenario drives it for the Ferroan side. It registers beside the
+    // monitor's, unconditionally, with the scene the region loaded.
+    ferroan_region::teleport_console::register_teleport_commands(&log_guard, terrain.as_ref());
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
@@ -1404,6 +1502,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = task.await;
         }
         if let Some(task) = rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(task) = script_rez_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1559,6 +1661,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         task.abort();
         let _ = task.await;
     }
+    // A script rez in flight dies here with its worker: the object asset read
+    // is abandoned and the caller's answer channel drops, as the pin's own rez
+    // thread does with the process.
+    if let Some(task) = script_rez_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
     // The region-info write worker goes with it: a write in flight — model,
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
@@ -1621,9 +1730,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     } else {
         tracing::info!("ferroan-region: deregistered");
     }
-    // No viewer is left to hear the started items' later says.
-    if let Some(mut chat) = start_chat.take() {
-        chat.close();
+    // No viewer is left to hear the started items' later says, nor a rezzed
+    // object's `on_rez` says (Q450b). The route is joined here, after the
+    // rez worker's abort above: no sink is built against a closed route.
+    if let Some(chat) = start_chat.take() {
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .close();
     }
     let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
     finish_region(outcome, deregistered, saved)
@@ -2658,6 +2771,59 @@ fn map_visibility_refresh(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -
     queued(frame.refresh_map_visibility(agent))
 }
 
+/// The (260) `setregiondebug` request (Q741): the gate and the two frame
+/// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
+/// converts the three parameter words; a gate failure is the pin's silent
+/// return (11203) — no alert, no write, and the connection lives. Then
+/// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs` 1633-1656)
+/// runs, and this is its two halves in its order.
+///
+/// The stored half goes first: the three `RegionSettings` disable flags and
+/// `Scene.ScriptsEnabled` (1637-1639, 1644). The commands module's
+/// `SetSceneDebugOptions` (1646-1656) follows and reaches the physics worker
+/// through P3.58's [`TerrainFrame::estate_debug`], which changes the worker
+/// only when the module is present. Of its three keys only `physics` moves
+/// anything here: `scripting` re-assigns the value the stored half just wrote,
+/// and the pin's `collisions` branch is a commented-out TODO
+/// (`SceneCommandsModule.cs` 202-206).
+///
+/// `Save()` (1640) and `TriggerRegionInfoChange()` (1641) are not this row's.
+/// The stored-row swap waits on the settings writer, the trigger's only
+/// subscriber is the covenant check that a write never touching `Covenant`
+/// leaves inert, and the row does not resend the handshake. Nothing goes back
+/// to the viewer: the pin's delegate returns void.
+fn set_region_debug(
+    frame: &std::sync::Arc<TerrainFrame>,
+    staff: &StaffGate,
+    commands_present: bool,
+    agent: Uuid,
+    debug: ferroan_client::RegionDebugMessage,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let frame = std::sync::Arc::clone(frame);
+    SceneAnswer::wait(async move {
+        let state = frame
+            .write_region_debug(
+                debug.disable_scripts,
+                debug.disable_collisions,
+                debug.disable_physics,
+            )
+            .map_err(|_| SceneRefused)?
+            .wait()
+            .await
+            .map_err(|_| SceneRefused)?;
+        frame
+            .estate_debug(commands_present, state.disable_physics)
+            .map_err(|_| SceneRefused)?
+            .wait()
+            .await
+            .map_err(|_| SceneRefused)?;
+        Ok(SceneReply::Applied)
+    })
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
@@ -2766,6 +2932,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             |stored| Ok(pose_reply(stored)),
         ),
         SceneCall::InitialLand => answered(frame.initial_land(agent), |()| Ok(SceneReply::Applied)),
+        // `ClientSendDetailedEstateData` (Q715): the frame queues the
+        // `estateupdateinfo` packet and the four `setaccess` lists onto this
+        // viewer's own feed before it answers, so the post is applied and the
+        // count carries nothing the circuit reads. The gate ran in the
+        // login-scene closure, as the pin's runs in `HandleEstateOwnerMessage`
+        // before it raises the event.
+        SceneCall::EstateInfoRequest { invoice } => {
+            answered(frame.estate_floater(agent, invoice), |_queued| {
+                Ok(SceneReply::Applied)
+            })
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),
@@ -2863,6 +3040,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ParcelAccessRequest { local_id } => {
+            answered(frame.parcel_access_request(agent, local_id), |()| {
+                Ok(SceneReply::Applied)
+            })
+        }
+        SceneCall::ParcelAccessUpdate {
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,
@@ -2956,6 +3144,25 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         // closure to intercept. The frame answers with one `RegionInfo` packet
         // to the viewer who asked.
         SceneCall::RequestRegionInfo => queued(frame.request_region_info(agent)),
+        SceneCall::SetRegionDebug(_) => {
+            // The login-scene closure routes this call too (Q741): it needs
+            // the staff gate and the commands module's presence, which this
+            // dispatcher does not carry. The arm keeps the match exhaustive
+            // and refuses if it is reached directly, where neither is in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::CommitEstateTerrainTexture => {
+            // `HandleCommitEstateTerrainTextureRequest`
+            // (EstateManagementModule.cs 715–718) is the pin's empty handler:
+            // its one line is the commented-out `sendRegionHandshakeToAll()`
+            // (717), so a commit changes no setting and resends no handshake
+            // (Q623, P5.18d). The case carries no estate gate
+            // (LLClientView.cs 11092–11094), so unlike the gated terrain writes
+            // and `refreshmapvisibility` above the login-scene closure does not
+            // route this call and this arm is the handler: it answers without
+            // touching the frame, as the empty handler does.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
         // `OnSoundTrigger` with the circuit's agent id as the owner, the
         // object and the parent, so all three are this agent. The packet's own
@@ -3126,6 +3333,10 @@ async fn dispatch_circuits(
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
         let terrain_caps = caps;
+        // The commands module's presence for the (260) `setregiondebug`
+        // request (Q741), resolved from `[Modules]` at startup and copied out
+        // for the same reason.
+        let scene_commands = config.scene_commands_module;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -3173,6 +3384,22 @@ async fn dispatch_circuits(
             }
             if let SceneCall::RefreshMapVisibility = call {
                 return map_visibility_refresh(&frame, estate_gate.clone(), agent);
+            }
+            if let SceneCall::SetRegionDebug(debug) = call {
+                return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
+            }
+            if let SceneCall::EstateInfoRequest { .. } = call
+                // `LLClientView.cs` 11024–11029: the `getinfo` case asks
+                // `CanIssueEstateCommand` at 11025 before it raises
+                // `OnDetailedEstateDataRequest`, and returns at 11029 either
+                // way, so a client that may not issue estate commands gets no
+                // reply and no alert — the check and the silent return the
+                // `setregioninfo` case makes at 11031 and 11040, and the
+                // answer `set_region_info_write` gives a refusal it queues
+                // nothing for.
+                && !estate_gate.can_issue_estate_command(agent)
+            {
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             scene_call(&frame, agent, call)
         }));
@@ -4111,6 +4338,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::triggered_sound(&sound),
                     ));
                 }
+                ferroan_scene::AvatarPacket::AccessListReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::AccessListReply(*packet));
+                }
                 ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
                     out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
                         ferroan_client::attached_sound_gain_change(&change),
@@ -4125,6 +4355,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         reset_list,
                         local_ids,
                     });
+                }
+                // The frame built the estate floater's packet whole (Q715);
+                // only the circuit's own session is missing, and
+                // `take_avatar_packets` stamps it into the `setaccess` packets
+                // and into none of the `estateupdateinfo` one.
+                ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
                 }
             }
         }
@@ -6173,6 +6410,426 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{hex}: {error}"))
             })
             .collect()
+    }
+
+    /// The (260) `setregiondebug` request's production routing (Q741): a
+    /// packet on an admitted circuit reaches the login-scene closure
+    /// `dispatch_circuits` installs, the gate lets the estate owner through,
+    /// and the three stored flags land on the frame's model with
+    /// `Scene.ScriptsEnabled` moving in the same call
+    /// (`EstateManagementModule.cs` 1637-1644). The physics worker stops too,
+    /// because a stock region has the commands module:
+    /// `RegionModulesControllerPlugin.cs` 352-356 loads every registered
+    /// non-shared module unless `[Modules] Setup_<id>` is exactly `disabled`,
+    /// and the harness config names none.
+    ///
+    /// A stranger's packet reaches the same closure and changes nothing, which
+    /// is `LLClientView.cs` 11203's silent return. Deleting the closure's arm
+    /// leaves this red while the client's and the frame's tests stay green:
+    /// the call then falls through to `scene_call`, which refuses it, and no
+    /// flag moves.
+    #[tokio::test]
+    async fn a_260_setregiondebug_packet_reaches_the_frame_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The worker starts enabled, and the read is the one that changes
+        // nothing: `estate_debug` with the module absent reads the flag.
+        assert!(
+            frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the worker starts stepping"
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert!(scripts, "a fresh model leaves scripts on");
+        assert!(!model.settings.disable_physics);
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregiondebug".to_vec();
+        // "1" is true, "0" is false and "y" is true: the packet's table.
+        for parameter in ["1", "0", "y"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (model, scripts) = landed(&frame).await;
+        assert!(model.settings.disable_scripts, "parameter 0 stored");
+        assert!(
+            !model.settings.disable_collisions,
+            "parameter 1 stored false"
+        );
+        assert!(model.settings.disable_physics, "parameter 2 stored");
+        assert!(!scripts, "Scene.ScriptsEnabled moved immediately");
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 0, "collisions stay enabled");
+        assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
+        assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+        // The worker's stop is the routed request's *second* half and
+        // `landed` answers after the first, so the flag is waited for instead
+        // of read once: the circuit task issues `estate_debug` only after
+        // `write_region_debug`'s reply lands, and a test read queued ahead of
+        // that would see the flag before it moved.
+        assert!(
+            !physics_flag_reaches(&frame, false).await,
+            "the commands module is present, so the worker stopped"
+        );
+
+        // A stranger's packet, with different words: the gate refuses it and
+        // every value above stands.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        message.param_list.clear();
+        for parameter in ["0", "1", "0"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        send(&other, &message, 4).await;
+        // The refusal is the absence of a write, so the window is polled and
+        // every read inside it has to agree: the stranger's packet travels
+        // through the circuit task and could otherwise land behind this read,
+        // the race `physics_flag_held` was added for.
+        region_debug_held(&frame, Duration::from_millis(500)).await;
+        harness.finish().await.unwrap();
+    }
+
+    /// The same (260) `setregiondebug` request on a region whose config refuses
+    /// the commands module (Q741): `[Modules]
+    /// Setup_SceneCommandsModule=disabled`, the one word
+    /// `RegionModulesControllerPlugin.cs` 352-356 skips a non-shared module
+    /// on, so the pin's `Scene.RequestModuleInterface<ISceneCommandsModule>()`
+    /// (1646) answers null and `HandleEstateDebugRegionRequest`'s
+    /// `if (scm != null)` (1648) does not run. The stored half is
+    /// unconditional — the pin's own comment at 1643 says it "pauses or resumes
+    /// the scripts whether or not the scene commands module is loaded" — so the
+    /// three flags and `Scene.ScriptsEnabled` still land, and the physics
+    /// worker keeps stepping.
+    ///
+    /// This is the fixture's `debug all-on commands-absent` row driven through
+    /// the real packet instead of reflection: that row records
+    /// `disable_physics=True disable_scripts=True disable_collisions=True
+    /// scripts_before=True scripts_after=False physics_before=True
+    /// physics_after=True`, and its `commands-present` twin records
+    /// `physics_after=False`. The test above is that twin.
+    ///
+    /// Hardcoding `true` for `commands_present` at the call site leaves this
+    /// red while every other test stays green: the worker's flag would move to
+    /// disabled by the `(!disablePhysics).ToString()` key. Hardcoding `false`
+    /// leaves the test above red. The configured value therefore reaches
+    /// `estate_debug` from the config and not from a literal.
+    #[tokio::test]
+    async fn a_260_setregiondebug_packet_with_the_module_disabled_keeps_the_worker_stepping() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_commands_module_disabled(Some(Arc::clone(&frame))).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The row's `physics_before` and the fresh model's four values. The
+        // read is `estate_debug` with the module absent, which changes nothing.
+        assert!(
+            frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the worker starts stepping"
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert!(scripts, "a fresh model leaves scripts on");
+        assert!(!model.settings.disable_physics);
+        assert!(!model.settings.disable_scripts);
+        assert!(!model.settings.disable_collisions);
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregiondebug".to_vec();
+        // All three on, the fixture's `all-on` input: parameter 0 is
+        // `scripted`, 1 `collisionEvents` and 2 `physics`
+        // (`LLClientView.cs` 11207-11209), and `"1"` is true in
+        // `convertParamStringToBool`'s table (6494).
+        for parameter in ["1", "1", "1"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (model, scripts) = landed(&frame).await;
+        assert!(model.settings.disable_scripts, "parameter 0 stored");
+        assert!(model.settings.disable_collisions, "parameter 1 stored");
+        assert!(model.settings.disable_physics, "parameter 2 stored");
+        assert!(
+            !scripts,
+            "Scene.ScriptsEnabled moves with the module absent, as 1644 does"
+        );
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 1 << 12, "collisions are disabled");
+        assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
+        assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+
+        // The row's `physics_after`, and the assertion the review asked for:
+        // the configured value reached `estate_debug`, so the worker never
+        // moved. A literal `true` at the call site fails here. The flag is
+        // held across a window rather than read once, because there is no
+        // value to wait for: a wrong call site's `set_physics` would be in
+        // the frame's queue inside the window, and this test's own read can
+        // be the one queued ahead of it.
+        physics_flag_held(&frame, Duration::from_millis(500)).await;
+        harness.finish().await.unwrap();
+    }
+
+    /// The worker's physics flag, read until it reaches `want` or a deadline
+    /// passes.
+    ///
+    /// The routed request's second half is issued by the circuit task only
+    /// after the first half's reply lands, and [`TerrainFrame::request`] puts
+    /// both on one FIFO channel, so a test that reads the flag the moment the
+    /// model shows the stored write can have its read queued ahead of the
+    /// production one and see the value before it moves. Waiting for the
+    /// value removes that race and keeps both mutations: a call site
+    /// hardcoding `false` never reaches `false`, and one hardcoding `true`
+    /// reaches the wrong value and never the one a present module leaves.
+    async fn physics_flag_reaches(frame: &Arc<TerrainFrame>, want: bool) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let flag = frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            if flag == want {
+                return flag;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the worker's physics flag never reached {want}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Assert the worker's physics flag stays `true` for `window`.
+    ///
+    /// The commands-module-absent request's second half changes nothing, so
+    /// unlike [`physics_flag_reaches`] there is no value to wait for and no
+    /// completion to observe. What proves the configured value reached
+    /// `estate_debug` is that the flag does not move, and a single read cannot
+    /// show that: a wrong call site's `set_physics` may already be behind this
+    /// test's read on the frame's queue. Every read inside the window has to
+    /// agree, so a literal `true` at the call site reddens the test on its
+    /// second read at the latest.
+    async fn physics_flag_held(frame: &Arc<TerrainFrame>, window: Duration) {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            assert!(
+                frame
+                    .estate_debug(false, false)
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap(),
+                "the commands module is absent, so the worker kept stepping"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Assert the estate owner's stored values, the scripts value and the
+    /// worker's physics flag all stand for `window`.
+    ///
+    /// A refusal is the absence of a write, and a single read cannot show that:
+    /// the refused packet travels through the circuit task and reaches the
+    /// frame's queue behind this test's read, so a gate that stopped refusing
+    /// could land its write after the one read and leave the block green. This
+    /// is [`physics_flag_held`] for the stored half, for the same reason, and
+    /// the values it holds are the owner request's: `["1", "0", "y"]` stores
+    /// scripts and physics, leaves collisions, and moves `ScriptsEnabled` off.
+    async fn region_debug_held(frame: &Arc<TerrainFrame>, window: Duration) {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+            assert!(
+                model.settings.disable_scripts,
+                "a refused agent stores nothing"
+            );
+            assert!(
+                !model.settings.disable_collisions,
+                "a refused agent stores nothing"
+            );
+            assert!(
+                model.settings.disable_physics,
+                "a refused agent stores nothing"
+            );
+            assert!(!scripts, "a refused agent moves no scripts value");
+            assert!(
+                !frame
+                    .estate_debug(false, false)
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap(),
+                "a refused agent leaves the worker alone"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The frame's model and scripts value once the routed request has landed:
+    /// polled, because the closure answers on the circuit's own task and the
+    /// write runs on the frame thread.
+    ///
+    /// "Landed" here is the request's **first** half only — the stored write.
+    /// The circuit task issues the second (`estate_debug`) after this reply,
+    /// so a caller that needs the worker's state waits for it with
+    /// [`physics_flag_reaches`] or [`physics_flag_held`] rather than reading
+    /// the flag once from here.
+    async fn landed(frame: &Arc<TerrainFrame>) -> (ferroan_scene::RegionInfoModel, bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = frame.region_info_state().unwrap().wait().await.unwrap();
+            if state.0.settings.disable_physics {
+                return state;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the routed request never landed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The (260) read's production routing: a `getinfo` packet on an admitted
+    /// circuit that may issue estate commands reaches the frame through the
+    /// login-scene closure `dispatch_circuits` installs, and the viewer that
+    /// asked gets the whole reply on its own socket — the `estateupdateinfo`
+    /// packet with both of its ids nil (`LLClientView.cs` 6698-6701) and the
+    /// four `setaccess` lists carrying the asker's id and the session the
+    /// circuit stamps (6518-6519). A stranger's packet reaches the same closure
+    /// and gets nothing at all, the silent return at 11029.
+    ///
+    /// Neither end of the pair covers the arm that joins them: the client's
+    /// `estate_info_request_posts_the_invoice` posts the call into a recording
+    /// scene, and the frame's
+    /// `the_estate_floater_reaches_only_the_client_that_asked` builds the
+    /// packets without a circuit. Deleting the gate arm would leave both green
+    /// while production answered a stranger's `getinfo` with the region's
+    /// estate.
+    #[tokio::test]
+    async fn a_260_getinfo_packet_replies_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The request's method name is `getinfo`
+        // (`estate_owner_message::estate_info_invoice`); the reply's first
+        // packet is the `estateupdateinfo` one.
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"getinfo\0".to_vec();
+        message.method_data.invoice = Uuid::from_u128(0xe1);
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 4).await;
+
+        let replies = floater_datagrams(&socket, 5).await;
+        // The measured bytes and not the constants the builder writes: this test
+        // reads the reply off a real socket, so comparing it with the value
+        // `estate_floater` put there would pass whatever those held. The pin's
+        // `Utils.StringToBytes` appends the terminator (6701 and 6521), so the
+        // wire carries `11` over seventeen bytes and `0a` over ten, which is
+        // what the fixture's two `reencoded` rows read at the method's offset.
+        assert_eq!(
+            replies[0].method_data.method,
+            b"estateupdateinfo\0".to_vec()
+        );
+        assert_eq!(replies[0].method_data.invoice, Uuid::from_u128(0xe1));
+        assert_eq!(replies[0].agent_data.agent_id, Uuid::nil(), "6698-6701");
+        assert_eq!(replies[0].agent_data.session_id, Uuid::nil(), "6698-6701");
+        let methods: Vec<Vec<u8>> = replies[1..]
+            .iter()
+            .map(|reply| reply.method_data.method.clone())
+            .collect();
+        let lists: Vec<u8> = b"setaccess\0".to_vec();
+        assert!(
+            methods.iter().all(|method| **method == lists),
+            "the four lists follow the detail packet"
+        );
+        for reply in &replies[1..] {
+            assert_eq!(reply.agent_data.agent_id, owner.agent_id, "6518");
+            assert_eq!(
+                reply.agent_data.session_id, owner.session_id,
+                "the circuit stamps it"
+            );
+            assert_eq!(reply.method_data.invoice, Uuid::from_u128(0xe1));
+        }
+
+        // A stranger's `getinfo` answers nothing at all: no packet, no alert.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        assert_eq!(
+            floater_datagrams_quiet(&other).await,
+            0,
+            "a refused agent gets no reply at all"
+        );
+        harness.finish().await.unwrap();
     }
 
     /// The circuit's login callback keeps the frame, and therefore a backup
@@ -9405,6 +10062,27 @@ mod tests {
             .await
         }
 
+        /// The commands-module-absent harness (Q741): the region config names
+        /// `[Modules] Setup_SceneCommandsModule=disabled`, the one word
+        /// `RegionModulesControllerPlugin.cs` 352-356 skips a non-shared
+        /// module on, so `RegionConfig::scene_commands_module` is false and the
+        /// login-scene closure hands `set_region_debug` a false
+        /// `commands_present`. A stock region names no key and loads the
+        /// module, which is what every other harness here runs.
+        async fn with_commands_module_disabled(scene: Option<Arc<TerrainFrame>>) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                false,
+                "[Modules]\nSetup_SceneCommandsModule=disabled\n".to_string(),
+            )
+            .await
+        }
+
         /// [`Harness::with_scene`] with ini sections appended after the god
         /// settings, for a test whose wiring reads keys the fixed ini does not
         /// carry.
@@ -9915,6 +10593,56 @@ mod tests {
         .await
         .unwrap();
         found
+    }
+
+    /// Every `EstateOwnerMessage` datagram on a socket until `count` have been
+    /// seen, in wire order. An estate floater reply is five or six task packets
+    /// behind the circuit's throttle, so the window is generous beside
+    /// `wait_packet`'s three seconds; every other packet an arrival sends is
+    /// read and dropped.
+    async fn floater_datagrams(
+        socket: &tokio::net::UdpSocket,
+        count: usize,
+    ) -> Vec<ferroan_protocol::msgs::EstateOwnerMessage> {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let mut found = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            while found.len() < count {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != EstateOwnerMessage::ID {
+                    continue;
+                }
+                found.push(packet.decode::<EstateOwnerMessage>().unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        found
+    }
+
+    /// How many `EstateOwnerMessage` datagrams reach a socket in three seconds.
+    /// The negative half of the routing test: a refused agent's `getinfo`
+    /// answers nothing, so this counts what must not arrive, and the window is
+    /// the one the write's stranger row uses.
+    async fn floater_datagrams_quiet(socket: &tokio::net::UdpSocket) -> usize {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let mut count = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    if parse_packet(&bytes[..len]).unwrap().id == EstateOwnerMessage::ID {
+                        count += 1;
+                    }
+                }
+                Ok(Err(error)) => panic!("the refused agent's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        count
     }
 
     #[tokio::test]
@@ -11774,6 +12502,94 @@ mod tests {
             };
             assert_eq!(departure.pose.always_run, enabled);
         }
+    }
+
+    /// The number of `RegionHandshake` packets one feed holds, draining it — the
+    /// read `region_info_write::tests::handshakes` makes for Q621's fan-out.
+    fn feed_handshake_count(feed: &ferroan_scene::terse::ViewerFeed) -> usize {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::RegionHandshake(_)))
+            .count()
+    }
+
+    /// Q623 (P5.18d): the `texturecommit` call reaches the region's empty
+    /// handler and resends no handshake. `HandleCommitEstateTerrainTextureRequest`
+    /// (EstateManagementModule.cs 715–718) is empty — its one line is the
+    /// commented-out `sendRegionHandshakeToAll()` (717) — so a commit changes no
+    /// setting and fans no packet out, where the `texturedetail` and
+    /// `textureheights` writes do (Q621's worker test in
+    /// `region_info_write::tests`). The case carries no estate gate
+    /// (LLClientView.cs 11092–11094), so the handler accepts any client's commit
+    /// and answers `Applied`, where the gated terrain arms refuse a call the
+    /// login-scene closure should have routed. The positive control runs the
+    /// frame's own fan-out and counts it, so the commit's silence is the empty
+    /// handler's and not a builder or feed that never records.
+    #[tokio::test]
+    async fn the_texture_commit_call_is_accepted_and_resends_no_handshake() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let agent = Uuid::from_u128(623);
+        // One open viewer, attached the way region_info_write's helper does:
+        // `is_open` is the only gate `send_region_handshake_to_all` applies.
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Terrain".to_owned(),
+                last_name: "Commit".to_owned(),
+                title: String::new(),
+                visual_params: vec![1, 2, 3],
+                texture: vec![4, 5],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        // A builder for the fan-out; the test reads the feed, not the builder.
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &ferroan_scene::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // Positive control: the frame's own fan-out reaches the viewer, so the
+        // feed counts a resend when one happens.
+        frame
+            .send_region_handshake_to_all(ferroan_scene::TerrainSettings::default())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            feed_handshake_count(&feed),
+            1,
+            "the control fan-out reaches the viewer"
+        );
+
+        // The commit: accepted by the empty handler, and it fans nothing out.
+        let reply = scene_call(&frame, agent, SceneCall::CommitEstateTerrainTexture)
+            .reply()
+            .await
+            .unwrap();
+        assert!(
+            matches!(reply, SceneReply::Applied),
+            "the empty handler accepts the commit: {reply:?}"
+        );
+        assert_eq!(
+            feed_handshake_count(&feed),
+            0,
+            "the commit resends no handshake (EstateManagementModule.cs 715–718)"
+        );
     }
 
     /// A returning `UpdateAgent`'s animator fields go through the frame's
@@ -13926,6 +14742,135 @@ mod tests {
             installed.cells().iter().all(|cell| *cell == 100.0),
             "the frame's baseline is the store's `bakedterrain` row (100.0), not the 21.0 terrain row the startup copy would hold: {:?}",
             &installed.cells()[..4]
+        );
+    }
+
+    /// A server config with an optional `[EstateManagement]` section appended,
+    /// for the two ignore keys `estate_access_ignores` reads under it.
+    fn estate_config(estate_management: &str) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n{estate_management}"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// A stored estate row with both deny bits on and everything else at the
+    /// pin's fresh values, the row a region whose operators stored the bits
+    /// loads.
+    fn stored_deny_row() -> ferroan_scene::StoredEstate {
+        ferroan_scene::StoredEstate {
+            estate_id: 120,
+            regions: Vec::new(),
+            name: "Deny".to_owned(),
+            owner: Uuid::nil(),
+            abuse_email: String::new(),
+            parent_estate_id: 1,
+            price_per_meter: 1,
+            redirect_grid_x: 0,
+            redirect_grid_y: 0,
+            billable_factor: 0.0,
+            sun_position: 0.0,
+            allow_landmark: true,
+            allow_parcel_changes: true,
+            allow_set_home: true,
+            use_global_time: false,
+            fixed_sun: false,
+            allow_voice: true,
+            allow_direct_teleport: false,
+            deny_anonymous: true,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            block_dwell: false,
+            estate_skip_scripts: false,
+            reset_home_on_teleport: false,
+            tax_free: false,
+            public_access: true,
+            deny_minors: true,
+            allow_environment_override: false,
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed_experiences: Vec::new(),
+            key_experiences: Vec::new(),
+            blocked_experiences: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    /// The `DoDeny` factor the estate word reads: the pin's `GetEstateFlags`
+    /// (2360-2405) reads the `DenyAnonymous` and `DenyMinors` properties,
+    /// whose getters (EstateSettings.cs 156-159, 236-239) fold `DoDeny*`
+    /// (307-308) into the stored bits, and `EstateManagementModule.RegionLoaded`
+    /// (122-123) replaces the `true` initialisers with the negations of the
+    /// two `[EstateManagement]` ignore keys at region load. The shipped
+    /// `RegionServerDefaults.ini` 636-645 carries the section with both keys
+    /// commented out, so a stock region stores the bits and does not answer
+    /// them; a config without the section enforces (the module's field
+    /// initialisers, 60-61); and each factor folds its own key only —
+    /// `DoDenyAnonymous` from `IgnoreEstatePaymentAccessControl` (123). This
+    /// drives `region_info_model_for` over a stored row with both bits on and
+    /// the three config shapes, reading the word `estateupdateinfo`'s
+    /// parameter 3 carries; the fixture's two `DoDeny` rows measure the same
+    /// suppression on the pin's own property.
+    #[test]
+    fn the_estate_word_folds_the_deny_factor_the_config_carries() {
+        let stored = stored_deny_row();
+
+        // Stock: the section present, both keys absent, as the shipped ini
+        // carries them commented out.
+        let stock = estate_config("[EstateManagement]\nAllowRegionRestartFromClient=true\n");
+        let word = region_info_model_for(&stock, None, Some(&stored)).estate_flags();
+        assert_eq!(
+            word & (1 << 23),
+            0,
+            "a stock region does not answer the stored DenyAnonymous"
+        );
+        assert_eq!(
+            word & (1 << 30),
+            0,
+            "a stock region does not answer the stored DenyMinors"
+        );
+
+        // No section: the module's field initialisers keep both ignores
+        // false, so both stored bits are answered.
+        let bare = estate_config("");
+        let word = region_info_model_for(&bare, None, Some(&stored)).estate_flags();
+        assert_ne!(
+            word & (1 << 23),
+            0,
+            "without the section DenyAnonymous is answered"
+        );
+        assert_ne!(
+            word & (1 << 30),
+            0,
+            "without the section DenyMinors is answered"
+        );
+
+        // One key false and the other absent: each factor folds its own key,
+        // and the absent payment key keeps its `GetBoolean` default of true.
+        let mixed = estate_config("[EstateManagement]\nIgnoreEstateMinorAccessControl=false\n");
+        let word = region_info_model_for(&mixed, None, Some(&stored)).estate_flags();
+        assert_ne!(
+            word & (1 << 30),
+            0,
+            "IgnoreEstateMinorAccessControl=false answers DenyMinors"
+        );
+        assert_eq!(
+            word & (1 << 23),
+            0,
+            "an absent payment key still ignores DenyAnonymous"
         );
     }
 

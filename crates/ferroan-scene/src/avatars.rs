@@ -278,10 +278,29 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// parcel access and ban lists, built by the frame for the requesting
+    /// viewer (`LandObject.SendAccessList` 1075-1113,
+    /// `LLClientView.SendLandAccessListData` 6895-6920). C# writes it on the
+    /// task category, reliable and zero-coded (`OutPacket`, 6917); the packet
+    /// class defaults the reliable flag and the template marks 216 zerocoded,
+    /// which is what the circuit's default encoding gives.
+    AccessListReply(Box<ferroan_protocol::msgs::ParcelAccessListReply>),
     /// `LLClientView.SendAttachedSoundGainChange` (3341–3348): one viewer's
     /// attached-sound volume. `SceneObjectPart.AdjustSoundGain`
     /// (`SceneObjectPart.cs` 2209–2220) sends one to every root client.
     AttachedSoundGainChange(AttachedSoundGainChange),
+    /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
+    /// floater's reply — the `estateupdateinfo` packet or one `setaccess`
+    /// list — built by [`crate::estate_floater::estate_floater`] for the one
+    /// client that opened the floater. C# writes both through
+    /// `LLClientView.OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6563 and 6724), so this rides the task outbox reliable and zero-coded
+    /// as the template marks 260. On the `setaccess` packets the frame stamps
+    /// `AgentID` and `TransactionID` and leaves `SessionID` nil; the
+    /// `estateupdateinfo` packet leaves both ids nil (6698-6701), so the
+    /// circuit stamps a session into neither.
+    EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

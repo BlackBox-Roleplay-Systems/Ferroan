@@ -1238,3 +1238,142 @@ fn the_getters_literals_match_the_committed_measurement() {
         "the script's F() spelling is not the measured GMT clock"
     );
 }
+
+/// Q245's review FIX 1, end to end through the answer path this file owns:
+/// the script reads `llGetTime` **itself**, in the fresh `state_entry` a reset
+/// and a state change put it in, and the frame answers each read from the mark
+/// the script thread's `apply_reset` restarts. The recording above cannot carry
+/// this — `time.lsl` never resets — and `tests/reset_run.rs` reads the shared
+/// mark rather than the answer, so the two halves meet here.
+///
+/// The pin's lines: `RuntimeState.Reset` ends in `ResetRuntime`
+/// (`RuntimeState.cs` 446, 565-569 — `OtherRuntime` to 0 and
+/// `StartTimeOnSimulator` to the clock's reading now), `Interpreter.Reset`
+/// runs that before `OnScriptReset`'s `ThrottleScriptResets`
+/// (`Interpreter.cs` 122-127, `LSLSystemAPI.cs` 691-697, 867-890), and
+/// `StateChangePrep` never calls `ResetRuntime` (`RuntimeState.cs` 520-537).
+/// So a reset's run time starts again at the reset moment and a state change
+/// leaves the mark where the start put it; the three literals below are the
+/// millisecond spans those two rules give on this frozen clock, and a seam
+/// that left the mark at the region start answers 2000 and 3500 instead of 0
+/// and 1500.
+const RESET_TIME_SCRIPT: &str = r#"
+default
+{
+    state_entry()
+    {
+        llListen(7, "", NULL_KEY, "");
+        llSay(0, "entry t=" + (string)((integer)(llGetTime() * 1000.0)));
+    }
+    listen(integer channel, string name, key id, string message)
+    {
+        if (message == "d:reset") llResetScript();
+        else if (message == "d:change") state other;
+    }
+}
+state other
+{
+    state_entry()
+    {
+        llListen(7, "", NULL_KEY, "");
+        llSay(0, "other t=" + (string)((integer)(llGetTime() * 1000.0)));
+    }
+}
+"#;
+
+#[test]
+fn a_reset_restarts_the_run_time_the_script_reads() {
+    let frame = time_frame(None, None);
+    let thread = time_thread(&frame);
+    let item = Uuid::from_u128(TIME_ITEM);
+    thread.set_region_clock(Some(TIME_BASE_MS)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: item,
+                part_id: Uuid::from_u128(TIME_ROOT_UUID),
+                asset_id: Uuid::nil(),
+            },
+            RESET_TIME_SCRIPT.as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let says = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the region start did not finish");
+            says
+        }
+        other => panic!("the reset run did not start: {other:?}"),
+    };
+    // The frozen start reads exactly 0, as the pin's fresh `RuntimeState` does
+    // (`RuntimeState.cs` 403), and the start's own batch is the one line.
+    assert_eq!(
+        says.len(),
+        1,
+        "the start said {} lines, not one",
+        says.len()
+    );
+    let start = recv_say(&rx, "start");
+    // The lines are compared as text, not bytes: the script casts every
+    // reading to an integer first, so each is ASCII and the compare is exact
+    // while a failure reads as the two spellings.
+    assert_eq!(
+        String::from_utf8_lossy(&start.message),
+        "entry t=0",
+        "the fresh script's own llGetTime is not 0"
+    );
+
+    // Two engine-clock seconds, then the reset. The freeze comes first, as
+    // the script-time section's loop does: the thread runs due work before it
+    // takes the next command.
+    let after_reset = TIME_BASE_MS + 2_000;
+    thread.set_region_clock(Some(after_reset)).unwrap();
+    thread
+        .post_listen(item, TIME_CHANNEL, TIME_DRIVER, TIME_DRIVER_KEY, b"d:reset")
+        .unwrap();
+    pump(&thread, item, after_reset);
+    let said = recv_say(&rx, "reset");
+    assert_eq!(
+        String::from_utf8_lossy(&said.message),
+        "entry t=0",
+        "the fresh state_entry of a reset reads the run time from the region \
+         start, not from the reset"
+    );
+
+    // The span then measures from the reset: 1500 ms of engine clock at the
+    // next reading, where a mark left at the region start would read 3500.
+    let after_change = TIME_BASE_MS + 3_500;
+    thread.set_region_clock(Some(after_change)).unwrap();
+    thread
+        .post_listen(
+            item,
+            TIME_CHANNEL,
+            TIME_DRIVER,
+            TIME_DRIVER_KEY,
+            b"d:change",
+        )
+        .unwrap();
+    pump(&thread, item, after_change);
+    let said = recv_say(&rx, "state change");
+    assert_eq!(
+        String::from_utf8_lossy(&said.message),
+        "other t=1500",
+        "the new state's own llGetTime does not measure from the reset, or the \
+         state change moved the mark it measures from"
+    );
+    assert_runtime(&thread, item, 1.5, "the state change's read");
+}

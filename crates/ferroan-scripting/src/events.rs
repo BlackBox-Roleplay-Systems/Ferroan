@@ -71,6 +71,7 @@
 //! arm makes first.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::detect::DetectVars;
 
@@ -554,11 +555,59 @@ pub struct DataserverPost {
 /// copy.
 pub const POST_DATASERVER_BYTES: usize = 1024 * 1024;
 
+/// The four values one posted `link_message` event carries: the sender's link
+/// number, `num`, `str` and `id`, in the order the pin's call builds them
+/// (`LSLSystemAPI.cs` 3081-3082 at Pin10 `7dbaf74dd6` — `m_host.LinkNum`,
+/// `num`, `str ?? string.Empty`, `id ?? UUID.Zero.ToString()`) and the order
+/// the handler's own parameters are in (`SupportedEventList.cs` 181-186:
+/// `{Integer, Integer, String, Key}`, the engine's declaration the same,
+/// `builtins.txt` 1640 at SLua `a02d459a`). The event's detect array is the
+/// empty one the call builds (`new DetectParams[0]`, 3083): a `PostedEvent`
+/// posted without records carries `DetectVars::empty`
+/// (`PhloxEngine.ConvertDetectParams`, 2477-2479), so the payload carries no
+/// array of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkMessagePost {
+    /// The sender prim's link number, the pin's `m_host.LinkNum` — not the
+    /// link number the call targeted. Phlox sends it as it is; YEngine sends
+    /// 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a divergence the
+    /// pin's Phlox reference does not have and this row does not reproduce.
+    pub sender_link: i32,
+    /// The call's `num`.
+    pub num: i32,
+    /// The call's `str`, empty when the pin's caller passed none. At most
+    /// [`POST_LINK_TEXT_BYTES`] bytes. Shared, not owned: the frame's fan-out
+    /// offers one message to every LSL item of the targeted prim, and a `Vec`
+    /// here would copy the whole text once per item. The cap is enforced in
+    /// front of that fan-out — `TerrainFrame::post_link_message` refuses an
+    /// oversized `str` before it walks the prim's items, so one post reads as
+    /// one refusal — and again inside `ScriptThread::post_link_message`, on
+    /// every post that reaches the thread from elsewhere. Cloning this field
+    /// is a reference count, so the walk's cost stays in the items and the
+    /// bound fixes what one fan-out can hold.
+    pub text: Arc<[u8]>,
+    /// The call's `id`, the zero key when the pin's caller passed none.
+    pub key: [u8; 16],
+}
+
+/// The cap on a posted `link_message` event's `str` bytes. Ferroan's own
+/// bound, not the pin's: `llMessageLinked` builds its `EventParams` from the
+/// caller's string and bounds no text (`LSLSystemAPI.cs` 3076-3089), so the
+/// only ceiling the pin has is the engine's script memory limit. 1,048,576 is
+/// the script-chunk buffer bound (`script.chunk-bytes`, `executor.rs`'s
+/// `CHUNK_BYTES`), the number the other script-supplied-text bounds reuse
+/// (`script.json-bytes`, `script.scene-list-bytes`), and it is the bound a
+/// string built at runtime already answers to on every other boundary. A post
+/// past it is refused before the command queues and reported under
+/// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
+pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
-/// (Q375), or an `email` event with the mail's five (Q273a).
+/// (Q375), a `link_message` event with the pin's four (Q243), or an `email`
+/// event with the mail's five (Q273a).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -580,6 +629,12 @@ pub enum SessionPost {
     /// marked, as the pin's `PostDataserverToPrim` posts them
     /// (`PhloxEngine.cs` 2137-2163).
     Dataserver(DataserverPost),
+    /// A `link_message` event, with the four values its `link_message()`
+    /// handler reads and the empty detect array the pin's call builds (Q243):
+    /// the region posts one to every script of the targeted prim, as
+    /// `PostObjectEvent` posts one to the prim's lane and `DrainPrimLane` to
+    /// every LSL item in it (`PhloxEngine.cs` 1968-2059).
+    LinkMessage(LinkMessagePost),
     /// An `email` event, with the five values its `email()` handler reads
     /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
     /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
@@ -591,16 +646,18 @@ pub enum SessionPost {
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
-    /// the asker's own `dataserver` copy and an `email` event ordinary ones,
-    /// and a `dataserver` copy marked as another script's answer the
-    /// other-answer kind the half-depth pre-check drops
+    /// the asker's own `dataserver` copy, a `link_message` and an `email`
+    /// event ordinary ones, and a `dataserver` copy marked as another
+    /// script's answer the other-answer kind the half-depth pre-check drops
     /// (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) | Self::Object(_) | Self::Email(_) => {
-                Posted::Ordinary
-            }
+            Self::Listen(_)
+            | Self::RemoteData(_)
+            | Self::Object(_)
+            | Self::LinkMessage(_)
+            | Self::Email(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -624,6 +681,8 @@ enum PostPayload {
     Object(ObjectPost),
     /// A `dataserver` event's two values (Q375).
     Dataserver(DataserverPost),
+    /// A `link_message` event's four values (Q243).
+    Link(LinkMessagePost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
 }
@@ -642,6 +701,8 @@ pub enum PostRef<'a> {
     Object(&'a ObjectPost),
     /// A `dataserver` event, with its two values (Q375).
     Dataserver(&'a DataserverPost),
+    /// A `link_message` event, with its four values (Q243).
+    LinkMessage(&'a LinkMessagePost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
 }
@@ -697,9 +758,26 @@ impl PostedQueue {
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
             Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
+            Some(Some(PostPayload::Link(link))) => Some(PostRef::LinkMessage(link)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             None => None,
         }
+    }
+
+    /// The front event itself, without taking it: the kind the admission rules
+    /// acted on and the detect array it carries (Q243).
+    ///
+    /// P4.19e's recording names the empty detect array as one of its
+    /// observations, and a link message's `detect … 0` line is read back here:
+    /// every session post is queued as `PostedEvent::new`, which carries
+    /// [`crate::detect::DetectVars::empty`], the array `ConvertDetectParams`
+    /// answers for the `new DetectParams[0]` the pin's `llMessageLinked`
+    /// builds (`PhloxEngine.cs` 2477-2479, `LSLSystemAPI.cs` 3083). Ferroan's
+    /// array is not optional, so the recording's other case — a post that
+    /// carried no array at all, which the tool writes `null` — cannot arise on
+    /// this side; an empty one is the whole of what a link message carries.
+    pub fn front_event(&self) -> Option<&PostedEvent> {
+        self.kinds.items.front()
     }
 
     /// Queue `event`. False when the admission rules drop it, which
@@ -714,6 +792,7 @@ impl PostedQueue {
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
             SessionPost::Object(object) => Some(PostPayload::Object(object)),
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
+            SessionPost::LinkMessage(link) => Some(PostPayload::Link(link)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
         };
         self.payloads.push_back(payload);
@@ -730,6 +809,7 @@ impl PostedQueue {
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
             Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
+            Some(PostPayload::Link(link)) => Some(SessionPost::LinkMessage(link)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
         }
     }
@@ -762,9 +842,10 @@ impl PostedQueue {
     /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
     /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
-    /// (Q375) and `EMAIL` for an `email` event (Q273a), as the harness's
-    /// `QueueText` spells the event types (`SupportedEventList.cs`'s
-    /// `DATASERVER`, the pin's enum member at 32).
+    /// (Q375), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for an
+    /// `email` event (Q273a), as the harness's `QueueText` spells the event
+    /// types (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member
+    /// at 32).
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -772,6 +853,7 @@ impl PostedQueue {
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
             Some(PostPayload::Object(object)) => object.event.name(),
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
+            Some(PostPayload::Link(_)) => "LINK_MESSAGE",
             Some(PostPayload::Email(_)) => "EMAIL",
         })
     }
@@ -953,16 +1035,17 @@ mod tests {
     /// Replays one section's queued posts into the Rust event queue. Every `queue`
     /// line is a post the recording says Phlox queued and the Rust queue must accept,
     /// in that order; the `queued` count must be the number of those posts; and the
-    /// queue the Rust path is left with must hold the same posts. The recorded lines
-    /// it matched go to `matched`.
-    fn replay_queued_posts(section: &str, lines: &[String], matched: &mut Vec<String>) {
+    /// queue the Rust path is left with must hold the same posts. This is the one
+    /// class of observation this recording makes that `tests/reset_run.rs` does not
+    /// re-derive: the admission itself, at the queue's own bound, rather than the
+    /// scheduler's behavior on the posts.
+    fn replay_queued_posts(section: &str, lines: &[String]) {
         let mut queue = EventQueue::new();
         let mut posts = 0;
         let mut recorded_count = None;
         for line in lines {
             if let Some(rest) = line.strip_prefix("queued ") {
                 recorded_count = Some(rest.parse::<usize>().expect("a count"));
-                matched.push(format!("{section}|{line}"));
             } else if let Some(rest) = line
                 .strip_prefix("queue ")
                 .filter(|rest| !rest.starts_with("after "))
@@ -976,7 +1059,6 @@ mod tests {
                     posts + 1
                 );
                 posts += 1;
-                matched.push(format!("{section}|{line}"));
             }
         }
         assert_eq!(
@@ -995,28 +1077,23 @@ mod tests {
         );
     }
 
-    /// P4.19g's reset and state change against the Phlox recording
-    /// (`tools/script-oracle`, P4.19g). The four scripts the recording names are
-    /// the four in `reset.lsl`, byte for byte. The Rust execution path makes one
-    /// class of observation from this recording: `EventQueue`'s admission of the
-    /// posts that queued behind a sleep. Those replay here and the answers are
-    /// compared.
+    /// P4.19g's reset and state change recording (`tools/script-oracle`,
+    /// P4.19g): the fixture's integrity and the one class of observation this
+    /// file makes from it — `EventQueue`'s admission of the posts that queued
+    /// behind a sleep, at the queue's own bound.
     ///
-    /// Every other observation is a behavior the Rust scheduler does not have yet:
-    /// the clear that drops the waiting touches and signals them completed,
-    /// `state_exit` before `state_entry`, the says, the listens gone, the timer
-    /// carried into the state that has `timer()` and dropped from the one that
-    /// has none, the global that does not survive a reset, and the throttle's
-    /// 5 s sleep. Those await P4.11/Q245, the row that implements the reset and
-    /// the state change; this recording is that row's pass rule, and TASKS.md
-    /// P4.19g ("Rust matches that file") and docs/plans/PHASE4-SCRIPTING.md
-    /// P4.19g name the match it owes. Each such line is listed in `pending`
-    /// below by its recorded line. The coverage checks fail when a recorded line
-    /// is neither matched nor pending, or when a pending line is no longer
-    /// recorded, so nothing is claimed as matched that the Rust path did not
-    /// produce and nothing unclassified is left.
+    /// The behaviors the recording holds — the clear that drops the waiting
+    /// touches, `state_exit` before `state_entry`, the says, the listens gone,
+    /// the timer carried into the state that has `timer()` and dropped from the
+    /// one that has none, the global that does not survive a reset, and the
+    /// throttle's 5 s sleep — are Q245 (P4.11)'s, and its pass rule is
+    /// `tests/reset_run.rs`: that run drives the same scripts on the bound
+    /// engine under the same stimuli and clock steps and compares every recorded
+    /// line with the live state and the notes the drives handed over. This test
+    /// keeps the fixture checks (the digest, the four script hashes, the section
+    /// names) and the admission replay, which `reset_run.rs` does not re-derive.
     #[test]
-    fn the_reset_matches_the_phlox_recording() {
+    fn the_reset_recording_fixture_and_admission() {
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         // The digest is this set's own (`reset.sha256`, written by the oracle
         // beside the recording), so no other set's files are joined here.
@@ -1082,7 +1159,6 @@ mod tests {
         // queued behind a sleep. In the state change three touches queue behind the
         // 30 s sleep; in the reset two touches queue behind the 1 s sleep. The Rust
         // queue takes the same posts, in the same order, and is left with them.
-        let mut matched: Vec<String> = Vec::new();
         let section_lines = |name: &str| -> Vec<String> {
             recorded
                 .iter()
@@ -1090,101 +1166,8 @@ mod tests {
                 .map(|line| line[name.len() + 1..].to_owned())
                 .collect()
         };
-        replay_queued_posts("state-change", &section_lines("state-change"), &mut matched);
-        replay_queued_posts(
-            "globals-reset",
-            &section_lines("globals-reset"),
-            &mut matched,
-        );
-
-        // What awaits P4.11/Q245, by its recorded line. The groups are the
-        // behaviors the row names: the clear and the state order of the state
-        // change, the timer across the two state changes, the global that does
-        // not survive, and the storm's throttle. The recording carries the
-        // values; the Rust scheduler does not have the behaviors yet, and this
-        // row does not claim them. Each TIMER ran line is a handler the recorder
-        // captured as it ran, between the two state changes.
-        let pending: &[&str] = &[
-            // state-change: the listens of the state that left are released, the
-            // two waiting touches are dropped with the queue and the waking touch
-            // runs, state_exit then state_entry, and the four says.
-            "state-change|listens armed 1",
-            "state-change|event STATE_ENTRY ran",
-            "state-change|event TOUCH_START dropped",
-            "state-change|event TOUCH_START dropped",
-            "state-change|event TOUCH_START ran",
-            "state-change|event STATE_EXIT ran",
-            "state-change|event STATE_ENTRY ran",
-            "state-change|said entry",
-            "state-change|said touched",
-            "state-change|said exit",
-            "state-change|said quiet",
-            "state-change|listens after 0",
-            "state-change|queue after 0",
-            // timer: armed, ticked, carried into the state that has timer() and
-            // dropped from the one that has none.
-            "timer|timers armed 1",
-            "timer|ticks after arm 1",
-            "timer|timers kept 1",
-            "timer|ticks after keep 2",
-            "timer|timers dropped 0",
-            "timer|ticks after drop 2",
-            "timer|event STATE_ENTRY ran",
-            "timer|event TIMER ran",
-            "timer|event LISTEN ran",
-            "timer|event STATE_EXIT dropped",
-            "timer|event STATE_ENTRY ran",
-            "timer|event TIMER ran",
-            "timer|event LISTEN ran",
-            "timer|event STATE_EXIT dropped",
-            "timer|event STATE_ENTRY ran",
-            // globals-reset: the global set to 42 is back at 0, the two touches
-            // waiting on the queue are cleared without running, and no reset was
-            // throttled.
-            "globals-reset|said entry g 0",
-            "globals-reset|said set 42",
-            "globals-reset|said busy",
-            "globals-reset|cleared 2",
-            "globals-reset|said entry g 0",
-            "globals-reset|touched 0",
-            "globals-reset|reset-sleeps 0",
-            "globals-reset|event STATE_ENTRY ran",
-            "globals-reset|event LISTEN ran",
-            "globals-reset|event TOUCH_START dropped",
-            "globals-reset|event TOUCH_START dropped",
-            "globals-reset|event STATE_ENTRY ran",
-            // reset-storm: the sixth reset in one frozen clock second sleeps 5 s,
-            // once warned, and its fresh state_entry waits for the sleep.
-            "reset-storm|reset-sleeps before 0",
-            "reset-storm|resets 6",
-            "reset-storm|throttled-at 6",
-            "reset-storm|reset-sleeps 1",
-            "reset-storm|runstate Sleeping",
-            "reset-storm|wake 5000",
-            "reset-storm|warned yes",
-            "reset-storm|warned-count 1",
-            "reset-storm|entries 6",
-            "reset-storm|entries after wake 7",
-        ];
-
-        // Coverage: every recorded observation is matched by the Rust path or
-        // pending Q245, once each, and nothing else is claimed.
-        let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-        for line in pending {
-            *want.entry(*line).or_default() += 1;
-        }
-        for line in &matched {
-            *want.entry(line.as_str()).or_default() += 1;
-        }
-        let mut got: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-        for line in &recorded {
-            *got.entry(line.as_str()).or_default() += 1;
-        }
-        assert_eq!(
-            got, want,
-            "a recorded observation is neither matched by the Rust path nor pending Q245, \
-             or a pending line is no longer recorded"
-        );
+        replay_queued_posts("state-change", &section_lines("state-change"));
+        replay_queued_posts("globals-reset", &section_lines("globals-reset"));
     }
 
     /// P4.21's service-call lane against the Phlox recording (`tools/script-oracle`,
@@ -2322,6 +2305,111 @@ mod tests {
         assert_eq!(queue.pop(), Some(remote_data(b'3', 3)));
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
+    }
+
+    /// The pin's `llMessageLinked` post (Q243): the sender's link number,
+    /// `num`, `str` and the key, as `LSLSystemAPI.cs` 3081-3082 builds them at
+    /// Pin10. The key is the recording's own — every byte of
+    /// `42424242-4242-4242-4242-424242424242` is `0x42`.
+    fn link_message(sender_link: i32, num: i32, text: &[u8]) -> SessionPost {
+        SessionPost::LinkMessage(LinkMessagePost {
+            sender_link,
+            num,
+            text: Arc::from(text.to_vec()),
+            key: [0x42; 16],
+        })
+    }
+
+    /// The `link_message` events join the posted queue with the pin's four
+    /// arguments and report their recorded phrase beside the timer's, the
+    /// listen's and the remote-data one (Q243).
+    ///
+    /// Two of the recording's lines are this test's: P4.19e dumps the count of
+    /// every detect array it takes (`detect target LINK_MESSAGE 0`, `detect
+    /// plain LINK_MESSAGE 0`) and the count of every queue it reads
+    /// (`queue sender 0`, `queue target 0`, `queue plain 0`). The engine's own
+    /// post always carries an array — `llMessageLinked` builds
+    /// `new DetectParams[0]` (`LSLSystemAPI.cs` 3083) and `ConvertDetectParams`
+    /// turns even a null into `Array.Empty` (`PhloxEngine.cs` 2477-2479) — so
+    /// a post that carried records would not be this path, and a post that
+    /// carried none at all is not representable here: Ferroan's array is not
+    /// optional, and `PostedEvent::new` gives every session post
+    /// `DetectVars::empty`. The two `.detect().len()` assertions below pin that
+    /// construction and nothing more: they redden if a session post ever queued
+    /// a records-carrying event, and the accessor is not blind —
+    /// `the_queue_carries_each_events_detect_array` above reads a one-record
+    /// array back through it — so no behavioural change to the delivery can
+    /// redden them, and the array is structural here rather than observed. The
+    /// kind is the ordinary one, not an overflow kind:
+    /// past `EVENT_QUEUE_DEPTH` a link message is dropped as a listen event is
+    /// dropped (`ProcessEventQueue` 1817-1830 at Pin10), and only `on_rez`,
+    /// `state_entry`, `state_exit` and `timer` pass.
+    #[test]
+    fn the_posted_queue_keeps_link_messages() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(link_message(1, 42, b"hello")));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "LINK_MESSAGE"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(
+            queue
+                .front_event()
+                .expect("the queue holds its events")
+                .detect()
+                .len(),
+            0,
+            "the timer's event is not the empty array"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Timer),
+            "the pop is not the front"
+        );
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::LinkMessage(&LinkMessagePost {
+                sender_link: 1,
+                num: 42,
+                text: Arc::from(b"hello".to_vec()),
+                key: [0x42; 16],
+            })),
+            "the front is not the queued link message with its arguments"
+        );
+        assert_eq!(
+            queue
+                .front_event()
+                .expect("the link message is queued")
+                .detect()
+                .len(),
+            0,
+            "the link message's post does not carry the empty detect array"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(link_message(1, 42, b"hello")),
+            "the link message lost its arguments"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+
+        // The admission kind: an ordinary event, dropped past the depth.
+        let mut flooded = PostedQueue::new();
+        for _ in 0..EVENT_QUEUE_DEPTH {
+            assert!(flooded.push(listen(b'x')));
+        }
+        assert!(
+            !flooded.push(link_message(1, 1, b"full")),
+            "a link message passed the depth cap an ordinary event does not"
+        );
+        assert_eq!(
+            flooded.len(),
+            EVENT_QUEUE_DEPTH,
+            "the refused link message took a slot"
+        );
     }
 
     /// `RemovePendingTimerEvent`: a later request drops the queued timer and

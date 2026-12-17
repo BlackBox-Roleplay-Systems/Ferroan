@@ -32,25 +32,44 @@
 // test harness (SceneHelpers.SetupScene), with a fresh RegionSettings before
 // every case so each observation starts from the C# initialisers.
 //
-// generate writes fixtures/region-write/{cases.txt,digest.txt,revision.txt};
-// verify recomputes and compares. The culture is pinned to en-US: the pin's
-// String coercions parse under the current culture, and Ferroan always
-// parses en-US (docs/found/Q616.md).
+// Q796 writes one file per group: fixtures/region-write/cases/<group>.txt
+// with its own digest at fixtures/region-write/digests/<group>.txt, and
+// revision.txt beside them. The single cases.txt and digest.txt this oracle
+// wrote are gone, so two rows adding cases to different groups write nothing
+// in common. verify recomputes every group and compares each file byte for
+// byte, each digest, the pairing of the two folders and the pin. The culture
+// is pinned to en-US: the pin's String coercions parse under the current
+// culture, and Ferroan always parses en-US (docs/found/Q616.md).
 
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.Packets;
 using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
+using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.World.Estate;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+// The scene commands module the estate debug request reaches
+// (EstateManagementModule.cs 1646-1656). The pin declares it under the
+// attachments namespace — Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs
+// opens `namespace OpenSim.Region.OptionalModules.Avatar.Attachments` at line
+// 36, and PluginRegistration.cs 75 registers that fully-qualified name — so
+// the using below is the one that declares `SceneCommandsModule`, and the
+// path is not. The csproj references the pin's project; nothing is copied.
+using OpenSim.Region.OptionalModules.Avatar.Attachments;
 using OpenSim.Region.PhysicsModules.SharedBase;
 using OpenSim.Tests.Common;
+using RegionInfo = OpenSim.Framework.RegionInfo;
+using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
 public static class Program
 {
@@ -59,6 +78,12 @@ public static class Program
     static readonly UUID ManagerId = UUID.Parse("00000000-0000-0000-0000-00000000002b");
     static readonly UUID StrangerId = UUID.Parse("00000000-0000-0000-0000-00000000002c");
     static readonly UUID SomeUuid = UUID.Parse("00000000-0000-0000-0000-000000000001");
+    // The three scenes the estate debug request's cases run on (Q741): one per
+    // commands-module state, because a scene cannot unregister a module
+    // interface.
+    static readonly UUID DebugAbsentRegion = UUID.Parse("00000000-0000-0000-0000-000000000075");
+    static readonly UUID DebugCommandsRegion = UUID.Parse("00000000-0000-0000-0000-000000000076");
+    static readonly UUID DebugOptionsRegion = UUID.Parse("00000000-0000-0000-0000-000000000077");
 
     /// One region, the real estate module under test and the real permissions
     /// module behind the gate. The estate module registers before any case
@@ -124,6 +149,66 @@ public static class Program
         }
     }
 
+    /// One scene with the real estate module and an optional
+    /// `ISceneCommandsModule`, for the estate debug request's cases (Q741).
+    /// `SceneBase` keeps no removal for `ModuleInterfaces`, so a scene that
+    /// registered a commands module keeps one: each state gets its own scene.
+    /// The pin's own module goes in through `AddRegion` (`SceneCommandsModule.cs`
+    /// 66-73), which stores the scene its `SetSceneDebugOptions` reads; the
+    /// recording stand-in registers the interface directly.
+    sealed class DebugScene
+    {
+        public Scene Scene { get; }
+        public EstateManagementModule Estate { get; }
+
+        public DebugScene(string name, UUID regionId, ISceneCommandsModule commands)
+        {
+            var helpers = new SceneHelpers();
+            Scene = helpers.SetupScene(name, regionId, 1000, 1000);
+            var estate = new EstateManagementModule();
+            estate.Initialise(new IniConfigSource());
+            estate.AddRegion(Scene);
+            if (Scene.RequestModuleInterface<IEstateModule>() is not EstateManagementModule)
+                throw new InvalidOperationException("EstateManagementModule did not register");
+            if (commands is null)
+            {
+                if (Scene.RequestModuleInterface<ISceneCommandsModule>() is not null)
+                    throw new InvalidOperationException("the scene started with a commands module");
+            }
+            else if (commands is SceneCommandsModule real)
+            {
+                // The pin's own module: AddRegion is what stores m_scene, which
+                // SetSceneDebugOptions reads, so registering the interface
+                // alone would leave it null.
+                real.AddRegion(Scene);
+                if (Scene.RequestModuleInterface<ISceneCommandsModule>() is not SceneCommandsModule)
+                    throw new InvalidOperationException("SceneCommandsModule did not register");
+            }
+            else
+            {
+                Scene.RegisterModuleInterface(commands);
+                if (!ReferenceEquals(Scene.RequestModuleInterface<ISceneCommandsModule>(), commands))
+                    throw new InvalidOperationException("the commands module did not register");
+            }
+            Estate = estate;
+        }
+    }
+
+    /// Records the options dictionary the estate handler hands the commands
+    /// module (Q741), so the keys, their order and the `(!x).ToString()`
+    /// spelling are the recording's and not a reading of the source. It moves
+    /// nothing: the effects of the pin's own `SetSceneDebugOptions` are the
+    /// `SceneCommandsModule` cases'.
+    sealed class RecordingCommands : ISceneCommandsModule
+    {
+        public List<string> Calls { get; } = new();
+
+        public void SetSceneDebugOptions(Dictionary<string, string> options)
+        {
+            Calls.Add(string.Join(",", options.Select(pair => $"{pair.Key}={pair.Value}")));
+        }
+    }
+
     public static int Main(string[] args)
     {
         CultureInfo.CurrentCulture = new CultureInfo("en-US");
@@ -142,12 +227,6 @@ public static class Program
         // fixture path is absolute by then, so the switch is safe.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-        var cases = new List<string>
-        {
-            "# Q616 region-write oracle: the pinned estate module, permissions gate,",
-            "# OSD coercions and parser sniff. en-US culture pinned.",
-            $"# pin {revision}",
-        };
         World world;
         try
         {
@@ -158,66 +237,253 @@ public static class Program
             Console.Error.WriteLine($"region-write: the fixture scene failed: {error}");
             return 1;
         }
-        CoerceCases(cases);
-        UnicodeCases(cases);
-        Convert260Cases(cases);
-        Param260Cases(cases);
-        CapCases(cases, world);
-        HandlerCases(cases, world);
-        GateCases(cases, world);
-        FlagsCases(cases, world);
-        TerrainCases(cases, world);
-        TerrainConvertCases(cases);
-        SniffCases(cases);
-        RequestCases(cases, world);
 
-        // Last, so the group is a pure addition to the fixture: every line the
-        // groups above it write keeps its offset and its text.
-        WaterCases(cases, world);
+        // Q796: one group, one file. The groups keep the order they were
+        // emitted in while the recording was one file, so concatenating their
+        // rows reproduces the `cases.txt` this replaced line for line; what
+        // changes is that two rows adding cases to different groups now write
+        // different files and different digests.
+        var coerce = new CaseGroup("coerce");
+        CoerceCases(coerce.Rows);
+        var unicode = new CaseGroup("unicode");
+        UnicodeCases(unicode.Rows);
+        var convert260 = new CaseGroup("convert260");
+        Convert260Cases(convert260.Rows);
+        var param260 = new CaseGroup("param260");
+        Param260Cases(param260.Rows);
+        var cap = new CaseGroup("cap");
+        CapCases(cap.Rows, world);
+        var handler = new CaseGroup("handler");
+        HandlerCases(handler.Rows, world);
+        var gate = new CaseGroup("gate");
+        GateCases(gate.Rows, world);
+        var flags = new CaseGroup("flags");
+        FlagsCases(flags.Rows, world);
+        var terrain260 = new CaseGroup("terrain260");
+        TerrainCases(terrain260.Rows, world);
+        TerrainConvertCases(terrain260.Rows);
+        var debug = new CaseGroup("debug");
+        DebugCases(debug.Rows);
+        var sniff = new CaseGroup("sniff");
+        SniffCases(sniff.Rows);
+        var request = new CaseGroup("request");
+        RequestCases(request.Rows, world);
 
-        string text = string.Join("\n", cases) + "\n";
-        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
-            .ToLowerInvariant();
-        Directory.CreateDirectory(directory);
-        string casesPath = Path.Combine(directory, "cases.txt");
-        string digestPath = Path.Combine(directory, "digest.txt");
+        // Q715 (P5.13c) appends its three groups after the rows above, so
+        // Q616's rows keep the positions and the line numbers this fixture's
+        // comments cite and `water260` stays last.
+        var floater = new CaseGroup("floater");
+        FloaterCases(floater.Rows, world);
+        // The estate flags word `estateupdateinfo`'s parameter 3 carries. It is
+        // `GetEstateFlags` (2360-2394), which is not `GetRegionFlags`
+        // (134-191) the `RegionInfo` packet sends: the two read different
+        // fields and set different bits.
+        var estateflags = new CaseGroup("estateflags");
+        EstateFlagsCases(estateflags.Rows, world);
+        // `Utils.StringToBytes`, the one-argument overload both text parameters
+        // ride (6710, 6720), measured on the pin's own assembly.
+        var stringtobytes = new CaseGroup("stringtobytes");
+        StringToBytesCases(stringtobytes.Rows);
+
+        // Last, so the group is a pure addition to the recording: every row
+        // the groups above it write keeps its place in the concatenation.
+        var water260 = new CaseGroup("water260");
+        WaterCases(water260.Rows, world);
+
+        CaseGroup[] groups =
+        {
+            coerce, unicode, convert260, param260, cap, handler, gate, flags,
+            terrain260, debug, sniff, request, floater, estateflags,
+            stringtobytes, water260,
+        };
+        foreach (CaseGroup group in groups)
+        {
+            // A group that recorded nothing means its call stopped adding
+            // rows, which the single-file recording would have hidden inside
+            // the next group's block.
+            if (group.Rows.Count == 0)
+            {
+                Console.Error.WriteLine($"region-write: the {group.Name} group recorded no rows");
+                return 1;
+            }
+        }
+
+        // Every group file carries the same three header lines: the
+        // recording's title, its culture and the pin the run is at.
+        List<string> header = new()
+        {
+            "# Q616 region-write oracle: the pinned estate module, permissions gate,",
+            "# OSD coercions and parser sniff. en-US culture pinned.",
+            $"# pin {revision}",
+        };
+        var files = new List<CaseFile>(groups.Length);
+        foreach (CaseGroup group in groups)
+        {
+            string text = string.Join("\n", header.Concat(group.Rows)) + "\n";
+            string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
+                .ToLowerInvariant();
+            files.Add(new CaseFile(group, text, digest));
+        }
+
+        string casesDirectory = Path.Combine(directory, "cases");
+        string digestsDirectory = Path.Combine(directory, "digests");
         if (action == "generate")
         {
-            File.WriteAllText(casesPath, text, new UTF8Encoding(false));
-            File.WriteAllText(digestPath, digest + "\n", new UTF8Encoding(false));
+            Directory.CreateDirectory(casesDirectory);
+            Directory.CreateDirectory(digestsDirectory);
+            int rows = 0;
+            foreach (CaseFile file in files)
+            {
+                File.WriteAllText(
+                    Path.Combine(casesDirectory, file.Group.Name + ".txt"),
+                    file.Text,
+                    new UTF8Encoding(false));
+                File.WriteAllText(
+                    Path.Combine(digestsDirectory, file.Group.Name + ".txt"),
+                    file.Digest + "\n",
+                    new UTF8Encoding(false));
+                Console.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt {file.Group.Rows.Count} rows {file.Digest}");
+                rows += file.Group.Rows.Count;
+            }
             File.WriteAllText(
                 Path.Combine(directory, "revision.txt"), revision + "\n", new UTF8Encoding(false));
-            Console.WriteLine($"region-write: {cases.Count} lines, digest {digest}");
+            Console.WriteLine($"region-write: {files.Count} groups, {rows} rows written");
             return 0;
         }
-        if (!File.Exists(casesPath) || !File.Exists(digestPath))
+
+        // The single-file recording Q796 removed must not sit beside the
+        // per-group folders: an old citation would point a reader at it and
+        // nothing would check its bytes.
+        foreach (string stale in new[] { "cases.txt", "digest.txt" })
+        {
+            if (File.Exists(Path.Combine(directory, stale)))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: {stale} is the pre-Q796 single-file recording; remove it and regenerate");
+                return 1;
+            }
+        }
+
+        string revisionPath = Path.Combine(directory, "revision.txt");
+        if (!File.Exists(revisionPath))
         {
             Console.Error.WriteLine($"region-write: fixture missing under {directory}");
             return 1;
         }
-        string stored = File.ReadAllText(casesPath);
-        string storedDigest = File.ReadAllText(digestPath).Trim();
-        if (!stored.Equals(text, StringComparison.Ordinal) || storedDigest != digest)
+        string storedRevision = File.ReadAllText(revisionPath).Trim();
+        if (!string.Equals(storedRevision, revision, StringComparison.Ordinal))
         {
-            Console.Error.WriteLine($"region-write: fixture differs, expected {digest}");
-            string[] expectedLines = text.Split('\n');
-            string[] storedLines = stored.Split('\n');
-            for (int index = 0; index < Math.Max(expectedLines.Length, storedLines.Length); index++)
-            {
-                string expectedLine = index < expectedLines.Length ? expectedLines[index] : "<missing>";
-                string storedLine = index < storedLines.Length ? storedLines[index] : "<missing>";
-                if (!string.Equals(expectedLine, storedLine, StringComparison.Ordinal))
-                {
-                    Console.Error.WriteLine($"  line {index + 1}:");
-                    Console.Error.WriteLine($"    expected: {expectedLine}");
-                    Console.Error.WriteLine($"    stored:   {storedLine}");
-                    break;
-                }
-            }
+            Console.Error.WriteLine(
+                $"region-write: revision.txt records {storedRevision}, not the pin {revision}");
             return 1;
         }
-        Console.WriteLine($"region-write: {digest} verified");
+
+        HashSet<string> expected = new(
+            files.Select(file => file.Group.Name + ".txt"), StringComparer.Ordinal);
+        foreach (string stray in Strays(casesDirectory, expected))
+        {
+            Console.Error.WriteLine(
+                $"region-write: cases/{stray} is not a group this run recorded; remove it or add the group");
+            return 1;
+        }
+        foreach (string stray in Strays(digestsDirectory, expected))
+        {
+            Console.Error.WriteLine(
+                $"region-write: digests/{stray} is not a group this run recorded; remove it or add the group");
+            return 1;
+        }
+
+        int verified = 0;
+        foreach (CaseFile file in files)
+        {
+            string casesPath = Path.Combine(casesDirectory, file.Group.Name + ".txt");
+            string digestPath = Path.Combine(digestsDirectory, file.Group.Name + ".txt");
+            if (!File.Exists(casesPath) || !File.Exists(digestPath))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt or digests/{file.Group.Name}.txt is missing under {directory}");
+                return 1;
+            }
+            string stored = File.ReadAllText(casesPath);
+            string storedDigest = File.ReadAllText(digestPath).Trim();
+            if (!stored.Equals(file.Text, StringComparison.Ordinal)
+                || !string.Equals(storedDigest, file.Digest, StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt differs, expected {file.Digest}");
+                string[] expectedLines = file.Text.Split('\n');
+                string[] storedLines = stored.Split('\n');
+                for (int index = 0; index < Math.Max(expectedLines.Length, storedLines.Length); index++)
+                {
+                    string expectedLine = index < expectedLines.Length ? expectedLines[index] : "<missing>";
+                    string storedLine = index < storedLines.Length ? storedLines[index] : "<missing>";
+                    if (!string.Equals(expectedLine, storedLine, StringComparison.Ordinal))
+                    {
+                        Console.Error.WriteLine($"  line {index + 1}:");
+                        Console.Error.WriteLine($"    expected: {expectedLine}");
+                        Console.Error.WriteLine($"    stored:   {storedLine}");
+                        break;
+                    }
+                }
+                return 1;
+            }
+            verified += file.Group.Rows.Count;
+        }
+        Console.WriteLine($"region-write: {files.Count} groups, {verified} rows verified");
         return 0;
+    }
+
+    /// One group's rows, in the order the oracle emits them (Q796). The
+    /// recording is one file per group, so a group is the unit two pull
+    /// requests stop sharing.
+    sealed class CaseGroup
+    {
+        public CaseGroup(string name)
+        {
+            Name = name;
+        }
+
+        public string Name { get; }
+
+        public List<string> Rows { get; } = new();
+    }
+
+    /// One group's recomputed file text and its SHA-256, the two things
+    /// `verify` compares against the committed pair.
+    sealed class CaseFile
+    {
+        public CaseFile(CaseGroup group, string text, string digest)
+        {
+            Group = group;
+            Text = text;
+            Digest = digest;
+        }
+
+        public CaseGroup Group { get; }
+
+        public string Text { get; }
+
+        public string Digest { get; }
+    }
+
+    /// The `.txt` names `directory` holds that `expected` does not, sorted.
+    /// A group the oracle stopped emitting leaves its pair behind, and a
+    /// hand-written file would otherwise be read by nothing and checked by
+    /// nothing.
+    static string[] Strays(string directory, HashSet<string> expected)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return Array.Empty<string>();
+        }
+        return Directory
+            .GetFiles(directory)
+            .Select(Path.GetFileName)
+            .Where(name => name is not null && !expected.Contains(name))
+            .Select(name => name!)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
     }
 
     /// The ten fields both write methods touch, in the pin's assignment
@@ -1468,6 +1734,117 @@ public static class Program
         }
     }
 
+    /// The estate debug request (Q741): the private
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1633-1656) on the pin's own scene, with the commands module absent,
+    /// present and recording. Every row carries the three stored flags and
+    /// both scene values before and after, so a request that stored one flag
+    /// under another name, moved `ScriptsEnabled` with the wrong flag, or
+    /// changed `PhysicsEnabled` without the module cannot match. The six
+    /// inputs cover each flag alone and the three together: the mapping from
+    /// parameter to field is the rows', not the source's.
+    static void DebugCases(List<string> cases)
+    {
+        MethodInfo method = typeof(EstateManagementModule).GetMethod(
+            "HandleEstateDebugRegionRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (method == null)
+        {
+            throw new InvalidOperationException("HandleEstateDebugRegionRequest was not found");
+        }
+
+        var absent = new DebugScene("DebugAbsent", DebugAbsentRegion, null);
+        var commands = new DebugScene("DebugCommands", DebugCommandsRegion, new SceneCommandsModule());
+        var recording = new RecordingCommands();
+        var options = new DebugScene("DebugOptions", DebugOptionsRegion, recording);
+        cases.Add(
+            $"debug module absent -> {absent.Scene.RequestModuleInterface<ISceneCommandsModule>() is null}");
+        cases.Add(
+            $"debug module present -> {commands.Scene.RequestModuleInterface<ISceneCommandsModule>() is not null}");
+
+        // The delegate's first two arguments are unused by the handler's body
+        // (1637-1656 reads neither); the client and the sender are the pin's
+        // own call site's shapes at LLClientView.cs 11211-11212.
+        void Run(
+            DebugScene world,
+            string label,
+            bool disableScripts,
+            bool disableCollisions,
+            bool disablePhysics)
+        {
+            // A known start for both scene values and the stored row, so no
+            // row depends on the case before it.
+            world.Scene.ScriptsEnabled = true;
+            world.Scene.PhysicsEnabled = true;
+            world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            bool scriptsBefore = world.Scene.ScriptsEnabled;
+            bool physicsBefore = world.Scene.PhysicsEnabled;
+            string outcome;
+            try
+            {
+                method.Invoke(world.Estate, new object[]
+                {
+                    null, UUID.Zero, OwnerId, disableScripts, disableCollisions, disablePhysics,
+                });
+                RegionSettings settings = world.Scene.RegionInfo.RegionSettings;
+                outcome =
+                    $"disable_physics={settings.DisablePhysics} " +
+                    $"disable_scripts={settings.DisableScripts} " +
+                    $"disable_collisions={settings.DisableCollisions} " +
+                    $"scripts_before={scriptsBefore} scripts_after={world.Scene.ScriptsEnabled} " +
+                    $"physics_before={physicsBefore} physics_after={world.Scene.PhysicsEnabled}";
+            }
+            catch (Exception error)
+            {
+                outcome = $"EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}";
+            }
+            cases.Add($"debug {label} -> {outcome}");
+        }
+
+        void Both(string label, bool scripts, bool collisions, bool physics)
+        {
+            Run(absent, $"{label} commands-absent", scripts, collisions, physics);
+            Run(commands, $"{label} commands-present", scripts, collisions, physics);
+        }
+
+        Both("all-off", false, false, false);
+        Both("scripts-only", true, false, false);
+        Both("collisions-only", false, true, false);
+        Both("physics-only", false, false, true);
+        Both("scripts-and-physics", true, false, true);
+        Both("all-on", true, true, true);
+
+        // The options dictionary the handler builds for the module (1650-1655):
+        // the three keys in the source's order and the `(!x).ToString()`
+        // spelling, which is capitalised. The recording scene moves nothing,
+        // so this is the dictionary alone.
+        void Options(string label, bool scripts, bool collisions, bool physics)
+        {
+            options.Scene.ScriptsEnabled = true;
+            options.Scene.PhysicsEnabled = true;
+            options.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            int before = recording.Calls.Count;
+            try
+            {
+                method.Invoke(options.Estate, new object[]
+                {
+                    null, UUID.Zero, OwnerId, scripts, collisions, physics,
+                });
+            }
+            catch (Exception error)
+            {
+                cases.Add($"debug options {label} -> EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}");
+                return;
+            }
+            string recorded = recording.Calls.Count == before + 1
+                ? recording.Calls[^1]
+                : $"calls={recording.Calls.Count - before}";
+            cases.Add($"debug options {label} -> {recorded}");
+        }
+
+        Options("scripts-and-physics", true, false, true);
+        Options("all-off", false, false, false);
+    }
+
     /// The pin's header sniff, on the forms it compares ordinally, on the
     /// pin's own serialized bodies, and on the fallbacks. Ferroan's
     /// parse_body mirrors the routing these lines record.
@@ -1797,6 +2174,716 @@ public static class Program
                 e.BillableFactor = 1.25f;
             });
         Request("every_field_distinct");
+    }
+    // ------------------------------------------------------------------
+    // Q715 (P5.13c): the estate floater's `getinfo` reply.
+    //
+    // Every row here runs the pin's own code end to end: `LLClientView`'s
+    // private static `HandleEstateOwnerMessage` (11017-11042, the `getinfo`
+    // case at 11024-11029) on a real `LLClientView` whose `m_scene` is the
+    // fixture scene, whose `OnDetailedEstateDataRequest` the real
+    // `EstateManagementModule.ClientSendDetailedEstateData` (495-499) is
+    // subscribed to the way `EventManager_OnNewClient` (2335) subscribes it,
+    // and whose `OutPacket` writes through the pin's own `LLUDPClient`,
+    // throttle buckets and serializers onto a loopback socket. What comes back
+    // is the datagram a viewer opening the floater would receive.
+    //
+    // `AgentData.TransactionID` is `UUID.Random()` per packet (6517, 6700), so
+    // it is the one field no two runs share. The rows carry a sentinel in its
+    // place and a separate row measures that it really is random.
+    // ------------------------------------------------------------------
+
+    /// One estate the floater cases read. Every field the reply carries is set
+    /// to a value no other field uses, so a swap between two parameters cannot
+    /// pass, and the ban list carries a zero row beside the real ones so
+    /// `SendBannedUserList`'s filter (6626-6630) has something to drop.
+    sealed class FloaterEstate
+    {
+        public uint EstateId = 120;
+        public string Name = "Ferroan Floater Estate";
+        public UUID Owner = UUID.Parse("00000000-0000-0000-0000-0000000000d1");
+        public string AbuseEmail = "abuse@floater.example.test";
+        public uint ParentEstateId = 7;
+        public UUID Covenant = UUID.Parse("00000000-0000-0000-0000-0000000000d2");
+        public int CovenantChanged = 1764720000;
+        public UUID[] Managers =
+        {
+            UUID.Parse("00000000-0000-0000-0000-0000000000d3"),
+            UUID.Parse("00000000-0000-0000-0000-0000000000d4"),
+        };
+        public UUID[] Allowed =
+        {
+            UUID.Parse("00000000-0000-0000-0000-0000000000d5"),
+            UUID.Parse("00000000-0000-0000-0000-0000000000d6"),
+            UUID.Parse("00000000-0000-0000-0000-0000000000d7"),
+        };
+        public UUID[] Groups = { UUID.Parse("00000000-0000-0000-0000-0000000000d8") };
+        public EstateBan[] Bans =
+        {
+            new() { BannedUserID = UUID.Parse("00000000-0000-0000-0000-0000000000d9") },
+            // The zero row `SendBannedUserList` skips (6628-6629).
+            new() { BannedUserID = UUID.Zero },
+            new() { BannedUserID = UUID.Parse("00000000-0000-0000-0000-0000000000da") },
+        };
+
+        /// The same estate with every list empty and every text field at its
+        /// `EstateSettings` initializer, which is what a region with no estate
+        /// row reads (`RegionInfo.cs` 213-219).
+        public static FloaterEstate Fresh() => new()
+        {
+            EstateId = 0,
+            Name = "My Estate",
+            Owner = UUID.Zero,
+            AbuseEmail = string.Empty,
+            ParentEstateId = 1,
+            Covenant = UUID.Zero,
+            CovenantChanged = 0,
+            Managers = Array.Empty<UUID>(),
+            Allowed = Array.Empty<UUID>(),
+            Groups = Array.Empty<UUID>(),
+            Bans = Array.Empty<EstateBan>(),
+        };
+    }
+
+    /// One capture's socket, server shell, client at sequence 1 and view shell
+    /// over the fixture scene: the same shape the money oracle's harness uses,
+    /// so the packet classes, the serializers and the send path are the pin's
+    /// own and only the ids and the scene are supplied.
+    sealed class FloaterHarness : IDisposable
+    {
+        public UdpClient Listener { get; }
+        public LLUDPClient Client { get; }
+        public LLClientView View { get; }
+        TokenBucket ThrottleParent { get; }
+
+        public FloaterHarness(Scene scene, UUID agent, UUID session)
+        {
+            Listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            IPEndPoint remote = (IPEndPoint)Listener.Client.LocalEndPoint;
+            Socket serverSocket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            serverSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            LLUDPServer server = (LLUDPServer)RuntimeHelpers.GetUninitializedObject(typeof(LLUDPServer));
+            SetMember(server, "m_udpSocket", serverSocket);
+            ThrottleRates rates = new(new IniConfigSource(new StringReader("")));
+            ThrottleParent = new TokenBucket(null, rates.Total, rates.Total);
+            Client = new LLUDPClient(server, rates, ThrottleParent, 1, UUID.Zero, remote, 0, 0);
+            if (!Client.IsConnected)
+                throw new InvalidOperationException("client is not connected");
+            // A fresh bucket starts empty and skips its first drip for 1000
+            // clock seconds (`TokenBucket.cs` 184), so `RemoveTokens` finds no
+            // tokens and the Task outbox would hold the capture forever.
+            PrimeBuckets();
+            // LLClientView's real constructor subscribes HandleHasUpdates and
+            // HandleQueueEmpty (543-544); this shell skips it, and an empty
+            // queue would otherwise fire the null event.
+            Client.HasUpdates += _ => false;
+            Client.OnQueueEmpty += _ => { };
+            View = (LLClientView)RuntimeHelpers.GetUninitializedObject(typeof(LLClientView));
+            SetMember(View, "m_udpServer", server);
+            SetMember(View, "m_udpClient", Client);
+            SetMember(View, "m_agentId", agent);
+            SetMember(View, "m_sessionId", session);
+            // The gate at 11025 reads `c.m_scene.Permissions`, so the view's
+            // scene is the fixture scene with the real permissions module.
+            SetMember(View, "m_scene", scene);
+        }
+
+        /// The module's private handler, subscribed to the view's event the way
+        /// `EventManager_OnNewClient` (2335) subscribes it. The reflection frame
+        /// is the oracle's; the method body the pin's is.
+        public void Subscribe(EstateManagementModule estate)
+        {
+            MethodInfo handler = typeof(EstateManagementModule).GetMethod(
+                "ClientSendDetailedEstateData", BindingFlags.Instance | BindingFlags.NonPublic);
+            if (handler == null)
+                throw new InvalidOperationException("ClientSendDetailedEstateData was not found");
+            View.OnDetailedEstateDataRequest += (client, invoice) =>
+                handler.Invoke(estate, new object[] { client, invoice });
+        }
+
+        /// `HandleEstateOwnerMessage`'s `getinfo` case (11024-11029), fired the
+        /// way the handler table fires it: a real packet, the real private
+        /// static handler, and the gate reading the real permissions module.
+        public void FireGetInfo(UUID invoice)
+        {
+            var packet = new EstateOwnerMessagePacket();
+            packet.AgentData.AgentID = View.AgentId;
+            packet.AgentData.SessionID = View.SessionId;
+            packet.MethodData.Invoice = invoice;
+            packet.MethodData.Method = Utils.StringToBytes("getinfo");
+            MethodInfo handler = typeof(LLClientView).GetMethod(
+                "HandleEstateOwnerMessage", BindingFlags.Static | BindingFlags.NonPublic);
+            if (handler == null)
+                throw new InvalidOperationException("HandleEstateOwnerMessage was not found");
+            handler.Invoke(null, new object[] { View, packet });
+        }
+
+        /// Every datagram the send path produced, in order. The first receive
+        /// waits for the throttle's first drip; the rest confirm the queue is
+        /// dry.
+        public List<byte[]> Drain()
+        {
+            Flush();
+            var drained = new List<byte[]>();
+            byte[] first = TryReceiveOne(3000);
+            if (first == null)
+                return drained;
+            drained.Add(first);
+            byte[] next = TryReceiveOne(400);
+            while (next != null)
+            {
+                drained.Add(next);
+                next = TryReceiveOne(400);
+            }
+            return drained;
+        }
+
+        /// Drains the client's outboxes the way `LLUDPServer`'s send loop does.
+        ///
+        /// `DequeueOutgoing` sends at most one packet per category per call and
+        /// answers false on a pass that sent nothing (`LLUDPClient.cs` 546-620),
+        /// so the buckets are primed before every pass. One drip refills a
+        /// bucket to its burst (`TokenBucket.cs` 287-309) and an unprimed pass
+        /// stops at the first packet the throttle cannot pay for, which on a
+        /// five-packet reply records one datagram and nothing of the four
+        /// lists.
+        public void Flush()
+        {
+            for (int pass = 0; pass < 256; pass++)
+            {
+                PrimeBuckets();
+                if (!Client.DequeueOutgoing())
+                    break;
+            }
+        }
+
+        void PrimeBuckets()
+        {
+            Prime(ThrottleParent);
+            Prime((TokenBucket)GetMember(Client, "m_throttleClient"));
+            foreach (TokenBucket bucket in (Array)GetMember(Client, "m_throttleCategories"))
+                Prime(bucket);
+        }
+
+        byte[] TryReceiveOne(int milliseconds)
+        {
+            Listener.Client.ReceiveTimeout = milliseconds;
+            IPEndPoint from = new(IPAddress.Any, 0);
+            try
+            {
+                return Listener.Receive(ref from);
+            }
+            catch (SocketException)
+            {
+                return null;
+            }
+        }
+
+        static void Prime(TokenBucket bucket) => SetMember(bucket, "m_lastDrip", Util.GetTimeStamp() - 1.0);
+
+        public void Dispose() => Listener.Dispose();
+    }
+
+    /// The estate floater's rows: the gate, the packet order, the parameters,
+    /// the chunking, the ban filter, the fresh-estate defaults and the
+    /// `Utils.StringToBytes` encoding the two text parameters ride.
+    static void FloaterCases(List<string> cases, World world)
+    {
+        var invoice = UUID.Parse("00000000-0000-0000-0000-0000000000e1");
+        var viewer = UUID.Parse("00000000-0000-0000-0000-0000000000e2");
+        var session = UUID.Parse("00000000-0000-0000-0000-0000000000e3");
+
+        // The gate first, on the estate the cases below install: the owner and
+        // a manager are admitted, a stranger and the nil UUID are not
+        // (`Scene.Permissions.cs` 867-880 through `PermissionsModule.cs`
+        // 1548-1560), and 11025 asks with `ownerCommand` false.
+        FloaterEstate estate = new();
+        Apply(world, estate);
+        cases.Add($"floater gate owner -> {world.Scene.Permissions.CanIssueEstateCommand(estate.Owner, false)}");
+        cases.Add($"floater gate manager -> {world.Scene.Permissions.CanIssueEstateCommand(estate.Managers[0], false)}");
+        cases.Add($"floater gate stranger -> {world.Scene.Permissions.CanIssueEstateCommand(StrangerId, false)}");
+        cases.Add($"floater gate nil -> {world.Scene.Permissions.CanIssueEstateCommand(UUID.Zero, false)}");
+
+        // A stranger's `getinfo` sends nothing at all: the case returns at
+        // 11029 without raising the event, so there is no packet, no alert and
+        // no error. The same for the nil UUID, which every branch rejects.
+        Capture(cases, world, estate, session, invoice, "stranger", StrangerId);
+        Capture(cases, world, estate, session, invoice, "nil", UUID.Zero);
+
+        // The owner and a manager both get the whole reply.
+        Capture(cases, world, estate, session, invoice, "owner", estate.Owner);
+        Capture(cases, world, estate, session, invoice, "manager", estate.Managers[0]);
+
+        // A region with no estate row: the fresh `EstateSettings`
+        // initializers, and the four empty lists still each send their one
+        // packet, because `SendEstateList` is a do/while (6507-6564).
+        //
+        // The initializer for `EstateOwner` is `UUID.Zero` (EstateSettings.cs
+        // 228), and the gate at 11025 refuses the nil UUID — the `floater nil
+        // datagrams` row above measures that refusal — so an initializer estate
+        // sends nothing to anyone. The capture puts the viewer in that one
+        // field to reach the send path, and the row beside it records the
+        // initializer the field holds.
+        FloaterEstate fresh = FloaterEstate.Fresh();
+        cases.Add($"floater fresh owner-initializer -> {FloaterEstate.Fresh().Owner}");
+        fresh.Owner = viewer;
+        Apply(world, fresh);
+        Capture(cases, world, fresh, session, invoice, "fresh", viewer);
+
+        // 64 managers: `SendEstateList` sends 63 and then the remainder
+        // (6509-6512), so the managers list is two packets and the reply is
+        // six in all.
+        FloaterEstate many = new();
+        var managers = new List<UUID>();
+        for (uint index = 0; index < 64; index++)
+            managers.Add(UUID.Parse($"00000000-0000-0000-0000-00000000{index:x4}"));
+        many.Managers = managers.ToArray();
+        Apply(world, many);
+        Capture(cases, world, many, session, invoice, "many", many.Owner);
+
+        // TB298 on the wire: an estate name wider than the one byte the (260)
+        // template gives a parameter. `stringtobytes wide` below measures the
+        // 301 bytes `Utils.StringToBytes` hands the serializer without a limit;
+        // this row measures what the pin's own packet writer does with them and
+        // what the datagram looks like after.
+        FloaterEstate wide = new();
+        wide.Name = new string('x', 300);
+        Apply(world, wide);
+        Capture(cases, world, wide, session, invoice, "wide", wide.Owner);
+
+        // The transaction id is `UUID.Random()` per packet (6517, 6700): the
+        // packets inside one fire carry different ids, none of them the
+        // invoice, and two fires over one estate differ in them and in nothing
+        // else. These are the rows that let the rows above replace the field.
+        Apply(world, estate);
+        using (var harness = new FloaterHarness(world.Scene, estate.Owner, session))
+        {
+            harness.Subscribe(world.Estate);
+            harness.FireGetInfo(invoice);
+            List<byte[]> first = harness.Drain();
+            harness.FireGetInfo(invoice);
+            List<byte[]> second = harness.Drain();
+            var ids = new HashSet<UUID>();
+            foreach (byte[] datagram in first)
+            {
+                if (Decode(datagram) is EstateOwnerMessagePacket packet)
+                    ids.Add(packet.AgentData.TransactionID);
+            }
+            cases.Add($"floater transaction fires -> {first.Count} {second.Count}");
+            cases.Add($"floater transaction distinct in one fire -> {ids.Count} of {first.Count}");
+            cases.Add($"floater transaction is the invoice -> {ids.Contains(invoice)}");
+            cases.Add($"floater transaction fields same -> {SameFields(first, second)}");
+        }
+    }
+
+    /// The sixteen `EstateSettings` bools `GetEstateFlags` reads, by their
+    /// private field names in the order the method tests them.
+    static readonly string[] EstateFlagFields =
+    {
+        "m_AllowLandmark",           // 59, true
+        "m_AllowSetHome",            // 73, true
+        "m_ResetHomeOnTeleport",     // 199, false
+        "m_TaxFree",                 // 206, false; the bit comes from !TaxFree
+        "m_PublicAccess",            // 213, true; two bits
+        "m_BlockDwell",              // 185, false
+        "m_AllowDirectTeleport",     // 148, true
+        "m_EstateSkipScripts",       // 192, false
+        "m_DenyAnonymous",           // 155, false
+        "m_DenyIdentified",          // 163, false
+        "m_DenyTransacted",          // 171, false
+        "m_AllowParcelChanges",      // 66, true
+        "m_AbuseEmailToEstateOwner", // 178, false
+        "m_AllowVoice",              // 141, true
+        "m_DenyMinors",              // 235, false
+        "m_AllowEnviromentOverride", // 242, false; the column's spelling
+    };
+
+    /// The word `estateupdateinfo`'s parameter 3 carries, on the real
+    /// `EstateManagementModule.GetEstateFlags` over the real scene: the fresh
+    /// `EstateSettings` word, the sixteen defaults it is computed from, every
+    /// one of them flipped to the other value with the bits the flip moves,
+    /// and the two `DoDeny` factor rows that measure the stock region's
+    /// suppressed word. The bit values are the `OpenMetaverse.RegionFlags`
+    /// enum of the pinned 1.2.9 package, which is not readable from this host,
+    /// so the rows measure them rather than quote them.
+    static void EstateFlagsCases(List<string> cases, World world)
+    {
+        EstateSettings settings = new();
+        world.Scene.RegionInfo.EstateSettings = settings;
+        uint fresh = world.Estate.GetEstateFlags();
+        cases.Add($"estateflags fresh -> {fresh}");
+        var defaults = new List<string>();
+        foreach (string name in EstateFlagFields)
+            defaults.Add($"{name}={GetMember(settings, name)}");
+        cases.Add($"estateflags defaults -> {string.Join(" ", defaults)}");
+        foreach (string name in EstateFlagFields)
+        {
+            bool before = (bool)GetMember(settings, name);
+            SetMember(settings, name, !before);
+            uint flipped = world.Estate.GetEstateFlags();
+            SetMember(settings, name, before);
+            cases.Add(
+                $"estateflags {name} -> fresh={fresh} flipped={flipped} delta={flipped ^ fresh}");
+        }
+        // The two `DoDeny` factors (EstateSettings.cs 307-308): the
+        // `DenyAnonymous` and `DenyMinors` getters (156-159, 236-239) fold
+        // them into the stored bits, and `EstateManagementModule.RegionLoaded`
+        // (122-123) replaces the initialisers with the negations of the two
+        // `[EstateManagement]` ignore keys. The shipped ini carries the
+        // section with both keys commented out (636-645), so a stock region
+        // runs with both factors false and stores the bits without answering
+        // them. The harness never calls `RegionLoaded`, so the rows above
+        // measure the initialisers; these two measure the stock state, each
+        // factor off with its stored bit on.
+        foreach ((string factor, string name) in new (string, string)[]
+        {
+            ("DoDenyAnonymous", "m_DenyAnonymous"),
+            ("DoDenyMinors", "m_DenyMinors"),
+        })
+        {
+            SetMember(settings, factor, false);
+            SetMember(settings, name, true);
+            uint suppressed = world.Estate.GetEstateFlags();
+            SetMember(settings, name, false);
+            SetMember(settings, factor, true);
+            cases.Add(
+                $"estateflags {factor}=false {name}=true -> fresh={fresh} flipped={suppressed} delta={suppressed ^ fresh}");
+        }
+    }
+
+    /// Install one estate on the fixture scene: the estate settings the reply
+    /// reads and the region settings' two covenant fields.
+    static void Apply(World world, FloaterEstate estate)
+    {
+        var settings = new EstateSettings
+        {
+            EstateID = estate.EstateId,
+            EstateName = estate.Name,
+            EstateOwner = estate.Owner,
+            AbuseEmail = estate.AbuseEmail,
+            ParentEstateID = estate.ParentEstateId,
+            EstateManagers = estate.Managers,
+            EstateAccess = estate.Allowed,
+            EstateGroups = estate.Groups,
+            EstateBans = estate.Bans,
+        };
+        world.Scene.RegionInfo.EstateSettings = settings;
+        world.Scene.RegionInfo.RegionSettings.Covenant = estate.Covenant;
+        world.Scene.RegionInfo.RegionSettings.CovenantChangedDateTime = estate.CovenantChanged;
+    }
+
+    /// One `getinfo` fire over one estate, recorded packet by packet.
+    static void Capture(
+        List<string> cases,
+        World world,
+        FloaterEstate estate,
+        UUID session,
+        UUID invoice,
+        string label,
+        UUID agent)
+    {
+        using var harness = new FloaterHarness(world.Scene, agent, session);
+        harness.Subscribe(world.Estate);
+        // A handler that throws records its own exception rather than ending the
+        // run: the wide-name case below is the one that may, and what the pin
+        // does when a parameter will not fit the field is the measurement.
+        string fire = "ok";
+        try
+        {
+            harness.FireGetInfo(invoice);
+        }
+        catch (Exception error)
+        {
+            Exception cause = error is TargetInvocationException raised
+                ? raised.InnerException ?? error
+                : error;
+            fire = $"EX:{cause.GetType().Name}";
+        }
+        cases.Add($"floater {label} fire -> {fire}");
+        List<byte[]> datagrams = harness.Drain();
+        cases.Add($"floater {label} datagrams -> {datagrams.Count}");
+        for (int index = 0; index < datagrams.Count; index++)
+            RecordPacket(cases, label, index, datagrams[index]);
+    }
+
+    /// One captured datagram: the header the pin's own decoder read, the decoded
+    /// fields, the pin's own re-encoding of them, and the wire form that
+    /// re-encoding codes into. Neither row that would carry the random
+    /// transaction id carries it; both hold a sentinel in its place, so the file
+    /// is the same on every run.
+    static void RecordPacket(List<string> cases, string label, int index, byte[] datagram)
+    {
+        Packet decoded;
+        try
+        {
+            decoded = Decode(datagram);
+        }
+        catch (Exception error)
+        {
+            // Neither the bytes nor the length is recorded. A datagram that does
+            // not decode still carries the drawn transaction id, and `ZeroEncode`
+            // escapes every run of zeros in it, so the hex differs from run to
+            // run and the length differs with the id's zero structure. What the
+            // row can say reproducibly is that the decode failed and with what,
+            // which is the half a reader needs to tell a broken recorder from an
+            // estate the pin cannot answer.
+            cases.Add(
+                $"floater {label} packet {index} undecoded -> EX:{error.GetType().Name}");
+            return;
+        }
+        // `UUID.Random()` (6517 and 6700) draws a fresh transaction id for every
+        // packet, and the drawn id is in three of the rows below: in the
+        // re-encoding as its plain sixteen bytes, in the wire form as its
+        // zero-coded ones, and in the wire form's length, because an id carrying
+        // zeros codes shorter than one that does not. So every row records the
+        // packet with that one field set to sixteen `0xEE` bytes, re-encoded —
+        // and the wire form re-coded through the pin's own `ZeroEncode`, which
+        // the sentinel codes to itself. A sentinel with no zero byte makes the
+        // row the same on every run however the draw fell; masking the region
+        // two codings differ in would not, because an id whose first byte is
+        // zero merges into the run of nil ids before it and the byte that moves
+        // is that run's own count.
+        //
+        // `coded` is the length of the wire form the rows carry. The datagram
+        // that arrived contributes none of them, and the one row that could
+        // report it — its own length — is left out for the same reason.
+        UUID transaction =
+            (decoded as EstateOwnerMessagePacket)?.AgentData.TransactionID ?? UUID.Zero;
+        if (!TryWithoutTransaction(decoded, transaction, out byte[] plain))
+        {
+            // Every packet of these captures carries its id in `AgentData`, so
+            // this is a bug in the recorder and not an observation. Say so and
+            // record nothing rather than record a packet with the drawn id
+            // still in it.
+            cases.Add($"floater {label} packet {index} unplaced -> the decode has no transaction id");
+            return;
+        }
+        byte[] coded = Coded(plain);
+        cases.Add(
+            $"floater {label} packet {index} type={decoded.GetType().Name} " +
+            $"id={(int)decoded.Header.ID} reliable={decoded.Header.Reliable} " +
+            $"zerocoded={decoded.Header.Zerocoded} sequence={decoded.Header.Sequence} " +
+            $"length={decoded.Length} coded={coded.Length}");
+        cases.Add($"floater {label} packet {index} reencoded={Hex(plain)}");
+        // The wire form is the datagram the pin wrote for every packet but the
+        // `wide` one: its name's length byte wrapped (TB298), so the pin's own
+        // receive-side decoder misaligns and the decode is not the packet that
+        // was sent. That row says `reconstructed ` rather than passing a
+        // re-encoding off for the wire.
+        string matched = Coded(decoded.ToBytes()).AsSpan().SequenceEqual(datagram)
+            ? ""
+            : "reconstructed ";
+        if (decoded is not EstateOwnerMessagePacket message)
+        {
+            cases.Add($"floater {label} packet {index} hex={matched}{Hex(coded)}");
+            return;
+        }
+        cases.Add(
+            $"floater {label} packet {index} method={Text(message.MethodData.Method)} " +
+            $"invoice={message.MethodData.Invoice} agent={message.AgentData.AgentID} " +
+            $"session={message.AgentData.SessionID} params={message.ParamList.Length}");
+        for (int slot = 0; slot < message.ParamList.Length; slot++)
+            cases.Add($"floater {label} packet {index} param {slot} {Describe(message.ParamList[slot].Parameter)}");
+        cases.Add($"floater {label} packet {index} hex={matched}{Hex(coded)}");
+    }
+
+    /// The datagram through the pin's own receive-side decoder, the call
+    /// `LLUDPServer` makes for every packet it reads.
+    static Packet Decode(byte[] datagram)
+    {
+        if (datagram.Length < 10)
+            throw new InvalidOperationException("datagram shorter than the header");
+        int length = datagram.Length;
+        // The pin decodes into a pooled `UDPPacketBuffer` (`LLUDPServer.cs`
+        // 1213-1223), so the row is measured against a buffer of that size and
+        // no other. A zero-run escape stands for up to 255 bytes and a UUID is
+        // mostly zeros, so the decoded form is several times the coded one for a
+        // list of ids: at twice the coded length plus slack the 63-id managers
+        // packet threw `IndexOutOfRangeException` out of `Helpers.ZeroDecode`,
+        // and at the runs' own size the wide-name packet — whose length byte
+        // wrapped — threw `MalformedDataException` where this size answers it
+        // with a misaligned parse. Bytes past the decoded stream are whatever
+        // the buffer held, so a parameter read out there is not a measurement.
+        byte[] zeroBuffer = new byte[UDPPacketBuffer.BUFFER_SIZE];
+        Packet packet = Packet.BuildPacket(datagram, ref length, zeroBuffer);
+        if (packet == null)
+            throw new InvalidOperationException("the datagram did not decode to a known packet");
+        return packet;
+    }
+
+    /// The decoded packet re-encoded with the random transaction id replaced by
+    /// sixteen `0xEE` bytes. The id is looked for by its own bytes, which the
+    /// un-coded packet carries verbatim at `AgentData`'s third LLUUID
+    /// (`message_template.msg` 5766-5770); the offset is not computed from the
+    /// template because `ToBytes` writes the four message-number bytes the six
+    /// raw header bytes of `ZeroEncode` (711-713) do not cover. `false` when the
+    /// id is not in the packet at all, which the rows report rather than mask at
+    /// a guessed position.
+    static bool TryWithoutTransaction(Packet decoded, UUID transaction, out byte[] plain)
+    {
+        plain = decoded.ToBytes();
+        byte[] id = transaction.GetBytes();
+        for (int start = 0; start + id.Length <= plain.Length; start++)
+        {
+            if (plain.AsSpan(start, id.Length).SequenceEqual(id))
+            {
+                Array.Fill(plain, (byte)0xEE, start, id.Length);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The packet through the pin's own `ZeroEncode` (711-750). It escapes
+    /// *every* run of zeros as `00 <count>`, so one zero byte becomes two and
+    /// the coded form of a field is not the field's own bytes.
+    static byte[] Coded(byte[] plain)
+    {
+        byte[] dest = new byte[plain.Length * 3 + 64];
+        int length = LLUDPServer.ZeroEncode(plain, plain.Length, dest);
+        return dest.AsSpan(0, length).ToArray();
+    }
+
+    /// One parameter: the text when every byte is printable ASCII, and the raw
+    /// bytes otherwise, which is how the sixteen-byte id blocks read.
+    static string Describe(byte[] parameter)
+    {
+        if (parameter.Length == 16 && !IsText(parameter))
+            return $"uuid={Hex(parameter)}";
+        return IsText(parameter) ? $"text={Escape(Text(parameter))}" : $"hex={Hex(parameter)}";
+    }
+
+    static bool IsText(byte[] bytes)
+    {
+        foreach (byte value in bytes)
+        {
+            if (value < 0x20 || value > 0x7E)
+                return false;
+        }
+        return true;
+    }
+
+    /// The decoded text of a recorded field, with its control characters and
+    /// quotes spelled out, so a parameter carrying an embedded NUL or a
+    /// multi-byte character is one line.
+    static string Text(byte[] bytes) => Escape(Encoding.UTF8.GetString(bytes));
+
+    static string Escape(string text)
+    {
+        var builder = new StringBuilder();
+        foreach (char character in text)
+        {
+            switch (character)
+            {
+                case '\n':
+                    builder.Append("\\n");
+                    break;
+                case '\r':
+                    builder.Append("\\r");
+                    break;
+                case '\t':
+                    builder.Append("\\t");
+                    break;
+                case '"':
+                    builder.Append("\\\"");
+                    break;
+                case '\\':
+                    builder.Append("\\\\");
+                    break;
+                default:
+                    if (character < 0x20 || character == 0x7F)
+                        builder.Append($"\\u{(int)character:x4}");
+                    else
+                        builder.Append(character);
+                    break;
+            }
+        }
+        return builder.ToString();
+    }
+
+
+    /// Two fires compared with the random transaction id left out: the method,
+    /// the invoice, the agent and the session and every parameter of every
+    /// packet, in order. The raw datagrams cannot answer this, because the
+    /// sequence number moves between fires (`LLUDPServer.cs` 1119-1124) and the
+    /// transaction id is random in both.
+    static bool SameFields(List<byte[]> first, List<byte[]> second)
+    {
+        if (first.Count != second.Count)
+            return false;
+        for (int index = 0; index < first.Count; index++)
+        {
+            if (Decode(first[index]) is not EstateOwnerMessagePacket left)
+                return false;
+            if (Decode(second[index]) is not EstateOwnerMessagePacket right)
+                return false;
+            if (left.MethodData.Invoice != right.MethodData.Invoice)
+                return false;
+            if (left.AgentData.AgentID != right.AgentData.AgentID)
+                return false;
+            if (left.AgentData.SessionID != right.AgentData.SessionID)
+                return false;
+            if (Hex(left.MethodData.Method) != Hex(right.MethodData.Method))
+                return false;
+            if (left.ParamList.Length != right.ParamList.Length)
+                return false;
+            for (int slot = 0; slot < left.ParamList.Length; slot++)
+            {
+                if (Hex(left.ParamList[slot].Parameter) != Hex(right.ParamList[slot].Parameter))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    /// The encoding the two text parameters ride, measured on the pin's own
+    /// `Utils.StringToBytes` from the `UtopiaSkye.OpenMetaverse` assembly the
+    /// pin links: the empty field, the trailing NUL, the embedded NUL it does
+    /// not stop at, the multi-byte field and the field wider than the one byte
+    /// the (260) template gives the parameter.
+    static void StringToBytesCases(List<string> cases)
+    {
+        void Row(string label, string text)
+        {
+            byte[] bytes = Utils.StringToBytes(text);
+            cases.Add($"stringtobytes {label} -> len={bytes.Length} {Describe(bytes)}");
+        }
+
+        Row("empty", string.Empty);
+        Row("ascii", "Estate Name");
+        Row("trailing-nul", "ab\0");
+        Row("embedded-nul", "ab\0cd");
+        Row("utf8", "éü");
+        Row("wide", new string('x', 300));
+        Row("two-fifty-four", new string('x', 254));
+        Row("two-fifty-five", new string('x', 255));
+    }
+
+    static void SetMember(object target, string name, object value)
+    {
+        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
+        {
+            FieldInfo field = cursor.GetField(
+                name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null)
+            {
+                field.SetValue(target, value);
+                return;
+            }
+        }
+        throw new InvalidOperationException(name + " was not found");
+    }
+
+    static object GetMember(object target, string name)
+    {
+        for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
+        {
+            FieldInfo field = cursor.GetField(
+                name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (field != null)
+                return field.GetValue(target);
+        }
+        throw new InvalidOperationException(name + " was not found");
     }
 
     /// Q622 (P5.18b): the viewer water write, the pin's own
