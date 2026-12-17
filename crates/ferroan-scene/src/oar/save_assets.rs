@@ -964,6 +964,23 @@ impl UuidGatherer {
     where
         F: FnMut(Uuid) -> Option<AssetData>,
     {
+        self.gather_next_at_cap(source, MAX_SAVE_MEMBER_BYTES)
+    }
+
+    /// [`gather_next`]'s one-id step, with the `oar.save-member-bytes` figure
+    /// one fetched body is bounded against as a parameter.
+    ///
+    /// Production passes [`MAX_SAVE_MEMBER_BYTES`] and nothing else reaches
+    /// this. The figure is a parameter for the same reason
+    /// [`super::save::save_oar_at_cap`]'s is: it is 1536 MiB and no test
+    /// allocates one, and the test that drives the gather loop past a
+    /// reachable cap — the loop [`gather_all`] runs, and not a copy of it —
+    /// needs a cap it can reach. A test that reddens in that loop reddens on
+    /// the production path: `a_gather_past_the_cap_is_refused_by_the_loop`.
+    fn gather_next_at_cap<F>(&mut self, source: &mut F, body_cap: u64) -> bool
+    where
+        F: FnMut(Uuid) -> Option<AssetData>,
+    {
         if self.complete() {
             return false;
         }
@@ -971,7 +988,7 @@ impl UuidGatherer {
             return false;
         };
         self.queued.remove(&next);
-        self.get_asset_uuids(next, source, MAX_SAVE_MEMBER_BYTES);
+        self.get_asset_uuids(next, source, body_cap);
         !self.queue.is_empty()
     }
 
@@ -982,20 +999,32 @@ impl UuidGatherer {
     where
         F: FnMut(Uuid) -> Option<AssetData>,
     {
+        self.gather_all_at_cap(source, MAX_SAVE_MEMBER_BYTES)
+    }
+
+    /// [`gather_all`]'s drain loop, with the per-body cap as a parameter, for
+    /// the reason [`gather_next_at_cap`]'s is: production passes
+    /// [`MAX_SAVE_MEMBER_BYTES`] and nothing else reaches this, and the test
+    /// that drives the real loop past a reachable cap drives this one.
+    fn gather_all_at_cap<F>(&mut self, source: &mut F, body_cap: u64)
+    where
+        F: FnMut(Uuid) -> Option<AssetData>,
+    {
         if self.complete() {
             return;
         }
-        while self.gather_next(source) {}
+        while self.gather_next_at_cap(source, body_cap) {}
     }
 
     /// `GetAssetUuids` (538–642): fetch one id and gather what its data names.
     ///
     /// `body_cap` is the `oar.save-member-bytes` figure one fetched body is
-    /// bounded against before it is scanned or decoded. [`gather_next`] passes
+    /// bounded against before it is scanned or decoded. [`gather_next_at_cap`]
+    /// threads it to every fetch and [`gather_next`] reaches it with
     /// [`MAX_SAVE_MEMBER_BYTES`]; the figure is a parameter because it is
     /// 1536 MiB and no test allocates one, the shape `save_oar_at_cap` and
-    /// `request_assets_at_cap` take, and the test that drives this path past a
-    /// reachable cap reddens on the production path.
+    /// `request_assets_at_cap` take, and `a_gather_past_the_cap_is_refused_by_the_loop`
+    /// drives the loop past a reachable cap.
     fn get_asset_uuids<F>(&mut self, id: Uuid, source: &mut F, body_cap: u64)
     where
         F: FnMut(Uuid) -> Option<AssetData>,
@@ -2963,6 +2992,70 @@ mod tests {
         );
         assert_eq!(gatherer.error_count(), 1, "the under-cap body is no error");
         assert_eq!(gatherer.asset_get_count(), 2);
+    }
+
+    /// The gather loop's own refusal, from the loop and not from the per-id
+    /// function: at a cap a test can reach, [`gather_all_at_cap`] — the drain
+    /// loop [`gather_all`] runs, and not a copy of it — refuses the over-cap
+    /// id and gathers the under-cap one, threading the cap to every fetch. The
+    /// production cap is 1536 MiB and no test allocates one, which is why the
+    /// loop takes the figure as a parameter, the shape `save_oar_at_cap` and
+    /// `request_assets_at_cap` take; `gather_all` reaches it with
+    /// [`MAX_SAVE_MEMBER_BYTES`] and nothing else. The per-id witness is
+    /// `the_gather_refuses_a_fetched_body_over_the_member_cap`'s; this is the
+    /// loop's, and the path a caller's gathers run — both ids queued as a
+    /// part's pass would queue them, the over-cap body an object's XML naming
+    /// a nested texture the scan would gather had the bound not refused it.
+    #[test]
+    fn a_gather_past_the_cap_is_refused_by_the_loop() {
+        let over = id(0xe6);
+        let under = id(0xe7);
+        let nested_over = id(0xe8);
+        let nested_under = id(0xe9);
+        let mut gatherer = UuidGatherer::new();
+        assert!(gatherer.add_for_inspection(over));
+        assert!(gatherer.add_for_inspection(under));
+
+        let body = |nested: Uuid| {
+            format!(
+                "<SceneObjectGroup><SceneObjectPart>\
+                 <SculptTexture><UUID>{nested}</UUID></SculptTexture>\
+                 </SceneObjectPart></SceneObjectGroup>"
+            )
+        };
+        let bare = body(nested_under);
+        // The cap is the bare XML's own length, so the padded body is over it
+        // and the bare one is exactly at it.
+        let cap = bare.len() as u64;
+        let padded = format!("{}<Pad>{}</Pad>", body(nested_over), "p".repeat(20));
+        let mut source = |queried: Uuid| match queried {
+            x if x == over => Some(AssetData {
+                type_code: OBJECT,
+                data: padded.as_bytes().to_vec(),
+            }),
+            x if x == under => Some(AssetData {
+                type_code: OBJECT,
+                data: bare.as_bytes().to_vec(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all_at_cap(&mut source, cap);
+
+        // The over-cap id is refused by the loop's fetch: not gathered, failed
+        // and counted as an error, and the nested id its XML names is gathered
+        // nowhere because the scan never ran.
+        assert!(!gatherer.contains_gathered(over));
+        assert!(gatherer.failed.contains(&over));
+        assert!(!gatherer.contains_gathered(nested_over));
+        // The under-cap id is gathered and its scan runs, and the queue drains.
+        assert_eq!(
+            gatherer.gathered(),
+            &[(under, OBJECT), (nested_under, TEXTURE)][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert_eq!(gatherer.error_count(), 1);
+        assert!(gatherer.complete());
     }
 
     /// The refusal itself, from the fetch and not from the helper: at a cap a
