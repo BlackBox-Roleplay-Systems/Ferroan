@@ -885,6 +885,19 @@ fn advance_owner(slot: &mut Throttle, at: f64, per_sec: f32, burst: f32) -> bool
 // drift.
 pub use ferroan_scene::http_request::mime_valid;
 
+// The flag and value parse moved to `ferroan-scene` with the Q372
+// first-pass review's check 7: the pin's `int.TryParse` on the frame's flag
+// text (`LSLSystemAPI.cs` 15092, the verbose scan's 15245 and 15247) and its
+// `Int32.Parse`/`int.TryParse`/`int.Parse` on the module's own key and value
+// texts (`HttpRequestModule.cs` 368, 387, 398, 427) are one measured grammar
+// — the six ASCII white at the front, NULs at the back behind any white, an
+// optional sign and digits whose only refusal is the i32 range. `parse_flag_int`
+// carries the measurement's citations; the re-export keeps the module's walk
+// and the frame's flag parse on the one implementation, so the flag the body
+// accepts is the flag the module re-parses and no white or NUL the pin trims
+// is refused here.
+use ferroan_scene::http_request::parse_flag_int as parse_i32;
+
 struct Parsed {
     method: String,
     mime: String,
@@ -965,25 +978,6 @@ fn walk_parameters(params: &[String], body_cap: i32) -> Result<Parsed, StartErro
         i += 2;
     }
     Ok(parsed)
-}
-
-fn parse_i32(text: &str) -> Option<i32> {
-    let trimmed = text.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let (sign, digits) = if let Some(rest) = trimmed.strip_prefix('+') {
-        (1i64, rest)
-    } else if let Some(rest) = trimmed.strip_prefix('-') {
-        (-1i64, rest)
-    } else {
-        (1i64, trimmed)
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.len() > 10 {
-        return None;
-    }
-    let magnitude: i64 = digits.parse().ok()?;
-    i32::try_from(magnitude * sign).ok()
 }
 
 fn assemble_request(pending: &Pending) -> Assembled {

@@ -25012,6 +25012,7 @@ mod tests {
     mod grid_info_replay;
     mod ground_replay;
     mod health_damage;
+    mod http_flag_grammar;
     mod http_post_bound;
     mod http_pressure;
     mod http_throttle;

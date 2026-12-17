@@ -482,29 +482,67 @@ pub(crate) fn dotnet_to_string(item: &ListValue) -> String {
     }
 }
 
-/// `int.TryParse` on the flag text (15092): ASCII whitespace at either end,
-/// an optional leading sign and digits, and nothing else — the same spelling
-/// the module's own parameter walk parses (`script_http.rs`'s `parse_i32`),
-/// so the flag the body accepts is the flag the module re-parses. The
-/// Unicode whitespace .NET's `TryParse` also takes is the divergence
-/// `docs/found/Q372.md` records; no recording reads it.
-pub(crate) fn parse_flag_int(text: &str) -> Option<i32> {
-    let trimmed = text.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r');
+/// The white the pin's integer parses trim, measured: the six ASCII controls
+/// and the space, and nothing else. `fixtures/grid-port/measurements.txt`'s
+/// `sweep` section carries the per-character verdicts on .NET 10.0.15
+/// (`tools/grid-port-oracle`, en-US), and this row's first-pass review re-ran
+/// the sweep over the flag parse's own call sites on the same runtime
+/// (`.scratch/probe-intparse`'s `probe-out.txt`, 16 December 2026): U+000B
+/// and U+000C answer at either end where the four-character set this row
+/// first carried dropped them, and U+0085, U+00A0 and the Unicode spaces
+/// refuse both — the wider set `char::is_whitespace` answers is not this set,
+/// and the divergence note's old claim had it the wrong way round.
+const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
+
+/// `int.TryParse` on the flag text (`LSLSystemAPI.cs` 15092, and the verbose
+/// scan's own parses at 15245 and 15247), measured on .NET 10.0.15:
+/// [`PIN_WHITE`] from the front, an optional leading sign and ASCII digits,
+/// then NULs and white from the back in that order — `"7\0"` and `"7 \0"`
+/// answer 7 while `"7\0 "` refuses, a NUL before white answers nothing, and a
+/// leading NUL is not white. The digit run carries no length rule of its own:
+/// the pin's only digit refusal is the i32 range, so `"00000000007"` answers
+/// 7 and `"2147483648"` refuses. The module's own parameter walk re-exports
+/// this one implementation (`script_http.rs`'s `parse_i32`), so the flag the
+/// body accepts is the flag the module re-parses. The verdicts the unit test
+/// beside `the_flag_parse_holds` asserts are the probe's rows.
+pub fn parse_flag_int(text: &str) -> Option<i32> {
+    let trimmed = text
+        .trim_start_matches(PIN_WHITE)
+        .trim_end_matches('\0')
+        .trim_end_matches(PIN_WHITE);
     if trimmed.is_empty() {
         return None;
     }
-    let (sign, digits) = if let Some(rest) = trimmed.strip_prefix('+') {
-        (1i64, rest)
+    let (negative, digits) = if let Some(rest) = trimmed.strip_prefix('+') {
+        (false, rest)
     } else if let Some(rest) = trimmed.strip_prefix('-') {
-        (-1i64, rest)
+        (true, rest)
     } else {
-        (1i64, trimmed)
+        (false, trimmed)
     };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.len() > 10 {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let magnitude: i64 = digits.parse().ok()?;
-    i32::try_from(magnitude * sign).ok()
+    // The magnitude accumulates checked: a run past u64 refuses where the
+    // pin's range refuses, and leading zeros never grow it, so the pin's
+    // "00000000007" answers 7. The scan allocates nothing and stops at the
+    // first overflow. The module's path bounds every parameter item at
+    // `script-http.value-bytes` before the walk runs (`script_http.rs`'s
+    // `bound_request`); the frame's path reads the script's own list text
+    // the engine already holds — a full scan of the run, which the
+    // four-character set's digit check ran too.
+    let mut magnitude: u64 = 0;
+    for b in digits.bytes() {
+        magnitude = magnitude
+            .checked_mul(10)?
+            .checked_add(u64::from(b - b'0'))?;
+    }
+    let value = if negative {
+        i64::try_from(magnitude).ok()?.checked_neg()?
+    } else {
+        i64::try_from(magnitude).ok()?
+    };
+    i32::try_from(value).ok()
 }
 
 /// `VerboseThrottle(parameters)` (`LSLSystemAPI.cs` 15238-15251):
@@ -745,6 +783,76 @@ mod tests {
         assert_eq!(parse_flag_int(""), None);
         assert_eq!(parse_flag_int("0x7"), None);
         assert_eq!(parse_flag_int("99999999999"), None);
+    }
+
+    /// The trim the pin's parse actually runs, measured on .NET 10.0.15 by
+    /// `tools/grid-port-oracle`'s sweep and re-run over this row's call sites
+    /// by the first-pass review's probe (`.scratch/probe-intparse`'s
+    /// `probe-out.txt`, 16 December 2026) — every case below is a row of that
+    /// log, and the first group is what the old four-character set refused
+    /// while the pin answered: U+000B and U+000C at either end, the trailing
+    /// NULs, and the leading-zero runs the old digit-count rule dropped.
+    #[test]
+    fn the_flag_parse_trims_the_pins_set() {
+        // The finding's own example: the vertical tab leads, the flag is 0.
+        assert_eq!(parse_flag_int("\u{000B}0"), Some(0));
+        // The six white characters at either end, each alone and doubled.
+        for white in ['\t', '\n', '\u{000B}', '\u{000C}', '\r', ' '] {
+            assert_eq!(parse_flag_int(&format!("{white}7")), Some(7));
+            assert_eq!(parse_flag_int(&format!("7{white}")), Some(7));
+            assert_eq!(parse_flag_int(&format!("{white}7{white}")), Some(7));
+        }
+        // A full run of the six at both ends, and the repeated tab the probe
+        // carries.
+        assert_eq!(
+            parse_flag_int(
+                "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D} 7 \u{000D}\u{000C}\u{000B}\u{000A}\u{0009}"
+            ),
+            Some(7)
+        );
+        assert_eq!(parse_flag_int("7\u{000B}\u{000B}"), Some(7));
+        // The NULs ride at the back, behind any white; a NUL before white
+        // refuses and a leading NUL is not white.
+        assert_eq!(parse_flag_int("7\u{0000}"), Some(7));
+        assert_eq!(parse_flag_int("7\u{0000}\u{0000}"), Some(7));
+        assert_eq!(parse_flag_int("7 \u{0000}"), Some(7));
+        assert_eq!(parse_flag_int("7\t\u{0000}"), Some(7));
+        assert_eq!(parse_flag_int(" \t7 \u{0000}\u{0000}"), Some(7));
+        assert_eq!(parse_flag_int("7\u{0000} "), None);
+        assert_eq!(parse_flag_int("7 \u{0000} "), None);
+        assert_eq!(parse_flag_int("7\u{0000} \u{0000}"), None);
+        assert_eq!(parse_flag_int("\u{0000}7"), None);
+        assert_eq!(parse_flag_int("\u{0000} 7"), None);
+        assert_eq!(parse_flag_int(" 7\u{0000} "), None);
+        // The Unicode white space `char::is_whitespace` answers refuses at
+        // both ends — the pin's set is the six and nothing wider.
+        for wide in [
+            '\u{0085}', '\u{00A0}', '\u{1680}', '\u{2000}', '\u{2007}', '\u{2028}', '\u{2029}',
+            '\u{202F}', '\u{205F}', '\u{3000}', '\u{FEFF}',
+        ] {
+            assert_eq!(parse_flag_int(&format!("{wide}7")), None);
+            assert_eq!(parse_flag_int(&format!("7{wide}")), None);
+        }
+        // The sign rides behind the white and ahead of the digits; a white
+        // between them refuses.
+        assert_eq!(parse_flag_int("\u{000B}+7"), Some(7));
+        assert_eq!(parse_flag_int("\u{000B}-7"), Some(-7));
+        assert_eq!(parse_flag_int("+\u{000B}7"), None);
+        assert_eq!(parse_flag_int("-\u{000C}7"), None);
+        assert_eq!(parse_flag_int("+ 7"), None);
+        // Leading zeros do not count against the range: the pin's only digit
+        // refusal is the i32 range itself.
+        assert_eq!(parse_flag_int("00000000007"), Some(7));
+        assert_eq!(parse_flag_int("-00000000007"), Some(-7));
+        assert_eq!(parse_flag_int("0000000000000000000000007"), Some(7));
+        assert_eq!(parse_flag_int("000000002147483647"), Some(i32::MAX));
+        assert_eq!(parse_flag_int("000000002147483648"), None);
+        assert_eq!(parse_flag_int("-2147483649"), None);
+        assert_eq!(parse_flag_int("9223372036854775808"), None);
+        // The refusals the old set already held stay refused.
+        assert_eq!(parse_flag_int("\u{000B}"), None);
+        assert_eq!(parse_flag_int("\u{000B} "), None);
+        assert_eq!(parse_flag_int(" \u{0000}"), None);
     }
 
     /// The verbose scan reads the flag's value, skips a custom header's extra
