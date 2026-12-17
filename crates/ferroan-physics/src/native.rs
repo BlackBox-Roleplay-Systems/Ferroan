@@ -15563,9 +15563,9 @@ impl RegionScene {
     /// back" (2769-2776). Two parts of the contact material are **not**
     /// ported, and docs/found/Q162.md records each: the body's restitution and
     /// the per-child part materials (2780-2783) have one writer between the
-    /// create and a registration, the material setter (5595-5610), and it
+    /// create and a registration, the material setter (5598-5613), and it
     /// writes the prim's own current pair — into the law's part table for a
-    /// welded body (2247-2259, the part material this crate keeps, joltc's
+    /// welded body (2250-2262, the part material this crate keeps, joltc's
     /// symbol never being called here) and into the body itself for one that
     /// is not welded — so a re-write answers what the body already carries;
     /// `SetBodyFrictionMin` (2791) has no
@@ -15616,8 +15616,9 @@ impl RegionScene {
         // issued and the part is placed.
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
         // Bounds: one body id, not an index; two friction floats, the part's
-        // own material (clamped to 0..=255 where it was stored, 1421-1423) and
-        // the section's, whose parse already bounded it to [0, 10].
+        // own material (clamped to 0..=255 at the pin's setter, `JoltPrim.cs`
+        // 1388, and stored at 1417) and the section's, whose parse already
+        // bounded it to [0, 10].
         unsafe {
             // 2779: the part's own material friction, written before the
             // section's override so that a registration the section sets no
