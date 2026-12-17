@@ -25,7 +25,9 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs (SendAccessList
-//     1075-1113, UpdateAccessList 1115-1172, m_listTransactions 64-65)
+//     1075-1113, UpdateAccessList 1115-1172, ExpireAccessList 2122-2150 with
+//     the OnFrame 2080-2088 call that runs it every 50 frames,
+//     m_listTransactions 64-65)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
 //     (ClientOnParcelAccessListRequest 672-681, ClientOnParcelAccessListUpdateRequest
 //      683-730)
@@ -99,6 +101,11 @@ pub const LAND_MANAGE_BANNED: u64 = 1_073_741_824;
 /// bounded by none of them, which `docs/found/Q651.md` records as a residual
 /// rather than closing here. Each row is 24 bytes in the stored vector, so the
 /// cap is also a byte cap of about 1.5 MiB per parcel.
+///
+/// It counts live rows: an update the cap refuses first reaps the rows
+/// `ExpireAccessList` (2122-2150) would have taken, so a parcel's list cannot
+/// fill with rows no reply carries (1085) and refuse every later update while
+/// its visible bucket is empty.
 pub const MAX_PARCEL_ACCESS: usize = 65_536;
 
 /// The reply's fixed wire bytes (Q651): the **four** bytes a `Low` message id
@@ -303,6 +310,19 @@ pub struct UpdateOutcome {
     pub cleared: bool,
 }
 
+/// `LandObject.ExpireAccessList`'s removal predicate (LandObject.cs
+/// 2126-2129): `entry.Expires != 0 && entry.Expires < now`, `now` being the
+/// `Util.UnixTimeSinceEpoch()` (2125) that function reads and the one
+/// `SendAccessList` reads at 1078 and `list_replies` takes.
+///
+/// It is `< now`, one second wider than the reply's keep rule at 1085
+/// (`expires > now || expires == 0`): a row whose expiry equals `now` is
+/// already out of every reply and still stored, and the next reap takes it.
+/// `tests::the_reap_is_the_pins_removal_predicate` pins both edges.
+pub fn removed_by_expiry(entry: &LandAccess, now: i32) -> bool {
+    entry.expires != 0 && entry.expires < now
+}
+
 /// `LandObject.UpdateAccessList` (1115-1172) on the parcel the frame passes as
 /// its work copy's source.
 ///
@@ -310,6 +330,10 @@ pub struct UpdateOutcome {
 /// (`LLClientView.HandleParcelAccessListUpdate` 10846-10872): the block's own
 /// flags never reach a stored entry — 1157-1162 stores the packet's masked
 /// flags on every entry — so only the agent and the expiry travel here.
+///
+/// `now_ms` is the monotonic instant the 30 s transaction window reads
+/// (`ExpiringCacheOS.cs` 34-62); `now` is `Util.UnixTimeSinceEpoch()` in
+/// seconds, the expiry clock, and only the guard below reads it.
 pub fn update_access_list(
     parcel: &mut Parcel,
     flags: u32,
@@ -317,6 +341,7 @@ pub fn update_access_list(
     entries: &[LandAccess],
     transactions: &mut ListTransactions,
     now_ms: u64,
+    now: i32,
 ) -> UpdateOutcome {
     // 1117-1120: we only have access and ban.
     let flags = flags & MASK;
@@ -355,7 +380,27 @@ pub fn update_access_list(
     // packet answers as one the pin's own gates refuse does — no packet, the
     // stored list untouched. The delete-all path above runs before this and so
     // is never refused: it shrinks the list.
-    let room = MAX_PARCEL_ACCESS.saturating_sub(work.len());
+    //
+    // The reap below belongs to the guard and runs only where the cap is the
+    // thing in the way. The pin never lets expired rows stand: `OnFrame`
+    // (2080-2088) calls `ExpireAccessList` every 50 frames and 2126-2129
+    // removes a row whose expiry has passed, so whatever a parcel reaches on
+    // the pin, it reaches on rows a reply still carries. Ferroan ports no
+    // frame reaper — the ejection and alert the pin's reap also carries
+    // (2135-2144) is enforcement, Q653 (P5.4c) — and a cap that counted rows
+    // no reply ever sends (1085 drops them) would refuse every later update
+    // while the visible bucket was empty. So an update the cap refuses first
+    // drops exactly the rows the pin's reap would have dropped, on the work
+    // copy, and measures the room again; a list still past the cap afterwards
+    // is past it on live rows and refuses with the reap's count as observed.
+    // An update that fits is never reaped, so a parcel holds what the viewer's
+    // last update stored. `docs/found/Q651.md` records the divergence and the
+    // two things the pin's reap does that this does not.
+    let mut room = MAX_PARCEL_ACCESS.saturating_sub(work.len());
+    if entries.len() > room {
+        work.retain(|entry| !removed_by_expiry(entry, now));
+        room = MAX_PARCEL_ACCESS.saturating_sub(work.len());
+    }
     if entries.len() > room {
         refuse(
             REGION_PARCEL_ACCESS_UPDATE,
@@ -885,6 +930,13 @@ mod tests {
                         &entries,
                         &mut transactions,
                         0,
+                        // The fixture's reference second, the instant
+                        // `absolute` measures the recorded offsets from. The
+                        // guard's reap reads it and runs only inside the cap
+                        // refusal, which no recorded case reaches; handing over
+                        // the real instant rather than a sentinel keeps a case
+                        // that did reach one a failure instead of a no-op.
+                        REF_SECS,
                     );
                     outcome.stored
                 }
@@ -1093,8 +1145,16 @@ mod tests {
     /// the cap is never refused, and the update with a row of room stores. Each
     /// case counts the readout too, because a bound that refuses without
     /// reporting reads as zero.
+    ///
+    /// The last three cases are the cap's reap (the pin's `ExpireAccessList`,
+    /// 2126-2129, on the work copy and only where the cap is in the way): a
+    /// parcel full of rows the reap would take still accepts the update, a
+    /// parcel past the cap on live rows still refuses and keeps every row, and
+    /// an update that fits is never reaped. Every readout delta in this file
+    /// stays in this one function, because the counters are process global and
+    /// libtest runs these tests in parallel.
     #[test]
-    fn the_stored_list_bound_refuses_the_update_past_it() {
+    fn the_stored_list_bound_refuses_an_update_past_its_live_rows() {
         let id = ferroan_diag::REGION_PARCEL_ACCESS_UPDATE;
         let entries = || {
             vec![
@@ -1131,6 +1191,7 @@ mod tests {
             &entries(),
             &mut cache,
             0,
+            REF_SECS,
         );
         assert!(!outcome.stored, "the update past the cap stores nothing");
         assert!(!outcome.cleared);
@@ -1168,6 +1229,7 @@ mod tests {
             }],
             &mut cache,
             0,
+            REF_SECS,
         );
         assert!(
             outcome.stored && outcome.cleared,
@@ -1196,6 +1258,7 @@ mod tests {
             &entries(),
             &mut cache,
             0,
+            REF_SECS,
         );
         assert!(outcome.stored, "the update with a row of room stores");
         assert_eq!(parcel.access.len(), MAX_PARCEL_ACCESS);
@@ -1208,6 +1271,158 @@ mod tests {
             refuse_hits(id) - hits,
             0,
             "the update that fits reports nothing"
+        );
+
+        // A parcel whose every row expired ten seconds before the fixture's
+        // instant: rows the pin's reap takes (2126-2129) and no reply carries
+        // (1085). At the cap the reap runs before the refusal is decided, so
+        // the parcel is not full of rows that block every later update.
+        let stale = |rows: usize| -> Parcel {
+            let mut parcel = parcel_with_rows(rows);
+            for entry in &mut parcel.access {
+                entry.expires = REF_SECS - 10;
+            }
+            parcel
+        };
+        let mut parcel = stale(MAX_PARCEL_ACCESS);
+        let hits = refuse_hits(id);
+        let mut cache = appended(Uuid::from_u128(0x7c4));
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            Uuid::from_u128(0x7c4),
+            &entries(),
+            &mut cache,
+            0,
+            REF_SECS,
+        );
+        assert!(
+            outcome.stored,
+            "a parcel full of expired rows still accepts the update"
+        );
+        assert_eq!(
+            parcel
+                .access
+                .iter()
+                .map(|row| row.agent)
+                .collect::<Vec<_>>(),
+            vec![Uuid::from_u128(0x61), Uuid::from_u128(0x62)],
+            "the reap left the packet's two rows and took the rest"
+        );
+        assert_ne!(
+            parcel.flags & USE_ACCESS_LIST,
+            0,
+            "the stored update turns the Use bit on (1168-1169)"
+        );
+        assert_eq!(refuse_hits(id) - hits, 0, "a reaped update reports nothing");
+
+        // The reap does not carry a refusal through: 136 of the 65,536 rows are
+        // expired and go, but 255 new rows — the most one packet's single-byte
+        // count carries — still do not fit the 65,400 that stay, so the refusal
+        // stands and not one stored row went with it.
+        const EXPIRED_ROWS: usize = 136;
+        let mut parcel = parcel_with_rows(MAX_PARCEL_ACCESS);
+        for entry in parcel.access.iter_mut().take(EXPIRED_ROWS) {
+            entry.expires = REF_SECS - 10;
+        }
+        let many = || {
+            (0..255u128)
+                .map(|index| LandAccess {
+                    agent: Uuid::from_u128(index + 0x1000),
+                    flags: 0,
+                    expires: 0,
+                })
+                .collect::<Vec<_>>()
+        };
+        let hits = refuse_hits(id);
+        let mut cache = appended(Uuid::from_u128(0x7c5));
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            Uuid::from_u128(0x7c5),
+            &many(),
+            &mut cache,
+            0,
+            REF_SECS,
+        );
+        assert!(
+            !outcome.stored,
+            "a parcel past the cap on live rows is still refused"
+        );
+        assert_eq!(
+            parcel.access.len(),
+            MAX_PARCEL_ACCESS,
+            "the refusal stores nothing, reaped rows included"
+        );
+        assert_eq!(
+            parcel.access[0].expires,
+            REF_SECS - 10,
+            "the expired row the reap would have taken is still stored"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            1,
+            "the refusal reported region.parcel-access-update"
+        );
+
+        // One row of room and the whole list expired: the update fits, so the
+        // reap never runs and the rows a fitting update passes over are left
+        // exactly as they were. This is the case that tells a reap standing
+        // where the cap is apart from one that reaps every update.
+        let mut parcel = stale(MAX_PARCEL_ACCESS - 2);
+        let hits = refuse_hits(id);
+        let mut cache = appended(Uuid::from_u128(0x7c6));
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            Uuid::from_u128(0x7c6),
+            &entries(),
+            &mut cache,
+            0,
+            REF_SECS,
+        );
+        assert!(outcome.stored, "the update that fits stores");
+        assert_eq!(parcel.access.len(), MAX_PARCEL_ACCESS);
+        assert_eq!(
+            parcel.access[0].expires,
+            REF_SECS - 10,
+            "the expired rows a fitting update passes over are left alone"
+        );
+        assert_eq!(refuse_hits(id) - hits, 0, "nothing is reported");
+    }
+
+    /// `LandObject.ExpireAccessList`'s removal predicate on its own
+    /// (2126-2129): the absolute 0 never goes, a passed expiry goes, and the
+    /// edge is the pin's `<` and not `<=`. The edge is the case that matters.
+    /// A row whose expiry equals `now` is already out of every reply — 1085
+    /// keeps `> now` — and still stored, so a reap written with `<=`, or
+    /// lifted from the reply's rule, would drop a row the pin keeps.
+    #[test]
+    fn the_reap_is_the_pins_removal_predicate() {
+        let row = |expires: i32| LandAccess {
+            agent: Uuid::from_u128(1),
+            flags: ACCESS,
+            expires,
+        };
+        assert!(
+            !removed_by_expiry(&row(0), REF_SECS),
+            "the absolute 0 is the never-expiring row and never goes"
+        );
+        assert!(
+            removed_by_expiry(&row(REF_SECS - 1), REF_SECS),
+            "an expiry a second past goes"
+        );
+        assert!(
+            !removed_by_expiry(&row(REF_SECS), REF_SECS),
+            "the boundary stays: 2128 removes `< now`, not `<= now`"
+        );
+        assert!(
+            !removed_by_expiry(&row(REF_SECS + 1), REF_SECS),
+            "a future row stays"
+        );
+        assert!(
+            removed_by_expiry(&row(i32::MIN), REF_SECS),
+            "the most negative expiry goes"
         );
     }
 

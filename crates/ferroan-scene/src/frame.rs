@@ -14989,6 +14989,10 @@ impl Scene {
                 expires: *expires,
             })
             .collect();
+        // 1078's `Util.UnixTimeSinceEpoch()`, the instant `answer_access_list`
+        // reads for the reply's keep rule and the expiry clock the guard's reap
+        // takes. It is read before the transaction entry below borrows `self`.
+        let now = unix_seconds(self.wall_now());
         let transactions = self.access_transactions.entry(local_id).or_default();
         let outcome = crate::parcels::access::update_access_list(
             &mut updated,
@@ -14997,6 +15001,7 @@ impl Scene {
             &land_entries,
             transactions,
             clock_ms(Instant::now()),
+            now,
         );
         if !outcome.stored {
             return;
@@ -47435,6 +47440,82 @@ mod tests {
         assert!(
             feed.take_avatar_packets(usize::MAX).is_empty(),
             "an update answers nothing"
+        );
+    }
+
+    /// Q651's stored bound on the real dispatcher: a parcel whose whole list is
+    /// rows the pin's reaper would have taken (`ExpireAccessList`,
+    /// LandObject.cs 2126-2129) still accepts an update, because the cap reaps
+    /// before it refuses. Everything around that is the production path's — the
+    /// owner asking the access bit, the mask gate (689-690),
+    /// `CanEditParcelProperties` (716-717), `UpdateAccessList` (719) and the
+    /// `UpdateLandObject` map replace (721-723) — and the instant is the
+    /// injected wall clock (Q510's seam), so the reap's `< now` edge is the
+    /// fixture's and not the host's. Without the reap this update is refused
+    /// under `region.parcel-access-update` and the parcel keeps all 65,536 rows
+    /// it can never reply with, which is the starvation the reap ends.
+    #[tokio::test]
+    async fn an_update_reaches_a_parcel_full_of_expired_rows() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        // The fixture's reference second, the instant
+        // `the_access_request_answers_both_lists_to_the_viewer` injects too.
+        const REF: i64 = 1_700_000_000;
+        *scene.wall_override.lock().unwrap() = Some(REF * 1_000_000_000);
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // At the cap, and every row ten seconds past the injected instant: no
+        // reply carries them (1085) and the pin's reap would have taken them.
+        seeded.access = (0..crate::parcels::access::MAX_PARCEL_ACCESS)
+            .map(|index| LandAccess {
+                agent: Uuid::from_u128(index as u128 + 1),
+                flags: 1,
+                expires: (REF - 10) as i32,
+            })
+            .collect();
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: 1,
+                transaction_id: Uuid::from_u128(0x7d1),
+                local_id,
+                entries: vec![(agent_a, 0), (agent_b, 0)],
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored
+                .access
+                .iter()
+                .map(|row| row.agent)
+                .collect::<Vec<_>>(),
+            vec![agent_a, agent_b],
+            "the update stored through the real path, the expired rows reaped"
+        );
+        assert_ne!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0,
+            "the stored update turns the Use bit on (1168-1169)"
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the update still answers nothing"
         );
     }
 
