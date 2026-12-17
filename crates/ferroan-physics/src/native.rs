@@ -44689,6 +44689,67 @@ mod tests {
         }
     }
 
+    /// Q162: the body params the vehicle type puts on and takes off -
+    /// `ApplyVehicleBodyParams` and `RestoreVehicleBodyParams`
+    /// (`JoltPrim.cs` 2755-2768, 2792-2812): registration zeroes the body's
+    /// gravity factor until the controller's first step share writes its own,
+    /// and the clear gives the prim's own script factor back. The motion
+    /// quality half is unobservable at these speeds - the carturn recording
+    /// runs byte-identical with and without the `LinearCast` write, as the
+    /// mutation table in `docs/found/Q162.md` records - so the gravity factor
+    /// is the witness: without the restore write a cleared vehicle body would
+    /// keep the zero factor and never fall again. The reads are the body's
+    /// live factor on each side of the two transitions, with no step between
+    /// them, so neither the controller's share nor the rest rule stands in.
+    #[test]
+    fn the_vehicle_body_params_follow_the_type_on_and_off() {
+        let _hold = hold_jolt();
+        let (before, applied, restored) = run_scene(|scene| {
+            let prim = ScenePrim {
+                local: 9201,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 0.1],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9201,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+            let before = scene.prim_read(9201).expect("the read").gravity_factor;
+            // The car type registers (code 2, `VEHICLE_TYPE_CAR`).
+            assert!(scene.set_prim_vehicle_type(9201, 2));
+            let applied = scene.prim_read(9201).expect("the read").gravity_factor;
+            // The inactive type unwinds the registration (2324-2331).
+            assert!(scene.set_prim_vehicle_type(9201, 0));
+            let restored = scene.prim_read(9201).expect("the read").gravity_factor;
+            Ok((before, applied, restored))
+        });
+        assert!(
+            before > 0.0,
+            "the placed prim carries its own factor, not a zero to begin with"
+        );
+        assert_eq!(
+            applied, 0.0,
+            "the registration zeroes the body's factor (2762)"
+        );
+        assert_eq!(
+            restored, before,
+            "the clear gives the prim's own factor back (2808)"
+        );
+    }
+
     // =======================================================================
     // Q195 (P3.75): the shuttle channels. A rider stands on a deck that
     // keyframed motion — `PhysicsActor.MovedByKeyframedMotion`, the hint core
