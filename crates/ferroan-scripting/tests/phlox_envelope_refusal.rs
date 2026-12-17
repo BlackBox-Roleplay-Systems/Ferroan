@@ -26,7 +26,9 @@
 //! reset nor started empty: the fixture script's `state_entry` says `entry`,
 //! and an empty start would have said it), and nothing is held — the same
 //! item refuses a second time rather than answering "already held", which a
-//! held session would. The gate beside them classifies the recording's
+//! held session would, and the run-time mark the arm published before the
+//! read is retired with the refusal (Q510), so the frame reads no dead
+//! session's records. The gate beside them classifies the recording's
 //! envelope as the Phlox envelope and no other document as it: the first-line
 //! `Phlox` alias and an unknown engine's name stay the form refusal the fresh
 //! start falls back from, and the two names this reader takes — `YEngine` and
@@ -45,7 +47,7 @@ use uuid::Uuid;
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DocumentError, EngineLayout, PHLOX_ENVELOPE_ROUTE, RegionNote,
-    RegionSink, ScheduleError, ScriptThread, StartRouting, plan_document,
+    RegionSink, ScheduleError, ScriptThread, SessionId, StartRouting, plan_document,
 };
 
 /// The recording itself.
@@ -285,6 +287,18 @@ fn the_phlox_envelope_refuses_the_start_and_names_the_item() {
             .expect("the state reads")
             .is_none(),
         "the refused start left the item held"
+    );
+
+    // The mark the arm published before the read is retired with the refusal,
+    // as a faulted start's is (Q510): the frame answers a dead session's run
+    // time from these marks, and a refused start left none of it behind. A
+    // refusal without the retirement reads `Some(0.0)` here.
+    assert!(
+        thread
+            .shared_runtime()
+            .runtime_s(SessionId::Item(item))
+            .is_none(),
+        "the refused start left its run-time mark behind"
     );
 }
 
