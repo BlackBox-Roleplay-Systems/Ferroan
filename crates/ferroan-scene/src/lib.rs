@@ -151,6 +151,7 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod server_teleport;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
@@ -216,8 +217,8 @@ pub use estate::{
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
-    EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite, WaterApplied, WaterDone,
-    WaterWrite,
+    EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
+    WaterApplied, WaterDone, WaterWrite,
 };
 pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
@@ -288,6 +289,7 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
+pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,

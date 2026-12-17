@@ -1773,6 +1773,27 @@ impl Physics {
         self.with_scene(move |scene| scene.add_angular_force(local, torque, push))
     }
 
+    /// `JoltPrim.LockAngularMotion` for one placed part (`JoltPrim.cs`
+    /// 2150–2155, Pin9): one of the six axis-lock and unlock controls. A
+    /// child forwards to its root, and the root masks the byte with 0x0E
+    /// (`axisSelect`'s 0x02 X, 0x04 Y, 0x08 Z, set = locked), stores it and
+    /// writes it to the body: a locked axis gets an infinite inertia, so a
+    /// fixed backend impulse that would spin a free body does not spin a
+    /// locked one, and locking stops a turning body (`SetBodyRotationLocks`'
+    /// zero rule, `JoltPhysicsBackend.cs` 2511–2514). The byte survives the
+    /// part's next body — a rebuild, a re-place or a physicality toggle
+    /// re-applies it (`JoltPrim.cs` 650–651, 894–895).
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`].
+    pub fn lock_scene_prim_angular_motion(
+        &self,
+        local: u32,
+        axislocks: u8,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.lock_angular_motion(local, axislocks))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
