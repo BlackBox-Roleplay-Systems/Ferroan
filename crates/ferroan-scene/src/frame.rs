@@ -33154,12 +33154,14 @@ mod tests {
     /// The setter-guard rows carry the `Rotation` setter's guard (965-992):
     /// the pose rotation is ignored and the avatar keeps the rotation it
     /// arrived with, so those rows assert the retained rotation on the pose
-    /// and on the block instead. The branch keys on the composed pose
-    /// rotation — `seat_pose` on the installed part, the value 3911 hands
-    /// the setter, `RotationOffset * SitTargetOrientation` on a child seat —
-    /// not on the raw target's, and the non-finite target rows carry the NaN
-    /// seat offsets and world positions the pin's arithmetic produced,
-    /// compared figure by figure: a recorded NaN demands a NaN.
+    /// and on the block instead. Which rows those are is the recording's
+    /// decision — the `landed` column, whether the setter let the composed
+    /// pose rotation land — not a re-run of the production rule on
+    /// Ferroan's own pose value, so a transcription that degenerates a
+    /// usable composed rotation lands in the rejected branch and fails
+    /// there. The non-finite target rows carry the NaN seat offsets and
+    /// world positions the pin's arithmetic produced, compared figure by
+    /// figure: a recorded NaN demands a NaN.
     #[test]
     fn every_recorded_seat_pose_survives_the_real_sit_path() {
         use crate::sit::pose_fixture;
@@ -33231,9 +33233,9 @@ mod tests {
             // The composed pose rotation the write path's guard reads:
             // `seat_pose` on the installed part — the value 3911 hands the
             // setter, `RotationOffset * SitTargetOrientation` on a child and
-            // the raw target on a root. The retained-rotation branch keys on
-            // this value, not on the raw target's: a child row's composed
-            // rotation is not its target.
+            // the raw target on a root. The rejected branch asserts this
+            // value lands in the class the pin rejected; the branch choice
+            // itself is the fixture's recorded `landed` decision.
             let seat_local = scene
                 .objects
                 .local_of_uuid(seat_uuid)
@@ -33323,19 +33325,7 @@ mod tests {
                 &row.world,
                 &format!("{}: the world position", row.name),
             );
-            if pose_fixture::rotation_is_degenerate(composed_rotation) {
-                // The guard (965-992) kept the arrival rotation.
-                assert_eq!(
-                    avatar.pose.rotation, rot_before,
-                    "{}: the retained rotation",
-                    row.name
-                );
-                assert_eq!(
-                    full.rotation, rot_before,
-                    "{}: the block's retained rotation",
-                    row.name
-                );
-            } else {
+            if row.landed {
                 assert_eq!(
                     avatar.pose.rotation, row.seat_rot,
                     "{}: the pose rotation",
@@ -33344,6 +33334,33 @@ mod tests {
                 assert_eq!(
                     full.rotation, row.seat_rot,
                     "{}: the block's rotation",
+                    row.name
+                );
+            } else {
+                // The setter rejected the composed pose rotation: Ferroan's
+                // must be in the same rejected class — a root's is the raw
+                // target itself (3901) — and the write path (965-992) kept
+                // the arrival rotation on the pose and on the block.
+                assert!(
+                    pose_fixture::rotation_is_degenerate(composed_rotation),
+                    "{}: the pose rotation is usable, the pin's setter rejected it",
+                    row.name
+                );
+                if row.kind == 1 {
+                    pose_fixture::assert_figures(
+                        &composed_rotation,
+                        &row.tgt_rot,
+                        &format!("{}: the pose rotation is not the raw target", row.name),
+                    );
+                }
+                assert_eq!(
+                    avatar.pose.rotation, rot_before,
+                    "{}: the retained rotation",
+                    row.name
+                );
+                assert_eq!(
+                    full.rotation, rot_before,
+                    "{}: the block's retained rotation",
                     row.name
                 );
             }

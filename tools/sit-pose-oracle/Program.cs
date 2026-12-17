@@ -257,7 +257,7 @@ static class Program
         body.Append("\n");
         body.Append("# Regenerate with `cargo xtask sit-pose generate`; verify with `cargo xtask sit-pose verify`.\n");
         body.Append("# pin ").Append(revision).Append('\n');
-        body.Append("# columns: name kind legacy height rootX rootY rootZ rootQX rootQY rootQZ rootQW childQX childQY childQZ childQW childX childY childZ tgtX tgtY tgtZ tgtQX tgtQY tgtQZ tgtQW seatX seatY seatZ seatQX seatQY seatQZ seatQW worldX worldY worldZ presX presY presZ presW\n");
+        body.Append("# columns: name kind legacy height rootX rootY rootZ rootQX rootQY rootQZ rootQW childQX childQY childQZ childQW childX childY childZ tgtX tgtY tgtZ tgtQX tgtQY tgtQZ tgtQW seatX seatY seatZ seatQX seatQY seatQZ seatQW worldX worldY worldZ presX presY presZ presW landed\n");
         body.Append("# kind 1 = the seat is the root part, 2 = the seat is a child part; the child columns");
         body.Append("\n");
         body.Append("# carry the child's stored RotationOffset and OffsetPosition (identity and zero for");
@@ -276,6 +276,13 @@ static class Program
         body.Append("\n");
         body.Append("# position the pin's lift arithmetic produced alongside that retained rotation.");
         body.Append("\n");
+        body.Append("# landed is 1 when the presence's Rotation after the sit differs from the one it");
+        body.Append("\n");
+        body.Append("# carried before — the setter accepted the composed pose — and 0 when it kept the");
+        body.Append("\n");
+        body.Append("# previous one, so the consuming tests key the accepted-or-retained branch on the");
+        body.Append("\n");
+        body.Append("# recording and not on Ferroan's own pose value.\n");
 
         var helpers = new SceneHelpers();
         TestScene scene = helpers.SetupScene();
@@ -372,6 +379,17 @@ static class Program
         Vector3 seatOffset = sp.OffsetPosition;
         Quaternion seatRot = sp.Rotation;
         Vector3 world = sp.AbsolutePosition;
+        // Whether the Rotation setter (965-992) let the composed pose
+        // rotation land: the presence's rotation after the sit against the
+        // one it carried before. The seat path writes Rotation exactly once
+        // (3911), so a landed row's seat rotation is the composed pose and a
+        // rejected row's is the retained previous one. The consuming tests
+        // key their accepted-or-retained branch on this recorded decision,
+        // not on Ferroan's own pose value filtered by the production rule.
+        bool landed = sp.Rotation.X != rotBefore.X
+            || sp.Rotation.Y != rotBefore.Y
+            || sp.Rotation.Z != rotBefore.Z
+            || sp.Rotation.W != rotBefore.W;
 
         var line = new StringBuilder();
         line.Append(c.Name).Append(' ');
@@ -389,6 +407,8 @@ static class Program
         AppendQuaternion(line, seatRot);
         AppendVector(line, world);
         AppendQuaternion(line, rotBefore);
+        line.Append(' ');
+        line.Append(landed ? 1 : 0);
         return line.ToString();
     }
 
