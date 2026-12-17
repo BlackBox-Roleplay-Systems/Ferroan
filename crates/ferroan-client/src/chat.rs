@@ -2790,10 +2790,12 @@ mod tests {
                 "the {} cut case is on channel 0",
                 row.label
             );
+            // `String::len` is the byte count, which is what the recording's
+            // out_bytes column holds: the pin's encoder wrote those bytes.
             assert_eq!(
-                chat.message.as_bytes().len(),
+                chat.message.len(),
                 row.out_bytes,
-                "the {} cut's length",
+                "the {} cut's length in bytes",
                 row.label
             );
             assert_eq!(

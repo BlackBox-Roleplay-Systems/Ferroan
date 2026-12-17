@@ -2481,18 +2481,17 @@ mod tests {
         // each triple on its own and leaves two replacement characters; the
         // lossy read the frame would make with no conversion at all leaves
         // three per byte of the encoding, six in all. The pin's encoder writes
-        // four bytes.
+        // four bytes. The `len` calls are byte counts, since `str::len` counts
+        // an encoding's bytes and both the pin's cut and its encoder measure
+        // bytes.
         assert_eq!(strict_utf8(engine_pair).len(), 6);
-        assert_eq!(String::from_utf8_lossy(engine_pair).as_bytes().len(), 18);
+        assert_eq!(String::from_utf8_lossy(engine_pair).len(), 18);
         // The same lossy read for each lone half, which is what the chat path
         // carried for them before the conversion: one replacement character per
         // byte of the three-byte encoding, so nine where the pin's encoder
         // writes three, and eleven where the half sits between two ASCII bytes.
-        assert_eq!(String::from_utf8_lossy(b"\xED\xA0\xBD").as_bytes().len(), 9);
-        assert_eq!(
-            String::from_utf8_lossy(b"a\xED\xA0\xBDb").as_bytes().len(),
-            11
-        );
+        assert_eq!(String::from_utf8_lossy(b"\xED\xA0\xBD").len(), 9);
+        assert_eq!(String::from_utf8_lossy(b"a\xED\xA0\xBDb").len(), 11);
         // Each lone half on its own, high and low.
         assert_eq!(
             strict_utf8_text(b"\xED\xA0\xBD"),
