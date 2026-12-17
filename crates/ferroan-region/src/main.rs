@@ -554,6 +554,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             .ok();
         let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
         let mut chat = ferroan_region::region_scripts::StartChat::new(frame);
+        // The frame's `llWhisper` and `llShout` scene calls hand the chat
+        // line they computed to this sink (Q364); it queues onto the route
+        // the walk's delivery thread drains. Installed before the walk so
+        // the first started item's first drive already has it; the delivery
+        // thread itself still spawns lazily on the first item, so a region
+        // that starts none spawns none.
+        if let Err(error) = chat.install_chat_sink(frame).await {
+            tracing::warn!(
+                "ferroan-region: region start: scene chat sink not installed; whisper and shout are computed and dropped: {error}"
+            );
+        }
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
             assets.as_ref(),
@@ -2975,6 +2986,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ParcelAccessRequest { local_id } => {
+            answered(frame.parcel_access_request(agent, local_id), |()| {
+                Ok(SceneReply::Applied)
+            })
+        }
+        SceneCall::ParcelAccessUpdate {
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,
@@ -3074,6 +3096,18 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // dispatcher does not carry. The arm keeps the match exhaustive
             // and refuses if it is reached directly, where neither is in hand.
             SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::CommitEstateTerrainTexture => {
+            // `HandleCommitEstateTerrainTextureRequest`
+            // (EstateManagementModule.cs 715–718) is the pin's empty handler:
+            // its one line is the commented-out `sendRegionHandshakeToAll()`
+            // (717), so a commit changes no setting and resends no handshake
+            // (Q623, P5.18d). The case carries no estate gate
+            // (LLClientView.cs 11092–11094), so unlike the gated terrain writes
+            // and `refreshmapvisibility` above the login-scene closure does not
+            // route this call and this arm is the handler: it answers without
+            // touching the frame, as the empty handler does.
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
         // `OnSoundTrigger` with the circuit's agent id as the owner, the
@@ -4236,6 +4270,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::TriggeredSound(
                         ferroan_client::triggered_sound(&sound),
                     ));
+                }
+                ferroan_scene::AvatarPacket::AccessListReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::AccessListReply(*packet));
                 }
                 ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
                     out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
@@ -12247,6 +12284,94 @@ mod tests {
             };
             assert_eq!(departure.pose.always_run, enabled);
         }
+    }
+
+    /// The number of `RegionHandshake` packets one feed holds, draining it — the
+    /// read `region_info_write::tests::handshakes` makes for Q621's fan-out.
+    fn feed_handshake_count(feed: &ferroan_scene::terse::ViewerFeed) -> usize {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter(|packet| matches!(packet, ferroan_scene::AvatarPacket::RegionHandshake(_)))
+            .count()
+    }
+
+    /// Q623 (P5.18d): the `texturecommit` call reaches the region's empty
+    /// handler and resends no handshake. `HandleCommitEstateTerrainTextureRequest`
+    /// (EstateManagementModule.cs 715–718) is empty — its one line is the
+    /// commented-out `sendRegionHandshakeToAll()` (717) — so a commit changes no
+    /// setting and fans no packet out, where the `texturedetail` and
+    /// `textureheights` writes do (Q621's worker test in
+    /// `region_info_write::tests`). The case carries no estate gate
+    /// (LLClientView.cs 11092–11094), so the handler accepts any client's commit
+    /// and answers `Applied`, where the gated terrain arms refuse a call the
+    /// login-scene closure should have routed. The positive control runs the
+    /// frame's own fan-out and counts it, so the commit's silence is the empty
+    /// handler's and not a builder or feed that never records.
+    #[tokio::test]
+    async fn the_texture_commit_call_is_accepted_and_resends_no_handshake() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let agent = Uuid::from_u128(623);
+        // One open viewer, attached the way region_info_write's helper does:
+        // `is_open` is the only gate `send_region_handshake_to_all` applies.
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Terrain".to_owned(),
+                last_name: "Commit".to_owned(),
+                title: String::new(),
+                visual_params: vec![1, 2, 3],
+                texture: vec![4, 5],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        // A builder for the fan-out; the test reads the feed, not the builder.
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &ferroan_scene::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // Positive control: the frame's own fan-out reaches the viewer, so the
+        // feed counts a resend when one happens.
+        frame
+            .send_region_handshake_to_all(ferroan_scene::TerrainSettings::default())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            feed_handshake_count(&feed),
+            1,
+            "the control fan-out reaches the viewer"
+        );
+
+        // The commit: accepted by the empty handler, and it fans nothing out.
+        let reply = scene_call(&frame, agent, SceneCall::CommitEstateTerrainTexture)
+            .reply()
+            .await
+            .unwrap();
+        assert!(
+            matches!(reply, SceneReply::Applied),
+            "the empty handler accepts the commit: {reply:?}"
+        );
+        assert_eq!(
+            feed_handshake_count(&feed),
+            0,
+            "the commit resends no handshake (EstateManagementModule.cs 715–718)"
+        );
     }
 
     /// A returning `UpdateAgent`'s animator fields go through the frame's

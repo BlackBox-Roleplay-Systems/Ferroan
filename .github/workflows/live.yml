@@ -131,11 +131,13 @@ jobs:
           cargo xtask parcel-props verify
           cargo xtask parcel-props-cap verify
           cargo xtask dwell verify
+          cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
           cargo xtask land-buy verify
+          cargo xtask access-list verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify
@@ -154,6 +156,7 @@ jobs:
           cargo xtask map-refresh verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
+          cargo xtask sit-pose verify
           cargo xtask remote-admin verify
       - name: Upload live logs and diagnostic dumps
         if: always()
