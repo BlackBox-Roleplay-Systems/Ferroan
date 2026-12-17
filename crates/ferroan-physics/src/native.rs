@@ -14937,7 +14937,7 @@ impl RegionScene {
         unsafe {
             JPH_BodyInterface_SetMotionQuality(self.bodies, body, JPH_MotionQuality_LinearCast);
             JPH_BodyInterface_SetGravityFactor(self.bodies, body, 0.0);
-            // 2766: `ActivateBody`, synchronous. A body already awake stays
+            // 2765: `ActivateBody`, synchronous. A body already awake stays
             // where it is; a resting one wakes so the drive steps with it.
             JPH_BodyInterface_ActivateBody(self.bodies, body);
         }
