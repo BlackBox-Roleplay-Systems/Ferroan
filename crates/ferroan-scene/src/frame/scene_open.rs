@@ -236,6 +236,10 @@ impl TerrainFrame {
             viewer_objects_cache,
             || local_ids.allocate(),
         ));
+        // The region's local dynamic-texture assets (Q604), shared with the
+        // handle so the region's `GetTexture` binding reads what the scene
+        // caches.
+        let dynamic_assets = Arc::new(crate::dynamic_texture::DynamicTextureAssets::new());
         let watch = Arc::new(ChildWatch::new());
         // Culling stays off until `set_interest`. The cache flag is the same
         // value admission already used, so a disabled region cache sends full
@@ -308,6 +312,9 @@ impl TerrainFrame {
             parcel_seq: HashMap::new(),
             access_transactions: HashMap::new(),
             objects: Arc::clone(&objects),
+            dynamic_assets: Arc::clone(&dynamic_assets),
+            dynamic_updaters: HashMap::new(),
+            dynamic_seq: 0,
             fly_slow: false,
             allow_god_functions: false,
             legacy_sit_offsets: true,
@@ -425,6 +432,7 @@ impl TerrainFrame {
             has_map,
             parcels,
             objects,
+            dynamic_assets,
             local_ids,
             board,
             watch,
@@ -454,6 +462,15 @@ impl TerrainFrame {
             attached_seam,
             stats,
         })
+    }
+
+    /// The region's local dynamic-texture asset store (Q604): the handle
+    /// side of the `Arc` the frame thread's scene caches into. The region
+    /// binds it to its `GetTexture` cap, so a viewer reads the asset the
+    /// pin's `FlotsamAssetCache` would have kept region-local
+    /// (DynamicTextureModule.cs 534).
+    pub fn dynamic_assets(&self) -> Arc<crate::dynamic_texture::DynamicTextureAssets> {
+        Arc::clone(&self.dynamic_assets)
     }
 
     /// The region task takes this once and writes each queued batch.
