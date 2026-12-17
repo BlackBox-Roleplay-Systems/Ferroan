@@ -94,10 +94,11 @@ async fn listener(admin: RemoteAdmin) -> String {
 /// alone, with no `accepted` and nothing else — and the test reads that set
 /// out of `reply_members` rather than restating it. Since Q691 the recorded
 /// method, `admin_broadcast`, has a real body: for it the test asserts the
-/// pin's whole reply to that request on a listener with no scene, which
-/// `fixtures/remote-admin/messages.json` records from the real scene with
-/// the same member set; every other name still has no body, and answers the
-/// catch shape below.
+/// pin's whole reply to that request on a listener with no scene, read out
+/// of `fixtures/remote-admin/messages.json`'s empty-host broadcast case,
+/// which records the same reply from a real scene — the flags set before
+/// the walk and the walk's answer out of the reply; every other name still
+/// has no body, and answers the catch shape below.
 #[tokio::test]
 async fn the_pins_failure_is_the_answer() {
     let recorded = fixture("auth.json");
@@ -180,10 +181,9 @@ fn assert_recorded_reply(case: &serde_json::Value, label: &str, bytes: &[u8]) {
         // check writes a member on the pass — `accepted` appears only where
         // a check threw. The stub's bytes are not Ferroan's answer for a
         // ported body, so for the one method these six cases drive the test
-        // asserts the pin's whole reply instead — the member set
-        // `messages.json` records from the real scene is the same — and for
-        // every other name the catch shape still proves the absence of
-        // `accepted`.
+        // asserts the pin's whole reply instead, read out of
+        // `messages.json` below rather than restated — and for every other
+        // name the catch shape still proves the absence of `accepted`.
         let expected: serde_json::Value = serde_json::json!([
             { "name": "body_ran", "type": "Boolean", "value": 1 }
         ]);
@@ -201,10 +201,24 @@ fn assert_recorded_reply(case: &serde_json::Value, label: &str, bytes: &[u8]) {
         if method == "admin_broadcast" {
             // Q691's body on a listener with no scene: 444–445 sets both
             // flags before the walk, and the walk the empty manager answers
-            // adds nothing. The member order is the reply's ordinal one.
+            // adds nothing — the same reply `messages.json` records from the
+            // empty scene, whose walk found no presence either. The expected
+            // bytes are read out of the recording, not restated: the
+            // empty-host case is the listener's own answer at the pin, and
+            // the member order inside it is the reply's ordinal one.
+            let recorded = fixture("messages.json");
+            let empty_host = recorded["cases"]
+                .as_array()
+                .expect("an array")
+                .iter()
+                .find(|case| {
+                    case["label"].as_str()
+                        == Some("the broadcast over an empty host still answers accepted")
+                })
+                .expect("the recording's empty-host broadcast case");
             assert_eq!(
                 bytes,
-                b"<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct><member><name>accepted</name><value><boolean>1</boolean></value></member><member><name>success</name><value><boolean>1</boolean></value></member></struct></value></param></params></methodResponse>",
+                hex(empty_host["reply_hex"].as_str().expect("hex")),
                 "{label}: the pin's broadcast reply, member set and values"
             );
         } else {
