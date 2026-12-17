@@ -705,9 +705,9 @@ impl Notes {
     fn push(&mut self, note: RegionNote) {
         match note {
             RegionNote::Says(more) => self.says.extend(more),
-            RegionNote::Ran(more) => {
-                self.ran.extend(more.into_iter().map(|(event, _ran_or_dropped)| event))
-            }
+            RegionNote::Ran(more) => self
+                .ran
+                .extend(more.into_iter().map(|(event, _ran_or_dropped)| event)),
             RegionNote::Fault(fault) => panic!("the session faulted: {fault}"),
             RegionNote::Killed { message } => panic!("the script was killed: {message}"),
         }
