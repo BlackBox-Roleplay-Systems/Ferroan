@@ -5592,26 +5592,36 @@ impl StoredScene {
         Some(group)
     }
 
-    /// `RemoveNonCopyTaskItemFromPrim`'s scene half (2028–2047), run once
-    /// the region's buy worker has the move queued: each id leaves the root
-    /// part's task inventory as `RemoveInventoryItem` (1472–1495) leaves it —
-    /// the item gone, the part's inventory serial stepped, the group's
-    /// changed flag stamped — and each removal's `ScheduleFullUpdate` steps
-    /// the part's wire CRC once and takes the `FullUpdate` word. The answer
-    /// is the number of items that left, which is the root's step count for
-    /// the frame's full-update offer. An id the part does not hold is
-    /// skipped, as the C# null-item return (2030–2031) is. `HasInventory-
-    /// Changed` is the pin's scene-side inventory dirty flag; Ferroan keeps
-    /// no counterpart, and the changed flag and schedules are the whole of
-    /// what the wire sees.
-    pub(crate) fn remove_task_items(&self, root: u32, item_ids: &[Uuid]) -> usize {
-        if root == 0 || self.hidden(root) || item_ids.is_empty() {
+    /// `RemoveInventoryItem`'s scene half (`SceneObjectPartInventory.cs`
+    /// 1472–1495), run once the region's buy worker has the move queued
+    /// (`RemoveNonCopyTaskItemFromPrim` 2028–2047 over the bought group's
+    /// root) or the frame places a script rez (`Scene.RezObject` 3364–3368
+    /// takes a no-copy row out of the calling part's own
+    /// `sourcePart.Inventory`): each id leaves the task inventory of the part `part`
+    /// names — the item gone, that part's inventory serial stepped, the
+    /// group's changed flag stamped on the group's root as
+    /// `ParentGroup.HasGroupChanged` stamps it — and each removal's
+    /// `ScheduleFullUpdate` steps that part's wire CRC once and takes the
+    /// `FullUpdate` word. The answer is the number of items that left, which
+    /// is the holder's step count for the frame's full-update offer. An id
+    /// the part does not hold is skipped, as the C# null-item return
+    /// (2030–2031) is. `HasInventoryChanged` is the pin's scene-side
+    /// inventory dirty flag; Ferroan keeps no counterpart, and the changed
+    /// flag and schedules are the whole of what the wire sees.
+    pub(crate) fn remove_task_items(&self, part: u32, item_ids: &[Uuid]) -> usize {
+        if part == 0 || self.hidden(part) || item_ids.is_empty() {
             return 0;
         }
-        // The root's block rebuilds with the group's linkset flags, as the
-        // flag edits do; only the root's block is revised and scheduled,
+        // The group the part belongs to: the rows leave the part itself and
+        // the group's changed flag lands on its root, as the pin's
+        // `m_part.Inventory` and `ParentGroup.HasGroupChanged` split them.
+        let Some(root) = self.root_local(part) else {
+            return 0;
+        };
+        // The holder's block rebuilds with the group's linkset flags, as the
+        // flag edits do; only the holder's block is revised and scheduled,
         // the removals all landing on it.
-        let Some(ids) = self.group_local_ids(root) else {
+        let Some(ids) = self.group_local_ids(part) else {
             return 0;
         };
         let Some(views) = ids
@@ -5621,36 +5631,45 @@ impl StoredScene {
         else {
             return 0;
         };
+        // The group's ids run root first, so the holder is wherever the part
+        // sits in it; a part the group does not place has no block to revise.
+        let Some(held) = ids.iter().position(|id| *id == part) else {
+            return 0;
+        };
         let mut parts: Vec<ObjectPart> = views
             .iter()
             .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
             .collect();
-        let Some((part, children)) = parts.split_first_mut() else {
-            return 0;
-        };
         let mut removed = 0usize;
-        for item_id in item_ids {
-            if let Some(position) = part.items.iter().position(|item| &item.item_id == item_id) {
-                part.items.remove(position);
-                removed += 1;
+        {
+            let holder = &mut parts[held];
+            for item_id in item_ids {
+                if let Some(position) = holder
+                    .items
+                    .iter()
+                    .position(|item| &item.item_id == item_id)
+                {
+                    holder.items.remove(position);
+                    removed += 1;
+                }
             }
+            if removed == 0 {
+                return 0;
+            }
+            // The serial steps once per removal (1490), and the wire reading
+            // of an unset serial over items is the 1 the C# counter reaches
+            // after its first step from zero.
+            holder.inventory_serial = Some(
+                holder
+                    .inventory_serial
+                    .unwrap_or(0)
+                    .wrapping_add(removed as u32),
+            );
         }
-        if removed == 0 {
-            return 0;
-        }
-        // The serial steps once per removal (1490), and the wire reading of
-        // an unset serial over items is the 1 the C# counter reaches after
-        // its first step from zero.
-        part.inventory_serial = Some(
-            part.inventory_serial
-                .unwrap_or(0)
-                .wrapping_add(removed as u32),
-        );
-        let root = part.local_id;
-        let linkset = LinksetUpdateFlags::from_parts(part, children);
-        let revised = match views[0].update.as_ref() {
+        let linkset = LinksetUpdateFlags::from_parts(&parts[0], &parts[1..]);
+        let revised = match views[held].update.as_ref() {
             Ok(block) => block.revise_steps(
-                part,
+                &parts[held],
                 &linkset,
                 root,
                 removed as u32,
@@ -5659,19 +5678,19 @@ impl StoredScene {
             Err(err) => Err(copy_update_error(err)),
         };
         let revised = Arc::new(revised);
-        let part = part.clone();
+        let holder = parts[held].clone();
         {
             // The guard scopes to the write: `stamp_changed` takes the same
             // lock below, and it is not reentrant.
             let mut runtime = self.runtime();
-            if let Some(prim) = runtime.parts.get_mut(&root) {
-                prim.part = part;
+            if let Some(prim) = runtime.parts.get_mut(&part) {
+                prim.part = holder;
                 prim.update = revised;
-            } else if self.by_local_id.contains_key(&root) {
+            } else if self.by_local_id.contains_key(&part) {
                 runtime.posed.insert(
-                    root,
+                    part,
                     PosedPart {
-                        part: Arc::new(part),
+                        part: Arc::new(holder),
                         update: revised,
                     },
                 );

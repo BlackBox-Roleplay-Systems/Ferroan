@@ -71,6 +71,9 @@
          reads the run's Summary; only the record project references the harness. -->
     <Compile Remove="BoatOracle.cs" />
     <Compile Remove="ScriptForceOracle.cs" />
+    <!-- The carturn recorder (Q162). Same reason: it runs the harness's carturn
+         scenario and reads the run's Summary. -->
+    <Compile Remove="CarTurnOracle.cs" />
     <Compile Remove="CastRayTerrainOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />

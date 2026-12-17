@@ -90,4 +90,5 @@ avatar-marker
 avatar-size
 boat
 script-force
+carturn
 cast-ray-terrain

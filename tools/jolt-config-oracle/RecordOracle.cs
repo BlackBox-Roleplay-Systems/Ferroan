@@ -128,6 +128,11 @@
 // paths cut to the speed-cap impulses, each beat carrying the live backend
 // state, the provider count, the collision-slice count, the armed flag, the
 // body handle and the awake flag (ScriptForceOracle.cs).
+// It also writes carturn.txt (Q162, P3.20c): the harness carturn scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz car with
+// its motor and angular motor held for the hold and released, the angular
+// motor's integrated ramp and decay, and the pin's own summary figures
+// (CarTurnOracle.cs).
 // It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
 // the flat 20 m map and the vertical ray the recording's default case casts -
 // answered by the pin's own five-argument RaycastWorld, the three terrain-hit
@@ -347,6 +352,9 @@ static partial class RecordOracle
         manifest.Append("avatar-size").Append('\n');
         manifest.Append("boat").Append('\n');
         manifest.Append("script-force").Append('\n');
+        // Q162 (P3.20c): the carturn recording — the angular motor and banking's
+        // integrated channel, shared with P3.22a (Q165).
+        manifest.Append("carturn").Append('\n');
         manifest.Append("cast-ray-terrain").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -597,6 +605,10 @@ static partial class RecordOracle
         string scriptForce = ScriptForceText();
         RejectMachinePaths(scriptForce, reference);
         File.WriteAllText(Path.Combine(directory, "script-force.txt"), scriptForce);
+        // Q162 (P3.20c): the carturn channel, the angular motor's integrated run.
+        string carturn = CarTurnText();
+        RejectMachinePaths(carturn, reference);
+        File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
         string castRayTerrain = CastRayTerrainText();
         RejectMachinePaths(castRayTerrain, reference);
         File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
