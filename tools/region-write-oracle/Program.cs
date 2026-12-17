@@ -3911,7 +3911,7 @@ public static class Program
             estate.Initialise(new IniConfigSource());
             estate.AddRegion(Scene);
             // `RegionLoaded` is what stores the `IUserManagement` 260 reads
-            // (117-124); `AddRegion` does not, and the scene calls it only for
+            // (118-124); `AddRegion` does not, and the scene calls it only for
             // a module it loaded itself.
             estate.RegionLoaded(Scene);
             if (Scene.RequestModuleInterface<IEstateModule>() is not EstateManagementModule)

@@ -134,7 +134,7 @@ use crate::xmlrpc::parse_uuid_head;
 /// `CommandConsole.ProcessTreeLevel` writes (545-589): one command under its
 /// words, `Module` the registration's category (55-83 pass `"Regions"` and
 /// `"Estates"` as the `category` argument, which `SceneBase.AddCommand` hands
-/// to `Commands.AddCommand` as the module name, `SceneBase.cs` 582-592),
+/// to `Commands.AddCommand` as the module name, `SceneBase.cs` 583-593),
 /// `Shared` false (`EstateManagementModule` is an `INonSharedRegionModule`,
 /// 46), and the pin's own `shorthelp` and `longhelp` text as `HelpText` and
 /// `LongHelp`. The angle brackets are the pin's: `CreateTextNode` escapes them,
@@ -209,7 +209,7 @@ impl EstateConsole {
 
 /// Registers the five commands on the remote console, the way `main.rs`
 /// registers `monitor report` and `teleport`: unconditionally, because
-/// `SceneBase.AddCommand` (582-592) registers them whenever a console exists
+/// `SceneBase.AddCommand` (583-593) registers them whenever a console exists
 /// and the pin's own guard is `MainConsole.Instance is null`, which is Ferroan's
 /// `[Network] ConsoleUser` being unset.
 pub fn register_estate_console_commands(log_guard: &ferroan_log::Guard, console: EstateConsole) {
