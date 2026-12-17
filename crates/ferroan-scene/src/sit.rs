@@ -468,13 +468,44 @@ pub(crate) mod pose_fixture {
         !crate::motion::usable_rotation(rotation)
     }
 
+    /// Exact comparison of recorded figures, with one deliberate relaxation:
+    /// a recorded NaN demands a NaN. The pin's lift arithmetic turns a
+    /// non-finite sit-target component into a NaN seat offset, and the
+    /// seated getter (786-822) derives a NaN world position from it, so
+    /// those rows record the NaN the pin produced; `f32::NAN` does not equal
+    /// itself, so a plain equality would fail the rows the pin itself wrote.
+    /// Every finite figure still compares exactly, and a transcription that
+    /// guards the lift finite fails where the pin's arithmetic does not.
+    pub(crate) fn assert_figures(actual: &[f32], expected: &[f32], what: &str) {
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "{what}: the figure widths differ"
+        );
+        for (got, recorded) in actual.iter().zip(expected) {
+            if recorded.is_nan() {
+                assert!(
+                    got.is_nan(),
+                    "{what}: the pin recorded NaN, Ferroan computed {got}"
+                );
+            } else {
+                assert_eq!(
+                    *got, *recorded,
+                    "{what}: Ferroan computed {got}, the pin recorded {recorded}"
+                );
+            }
+        }
+    }
+
     /// The fixture's rows in file order. The layout is the oracle's
     /// (`tools/sit-pose-oracle/Program.cs`): name, kind, legacy, height, then
     /// the root's stored position and rotation, the seat's stored
     /// group-relative rotation and offset, the sit target, the recorded pose
     /// (`m_pos` as `OffsetPosition` and `Rotation`), the recorded seated world
     /// position and the presence's rotation before the sit — 39 columns,
-    /// floats in the round-trippable `R` format.
+    /// floats in the round-trippable `R` format. The `R` format spells a
+    /// non-finite figure `NaN` or `Infinity`, which Rust parses back;
+    /// [`assert_figures`] reads a recorded NaN as "the figure is NaN".
     pub(crate) fn rows() -> Vec<Row> {
         let fixture = include_str!("../../../fixtures/sit-pose/poses.txt");
         let mut rows = Vec::new();
@@ -529,8 +560,8 @@ pub(crate) mod pose_fixture {
             });
         }
         assert!(
-            rows.len() >= 15,
-            "the fixture carries {} rows, the grid has fifteen",
+            rows.len() >= 18,
+            "the fixture carries {} rows, the grid has eighteen",
             rows.len()
         );
         rows
@@ -988,15 +1019,23 @@ mod tests {
     /// The child rows pin the quaternion product's term order and the
     /// `rotate_vec` composition against the pin's own bits.
     ///
-    /// The two degenerate-target rows record the retained rotation: the pin's
+    /// The setter-guard rows record the retained rotation: the pin's
     /// `Rotation` setter (965-992) ignores a pose rotation that is not finite
     /// or whose squared length is under 1e-6, so their seat rotation is the
-    /// presence's pre-sit rotation. `seat_pose`'s contract is the pose itself
-    /// — the value 3817-3910 hands the setter — so those rows compare against
-    /// the raw target and check the recorded retention instead.
+    /// presence's pre-sit rotation — the tiny-norm and zero-quaternion roots,
+    /// the child whose tiny-norm target composes to a rotation that is not the
+    /// raw target, and the infinite- and NaN-component targets whose NaN seat
+    /// offsets and world positions the pin's lift arithmetic produced. The
+    /// retained-rotation branch keys on the pose rotation `seat_pose` returns
+    /// — the value 3817-3910 hands the setter, `RotationOffset *
+    /// SitTargetOrientation` on a child (3901-3908) — not on the raw target's:
+    /// only a root's pose rotation is the target itself, which the kind-1 rows
+    /// pin, and a child row's composed rotation is checked against the
+    /// retention the setter's rejection of it recorded.
     #[test]
     fn the_explicit_seat_pose_matches_a_pinned_run() {
-        for row in crate::sit::pose_fixture::rows() {
+        use crate::sit::pose_fixture;
+        for row in pose_fixture::rows() {
             let mut root = crate::xml::blank_part();
             root.group_position = row.root_pos;
             root.rotation = row.root_rot;
@@ -1018,23 +1057,44 @@ mod tests {
             }
 
             let (offset, rotation) = seat_pose(&seat, row.legacy, row.height);
-            assert_eq!(offset, row.seat_pos, "the {} seat offset", row.name);
-            if crate::sit::pose_fixture::rotation_is_degenerate(row.tgt_rot) {
-                assert_eq!(
-                    rotation, row.tgt_rot,
-                    "the {} pose rotation is not the raw target",
-                    row.name
-                );
-                assert_eq!(
-                    row.seat_rot, row.pres_rot,
-                    "the {} recorded seat rotation is not the retained previous one",
-                    row.name
+            pose_fixture::assert_figures(
+                &offset,
+                &row.seat_pos,
+                &format!("the {} seat offset", row.name),
+            );
+            // The branch the pin's setter took follows the composed pose
+            // rotation — the value 3911 hands it, `RotationOffset *
+            // SitTargetOrientation` on a child seat — not the raw target's.
+            if pose_fixture::rotation_is_degenerate(rotation) {
+                if row.kind == 1 {
+                    // A root's pose rotation is the target itself (3901).
+                    pose_fixture::assert_figures(
+                        &rotation,
+                        &row.tgt_rot,
+                        &format!("the {} pose rotation is not the raw target", row.name),
+                    );
+                }
+                pose_fixture::assert_figures(
+                    &row.seat_rot,
+                    &row.pres_rot,
+                    &format!(
+                        "the {} recorded seat rotation is not the retained previous one",
+                        row.name
+                    ),
                 );
             } else {
-                assert_eq!(rotation, row.seat_rot, "the {} seat rotation", row.name);
+                pose_fixture::assert_figures(
+                    &rotation,
+                    &row.seat_rot,
+                    &format!("the {} seat rotation", row.name),
+                );
             }
             let world = seated_world_position(&root, offset);
-            assert_eq!(world, row.world, "the {} seated world position", row.name);
+            pose_fixture::assert_figures(
+                &world,
+                &row.world,
+                &format!("the {} seated world position", row.name),
+            );
         }
     }
 }

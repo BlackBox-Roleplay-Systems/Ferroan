@@ -15,7 +15,8 @@
 # rotation it carried before the sit: the Rotation setter (965-992) ignores a pose
 # rotation that is not finite or whose squared length is under 1e-6 and keeps the
 # previous one, so a degenerate target's row records that retained rotation as its
-# seat rotation.
+# seat rotation. A non-finite target's row records the NaN seat offset and world
+# position the pin's lift arithmetic produced alongside that retained rotation.
 legacy-root-up-z 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 0 1 0 0 1.35 0 0 0 1 128 128 31.35 0 0 0.021197397 0.9997753
 legacy-root-up-x 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0.75 -1.5 2.25 0.5 0.5 0.5 0.5 0.7 -1.5 2.65 0.5 0.5 0.5 0.5 128.7 126.5 32.65 0 0 0.021197397 0.9997753
 legacy-root-pitch90 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0.70710677 0 0 0.70710677 0 0.05 1.4 0.70710677 0 0 0.70710677 128 128.05 31.4 0 0 0.021197397 0.9997753
@@ -31,3 +32,6 @@ legacy-root-rotated-root 1 1 1.9 128 128 30 0 0 0.70710677 0.70710677 0 0 0 1 0 
 legacy-child-pitch90 2 1 1.9 128 128 30 0 0 0 1 0.7071068 0 0 0.7071068 2 3 4 0 0 1 0 0 0 1 2 1.6499999 3.9999998 0.7071068 0 0 0.7071068 130 129.65 34 0 0 0.021197397 0.9997753
 nonlegacy-child-pitch30 2 0 2 128 128 30 0 0 0 1 0.25881904 0 0 0.9659259 1 -2 0.5 0 0 1 0 0 0 1 1 -2.7263799 1.758127 0.25881904 0 0 0.9659259 129 125.27362 31.758127 0 0 0.021197397 0.9997753
 nonlegacy-child-tilted-under-yaw-root 2 0 2.5 128 128 30 0 0 0.70710677 0.70710677 0 0 0.38268343 0.92387956 0.5 1.5 -0.25 0.75 -1.5 2.25 0.5 0.5 0.5 0.5 2.1376238 1.0163035 2.4 0.27059805 0.6532815 0.6532815 0.27059805 126.983696 130.13762 32.4 0 0 0.021197397 0.9997753
+legacy-child-tiny-target 2 1 1.9 128 128 30 0 0 0 1 0.7071068 0 0 0.7071068 2 3 4 0 0 1 0.0001 0 0 0 2 1.5999999 3.9999998 0 0 0.021197397 0.9997753 130 129.6 34 0 0 0.021197397 0.9997753
+legacy-root-inf-target 1 1 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 Infinity 0 0 0 NaN NaN NaN 0 0 0.021197397 0.9997753 NaN NaN NaN 0 0 0.021197397 0.9997753
+nonlegacy-root-nan-target 1 0 1.9 128 128 30 0 0 0 1 0 0 0 1 0 0 0 0 0 1 0 0 NaN 1 NaN NaN NaN 0 0 0.021197397 0.9997753 NaN NaN NaN 0 0 0.021197397 0.9997753

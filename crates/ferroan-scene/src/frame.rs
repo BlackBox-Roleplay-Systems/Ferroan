@@ -33151,10 +33151,15 @@ mod tests {
     /// row differs by one ulp between the pin's per-component lift and a
     /// hoisted one, and the quaternion rows pin the composition's term order.
     ///
-    /// The degenerate-target rows carry the `Rotation` setter's guard
-    /// (965-992): the pose rotation is ignored and the avatar keeps the
-    /// rotation it arrived with, so those rows assert the retained rotation
-    /// on the pose and on the block instead.
+    /// The setter-guard rows carry the `Rotation` setter's guard (965-992):
+    /// the pose rotation is ignored and the avatar keeps the rotation it
+    /// arrived with, so those rows assert the retained rotation on the pose
+    /// and on the block instead. The branch keys on the composed pose
+    /// rotation — `seat_pose` on the installed part, the value 3911 hands
+    /// the setter, `RotationOffset * SitTargetOrientation` on a child seat —
+    /// not on the raw target's, and the non-finite target rows carry the NaN
+    /// seat offsets and world positions the pin's arithmetic produced,
+    /// compared figure by figure: a recorded NaN demands a NaN.
     #[test]
     fn every_recorded_seat_pose_survives_the_real_sit_path() {
         use crate::sit::pose_fixture;
@@ -33223,6 +33228,21 @@ mod tests {
                 None,
             ));
             let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+            // The composed pose rotation the write path's guard reads:
+            // `seat_pose` on the installed part — the value 3911 hands the
+            // setter, `RotationOffset * SitTargetOrientation` on a child and
+            // the raw target on a root. The retained-rotation branch keys on
+            // this value, not on the raw target's: a child row's composed
+            // rotation is not its target.
+            let seat_local = scene
+                .objects
+                .local_of_uuid(seat_uuid)
+                .expect("the seat is installed");
+            let (seat_part, _root_part) = scene
+                .objects
+                .parts_of(seat_local)
+                .expect("the seat part is stored");
+            let (_, composed_rotation) = crate::sit::seat_pose(&seat_part, row.legacy, row.height);
             let (reply, _stored) = pending();
             assert!(answer(
                 Request::Arrive {
@@ -33281,10 +33301,10 @@ mod tests {
             // The seated block: the group-relative seat offset, parented to
             // the group root, carrying the rotation the presence keeps.
             assert_eq!(full.parent, root_local, "{}: the block's parent", row.name);
-            assert_eq!(
-                full.position, row.seat_pos,
-                "{}: the block's position",
-                row.name
+            pose_fixture::assert_figures(
+                &full.position,
+                &row.seat_pos,
+                &format!("{}: the block's position", row.name),
             );
             let avatar = scene.presences.get(&agent).unwrap();
             let seat = avatar
@@ -33293,17 +33313,17 @@ mod tests {
                 .unwrap_or_else(|| panic!("{}: the avatar is seated", row.name));
             assert_eq!(seat.part, seat_uuid, "{}: the seat's part", row.name);
             assert_eq!(seat.root_local, root_local, "{}: the seat's root", row.name);
-            assert_eq!(
-                seat.offset, row.seat_pos,
-                "{}: the tracked seat offset",
-                row.name
+            pose_fixture::assert_figures(
+                &seat.offset,
+                &row.seat_pos,
+                &format!("{}: the tracked seat offset", row.name),
             );
-            assert_eq!(
-                avatar.pose.position, row.world,
-                "{}: the world position",
-                row.name
+            pose_fixture::assert_figures(
+                &avatar.pose.position,
+                &row.world,
+                &format!("{}: the world position", row.name),
             );
-            if pose_fixture::rotation_is_degenerate(row.tgt_rot) {
+            if pose_fixture::rotation_is_degenerate(composed_rotation) {
                 // The guard (965-992) kept the arrival rotation.
                 assert_eq!(
                     avatar.pose.rotation, rot_before,

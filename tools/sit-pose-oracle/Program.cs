@@ -176,6 +176,39 @@ static class Program
         new("nonlegacy-child-tilted-under-yaw-root", 0x10e, false, 2.5f, Home, Yaw90,
             true, 0x400, Yaw45, new Vector3(0.5f, 1.5f, -0.25f),
             new Vector3(0.75f, -1.5f, 2.25f), Seeded),
+        // The child seat whose target squares under the setter's 1e-6 bound:
+        // 3911 hands the setter the composed rotation — the child's
+        // RotationOffset times the target's — and under a non-trivial child
+        // rotation the composed value is not the raw target, so the
+        // retained-rotation branch the fixture's consumers key on is the
+        // composed pose's, not the target's. The lift's division stays
+        // skipped (the squared norm 1e-8 rounds below the 0.000001 guard)
+        // and the seat offset stays finite: only the rotation degenerates.
+        new("legacy-child-tiny-target", 0x10f, true, 1.9f, Home, Identity,
+            true, 0x500, Pitch90, new Vector3(2f, 3f, 4f), new Vector3(0f, 0f, 1f),
+            new Quaternion(0.0001f, 0f, 0f, 0f)),
+        // The finite clause of the guard (987-992), from the infinite side:
+        // an infinite target component squares past any bound a norm-only
+        // rule could apply (inf >= 1e-6), and float.IsFinite rejects the
+        // pose rotation before the 1e-6 test, so the presence keeps the
+        // rotation it arrived with. The row also records what the lift does
+        // to an infinite target: the 0.05 divides by the infinite norm to
+        // zero, the up axis turns NaN through the infinite-times-zero
+        // products, and the seated getter (786-822) derives a NaN world
+        // position from the NaN offset — the figures the pin's own
+        // arithmetic produced.
+        new("legacy-root-inf-target", 0x110, true, 1.9f, Home, Identity,
+            false, 0, Identity, Origin, new Vector3(0f, 0f, 1f),
+            new Quaternion(float.PositiveInfinity, 0f, 0f, 0f)),
+        // The finite clause from the NaN side: the squared norm is NaN, the
+        // normalize branch's |1 - m| threshold is false against it so the
+        // target passes through unnormalized, the up axis is NaN, and
+        // float.IsFinite rejects the pose rotation — the presence keeps the
+        // rotation it arrived with and the row records the NaN figures like
+        // the infinite row.
+        new("nonlegacy-root-nan-target", 0x111, false, 1.9f, Home, Identity,
+            false, 0, Identity, Origin, new Vector3(0f, 0f, 1f),
+            new Quaternion(0f, 0f, float.NaN, 1f)),
     };
 
     static int Main(string[] args)
@@ -239,7 +272,10 @@ static class Program
         body.Append("\n");
         body.Append("# previous one, so a degenerate target's row records that retained rotation as its");
         body.Append("\n");
-        body.Append("# seat rotation.\n");
+        body.Append("# seat rotation. A non-finite target's row records the NaN seat offset and world");
+        body.Append("\n");
+        body.Append("# position the pin's lift arithmetic produced alongside that retained rotation.");
+        body.Append("\n");
 
         var helpers = new SceneHelpers();
         TestScene scene = helpers.SetupScene();
