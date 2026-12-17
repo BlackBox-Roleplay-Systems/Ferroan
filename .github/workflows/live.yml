@@ -90,10 +90,10 @@ jobs:
     # Sized from this job's own first measured run, which corrected the
     # share-scaled estimate the previous sizing was built on: the job ran
     # 68m39s and its oracle step 65m58s against the 85 that was, while the
-    # old single job's oracle step reached 77m27s over 28 green runs with
+    # old single job's oracle step reached 77m27s over 35 green runs with
     # the whole job at 88m11s of its 90. The two measured oracle steps put
     # the region share at 0.851, so that worst step gives the same estimate
-    # from the other side, 69.1 min, and the 1.5 headroom the sizing has
+    # from the other side, 69.38 min, and the 1.5 headroom the sizing has
     # always carried makes 105. The table and the arithmetic are in
     # docs/found/Q591c.md.
     timeout-minutes: 105
@@ -349,10 +349,10 @@ jobs:
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # The split does not change this job, but the measurement does: over the
-    # 29 runs of 16 December 2026 it reached 38m57s, 86.6% of the 45 it had,
-    # and three of those 29 ran inside the last 20% of that limit. The rule
+    # 36 runs of 16 December 2026 it reached 39m03s, 86.8% of the 45 it had,
+    # and six of those 36 ran inside the last 20% of that limit. The rule
     # this item now sizes every live job by, that none runs within 20% of its
-    # limit, moves it to 60 (38.95 x 1.5 = 58.4, rounded up to the
+    # limit, moves it to 60 (39.05 x 1.5 = 58.57, rounded up to the
     # 5-minute increment). Its table is in docs/found/Q591c.md.
     timeout-minutes: 60
     env:
@@ -419,13 +419,13 @@ jobs:
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     # The split does not change this job, but the 16 December merge queue
-    # cancelled it: over 29 runs it reached 46m18s, cut at the 45 it had,
-    # and 21 of the 29 were inside the last 20% of that limit, the green
+    # cancelled it: over 36 runs it reached 46m18s, cut at the 45 it had,
+    # and 28 of the 36 were inside the last 20% of that limit, the green
     # maximum 44m09s at 98.1%. Its 26 steps sum to a 38.5 min mean and the
     # one that varies is `Trip POST-body, datagram and fetch-folder limits`,
-    # 6m17s against a 2m14s median in the cancelled run; that same outlier
+    # 6m17s in the cancelled run against a 2m21s median; that same outlier
     # on the green maximum run would have reached 48m00s. The same 1.5
-    # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.5, rounded up).
+    # headroom the other jobs carry makes 70 (46.3 x 1.5 = 69.45, rounded up).
     # Its table is in docs/found/Q591c.md.
     timeout-minutes: 70
     env:
