@@ -1534,7 +1534,7 @@ fn the_offered_update_blocks_carry_the_stored_spin() {
         [0.0, 0.0, 2.0].map(f32::to_bits),
         "the spin did not store the bits the block must carry"
     );
-    let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+    let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
         panic!("the plain part's spin offered no terse block to the viewer");
     };
     let packed = [
@@ -1657,7 +1657,7 @@ fn a_repeated_identical_write_offers_nothing() {
         "the first rotation write did not store the target"
     );
     assert!(
-        matches!(feed.take_update(), Some(ViewerUpdate::PrimTerse(_))),
+        matches!(feed.take_update(), Some(ViewerUpdate::PrimTerse { .. })),
         "the first rotation write offered no terse word"
     );
     let answer = scene_call_answer(&frame, rot_call());
@@ -1694,7 +1694,7 @@ fn a_repeated_identical_write_offers_nothing() {
         "the first spin did not store the else branch's product"
     );
     assert!(
-        matches!(feed.take_update(), Some(ViewerUpdate::PrimTerse(_))),
+        matches!(feed.take_update(), Some(ViewerUpdate::PrimTerse { .. })),
         "the first spin offered no terse word"
     );
     let answer = scene_call_answer(&frame, omega_call(part, [0.0, 0.0, 1.0], 2.0, 1.0));

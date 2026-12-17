@@ -100,6 +100,7 @@ pub mod create_update;
 pub mod crossing;
 mod culling;
 pub mod descendents;
+pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
 mod environment_module;
