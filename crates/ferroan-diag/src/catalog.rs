@@ -305,9 +305,16 @@ pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 /// against it (`OpenSimUDPBase.cs` 298-311) caps a non-compressible update near
 /// 167 — and neither bounds what a parcel
 /// accumulates across updates, because a resend of a transaction id inside its
-/// 30 s window appends again with no dedup (1126-1152). Ferroan bounds the
-/// stored list at the 65,536 its own region load (`region.parcel-access`) and
-/// archive load (`oar.parcel-access`) already put on the same rows.
+/// 30 s window appends again with no dedup (1126-1152). Ferroan bounds **one
+/// parcel's** stored list at the 65,536 the region load (`region.parcel-access`)
+/// and the archive load (`oar.parcel-access`) also use: the three share the
+/// value and not the reach, those two counting a region's rows on load and one
+/// load's parcel files while this counts a single parcel, so the aggregate
+/// across parcels grown by updates is bounded by none of them. It counts live
+/// rows — an update the cap refuses first drops, on the work copy, the rows
+/// `LandObject.ExpireAccessList` (2126-2129) would have taken — and it records
+/// no transaction id, so the next packet of a refused transaction is a first
+/// packet and clears again.
 pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
