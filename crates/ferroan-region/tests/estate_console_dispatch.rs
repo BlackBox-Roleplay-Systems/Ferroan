@@ -366,7 +366,13 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
             NOTHING_NEW,
             "{what}: a setter that wrote served a line; the pin's four print nothing"
         );
-        match queued.try_recv().expect(&format!("{what} queued no write")) {
+        // Not `.expect(&format!(…))`, which `clippy::expect_fun_call` refuses:
+        // the message is built whether or not the queue held a job.
+        let write = match queued.try_recv() {
+            Ok(write) => write,
+            Err(error) => panic!("{what} queued no write: {error:?}"),
+        };
+        match write {
             RegionWriteJob::Console(ConsoleWrite::Texture {
                 corner: got_corner,
                 texture: got,
