@@ -709,6 +709,31 @@ fn assert_says(what: &str, recording: &InvRecording, got: &[HostSay]) {
             String::from_utf8_lossy(&want.message)
         );
     }
+    // The combined stream's order, which the two per-channel compares above
+    // cannot hold: the three shouts are one text three times, so a handler
+    // that moved one to another point in the run still matches each
+    // channel's subsequence and the total. The recording's DEBUG_CHANNEL
+    // lines sit at these indices among all fifty-nine says, and the run's
+    // must sit at the same ones — this is the witness for docs/found/Q447.md's
+    // "the recording holds their positions in the run".
+    let recorded_debug_at: Vec<usize> = recording
+        .says
+        .iter()
+        .enumerate()
+        .filter(|(_, say)| say.channel == DEBUG_CHANNEL)
+        .map(|(index, _)| index)
+        .collect();
+    let got_debug_at: Vec<usize> = got
+        .iter()
+        .enumerate()
+        .filter(|(_, say)| say.channel == DEBUG_CHANNEL)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        got_debug_at, recorded_debug_at,
+        "the {what}'s shouts sit at different points in the run than the pin recorded them: {:?} against {:?}",
+        got_debug_at, recorded_debug_at
+    );
 }
 
 // ── The recording's own shape ────────────────────────────────────────────────
