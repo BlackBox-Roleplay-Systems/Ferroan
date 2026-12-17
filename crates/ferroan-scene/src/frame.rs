@@ -25015,6 +25015,7 @@ mod tests {
     mod http_flag_grammar;
     mod http_post_bound;
     mod http_pressure;
+    mod http_queue_pressure;
     mod http_throttle;
     mod inertia_replay;
     mod instant_message_replay;

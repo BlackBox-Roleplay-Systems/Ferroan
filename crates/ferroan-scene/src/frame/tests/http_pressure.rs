@@ -11,14 +11,18 @@
 //! threshold's edge either side. Those three are this test's three, beside the
 //! two readings the pin answers for a depth it has none of.
 //!
-//! What this does not reach is the handler's own read of a genuinely full
-//! queue. The depth is the thread's publication at every drive's start, so a
-//! test that wants 63 queued has to fill one, and filling one needs the
-//! harness-side post the pin's section makes: Ferroan's frame exposes no public
-//! post, and a script cannot fill its own queue past the per-object ten in
-//! flight. `docs/found/Q372.md` records the gap. The publication itself is
-//! covered at `crates/ferroan-scripting/src/runtime.rs` 722, which carries 63
-//! as one of its figures.
+//! What this file does not reach is the handler's own read of a published
+//! depth: the arithmetic above is the pure function's, and the read that
+//! feeds it — the session's publication in the runtime the region start
+//! installs — is `http_queue_pressure.rs`'s, which publishes the recording's
+//! figures through `SharedRuntime::note_queue_depth` and drives the calls.
+//! The old note here carried the blocker for that gap ("Ferroan's frame
+//! exposes no public post, and a script cannot fill its own queue past the
+//! per-object ten in flight"); the seam the adjacent run uses is public, and
+//! the thread's own publication at the drive's start — what the seam carries
+//! in production — is covered at
+//! `crates/ferroan-scripting/src/runtime.rs` 722, which carries 63 as one of
+//! its figures. `docs/found/Q372.md` records the round.
 
 use super::super::queue_pressure_sleep;
 
