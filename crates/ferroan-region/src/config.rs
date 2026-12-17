@@ -289,6 +289,18 @@ pub struct RegionConfig {
     /// `[Startup] physical_prim`, default true: whether a flag edit can make
     /// an actor physical (`Scene.PhysicalPrims`).
     pub physical_prims: bool,
+    /// Whether the region loaded `SceneCommandsModule`, the
+    /// `ISceneCommandsModule` the estate debug request reaches
+    /// (`EstateManagementModule.cs` 1646-1656) (Q741). True unless
+    /// `[Modules] Setup_SceneCommandsModule` is exactly `disabled`:
+    /// `RegionModulesControllerPlugin.cs` 352-356 reads
+    /// `modulesConfig.GetString("Setup_" + node.ID, string.Empty)` and skips
+    /// the module only on that one word, and the plugin is registered under
+    /// the id `SceneCommandsModule` (`PluginRegistration.cs` 75). A stock
+    /// region therefore has the module, so the debug request does change the
+    /// physics worker; with it disabled the stored flags still land and the
+    /// worker keeps stepping, as P3.58 records.
+    pub scene_commands_module: bool,
     /// The engine layout the pin's `ResolveScriptEngine` reads at each
     /// script start: `[Startup] DefaultScriptEngine` (`YEngine` when absent,
     /// `Scene.cs` 1077), `[YEngine] Enabled` and `[InWorldz.Phlox] Enabled`
@@ -792,6 +804,8 @@ impl RegionConfig {
             physics_scale_limits: scales.physics,
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
             physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
+            scene_commands_module: server.get("Modules", "Setup_SceneCommandsModule")
+                != Some("disabled"),
             script_engines: script_engines(server)?,
             use_trash_on_delete: boolean_or(server, "Startup", "UseTrashOnDelete", true)?,
             linkset_prims: linkset_prims(server, regions, name)?,
@@ -4747,6 +4761,46 @@ mod tests {
             StaffPermissions::read(&server),
             Err(RegionConfigError::MissingPermissionModule(name)) if name == "PrimLimitsModule"
         ));
+    }
+
+    /// The commands module's presence (Q741). `RegionModulesControllerPlugin.cs`
+    /// 352-356 reads `[Modules] Setup_<id>` with an empty default and skips the
+    /// module only on the one word `disabled`, compared ordinally, so a region
+    /// that names no key loads it — the stock region — and the estate debug
+    /// request reaches the physics worker. A different spelling is not that
+    /// word and loads it too.
+    #[test]
+    fn the_scene_commands_module_loads_unless_its_key_says_disabled() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            config.scene_commands_module,
+            "a region that names no key loads the module"
+        );
+        let mut source = server();
+        source.set("Modules", "Setup_SceneCommandsModule", "disabled");
+        assert!(
+            !RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .scene_commands_module
+        );
+        // Another module's key leaves this one alone.
+        let mut source = server();
+        source.set("Modules", "Setup_TreePopulatorModule", "disabled");
+        assert!(
+            RegionConfig::from_configs(&source, &regions())
+                .unwrap()
+                .scene_commands_module
+        );
+        for value in ["Disabled", "no", ""] {
+            let mut source = server();
+            source.set("Modules", "Setup_SceneCommandsModule", value);
+            assert!(
+                RegionConfig::from_configs(&source, &regions())
+                    .unwrap()
+                    .scene_commands_module,
+                "{value:?} is not the word the pin refuses"
+            );
+        }
     }
 
     #[test]

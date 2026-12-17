@@ -18,6 +18,7 @@ ferroan-diag = { path = "../ferroan-diag" }
 ferroan-db = { path = "../ferroan-db" }
 ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
+ferroan-regex = { path = "../ferroan-regex" }
 ferroan-types = { path = "../ferroan-types" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 iana-time-zone = "0.1"
