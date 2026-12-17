@@ -86,7 +86,7 @@ use crate::compress::TerrainLayer;
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
     ANIMATIONS, CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket,
-    KILL, MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
+    KILL, MATERIAL_OVR, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, TEXTURES, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
@@ -127,8 +127,17 @@ pub enum ViewerUpdate {
         flags: u32,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
-    /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
-    PrimTerse([u8; PRIM_TERSE_LEN]),
+    /// `CreatePartImprovedTerseBlock` without the size byte and the texture
+    /// length, plus the texture-entry section the block carries when the
+    /// queued word set `Textures` (Q604): the part's stored entry behind
+    /// its `u32` length, which is what the template's `TextureEntry`
+    /// variable field writes behind its `u16` count. Empty when the word
+    /// carried no `Textures` bit — the block then ends with the two zero
+    /// bytes the template's empty field writes.
+    PrimTerse {
+        block: [u8; PRIM_TERSE_LEN],
+        texture_entry: Vec<u8>,
+    },
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
     Kill {
         local_id: u32,
@@ -448,6 +457,30 @@ pub fn prim_block(
         out[at..at + 2].copy_from_slice(&float_to_unit_u16(component).to_le_bytes());
     }
     clamped_shorts(part.angular_velocity, 64.0, &mut out[38..44]);
+    out
+}
+
+/// The `CreatePartImprovedTerseBlock` texture section (LLClientView.cs
+/// 7262-7279 at Pin10) for a queued word that carries `Textures` (Q604):
+/// the part's stored entry behind its `u32` length, the length masked to
+/// 15 bits as the pin's is. The pin selects the section with a conjunction,
+/// `includeTexture && part.Shape.TextureEntry != null` (7263), and the
+/// terse call site passes the queued word's own bit as `includeTexture`,
+/// `(eu.Flags & PrimUpdateFlags.Textures) != 0` (`LLClientView.cs` 5635).
+/// The flag is therefore the pin's gate, not a Ferroan addition: a word
+/// without the bit drains none, and the block ends with the two zero bytes
+/// the pin's else arm writes (7274-7278). The null check is the conjunction's
+/// second half and cannot miss here: the entry's setter turns a null into one
+/// byte, and Ferroan's stored entry is always a buffer.
+fn texture_section(part: &crate::ObjectPart, flags: u32) -> Vec<u8> {
+    if flags & TEXTURES == 0 {
+        return Vec::new();
+    }
+    let entry = &part.shape.texture;
+    let len = entry.len() & 0x7fff;
+    let mut out = Vec::with_capacity(4 + len);
+    out.extend_from_slice(&(len as u32).to_le_bytes());
+    out.extend_from_slice(&entry[..len]);
     out
 }
 
@@ -1165,6 +1198,18 @@ impl ViewerFeed {
         }
     }
 
+    /// `ScheduleUpdate(PrimUpdateFlags.Textures)` for a prim (Q604): the
+    /// `Textures` bit alone. `SendEntityUpdate` keeps a word this small in
+    /// the improved-terse path (`LLClientView.cs` 5246-5257, `Textures`
+    /// inside `canNotUseImprovedMask`), and the block carries the part's
+    /// stored texture entry when the bit is set (5635, 7262-7279).
+    pub fn offer_textures(&self, priority: u8, local_id: u32) {
+        let queued = self.queue().enqueue(priority, local_id, TEXTURES);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
     /// `ScheduleUpdate(PrimUpdateFlags.MaterialOvr | PrimUpdateFlags.FullUpdate)`
     /// (Q505): a full prim update that also sends the part's material overrides,
     /// the separate datagram `needMaterials` writes after the full block. The
@@ -1343,11 +1388,10 @@ impl ViewerFeed {
                     // `RelativePosition`'s selector, read for the group the part
                     // belongs to: a worn root writes `AttachedPos` (Q571a).
                     let is_attachment = self.objects.is_attachment(queued.local_id);
-                    return Some(ViewerUpdate::PrimTerse(prim_block(
-                        &view.part,
-                        point,
-                        is_attachment,
-                    )));
+                    return Some(ViewerUpdate::PrimTerse {
+                        block: prim_block(&view.part, point, is_attachment),
+                        texture_entry: texture_section(&view.part, queued.flags),
+                    });
                 }
                 // The charge is the dequeue (`LLClientView.cs` 5196–5203). The
                 // root check only decides whether the packet is emitted.
@@ -1615,7 +1659,7 @@ mod tests {
         // above does the same with state 3 and `0x30`. (Q571a)
         let point = 0x21u8;
         feed.offer_terse(1, child_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("child terse missing");
         };
         assert_eq!(block[4], point);
@@ -1628,7 +1672,7 @@ mod tests {
             [4.0, 5.0, 6.0]
         );
         feed.offer_terse(1, root_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("root terse missing");
         };
         assert_eq!(block[4], point);
@@ -1682,7 +1726,7 @@ mod tests {
         scene.set_attachment(root_id, 0x12);
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
         feed.offer_terse(1, root_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("root terse missing");
         };
         // `0x21`, the byte `LLClientView.cs` 7182's nibble swap produces from
@@ -1746,7 +1790,7 @@ mod tests {
         scene.set_attachment(root_id, 4);
         let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
         feed.offer_terse(1, root_id);
-        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        let Some(ViewerUpdate::PrimTerse { block, .. }) = feed.take_update() else {
             panic!("root terse missing");
         };
         assert_eq!(
@@ -1762,6 +1806,70 @@ mod tests {
             [1.0, 2.0, 3.0],
             "a worn root writes AttachedPos, not the group position"
         );
+    }
+
+    /// The empty arm of `texture_section` (Q604): a queued word without the
+    /// `Textures` bit drains no section, so the pair's texture half is empty
+    /// and the batch charges the prim block its flat 47
+    /// (`task_batch.rs`'s `a_textured_prim_block_is_charged_the_block_plus_its_section`
+    /// pins the other side of that arithmetic). Nothing else in the workspace
+    /// can see the arm: every `PrimTerse` match site binds `block` and drops
+    /// `texture_entry`, and the recorded case in `ferroan-client` proves only
+    /// the set bit, so deleting the guard would put a section - and its bytes
+    /// and its charge - on every prim terse block, movement updates included,
+    /// with the suite green. The part carries a stored entry that is not empty,
+    /// so the arm is not empty by accident, and the same part is then offered
+    /// with the bit set to show what the guard withholds.
+    #[test]
+    fn a_word_without_the_textures_bit_drains_no_section() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0;
+        let stored = vec![0x5au8; 24];
+        root.shape.texture = stored.clone();
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse { texture_entry, .. }) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert!(
+            texture_entry.is_empty(),
+            "a word without the Textures bit drained {} bytes of section",
+            texture_entry.len()
+        );
+
+        // The same part with the bit set carries the stored entry behind its
+        // `u32` length, masked to 15 bits as the pin's is (7262-7279).
+        feed.offer_textures(1, root_id);
+        let Some(ViewerUpdate::PrimTerse { texture_entry, .. }) = feed.take_update() else {
+            panic!("the textured word drained nothing");
+        };
+        assert_eq!(
+            u32::from_le_bytes(texture_entry[..4].try_into().unwrap()) as usize,
+            stored.len() & 0x7fff,
+            "the section's length is the stored entry's"
+        );
+        assert_eq!(texture_entry[4..].to_vec(), stored, "the stored entry");
     }
 
     /// `CheckGroupsInView`'s skip, `LLClientView.cs` 5887

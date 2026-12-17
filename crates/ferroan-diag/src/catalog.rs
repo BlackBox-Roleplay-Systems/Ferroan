@@ -936,6 +936,13 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
 
+/// Local dynamic-texture assets one region keeps for its viewers' texture
+/// reads.
+pub const DYNAMIC_LOCAL_ASSETS: &str = "region.dynamic-assets";
+
+/// Dynamic-texture updaters one region keeps registered.
+pub const DYNAMIC_UPDATERS: &str = "region.dynamic-updaters";
+
 /// Samples in one bitmap a vector draw encodes to a JPEG 2000 codestream.
 pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
 
