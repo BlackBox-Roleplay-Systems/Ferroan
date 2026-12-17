@@ -2419,27 +2419,6 @@ mod p575b_rules {
         );
     }
 
-    /// `Utils.StringToBytes(str, 255)` — the rule `crates/ferroan-client`'s
-    /// `string_to_bytes` holds and its own tests pin: stop at the first NUL,
-    /// cut whole at `maxlen - 1`, append the terminator, and an empty result
-    /// has none. The test carries a copy because the builder is crate-private
-    /// to `ferroan-client`; the property under test is the one
-    /// [`bounded_message`]'s doc claims — cutting the caller's text first
-    /// answers the same bytes as handing the whole text to the builder.
-    fn wire_field(text: &str) -> Vec<u8> {
-        let text = text.split('\0').next().unwrap_or_default();
-        let mut end = text.len().min(254);
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end == 0 {
-            return Vec::new();
-        }
-        let mut bytes = text.as_bytes()[..end].to_vec();
-        bytes.push(0);
-        bytes
-    }
-
     #[test]
     fn the_bounded_message_is_the_builder_s_own_cut() {
         assert_eq!(bounded_message("short"), "short");
@@ -2454,9 +2433,15 @@ mod p575b_rules {
         let boundary = format!("{}é", "x".repeat(254));
         assert_eq!(bounded_message(&boundary), "x".repeat(254));
 
-        // The composition claim: for texts that reach the walk, cutting first
-        // and building second answers the same wire field as building the
-        // caller's whole text.
+        // The composition claim, run through the client's real packet
+        // builders and not a copy of their rule: for texts that reach the
+        // walk, cutting first and building second answers the same wire
+        // field as building the caller's whole text. `alert_message` is
+        // `SendAlertMessage`'s field itself (LLClientView.cs 3186–3192, the
+        // `StringToBytes256` call at 3189), and `agent_alert_message`
+        // prepends its "/" before the same builder (3232–3244), so the
+        // agent-alert reading's one extra byte is in the comparison too.
+        let agent = Uuid::from_u128(691);
         for text in [
             String::new(),
             "one".to_owned(),
@@ -2472,25 +2457,26 @@ mod p575b_rules {
             format!("{}é\0{}", "x".repeat(250), "y".repeat(30)),
         ] {
             assert_eq!(
-                wire_field(&bounded_message(&text)),
-                wire_field(&text),
+                ferroan_client::alert_message(&bounded_message(&text))
+                    .alert_data
+                    .message,
+                ferroan_client::alert_message(&text).alert_data.message,
                 "the cut changes the wire field for {text:?}"
             );
         }
-        // And the agent-alert builder's one extra byte, the "/" it prepends:
-        // both readings shift by the same one, so the composition holds there
-        // too (the pin prepends before `StringToBytes256`, LLClientView.cs
-        // 3232–3244).
         for text in [
             "x".repeat(253),
             "x".repeat(254),
             "x".repeat(300),
             format!("{}é{}", "x".repeat(253), "y".repeat(50)),
         ] {
-            let pinned = format!("/{text}");
             assert_eq!(
-                wire_field(&format!("/{}", bounded_message(&text))),
-                wire_field(&pinned),
+                ferroan_client::agent_alert_message(agent, &bounded_message(&text))
+                    .alert_data
+                    .message,
+                ferroan_client::agent_alert_message(agent, &text)
+                    .alert_data
+                    .message,
                 "the cut changes the agent-alert wire field for {text:?}"
             );
         }
