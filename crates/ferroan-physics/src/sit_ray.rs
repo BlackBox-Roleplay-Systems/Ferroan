@@ -1538,6 +1538,7 @@ mod tests {
             link_root: part.local,
             friction: 0.6,
             restitution: part.restitution,
+            rotation_axis_locks: 0,
         }
     }
 
