@@ -100,18 +100,19 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
     AgentRequestSit, AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate,
     AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
-    DisableSimulator, EconomyDataRequest, EstateOwnerMessage, ForceObjectSelect,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction,
-    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams,
-    ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
-    ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest, ParcelInfoRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
-    ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RezObject, SetAlwaysRun,
-    SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, force_object_select, logout_reply, packet_ack, start_ping_check,
+    DisableSimulator, EconomyDataRequest, EstateCovenantRequest, EstateOwnerMessage,
+    ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
+    MapBlockRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy,
+    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName,
+    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
+    ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RezObject, SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    UUIDNameRequest, UseCircuitCode, force_object_select, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -648,6 +649,23 @@ pub enum SceneCall {
     /// the shared two-minute cooldown and the regeneration, answering with
     /// the case's alert to this client; a refused post waits on nothing.
     RefreshMapVisibility,
+    /// `EstateOwnerMessage` with the method `estatechangecovenantid` (Q724),
+    /// one post per packet carrying every parameter block the pin's `foreach`
+    /// (LLClientView.cs 11140–11144) converted to a covenant id, in order. The
+    /// region gates the post on the estate command, stamps the pin's
+    /// `Util.UnixTimeSinceEpoch()` once for the packet, writes the settings and
+    /// stores the row; viewers in the region are not pushed. An empty post is
+    /// never made, because the pin's walk fires no event for no blocks; a
+    /// refused post waits on nothing.
+    ChangeEstateCovenant(Vec<Uuid>),
+    /// `EstateCovenantRequest` (203, Q724): the viewer asks for the estate's
+    /// covenant. `HandleEstateCovenantRequest`
+    /// (EstateManagementModule.cs 1922–1924) reads no field of the packet and
+    /// checks no permission — any client may request the reply — so the
+    /// circuit posts the request as received and the region answers with the
+    /// `EstateCovenantReply` on this client's feed. One post, no answer; a
+    /// refused post waits on nothing.
+    EstateCovenantRequest,
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714).
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts the
     /// packet to read its `AgentData` and then invokes `OnRegionInfoRequest`
@@ -1619,6 +1637,15 @@ impl State {
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
                 }
+                // `SendEstateCovenantInformation` (Q724) writes the packet
+                // with `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 6688), like `RegionInfo` above, but the
+                // template marks 204 `Unencoded` and the packet class leaves
+                // `Header.Zerocoded` off, so `encode_payload`'s coding rule
+                // gives plain and its reliable rule gives the reliable flag
+                // the packet class sets. The packet carries no `AgentData`, so
+                // there is no session to stamp.
+                AvatarPacket::EstateCovenantReply(packet) => encode_payload(packet.as_ref())?,
                 // `SendRegionHandshake` (Q621) writes the same packet the
                 // login send does, from `RegionHandshakeHeader`
                 // (`LLClientView.cs` 921–927: reliable and zero-coded, id 148)
@@ -3589,7 +3616,27 @@ impl State {
                 {
                     self.post_scene(expect.agent_id, SceneCall::EstateInfoRequest { invoice });
                 }
+                // Q724: `estatechangecovenantid` (11137–11146) walks every
+                // parameter block and fires one event per block, so one packet
+                // posts one call carrying the converted prefix. A packet with no
+                // block that converts posts nothing, as the pin's walk fires no
+                // event. The gate (11138) is the region's, as the other three's
+                // are.
+                if let Some(ids) = crate::estate_owner_message::estate_covenant_change(&message)
+                    && !ids.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::ChangeEstateCovenant(ids));
+                }
             }
+        } else if packet.id == EstateCovenantRequest::ID {
+            // `HandleEstateCovenantRequest`
+            // (LLClientView.cs 11358–11362) casts the packet and reads nothing
+            // of it: the (203) request carries the circuit's own ids, which
+            // `valid_packet_ids` already matched, and the reply is the region's
+            // to build (Q724). No gate runs here or anywhere before the frame:
+            // the pin's case checks no permission, so any client that reaches
+            // this branch posts the request.
+            self.post_scene(expect.agent_id, SceneCall::EstateCovenantRequest);
         } else if packet.id == RequestRegionInfo::ID {
             // `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) casts
             // the packet to reach `AgentData` and then invokes
@@ -6870,6 +6917,8 @@ mod tests {
                 | SceneCall::SetTerrainHeights(_)
                 | SceneCall::SetRegionTerrain(_)
                 | SceneCall::RefreshMapVisibility
+                | SceneCall::ChangeEstateCovenant(_)
+                | SceneCall::EstateCovenantRequest
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture

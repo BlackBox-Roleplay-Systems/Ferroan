@@ -1,0 +1,19 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+covenant260 write new_id -> ok covenant=00000000-0000-0000-0000-0000000000d2 stamp_in_range=True saves=1 saved_covenant=00000000-0000-0000-0000-0000000000d2 saved_stamp_in_range=True changes=1 changed_region_matches=True
+covenant260 write zero_id -> ok covenant=00000000-0000-0000-0000-000000000000 stamp_in_range=True saves=1 saved_covenant=00000000-0000-0000-0000-000000000000 saved_stamp_in_range=True changes=1 changed_region_matches=True
+covenant260 write same_id -> ok covenant=00000000-0000-0000-0000-0000000000d1 stamp_in_range=True saves=1 saved_covenant=00000000-0000-0000-0000-0000000000d1 saved_stamp_in_range=True changes=1 changed_region_matches=True
+covenant260 write twice_first -> ok covenant=00000000-0000-0000-0000-0000000000d2 stamp_in_range=True saves=1 saved_covenant=00000000-0000-0000-0000-0000000000d2 saved_stamp_in_range=True changes=1 changed_region_matches=True
+covenant260 write twice_second -> ok covenant=00000000-0000-0000-0000-0000000000d3 stamp_in_range=True saves=1 saved_covenant=00000000-0000-0000-0000-0000000000d3 saved_stamp_in_range=True changes=1 changed_region_matches=True
+covenant260 uuid [hyphenated] -> b8d3965a-ad78-bf43-699b-bff8eca6c975
+covenant260 uuid [plain] -> b8d3965a-ad78-bf43-699b-bff8eca6c975
+covenant260 uuid [leading_space] -> b8d3965a-ad78-bf43-699b-bff8eca6c975
+covenant260 uuid [trailing_tail] -> b8d3965a-ad78-bf43-699b-bff8eca6c975
+covenant260 uuid [trailing_nul] -> b8d3965a-ad78-bf43-699b-bff8eca6c975
+covenant260 uuid [bad_hex] -> EX:FormatException
+covenant260 uuid [bad_hyphen] -> EX:FormatException
+covenant260 uuid [short_31] -> EX:FormatException
+covenant260 uuid [embedded_nul] -> EX:FormatException
+covenant260 uuid [empty] -> EX:FormatException
+covenant260 uuid [invalid_utf8] -> EX:FormatException
