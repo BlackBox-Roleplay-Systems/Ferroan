@@ -668,6 +668,131 @@ fn a_gone_part_answers_the_pins_null_host() {
     }
 }
 
+/// The pin's `GetLinkNumPart` reads `m_parts.GetArray()` for both its position
+/// check and its scan (`SceneObjectGroup.cs` 4201-4213), and that array is the
+/// group's storage order (`MapAndArray.cs` 168-179 copies `m_dict.Values`),
+/// never the `OrderBy(p => p.LinkNum)` order the set-shaped selectors walk
+/// (`LSLSystemAPI.cs` 7057-7064). The recording's linkset is numbered 1 then 2,
+/// so the replay above cannot tell the two orders apart; these two groups can.
+///
+/// Each drives `llSetLinkColor` on face 0 and `llSetLinkAlpha` on face 1
+/// through the frame's own request channel — the shape `FrameBridge::deliver`
+/// uses — and then reads every part back. The answer is the pin's `Void`
+/// whichever part is painted, so the assert is on which part moved, not on the
+/// reply. In `[2, 3, 2]` the position check reads the part carrying 3, the pin
+/// falls to its scan and answers the first 2, which is the script's own prim; a
+/// resolver that sorted first puts the later 2 at the index and paints that
+/// child instead. In `[2, 2, 1]` the pin's index carries 2 and answers the
+/// second part, while the sorted vector moves the trailing 1 in front and puts
+/// the script's own prim there. The two cases therefore disagree about the host
+/// in opposite directions, so neither a resolver that sorted first nor one that
+/// stopped sorting the set-shaped selectors passes both.
+#[test]
+fn a_repeated_link_number_paints_the_part_the_storage_order_names() {
+    // Three parts of one group, in the storage order the pin's `m_parts`
+    // array holds. Distinct from every id the recording names.
+    const FIRST: u128 = 0x4990_0101;
+    const SECOND: u128 = 0x4990_0102;
+    const THIRD: u128 = 0x4990_0103;
+    const LINK: i32 = 2;
+    const COLOUR_FACE: i32 = 0;
+    const ALPHA_FACE: i32 = 1;
+    const COLOUR: [f32; 3] = [0.25, 0.5, 0.75];
+    const ALPHA: f32 = 0.125;
+    let uuids = [
+        Uuid::from_u128(FIRST),
+        Uuid::from_u128(SECOND),
+        Uuid::from_u128(THIRD),
+    ];
+
+    // `(the stored LinkNums in storage order, the storage index the pin's
+    // GetLinkNumPart answers for link 2)`. Worked from the pin's own body:
+    // `parts[1].LinkNum == 2` answers `parts[1]` for `[2, 3, 2]`'s neighbour
+    // and for `[2, 2, 1]`, and the scan answers `parts[0]` for `[2, 3, 2]`.
+    for (link_nums, named) in [([2, 3, 2], 0usize), ([2, 2, 1], 1usize)] {
+        let parts: Vec<ObjectPart> = link_nums
+            .iter()
+            .enumerate()
+            .map(|(index, &link_num)| colour_part(uuids[index], link_num, None))
+            .collect();
+        let frame = colour_frame(parts);
+
+        // The fixture's premise, read before the answer it is asked for: the
+        // group holds the three parts in the order given, each a six-sided
+        // blank box whose two faces start at the entry's default.
+        let before: Vec<([f32; 4], [f32; 4])> = uuids
+            .iter()
+            .map(|uuid| {
+                let (sides, entry) = read_texture(&frame, *uuid);
+                assert_eq!(sides, 6, "the blank part is the pin's box: six sides");
+                (
+                    colour_face_rgba(&entry, COLOUR_FACE as usize),
+                    colour_face_rgba(&entry, ALPHA_FACE as usize),
+                )
+            })
+            .collect();
+
+        for (func, ints, floats, vectors) in [
+            (
+                SCENE_SET_LINK_COLOUR,
+                vec![LINK, COLOUR_FACE],
+                Vec::new(),
+                vec![COLOUR],
+            ),
+            (
+                SCENE_SET_LINK_ALPHA,
+                vec![LINK, ALPHA_FACE],
+                vec![ALPHA],
+                Vec::new(),
+            ),
+        ] {
+            assert_eq!(
+                scene_call_answer(
+                    &frame,
+                    SceneCall {
+                        func,
+                        owner: SceneOwner::Part(uuids[0]),
+                        session: SessionId::Item(Uuid::nil()),
+                        item: None,
+                        args: SceneArgs {
+                            ints,
+                            floats,
+                            vectors,
+                            ..SceneArgs::default()
+                        },
+                    },
+                ),
+                SceneAnswer::Value(SceneValue::Void),
+                "a link write answers the pin's void whichever part it paints"
+            );
+        }
+
+        for (index, uuid) in uuids.iter().enumerate() {
+            let (_sides, entry) = read_texture(&frame, *uuid);
+            let after = (
+                colour_face_rgba(&entry, COLOUR_FACE as usize),
+                colour_face_rgba(&entry, ALPHA_FACE as usize),
+            );
+            if index == named {
+                assert!(
+                    !same_quad(after.0, before[index].0),
+                    "the colour write missed the part the pin names ({index} of {link_nums:?})"
+                );
+                assert!(
+                    !same_quad(after.1, before[index].1),
+                    "the alpha write missed the part the pin names ({index} of {link_nums:?})"
+                );
+            } else {
+                assert!(
+                    same_quad(after.0, before[index].0) && same_quad(after.1, before[index].1),
+                    "part {index} of {link_nums:?} was painted, but the pin's \
+                     GetLinkNumPart answers part {named}"
+                );
+            }
+        }
+    }
+}
+
 /// One scene call on the frame's request channel — the bridge's own shape
 /// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
 fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
