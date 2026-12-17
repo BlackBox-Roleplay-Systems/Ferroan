@@ -5204,7 +5204,7 @@ mod step_oracle {
                 (ended - want).abs() <= 0.02,
                 "{what}: settled at {ended} against the target {want}"
             );
-            targets.push((what, want));
+            targets.push((what, target));
         }
         let target_of = |name: &str| targets.iter().find(|(n, _)| *n == name).unwrap().1;
 
