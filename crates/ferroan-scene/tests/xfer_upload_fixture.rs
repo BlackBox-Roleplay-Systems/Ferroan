@@ -282,7 +282,10 @@ fn compare_sent(recorded: &Value, wire: &[Wire<'_>], where_: &str) {
             .unwrap_or_else(|| panic!("{where_}: seq")) as u32;
         let datagram = unhex(record["datagram"].as_str().expect("{where_}: datagram"));
 
-        // The six header bytes, as the socket saw them.
+        // The six header bytes, as the outbox held them. The sequence is 0
+        // in every recorded datagram: `SendPacketFinal` (LLUDPServer.cs
+        // 1119-1124) stamps it when the send loop transmits a queued
+        // packet, after the drain the oracle reads.
         assert_eq!(datagram[0], flags, "{where_}: the flag byte");
         assert_eq!(
             u32::from_be_bytes([datagram[1], datagram[2], datagram[3], datagram[4]]),

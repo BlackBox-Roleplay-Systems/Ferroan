@@ -839,7 +839,7 @@
     },
     {
       "name": "foreign_xfer_id_dropped",
-      "why": "A packet carrying another upload\u0027s id returns at 89-90 before the lock: nothing is sent, not even a confirm, and nothing is appended. The packet with this upload\u0027s own id is then taken (125-129) and completes the file (130-134).",
+      "why": "A packet carrying another upload\u0027s id returns at 89-90 before the lock: nothing is sent, not even a confirm, and nothing is appended. The packet with this upload\u0027s own id is then taken (125-129); it is packet 0 and carries no last-packet bit, so the upload stays open \u2014 the recording carries \u0060done\u0060 false, \u0060next_packet\u0060 1, no completed file and the two bytes 7 8 held (127-128). Completing the file is 130-134 and this case does not reach it.",
       "steps": [
         {
           "sent": [

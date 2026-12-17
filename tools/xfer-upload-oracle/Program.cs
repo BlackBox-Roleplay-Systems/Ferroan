@@ -371,14 +371,21 @@ public static class Program
             };
         }
 
-        /// One datagram as the socket would see it. Only the six header bytes
-        /// are read here: the ask and the two confirms are zero-coded
-        /// (`SendXferRequest` 6055 and `SendConfirmXfer` 6064 both set
-        /// `Header.Zerocoded`), and a coded body's fields are not at the
-        /// offsets the plain ones are. The message number, the xfer id, the
-        /// confirmed packet number and the abort's reason are read back by the
-        /// replay through `ferroan_protocol`'s own parser, which zero-decodes
-        /// first; the whole datagram is the evidence either way.
+        /// One datagram as the outbox held it, which is not yet what the
+        /// socket would see: the sequence is 0 in every recorded datagram,
+        /// because `SendPacketData` queues the packet (826-831) and
+        /// `SendPacketFinal` — the only place the sequence is stamped
+        /// (1119-1124) — runs when the send loop transmits a queued packet,
+        /// after the drain below reads it. Flags, zerocoding and bodies are
+        /// the pin's, and the port does not assign sequence numbers. Only
+        /// the six header bytes are read here: the ask and the two confirms
+        /// are zero-coded (`SendXferRequest` 6055 and `SendConfirmXfer`
+        /// 6064 both set `Header.Zerocoded`), and a coded body's fields are
+        /// not at the offsets the plain ones are. The message number, the
+        /// xfer id, the confirmed packet number and the abort's reason are
+        /// read back by the replay through `ferroan_protocol`'s own parser,
+        /// which zero-decodes first; the whole datagram is the evidence
+        /// either way.
         static JsonObject PacketRecord(int slot, ThrottleOutPacketType category, byte[] data)
         {
             if (data.Length < 7)
@@ -692,7 +699,7 @@ public static class Program
 
         return Case(
             "foreign_xfer_id_dropped",
-            "A packet carrying another upload's id returns at 89-90 before the lock: nothing is sent, not even a confirm, and nothing is appended. The packet with this upload's own id is then taken (125-129) and completes the file (130-134).",
+            "A packet carrying another upload's id returns at 89-90 before the lock: nothing is sent, not even a confirm, and nothing is appended. The packet with this upload's own id is then taken (125-129); it is packet 0 and carries no last-packet bit, so the upload stays open — the recording carries `done` false, `next_packet` 1, no completed file and the two bytes 7 8 held (127-128). Completing the file is 130-134 and this case does not reach it.",
             steps);
     }
 
