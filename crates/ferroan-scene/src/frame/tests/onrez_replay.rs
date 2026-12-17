@@ -31,15 +31,16 @@
 //!   drops the post where no handler takes it (ProcessEventQueue's
 //!   FindEventHandler null, ~1810). The pin's `ON_REZ dropped` line's
 //!   counterpart here is the start record's queued-`on_rez`-without-ran
-//!   pair: the post went out, nothing ran, and the trace never carries a
-//!   dropped event.
+//!   pair: the post went out, nothing ran, and this section's trace carries
+//!   no dropped event.
 //! - `rez-state-change`: `state_entry` changes state, and the pin's
 //!   `OnStateChange` clears the script's queue and drops the pending posts
 //!   with them (3082-3113), so the `on_rez` post is dropped and the new
 //!   state's `state_entry` is what runs. The pin's `STATE_EXIT dropped`
-//!   line has no Ferroan counterpart to compare — the engine does not pend
-//!   a `state_exit` the departing state does not handle — and the replay
-//!   holds it as the trace's missing `StateExit`.
+//!   line's counterpart is the drive's own dropped completion — Q245's
+//!   state-change drop, which the ran list keeps in the pin's place — while
+//!   the engine still pends no `state_exit` the departing state does not
+//!   handle, and the ran trace holds the line as its missing `StateExit`.
 //! - `region-start`: the contrast the two doors make in one recording: the
 //!   same script, no `on_rez` post at all, and the arrival change
 //!   `CHANGED_REGION_START` 0x400 posted because the state has the handler.
@@ -534,8 +535,18 @@ fn replay_section(section: &OnRezSection) {
     assert_eq!(says.len(), section.says.len());
 
     // The ran trace against the recording's `ran` lines, in order: the
-    // post order reads off both.
-    let trace: Vec<&str> = record.ran.iter().map(ran_event_name).collect();
+    // post order reads off both. The drive's list carries the pin's dropped
+    // completions as `(event, false)` pairs (Q245), and the comparison is
+    // the recording's ran lines — the events whose handlers ran — so the
+    // trace reads the completed entries only; the drops are held below, the
+    // ON_REZ post as the record's queued-without-ran pair and the rest as
+    // this trace's missing entry.
+    let trace: Vec<&str> = record
+        .ran
+        .iter()
+        .filter(|(_, ran)| *ran)
+        .map(|(event, _)| ran_event_name(event))
+        .collect();
     assert_eq!(
         trace,
         section.ran_lines(),
@@ -550,9 +561,12 @@ fn replay_section(section: &OnRezSection) {
     assert_eq!(ran_on_rez, record.ran_on_rez);
 
     // The dropped lines. `ON_REZ dropped` — the post the load raised with
-    // and no handler took — reads as the record's queued-without-ran pair;
-    // the rest read as the trace's missing entry, the engine pending no
-    // event the state does not handle.
+    // and no handler took — reads as the record's queued-without-ran pair,
+    // the post leaving the session without a ran entry; the rest read as
+    // the drive's dropped completion in the ran list — the state change's
+    // STATE_EXIT, which Q245's trace keeps in the pin's place — and as this
+    // trace's missing entry, the engine pending no event the state does not
+    // handle.
     for (what, ran) in &section.events {
         if *ran {
             continue;
@@ -566,11 +580,21 @@ fn replay_section(section: &OnRezSection) {
                 );
                 assert!(!record.ran_on_rez);
             }
-            other => assert!(
-                !trace.contains(&other),
-                "the {} section's trace ran {other}, the recording dropped it",
-                section.name
-            ),
+            other => {
+                assert!(
+                    !trace.contains(&other),
+                    "the {} section's trace ran {other}, the recording dropped it",
+                    section.name
+                );
+                assert!(
+                    record
+                        .ran
+                        .iter()
+                        .any(|(event, completed)| !*completed && event.to_string() == other),
+                    "the {} section's drive recorded no {other} drop for the pin's trace to hold",
+                    section.name
+                );
+            }
         }
     }
 
