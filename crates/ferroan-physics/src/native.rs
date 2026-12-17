@@ -46786,6 +46786,133 @@ mod tests {
         );
     }
 
+    /// Q162 (P3.20c): a character's query marker touches nothing solid, and
+    /// an ordinary part's touch does. Two halves, because the first only means
+    /// something beside the second.
+    ///
+    /// The marker half witnesses `carry_marker`: the record
+    /// `CreateCharacter` makes for the query marker is a marker's
+    /// (`JoltPhysicsBackend.cs` 3116, Pin9), read here through the same law
+    /// the contact callback uses, so dropping that call reddens the test. It
+    /// also pins the observable — a car body with a marker at its own centre
+    /// reports no contact to its ground check (`JoltPrim.cs` 2619-2621).
+    ///
+    /// What it does **not** witness is the `IsCharacterMarker` skip in
+    /// `PushContact`'s stamp (1621), and no test can: the pin puts the marker
+    /// on the AvatarQuery layer, which "collides with NOTHING - no push, no
+    /// contacts", and says so itself — "a query-only marker never enters the
+    /// solve" (3084-3090), the stamp's own comment reading "A sensor or an
+    /// avatar's query marker touches nothing solid" (1618-1619). No manifold
+    /// for a marker pair therefore reaches the callback in the pin or here, so
+    /// the skip is defensive in both. Measured, not assumed: dropping both
+    /// `is_marker` terms leaves this test green, and the whole suite with it
+    /// (docs/found/Q162.md, M7).
+    ///
+    /// One scene, one character and two car bodies: the first touched only by
+    /// the marker at its own centre, the second by an ordinary dynamic part at
+    /// its own centre. The second is the control that makes the first mean
+    /// something — it stamps, so the contact path runs inside this very update
+    /// and the first car's false is not a listener that never fired. The drive
+    /// reads the stamp the previous update left, so the read is the third
+    /// update's, and the control's true at that read also proves neither pair
+    /// separated before it.
+    #[test]
+    fn a_query_marker_touches_nothing_and_an_ordinary_part_does() {
+        let _hold = hold_jolt();
+        let (marker_body, ordinary, marked_car) = run_scene(|scene| {
+            let config = crate::jolt_config::JoltConfig::default();
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            scene.set_height_map(&level_map(25.0)).expect("terrain");
+            let car = |local: u32, x: f32| crate::ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 1.0],
+                }),
+                position: [x, 128.0, 34.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            // The ordinary part the second car touches: a dynamic box just
+            // inside it at the same centre, so the pair is a contact and not
+            // two bodies falling side by side. It is not a vehicle and reads
+            // no ground check of its own.
+            let mut ordinary_part = car(9303, 132.0);
+            ordinary_part.shape = crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.4, 0.2, 0.8],
+            });
+            let placed = [car(9301, 128.0), car(9302, 132.0), ordinary_part];
+            assert_eq!(scene.sync_prims(&[], &placed), 3);
+            assert!(scene.set_prim_vehicle_type(9301, 2), "the first car");
+            assert!(scene.set_prim_vehicle_type(9302, 2), "the second car");
+            // The character whose query marker sits at the first car's centre.
+            let desc = crate::MarkerDesc {
+                position: [128.0, 128.0, 34.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            };
+            let handle = scene.add_character(&desc).expect("the character");
+            assert_ne!(handle, 0, "the character was created");
+            let states = scene.character_states().expect("the states");
+            let marker_body = states.first().map(|state| state.marker_body).unwrap_or(0);
+            assert_ne!(marker_body, 0, "the character carries its marker");
+            // The record is a marker's, so the stamp's skip has something to
+            // skip: read through the same law the contact callback uses.
+            let marked = scene
+                .sink
+                .law()
+                .is_some_and(|law| law.is_marker(marker_body));
+            assert!(marked, "the body's record is a marker's (3116)");
+            // Three updates: the drive reads the stamp the update before left.
+            let dt = (1.0 / HEARTBEAT_HZ) as f32;
+            for _ in 0..3 {
+                scene.update(dt, 6).expect("step");
+            }
+            let read = |local: u32| {
+                scene
+                    .vehicles
+                    .iter()
+                    .find(|host| host.local == local)
+                    .is_some_and(|host| host.is_colliding)
+            };
+            Ok((marker_body, read(9302), read(9301)))
+        });
+        assert_ne!(marker_body, 0);
+        assert!(
+            ordinary,
+            "the control: an ordinary part's contact stamps the body it touches"
+        );
+        assert!(
+            !marked_car,
+            "the car a query marker sits inside reports no contact to its \
+             ground check, while the control beside it stamps"
+        );
+    }
+
     // =======================================================================
     // Q195 (P3.75): the shuttle channels. A rider stands on a deck that
     // keyframed motion — `PhysicsActor.MovedByKeyframedMotion`, the hint core
