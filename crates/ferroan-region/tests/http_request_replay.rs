@@ -1313,6 +1313,15 @@ fn the_redirect_section_matches_the_pin_recording() {
     assert_quiet(&run.rx);
 }
 
+/// The release sender, in a newtype the cap section declares after the frame
+/// the run installs the door into: Rust drops locals in reverse declaration
+/// order, so a failed assertion unwinds through the channel's close first —
+/// every held send answers the failure shape at once and the door's drop-join
+/// returns at once, instead of the worker burning its 60-second timeout per
+/// held send on the failure path the run exists to keep honest. The shape
+/// `http_reset_release.rs`'s `ReleaseGate` carries.
+struct ReleaseGate(mpsc::SyncSender<()>);
+
 /// `cap`: the per-object in-flight cap — ten requests to a server that holds
 /// every response, the eleventh answered with the all-zeros key and the 80 ms
 /// behind it, and the twelve marks the script says once it wakes.
@@ -1322,7 +1331,7 @@ fn the_cap_section_matches_the_pin_recording() {
     let section = recording.section("cap");
     let source = recording.script("cap");
 
-    let (tx, rx) = mpsc::sync_channel::<()>(16);
+    let (release_tx, rx) = mpsc::sync_channel::<()>(16);
     let transport = Transport::new(vec![(
         "/cap".to_owned(),
         Answer::Reply {
@@ -1336,6 +1345,7 @@ fn the_cap_section_matches_the_pin_recording() {
     let door = replay_door(CAP_PORT, transport);
 
     let (frame, item) = replay_section(CAP_PART, CAP_ITEM, CAP_ASSET);
+    let release = ReleaseGate(release_tx);
     let mut run = run_section(&frame, item, Some(as_door(door)), &source, |notes| {
         notes.says.is_empty()
     });
@@ -1358,20 +1368,29 @@ fn the_cap_section_matches_the_pin_recording() {
         RegionScriptOutcome::Started { sleep, .. } => *sleep,
         other => panic!("the cap section did not start parked: {other:?}"),
     };
+    // The recording's own figure, required and not defaulted: a cap section
+    // that lost its `wake` line or carries one that is not a figure reddens
+    // here rather than comparing the park against a silent zero, the shape
+    // `frame/tests/http_throttle.rs`'s `the_pin_s_capped_park` and
+    // `http_refusal_pauses.rs`'s wake reads carry.
+    let expected = section
+        .wake
+        .as_deref()
+        .unwrap_or_else(|| panic!("the cap section carries no wake line"));
+    let expected = expected
+        .trim()
+        .parse::<u32>()
+        .unwrap_or_else(|error| panic!("the cap section's wake is a figure, not none: {error}"));
     assert_eq!(
         (wake * 1000.0).round() as u32,
-        section
-            .wake
-            .as_deref()
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(0),
+        expected,
         "the capped call's wake is not the recording's"
     );
     // Release: the ten held sends go out and the script wakes to say its marks.
     for _ in 0..10 {
-        tx.send(()).unwrap();
+        release.0.send(()).unwrap();
     }
-    drop(tx);
+    drop(release);
     let mut notes = Notes::default();
     collect_into(&run.rx, &mut notes, |got| {
         got.says.len() >= section.lines.len()
