@@ -732,6 +732,11 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The bytes a posted `link_message` event's `str` may carry (Q243): the
+/// script-chunk buffer bound, the same number `script.chunk-bytes` uses for
+/// the script-supplied text another boundary copies. Ferroan's own bound —
+/// the pin's `llMessageLinked` caps no text — refused before the copy.
+pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
 /// The bytes a posted `email` event's four texts may carry together (Q273a):
 /// the time, the sender, the subject and the message. Ferroan's own bound — the
 /// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`

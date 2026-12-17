@@ -81,7 +81,8 @@ use ferroan_diag::{
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
     REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -130,11 +131,11 @@ use ferroan_scripting::scene_ids::{
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
-    ItemFacts, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock,
-    RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall,
-    SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone,
-    ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
-    wallclock_seconds,
+    ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
+    POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
+    ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
+    timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -171,10 +172,10 @@ use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
 use crate::notecard::{
-    ASSET_TYPE_LSL_TEXT, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob,
-    NotecardRead, count_miss_sleep, line_miss_sleep, link_count_not_found_body,
-    link_line_not_found_body, link_miss_sleep, link_notecard_assets, link_segment_not_found_body,
-    notecard_asset_in, notecard_not_found_body, script_error_shout,
+    NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob, NotecardRead,
+    count_miss_sleep, line_miss_sleep, link_count_not_found_body, link_line_not_found_body,
+    link_miss_sleep, link_notecard_assets, link_segment_not_found_body, notecard_asset_in,
+    notecard_not_found_body, script_error_shout,
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
@@ -197,7 +198,8 @@ use crate::set_appearance::{
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
-    LinkMember, MediaFacts, PartFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
+    ASSET_TYPE_LSL_TEXT, LinkMember, MediaFacts, PartFacts, ScriptFieldEdit, ScriptWriteEffect,
+    SitFacts, StoredScene,
 };
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -2236,6 +2238,15 @@ pub(crate) enum Request {
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
+    },
+    /// Post one `link_message` to every LSL item of the stored prim `part`
+    /// (Q243, P4.9): the walk `DrainPrimLane` makes over the targeted prim's
+    /// task inventory, each item offered the event on the script thread. The
+    /// reply is the number of items the walk offered.
+    PostLinkMessage {
+        part: Uuid,
+        post: LinkMessagePost,
+        reply: oneshot::Sender<usize>,
     },
     /// A scene call a script makes inline (Q432c): the frame reads or writes
     /// the part the script belongs to and answers on the script thread's own
@@ -7219,6 +7230,61 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Post one `link_message` to every script of the stored prim `part`
+    /// (Q243, P4.9): the region's half of the pin's `llMessageLinked` post.
+    ///
+    /// The pin's call resolves its link number to the targeted prims and hands
+    /// each one to `PostObjectEvent`, which queues the event on that prim's
+    /// lane; `DrainPrimLane` then clones the prim's task inventory and posts
+    /// to every `AssetType.LSLText` item in it, in stored order and not sorted
+    /// by name (`LSLSystemAPI.cs` 3076-3089 and `PhloxEngine.cs` 1968-2059 at
+    /// Pin10). This is that walk and that post: the stored group's part is
+    /// Ferroan's counterpart of the prim's inventory, and each of its LSL items
+    /// is offered the event on the script thread, where a held session's queue
+    /// takes it and a state with no `link_message` handler drops it at the
+    /// delivery point (`PhloxExecutionScheduler.cs` 1811's `FindEventHandler`
+    /// null). An item the script thread does not hold — a script the region
+    /// let go, one that never started — is dropped there with no readout, as
+    /// the pin's `PostScriptEvent` answers false and its callers ignore the
+    /// answer.
+    ///
+    /// The reply is the number of the prim's LSL items the walk offered, and
+    /// `0` when the prim is not in the stored scene, which is the pin's
+    /// `PostObjectEvent` answering false for a part the world does not have.
+    /// Which prims a link number selects is the call's own resolution
+    /// (P4.F3.7, Q371); this takes the prim the caller already resolved.
+    ///
+    /// An `str` longer than [`POST_LINK_TEXT_BYTES`] is refused here with
+    /// [`TerrainError::LinkMessageText`] before the walk runs, on the same
+    /// `script.link-message-bytes` limit the script thread reports. The thread
+    /// enforces the cap on every post it takes, but it takes one post per item
+    /// and the walk clones the text into each of them, so refusing there would
+    /// let one oversized message be copied once per LSL item of the targeted
+    /// prim and read as one refusal per item. The text itself is shared rather
+    /// than owned by [`LinkMessagePost`], so the walk that does run copies the
+    /// items and not the buffer.
+    pub fn post_link_message(
+        &self,
+        part: Uuid,
+        post: LinkMessagePost,
+    ) -> Result<Pending<usize>, TerrainError> {
+        let configured = u64::try_from(POST_LINK_TEXT_BYTES).unwrap_or(u64::MAX);
+        let text_len = u64::try_from(post.text.len()).unwrap_or(u64::MAX);
+        if text_len > configured {
+            refuse(
+                SCRIPT_LINK_MESSAGE_POST,
+                Kind::Hard,
+                configured,
+                text_len,
+                "link-message-post",
+            );
+            return Err(TerrainError::LinkMessageText);
+        }
+        let (reply, answer) = pending();
+        self.request(Request::PostLinkMessage { part, post, reply })?;
+        Ok(answer)
+    }
+
     /// Block the frame thread. The next heartbeat measures the gap this leaves.
     #[cfg(test)]
     pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
@@ -9481,6 +9547,60 @@ fn answer(
                     }
                 }
             }
+        }
+        Request::PostLinkMessage { part, post, reply } => {
+            // The pin's `DrainPrimLane` clones the targeted prim's task
+            // inventory and posts to every item whose `Type` — the asset-type
+            // column, not the inventory-type column beside it — is
+            // `AssetType.LSLText` or `10` (`PhloxEngine.cs` 2022-2059, the
+            // check at 2042; `TaskInventoryItem.Type` is filled from the
+            // `assetType` column at `SQLiteSimulationData.cs` 1979), in the
+            // clone's own order and not sorted by name. The stored group's
+            // part is that inventory here, and the stored order is the order.
+            // A part the scene does not hold posts nothing, as
+            // `PostObjectEvent` answers false for a part the world has not
+            // (`PhloxEngine.cs` 1970-1971).
+            let items: Vec<Uuid> = scene
+                .objects
+                .groups
+                .iter()
+                .flat_map(|group| group.parts.iter())
+                .find(|candidate| candidate.uuid == part)
+                .map(|candidate| {
+                    candidate
+                        .items
+                        .iter()
+                        .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+                        .map(|item| item.item_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let offered = items.len();
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    // Each offer is its own post, as the lane's walk makes
+                    // each item its own `PostScriptEvent`. A refusal is
+                    // logged and the message goes no further to that item, as
+                    // the pin's pump ignores `PostScriptEvent`'s answer
+                    // (`XmlRequest.cs` 121-126).
+                    for item in &items {
+                        if let Err(error) = thread.post_link_message(*item, post.clone()) {
+                            log::warn!(
+                                "ferroan-scene: the link message did not reach {item}: {error}"
+                            );
+                        }
+                    }
+                }
+                None => {
+                    if offered > 0 {
+                        log::warn!(
+                            "ferroan-scene: the region's script thread is not open, so the link \
+                             message reached none of the {offered} scripts of {part}"
+                        );
+                    }
+                }
+            }
+            let _ = reply.send(offered);
         }
         #[cfg(test)]
         Request::Stall { duration, reply } => {
@@ -25798,6 +25918,7 @@ mod tests {
     mod inertia_replay;
     mod instant_message_replay;
     mod keyframed_replay;
+    mod link_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod notecard_oracle_replay;
@@ -25826,6 +25947,7 @@ mod tests {
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
     use crate::parcels::LandAccess;
     use crate::region_start::INV_TYPE_LSL;
+    use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
     use uuid::Uuid;
