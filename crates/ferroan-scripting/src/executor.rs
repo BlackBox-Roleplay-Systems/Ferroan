@@ -12491,6 +12491,56 @@ seen = 1
         );
     }
 
+    /// The pure path's own raise, and the one shape a script can build: with
+    /// the gate's master switch off the polygon body opens with the pin's
+    /// `OsslCheck()` denial — `ossl_polygon`'s gate line, the stop
+    /// `the_gate_stops_the_polygon_walk` proves on the region path — and the
+    /// trampoline has already walked both lists into their registered arenas
+    /// by the time it runs, so the kill's longjmp would cross them were the
+    /// KILL branch's drain not to free them first. The refusals above fault
+    /// inside the readers' own checks, before `pure_invoke` exists on the
+    /// path; this is the first probe whose raise is one of the shim's status
+    /// branches', and the mutation that proves it is the KILL branch's
+    /// `drain_arenas()`: without it the run's two arenas stay registered and
+    /// the baseline reads two high. The branch's other two drains guard
+    /// raises no script builds — the push the VM's memory ceiling refuses
+    /// past a result its own inputs bound, and the throw whose nested list
+    /// the engine's compiler rejects at compile time ("Lists may not contain
+    /// other lists", held by `the_engine_rejects_a_nested_list_literal` in
+    /// `tests/json_set_host.rs`) or whose null element LSL cannot hold — the
+    /// documented defensive half of the same discipline, covered by the
+    /// registry's note's "before every raise the shim controls" with the
+    /// reachable ones.
+    #[test]
+    fn a_gated_polygon_kill_drains_the_arenas() {
+        let gate = Arc::new(
+            OsslGate::new(
+                &ferroan_config::Config::parse("[OSSL]\nAllowOSFunctions = false\n")
+                    .expect("the [OSSL] text parses"),
+            )
+            .expect("the gate reads"),
+        );
+        set_ossl_gate_state(Some(gate));
+        let baseline = scene_arenas_in_flight();
+        let source = b"ossl.osDrawPolygon(\"\", {1,2,3}, {4,5,6})";
+        let run = run_script_says(source, false, crate::RegionClock::default());
+        set_ossl_gate_state(None);
+        let run = match run {
+            Ok(run) => run,
+            Err(error) => panic!("the gated polygon call did not run: {error:?}"),
+        };
+        let fault = run.fault.expect("the gate's stop ended the run");
+        assert!(
+            fault.contains("All unsafe OSSL funtions disabled"),
+            "the fault is not the gate's denial: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the killed call left its walks' arenas registered"
+        );
+    }
+
     /// The success path's bridge: records the func id of every call and
     /// answers void, the kind both particle markers name (`result=void`).
     /// The recording keeps the arena test honest about which call it
