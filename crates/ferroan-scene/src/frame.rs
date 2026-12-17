@@ -13708,7 +13708,17 @@ impl Scene {
         });
         avatar.pose.position = world;
         if let Some(rotation) = new_rotation {
-            avatar.pose.rotation = rotation;
+            // `Rotation = newRot` (3911) lands in the presence's Rotation
+            // setter, which ignores a rotation that is not finite or whose
+            // squared length is under 1e-6 and keeps the previous value
+            // (965-992): a degenerate sit target's seat keeps the rotation
+            // the avatar arrived with, and the seated block carries that
+            // retained rotation. Ferroan's other pose-rotation writes stand
+            // in `motion.rs`, where the same rule is already stated as
+            // `usable_rotation`; this reuses that one statement of it.
+            if crate::motion::usable_rotation(rotation) {
+                avatar.pose.rotation = rotation;
+            }
         }
         avatar.pose.velocity = [0.0, 0.0, 0.0];
         avatar.body.set_object_seat(true);
@@ -25459,6 +25469,53 @@ mod tests {
         feed
     }
 
+    /// `look_of` with an explicit height: the explicit-target seat lift reads
+    /// the viewer's `look.height` (`ScenePresence.cs` 3895), and the pose
+    /// fixture's rows carry the heights the pin ran.
+    fn look_of_height(first_name: &str, height: f32) -> Arc<AvatarLook> {
+        Arc::new(AvatarLook {
+            first_name: first_name.to_owned(),
+            last_name: "Resident".to_owned(),
+            title: String::new(),
+            visual_params: vec![1, 2, 3],
+            texture: vec![4, 5],
+            height,
+            hover: 0.0,
+        })
+    }
+
+    /// `open_stored_viewer` with an explicit look height.
+    fn open_stored_viewer_with_height(
+        scene: &mut Scene,
+        agent: Uuid,
+        height: f32,
+    ) -> Arc<ViewerFeed> {
+        let feed = Arc::new(ViewerFeed::with_objects(
+            scene.board.clone(),
+            Arc::clone(&scene.objects),
+        ));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of_height(&agent.as_u128().to_string(), height),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Attach { agent, link, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        feed
+    }
+
     fn full_ids(feed: &ViewerFeed) -> Vec<u32> {
         feed.begin_update_pass();
         let mut ids = Vec::new();
@@ -33363,6 +33420,239 @@ mod tests {
             feed.take_avatar_packets(usize::MAX).is_empty(),
             "the confirmation after the seat sends nothing"
         );
+    }
+
+    /// Q198: every pose the pin recorded, end to end through the real sit
+    /// path. Each row of `fixtures/sit-pose/poses.txt` is rebuilt as a stored
+    /// group from the recorded geometry, a viewer arrives at the recorded root
+    /// position with the recorded look height, the recorded legacy flag rides
+    /// its region install, and `AgentRequestSit` onto the recorded seat runs
+    /// `HandleAgentRequestSit` → `send_sit_response` → `seat_avatar` → the
+    /// response and the seated block. The recorded figures are asserted
+    /// exactly — the seat offset (tracked and on the wire block), the pose
+    /// rotation and the derived world position — because the fixture's tilt
+    /// row differs by one ulp between the pin's per-component lift and a
+    /// hoisted one, and the quaternion rows pin the composition's term order.
+    ///
+    /// The setter-guard rows carry the `Rotation` setter's guard (965-992):
+    /// the pose rotation is ignored and the avatar keeps the rotation it
+    /// arrived with, so those rows assert the retained rotation on the pose
+    /// and on the block instead. Which rows those are is the recording's
+    /// decision — the `landed` column, whether the setter let the composed
+    /// pose rotation land — not a re-run of the production rule on
+    /// Ferroan's own pose value, so a transcription that degenerates a
+    /// usable composed rotation lands in the rejected branch and fails
+    /// there. The non-finite target rows carry the NaN seat offsets and
+    /// world positions the pin's arithmetic produced, compared figure by
+    /// figure: a recorded NaN demands a NaN.
+    #[test]
+    fn every_recorded_seat_pose_survives_the_real_sit_path() {
+        use crate::sit::pose_fixture;
+        for (index, row) in pose_fixture::rows().into_iter().enumerate() {
+            let root_uuid = Uuid::from_u128(0x7198_4000 + 2 * index as u128);
+            let child_uuid = Uuid::from_u128(0x7198_4001 + 2 * index as u128);
+            let agent = Uuid::from_u128(0x7198_6000 + index as u128);
+            let owner = Uuid::from_u128(0x7198_5000);
+            let mut root = crate::xml::blank_part();
+            root.uuid = root_uuid;
+            root.name = "Root".to_owned();
+            root.owner_id = owner;
+            root.link_num = 1;
+            root.group_position = row.root_pos;
+            root.rotation = row.root_rot;
+            root.shape.pcode = 9;
+            root.shape.scale = [1.0, 1.0, 1.0];
+            let mut parts = vec![root];
+            let seat_uuid = if row.kind == 2 {
+                let mut child = crate::xml::blank_part();
+                child.uuid = child_uuid;
+                child.name = "Child".to_owned();
+                child.owner_id = owner;
+                child.link_num = 2;
+                child.offset = row.child_off;
+                child.rotation = row.child_rot;
+                child.shape.pcode = 9;
+                child.shape.scale = [1.0, 1.0, 1.0];
+                child.sit_target_position = row.tgt_pos;
+                child.sit_target_rotation = row.tgt_rot;
+                child.sit_target_active = true;
+                child.sit_active_range = 0.0;
+                parts.push(child);
+                child_uuid
+            } else {
+                let seated = &mut parts[0];
+                seated.sit_target_position = row.tgt_pos;
+                seated.sit_target_rotation = row.tgt_rot;
+                seated.sit_target_active = true;
+                seated.sit_active_range = 0.0;
+                root_uuid
+            };
+
+            let group = crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            };
+            let mut scene = object_scene(
+                vec![group],
+                crate::culling::settings(false, false, 5000.0, 32.0),
+            );
+            let feed = open_stored_viewer_with_height(&mut scene, agent, row.height);
+            // The region's install, before the login (`Scene.cs` 985's shape).
+            let (reply, _installed) = pending();
+            assert!(answer(
+                Request::LegacySitOffsets {
+                    legacy_sit_offsets: row.legacy,
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            ));
+            let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+            // The composed pose rotation the write path's guard reads:
+            // `seat_pose` on the installed part — the value 3911 hands the
+            // setter, `RotationOffset * SitTargetOrientation` on a child and
+            // the raw target on a root. The rejected branch asserts this
+            // value lands in the class the pin rejected; the branch choice
+            // itself is the fixture's recorded `landed` decision.
+            let seat_local = scene
+                .objects
+                .local_of_uuid(seat_uuid)
+                .expect("the seat is installed");
+            let (seat_part, _root_part) = scene
+                .objects
+                .parts_of(seat_local)
+                .expect("the seat part is stored");
+            let (_, composed_rotation) = crate::sit::seat_pose(&seat_part, row.legacy, row.height);
+            let (reply, _stored) = pending();
+            assert!(answer(
+                Request::Arrive {
+                    agent,
+                    pose: pose_at(row.root_pos),
+                    look_at: EAST,
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            ));
+            // The arrival's packets are not this test's subject.
+            let _ = feed.take_avatar_packets(usize::MAX);
+            // The rotation the avatar carries into the sit: the setter's guard
+            // keeps it when the pose's own rotation is degenerate.
+            let rot_before = scene.presences[&agent].pose.rotation;
+
+            apply(
+                Inbound::SitRequest {
+                    agent,
+                    target: seat_uuid,
+                    offset: [0.0, 0.0, 0.0],
+                },
+                &mut scene,
+            );
+            let packets = feed.take_avatar_packets(usize::MAX);
+            assert_eq!(
+                packets.len(),
+                2,
+                "{}: the response and the seated block",
+                row.name
+            );
+            let AvatarPacket::SitResponse(response) = &packets[0] else {
+                panic!(
+                    "{}: expected the sit response, got {:?}",
+                    row.name, packets[0]
+                );
+            };
+            // `SendSitResponse` names the group's UUID (3556-3558): the
+            // root's, for a child seat too.
+            assert_eq!(
+                response.sit_object.id, root_uuid,
+                "{}: the response's object",
+                row.name
+            );
+            let AvatarPacket::Full(full) = &packets[1] else {
+                panic!(
+                    "{}: expected the seated block, got {:?}",
+                    row.name, packets[1]
+                );
+            };
+            // The seated block: the group-relative seat offset, parented to
+            // the group root, carrying the rotation the presence keeps.
+            assert_eq!(full.parent, root_local, "{}: the block's parent", row.name);
+            pose_fixture::assert_figures(
+                &full.position,
+                &row.seat_pos,
+                &format!("{}: the block's position", row.name),
+            );
+            let avatar = scene.presences.get(&agent).unwrap();
+            let seat = avatar
+                .seat
+                .as_ref()
+                .unwrap_or_else(|| panic!("{}: the avatar is seated", row.name));
+            assert_eq!(seat.part, seat_uuid, "{}: the seat's part", row.name);
+            assert_eq!(seat.root_local, root_local, "{}: the seat's root", row.name);
+            pose_fixture::assert_figures(
+                &seat.offset,
+                &row.seat_pos,
+                &format!("{}: the tracked seat offset", row.name),
+            );
+            pose_fixture::assert_figures(
+                &avatar.pose.position,
+                &row.world,
+                &format!("{}: the world position", row.name),
+            );
+            if row.landed {
+                assert_eq!(
+                    avatar.pose.rotation, row.seat_rot,
+                    "{}: the pose rotation",
+                    row.name
+                );
+                assert_eq!(
+                    full.rotation, row.seat_rot,
+                    "{}: the block's rotation",
+                    row.name
+                );
+            } else {
+                // The setter rejected the composed pose rotation: Ferroan's
+                // must be in the same rejected class — a root's is the raw
+                // target itself (3901) — and the write path (965-992) kept
+                // the arrival rotation on the pose and on the block.
+                assert!(
+                    pose_fixture::rotation_is_degenerate(composed_rotation),
+                    "{}: the pose rotation is usable, the pin's setter rejected it",
+                    row.name
+                );
+                if row.kind == 1 {
+                    pose_fixture::assert_figures(
+                        &composed_rotation,
+                        &row.tgt_rot,
+                        &format!("{}: the pose rotation is not the raw target", row.name),
+                    );
+                }
+                assert_eq!(
+                    avatar.pose.rotation, rot_before,
+                    "{}: the retained rotation",
+                    row.name
+                );
+                assert_eq!(
+                    full.rotation, rot_before,
+                    "{}: the block's retained rotation",
+                    row.name
+                );
+            }
+            assert!(
+                scene.sit_claims.contains_key(&seat_uuid),
+                "{}: the claim is on the part",
+                row.name
+            );
+        }
     }
 
     /// Q198a: the engine seat on a rotated root tracks the position the
