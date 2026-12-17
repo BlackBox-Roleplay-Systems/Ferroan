@@ -5779,7 +5779,7 @@ impl RegionScene {
     }
 
     /// The body's live motion quality, read the way the cast sweep reads it
-    /// (`JPH_BodyInterface_GetMotionQuality`, the sweep's own read at 3301).
+    /// (`JPH_BodyInterface_GetMotionQuality`, the sweep's own read at 3302).
     ///
     /// A test read, and the only one that can see the quality half of the body
     /// params: [`Self::apply_vehicle_body_params`] writes `LinearCast` to the
@@ -5790,9 +5790,13 @@ impl RegionScene {
     /// record's `UpdateCastBySpeed` gap), so a read has to sit between the two
     /// transitions with no step between them. The values are the binding's and
     /// not a decode: `JPH_MotionQuality_Discrete` 0 and `JPH_MotionQuality_LinearCast`
-    /// 1 in the `oxijolt-sys` 1.6.0 bindings this crate links.
+    /// 1 in the `oxijolt-sys` 1.6.0 bindings this crate links. The read widens
+    /// to the `i32` this returns so one signature fits both binding families:
+    /// the gnu family aliases `JPH_MotionQuality` to `c_uint` and the msvc
+    /// family to `c_int`, and both hold 0 and 1 exactly — the same cast
+    /// [`Self::more_quality`] uses for the same reason.
     #[cfg(test)]
-    fn body_motion_quality(&self, local: u32) -> Option<u32> {
+    fn body_motion_quality(&self, local: u32) -> Option<i32> {
         let root = if self.prims.contains_key(&local) {
             local
         } else {
@@ -5807,7 +5811,7 @@ impl RegionScene {
         // Threading: the physics thread holds `system_lock`, outside `Update2`,
         // so no job worker reads the body meanwhile.
         // Bounds: the id is one this system issued, not an index.
-        Some(unsafe { oxijolt_sys::JPH_BodyInterface_GetMotionQuality(self.bodies, id) })
+        Some(unsafe { oxijolt_sys::JPH_BodyInterface_GetMotionQuality(self.bodies, id) } as i32)
     }
 
     /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1187, Pin9) through the
