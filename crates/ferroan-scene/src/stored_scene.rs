@@ -5016,6 +5016,55 @@ impl StoredScene {
         true
     }
 
+    /// One part's dynamic-texture face write (Q604):
+    /// [`crate::dynamic_texture::update_part`] runs against a clone of the
+    /// live part, and the clone replaces it with its revised update block
+    /// only when the pin's dirty gate let the stored entry change. A write
+    /// the gate refused leaves the part alone. Texture writes move no
+    /// physics, so this does not run the physical recount. `None` is the
+    /// hidden or gone part; the caller then answers without a write.
+    pub(crate) fn apply_dynamic_texture(
+        &self,
+        local_id: u32,
+        texture_id: Uuid,
+        face: i32,
+    ) -> Option<crate::dynamic_texture::PartTextureUpdate> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let update = crate::dynamic_texture::update_part(&mut part, texture_id, face);
+        if !update.changed {
+            return Some(update);
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            return None;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        Some(update)
+    }
+
     /// Flags, extra physics columns, a permission-mask edit, or a transfer.
     /// A missing part is left alone. A permission edit revises the root and
     /// stamps the cache clock even when no mask changes (`ScheduleFullUpdate`).
