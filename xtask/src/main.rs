@@ -206,6 +206,20 @@
 //! drawn from. `fixtures/maptile/textures.txt` is an input in both modes. It
 //! does not start the live harness.
 //!
+//! `terrain-image generate` and `verify` rebuild the terrain image oracle at
+//! the pin (P5.18n, Q730). It calls the pinned `TIFF`, `JPEG` and
+//! `GenericSystemDrawing` loaders over a known heightmap, a real TIFF body, a
+//! 4x1 translucent body and a 16x16 body whose alpha sweeps 0 to 255, and
+//! `TerrainModule.LoadFromStream` / `SaveToStream` over the same, and records
+//! what each answered: the bytes a save wrote and the pixels those bytes decode
+//! to, the channel a load returned, every pixel `GetPixel` answered for the
+//! alpha body, and the exception a refusal threw. The four files under
+//! `fixtures/terrain-image/` that are inputs are committed and read in both
+//! modes, so a fixture cannot be regenerated against bytes the run invented.
+//! The clone it builds against has to carry history far enough back for
+//! Nerdbank.GitVersioning, which `tools/terrain-image-oracle/README.md` says
+//! how to arrange. It does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -465,6 +479,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-member generate|verify
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
+       cargo xtask terrain-image generate|verify   (terrain JPEG and TIFF loaders, Q730)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -1064,6 +1079,12 @@ fn main() -> ExitCode {
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
+        ["terrain-image", "generate"] => {
+            access_oracle::run("terrain-image", "TerrainImageOracle", true)
+        }
+        ["terrain-image", "verify"] => {
+            access_oracle::run("terrain-image", "TerrainImageOracle", false)
+        }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "inertia"] => regionstore::inertia(true),
