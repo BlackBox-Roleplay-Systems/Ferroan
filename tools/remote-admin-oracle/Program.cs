@@ -63,10 +63,10 @@ using OpenSim.Tests.Common;
 /// through the pin's own <c>Util.SplitCommaArray</c>.
 ///
 /// <c>messages.json</c> (Q691) runs the plugin's own <c>InvokeXmlRpcMethod</c>
-/// over the five P5.75b bodies — <c>XmlRpcAlertUserMethod</c> 401-431,
-/// <c>XmlRpcAlertMethod</c> 434-455, <c>XmlRpcDialogMethod</c> 458-481,
-/// <c>XmlRpcGetOpenSimVersion</c> 2364-2374 and <c>XmlRpcGetAgentCount</c>
-/// 2376-2397 — against three real pinned scenes that hold seated root and
+/// over the five P5.75b bodies — <c>XmlRpcAlertUserMethod</c> 401-432,
+/// <c>XmlRpcAlertMethod</c> 434-456, <c>XmlRpcDialogMethod</c> 458-481,
+/// <c>XmlRpcGetOpenSimVersion</c> 2365-2375 and <c>XmlRpcGetAgentCount</c>
+/// 2377-2400 — against three real pinned scenes that hold seated root and
 /// child presences. Every delivery is recorded per agent off the pinned
 /// <c>TestClient</c>'s own receive events, so who an alert or a dialog reached
 /// is the pin's answer and not a reading of it; the version case answers what
@@ -1436,10 +1436,10 @@ static class Program
 
     /// <summary>
     /// The P5.75b recording (Q691): the five method bodies of
-    /// <c>RemoteAdminPlugin.cs</c> — <c>XmlRpcAlertUserMethod</c> 401-431,
-    /// <c>XmlRpcAlertMethod</c> 434-455, <c>XmlRpcDialogMethod</c> 458-481,
-    /// <c>XmlRpcGetOpenSimVersion</c> 2364-2374 and <c>XmlRpcGetAgentCount</c>
-    /// 2376-2397 — run through the plugin's own <c>InvokeXmlRpcMethod</c>
+    /// <c>RemoteAdminPlugin.cs</c> — <c>XmlRpcAlertUserMethod</c> 401-432,
+    /// <c>XmlRpcAlertMethod</c> 434-456, <c>XmlRpcDialogMethod</c> 458-481,
+    /// <c>XmlRpcGetOpenSimVersion</c> 2365-2375 and <c>XmlRpcGetAgentCount</c>
+    /// 2377-2400 — run through the plugin's own <c>InvokeXmlRpcMethod</c>
     /// (215-242), so the checks, the catch at 232-239 and the reply assembly
     /// are the pin's and the body inside them is the pinned one.
     ///
@@ -1753,7 +1753,7 @@ static class Program
         ["handle"] = region.Scene.RegionInfo.RegionHandle.ToString(),
         ["scope_id"] = region.Scene.RegionInfo.ScopeID.ToString(),
         // The module the two walk bodies reach through
-        // `RequestModuleInterface<IDialogModule>` (448-453, 476-480), named so
+        // `RequestModuleInterface<IDialogModule>` (447-453, 473-478), named so
         // the recording says what the scenes hold rather than leaving a reader
         // to assume it.
         ["dialog_module"] =
@@ -1838,7 +1838,7 @@ static class Program
         string One = RootOne.ToString();
         string Three = RootThree.ToString();
 
-        // --- admin_alert_user: the lookup (408-431) --------------------------
+        // --- admin_alert_user (401-432) --------------------------
         yield return new MessageCall
         {
             Label = "the id names a root in the host",
@@ -1933,8 +1933,10 @@ static class Program
             Label = "the agent_id key is missing",
             Method = "XmlRpcAlertUserMethod",
             Host = Host(first),
-            // 408's read runs before the flag at 411, so the throw carries no
-            // `accepted`.
+            // The indexer's null reads at 408 — an absent key does not throw
+            // — and the flag at 411 is already set when the parse at 413
+            // refuses the empty text: the recorded reply is the parse face,
+            // `Invalid agent_id`, with `accepted` 1.
             Body = MsgCall("admin_alert_user", Str("message", "hello")),
         };
         yield return new MessageCall
@@ -1957,7 +1959,7 @@ static class Program
             Label = "the message member is nil",
             Method = "XmlRpcAlertUserMethod",
             Host = Host(first),
-            // `(string)null` at 409 reads and the send at 422 runs with it:
+            // `(string)null` at 409 reads and the send at 423 runs with it:
             // the recording carries what the pinned client sees, which for the
             // wire is what `StringToBytes256(null)` answers.
             Body = MsgCall("admin_alert_user",
@@ -1992,7 +1994,7 @@ static class Program
             Body = MsgCall("admin_alert_user", Str("agent_id", Three), Str("message", "hello")),
         };
 
-        // --- admin_broadcast (434-455) ---------------------------------------
+        // --- admin_broadcast (434-456) ---------------------------------------
         yield return new MessageCall
         {
             Label = "the broadcast reaches every root of the host",
@@ -2015,7 +2017,7 @@ static class Program
             Label = "the broadcast over an empty host still answers accepted",
             Method = "XmlRpcAlertMethod",
             Host = Host(empty),
-            // The flag is set before the walk (445-446) and the walk of a
+            // The flag is set before the walk (444-445) and the walk of a
             // scene with no presences answers nothing, so the reply is the
             // passing reply and the walk left no trace.
             Body = MsgCall("admin_broadcast", Str("message", "to nobody")),
@@ -2032,8 +2034,11 @@ static class Program
             Label = "the message key is missing",
             Method = "XmlRpcAlertMethod",
             Host = Host(first),
-            // 442's read runs before the flag at 445, so the throw carries no
-            // `accepted`.
+            // The indexer's null reads at 441 as the empty text — an absent
+            // key does not throw — and the flags at 444-445 are set before
+            // the walk, so the reply carries both flags; the delivery the
+            // recording carries is the null the pinned TestClient fires,
+            // which the production leg reads as the empty field.
             Body = MsgCall("admin_broadcast"),
         };
         yield return new MessageCall
@@ -2077,7 +2082,7 @@ static class Program
             Label = "the from key is missing",
             Method = "XmlRpcDialogMethod",
             Host = Host(first),
-            // 470-471 read both keys before the flag at 474-475.
+            // 466-467 read both keys before the flag at 470-471.
             Body = MsgCall("admin_dialog", Str("message", "to everyone")),
         };
         yield return new MessageCall
@@ -2115,7 +2120,7 @@ static class Program
             Body = MsgCall("admin_dialog", Str("from", Absent.ToString())),
         };
 
-        // --- admin_get_opensim_version (2364-2374) ----------------------------
+        // --- admin_get_opensim_version (2365-2375) ----------------------------
         yield return new MessageCall
         {
             Label = "the version is the build's own",
@@ -2128,12 +2133,12 @@ static class Program
             Label = "the version body reads nothing the request carries",
             Method = "XmlRpcGetOpenSimVersion",
             Host = Host(first),
-            // The reply is byte-identical to the case above: 2364-2374 reads
+            // The reply is byte-identical to the case above: 2365-2375 reads
             // no request member at all, not even one it ignores.
             Body = MsgCall("admin_get_opensim_version", Str("message", "ignored")),
         };
 
-        // --- admin_get_agent_count (2376-2397) --------------------------------
+        // --- admin_get_agent_count (2377-2400) --------------------------------
         yield return new MessageCall
         {
             Label = "the region id names the host",
@@ -2197,9 +2202,10 @@ static class Program
             Label = "the region id is not a uuid",
             Method = "XmlRpcGetAgentCount",
             Host = Host(first),
-            // 2481's (UUID)(string) is OpenMetaverse's explicit operator,
-            // which answers the nil uuid on text it refuses rather than
-            // throwing, so the lookup is of the nil uuid and misses.
+            // 2482's (UUID)(string) is OpenMetaverse's explicit operator,
+            // which throws "Invalid UUID" on text the parse refuses rather
+            // than reading the nil uuid; the catch writes the throw's text,
+            // so the reply carries the error and no `accepted`.
             Body = MsgCall("admin_get_agent_count", Str("region_id", "not-a-uuid")),
         };
         yield return new MessageCall
@@ -2207,7 +2213,7 @@ static class Program
             Label = "no region parameter at all",
             Method = "XmlRpcGetAgentCount",
             Host = Host(first),
-            // `CheckRegionParams` (2459-2473) sets `accepted` false before it
+            // `CheckRegionParams` (2460-2473) sets `accepted` false before it
             // throws, and the catch at 232-239 does not clear it: the one
             // pre-throw member of the five bodies.
             Body = MsgCall("admin_get_agent_count"),
@@ -2217,7 +2223,7 @@ static class Program
             Label = "the region id member is an integer",
             Method = "XmlRpcGetAgentCount",
             Host = Host(first),
-            // The cast inside the condition at 2461 throws before `accepted`
+            // The cast inside the condition at 2463 throws before `accepted`
             // exists, so the reply carries the cast fault and no flag.
             Body = MsgCall("admin_get_agent_count", Raw("region_id", "<i4>5</i4>")),
         };
@@ -2226,7 +2232,7 @@ static class Program
             Label = "the region id is empty and the name names the empty host",
             Method = "XmlRpcGetAgentCount",
             Host = Host(empty),
-            // 2479's IsNullOrEmpty test fails on an empty value, so the
+            // 2480's IsNullOrEmpty test fails on an empty value, so the
             // branch falls through to the name rather than answering a miss.
             Body = MsgCall("admin_get_agent_count",
                 Str("region_id", ""), Str("region_name", "Ferroan Empty")),
