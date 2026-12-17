@@ -67,9 +67,9 @@
 //! two of them compare by the character itself, and a name sorts before a
 //! longer one it begins.
 //!
-//! Two divergences the port records rather than hides, both unreachable from
-//! a part's inventory in the recording and neither observable through the
-//! row's functions:
+//! One divergence the port records rather than hides, unreachable from a
+//! part's inventory in the recording and not observable through the row's
+//! functions:
 //!
 //! - The pin's `List<string>.Sort` is .NET's unstable introsort, so two items
 //!   whose names compare equal (`InvNameComparer.Compare` returns 0 for them,
@@ -82,16 +82,18 @@
 //!   `llGetInventoryCreator`, `llGetInventoryPermMask`) walk the inventory
 //!   unsorted and answer the first match, which a duplicate name would make
 //!   order-dependent on both sides the same way.
-//! - The pin compares UTF-16 code units (`string`'s `char`); this port
-//!   compares Unicode scalars. For every character but a lone surrogate they
-//!   order alike — a surrogate pair's units order as its code point does, and
-//!   no valid Rust `char` is a lone surrogate. The table lookup is exact for
-//!   both as well, because exactly one non-ASCII character's invariant
-//!   upper-case form is ASCII and this port reads it at its mapped place:
-//!   U+017F (ſ) to 'S', place 57, measured over the whole code point space at
-//!   .NET 10.0.114 ([`order_place`]). The sixteen unassigned supplementary
-//!   code points .NET also answers 'S' for are a table artifact this port
-//!   does not reproduce, and the record is there.
+//!
+//! The walk is over UTF-16 code units because the pin's is: `string`'s
+//! indexer yields one unit and `name.Length` counts units, so an astral name
+//! meets a Private Use name *below* it — U+1F600's high surrogate D83D is
+//! less than U+E001's single unit, while the two code points compare the
+//! other way. Both halves of an astral character's pair read -1 at the pin,
+//! no more than any other out-of-table unit. [`unit_place`] carries the
+//! table's one non-ASCII exception, U+017F (the long s) to 'S' at place 57,
+//! measured over the whole code point space at .NET 10.0.114; the sixteen
+//! supplementary code points .NET also answers 'S' for are a table artifact
+//! this port does not reproduce, and the record of both is in
+//! docs/found/Q447.md.
 
 use std::cmp::Ordering;
 
@@ -151,38 +153,56 @@ fn order_place(c: char) -> Option<u8> {
     }
 }
 
-/// `CompareChars` (5390-5397): two characters of the two names, compared by
-/// their place in `OrderLSL` when the table holds both, by the characters
-/// themselves when it holds neither, and with the character the table does
-/// not hold sorting after the one it does.
-fn compare_chars(c1: char, c2: char) -> Ordering {
-    let (v1, v2) = (order_place(c1), order_place(c2));
+/// The place of one UTF-16 code unit in `OrderLSL`, the pin's lookup read
+/// over the unit `string`'s indexer yields. A surrogate is not a `char`, and
+/// .NET's mapping leaves it alone, so `IndexOf` answers -1 for both halves
+/// of an astral character's pair and this answers `None` for both.
+fn unit_place(unit: u16) -> Option<u8> {
+    match char::from_u32(u32::from(unit)) {
+        Some(c) => order_place(c),
+        None => None,
+    }
+}
+
+/// `CompareChars` (5390-5397): two UTF-16 code units of the two names,
+/// compared by their place in `OrderLSL` when the table holds both, by the
+/// units themselves when it holds neither, and with the unit the table does
+/// not hold sorting after the one it does. The pin's `c1 - c2` over two
+/// `char`s has the same sign as this comparison over two `u16`s.
+fn compare_units(c1: u16, c2: u16) -> Ordering {
+    let (v1, v2) = (unit_place(c1), unit_place(c2));
     match (v1, v2) {
         (Some(a), Some(b)) => a.cmp(&b),
-        (None, None) => u32::from(c1).cmp(&u32::from(c2)),
+        (None, None) => c1.cmp(&c2),
         (None, Some(_)) => Ordering::Greater,
         (Some(_), None) => Ordering::Less,
     }
 }
 
 /// `InvNameComparer.Compare` (5399-5408): two inventory names in the LSL
-/// order — character by character over the shorter name's length, then the
-/// shorter name's length against the longer's, so a name sorts before a
-/// longer one it begins. Equal names compare equal.
+/// order — unit by unit over the shorter name's length, then the shorter
+/// name's length against the longer's, so a name sorts before a longer one
+/// it begins. Equal names compare equal.
+///
+/// The walk is over UTF-16 code units because the pin's is: its `name1[x]`
+/// is a `char`, one unit, and its `min(name1.Length, name2.Length)` counts
+/// units. Two iterators exhaust together exactly when the two names carry
+/// the same unit count, so the arms below are the pin's loop over its
+/// minimum length followed by `name1.Length.CompareTo(name2.Length)`.
 #[must_use]
 pub(crate) fn lsl_name_order(name1: &str, name2: &str) -> Ordering {
-    let mut left = name1.chars();
-    let mut right = name2.chars();
+    let mut left = name1.encode_utf16();
+    let mut right = name2.encode_utf16();
     loop {
         match (left.next(), right.next()) {
             (Some(c1), Some(c2)) => {
-                let cmp = compare_chars(c1, c2);
+                let cmp = compare_units(c1, c2);
                 if cmp != Ordering::Equal {
                     return cmp;
                 }
             }
-            // One name ended: the shorter sorts before the longer (5407),
-            // and two that ended together are equal.
+            // One name ran out of units: the shorter sorts before the longer
+            // (5407), and two that ended together are equal.
             (Some(_), None) => return Ordering::Greater,
             (None, Some(_)) => return Ordering::Less,
             (None, None) => return Ordering::Equal,
@@ -272,6 +292,53 @@ mod tests {
             lsl_name_order("\u{017F}a", "Se"),
             Ordering::Less,
             "the mapped place decides the first character and the second decides the rest"
+        );
+    }
+
+    /// The walk is over UTF-16 code units, and the difference shows only where
+    /// an astral name meets a Private Use name: U+1F600's high surrogate D83D
+    /// is below U+E001's single unit, so the pin — and this port — sorts the
+    /// astral name first, while the two code points compare the other way. A
+    /// walk over `char` answers Greater on the first assertion, which is what
+    /// this port did before the measurement.
+    #[test]
+    fn the_units_compare_so_an_astral_name_sorts_before_a_private_use_one() {
+        assert_eq!(
+            lsl_name_order("\u{1F600}", "\u{E001}"),
+            Ordering::Less,
+            "the high surrogate is below the Private Use unit"
+        );
+        assert_eq!(
+            u32::from('\u{1F600}').cmp(&u32::from('\u{E001}')),
+            Ordering::Greater,
+            "the code points order the other way, which is not the pin's rule"
+        );
+        // Both halves of the pair read -1 at the pin, as every out-of-table
+        // unit does, and a surrogate is not a char for this port to look up.
+        assert_eq!(unit_place(0xD83D), None, "a high surrogate reads -1");
+        assert_eq!(unit_place(0xDE00), None, "and so does a low one");
+        assert_eq!(unit_place(0xE001), None, "the Private Use unit reads -1");
+        assert_eq!(
+            unit_place(0x017F),
+            Some(57),
+            "the long s reads S's place as a unit"
+        );
+        assert_eq!(
+            unit_place(0x0061),
+            Some(39),
+            "and a lower-case letter folds to its place"
+        );
+        // The tie-break counts units, so a name carrying an astral character
+        // is two units long where it is one character.
+        assert_eq!(
+            lsl_name_order("\u{1F600}", "\u{1F600}a"),
+            Ordering::Less,
+            "two units against three"
+        );
+        assert_eq!(
+            lsl_name_order("a\u{1F600}", "ab"),
+            Ordering::Greater,
+            "the high surrogate decides before any length can"
         );
     }
 
