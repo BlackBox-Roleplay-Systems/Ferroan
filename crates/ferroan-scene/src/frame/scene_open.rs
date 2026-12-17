@@ -271,6 +271,7 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             give_out: None,
+            server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
@@ -291,6 +292,7 @@ impl TerrainFrame {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            scripts_enabled: true,
             ossl: Arc::clone(&ossl),
             grid,
             grid_service,
@@ -302,6 +304,7 @@ impl TerrainFrame {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
             allow_god_functions: false,
@@ -551,6 +554,18 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::InstallBackup { policy, reply })?;
+        Ok(answer)
+    }
+
+    /// Test-only (Q707): rewinds the region-start stamp the run loop wrote at
+    /// its top — `Scene.m_unixStartTime`, the instant a startup-admitted
+    /// box's autoreturn age is measured against — to `seconds` ago. The
+    /// sweep's own "now" reads the host clock, so a test that injects a
+    /// wall-clock instant here would skew the two apart and must not.
+    #[cfg(test)]
+    pub fn age_region_start(&self, seconds: i64) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgeRegionStart { seconds, reply })?;
         Ok(answer)
     }
 

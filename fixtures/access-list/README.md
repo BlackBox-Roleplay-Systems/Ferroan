@@ -1,0 +1,40 @@
+# Parcel access and ban lists
+
+`observations.json` is the output of [the access-list oracle](../../tools/access-list-oracle/README.md) at pin `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Pin10). It carries 33 behaviour cases and 5 wire packets. Each case builds a fresh `Scene`, a `LandObject` over a `LandData` seeded with the case's access rows, the real `LandManagementModule` and (unless the case drops it) the real `DefaultPermissionsModule`, and drives `ClientOnParcelAccessListRequest` and `ClientOnParcelAccessListUpdateRequest` (`LandManagementModule.cs` 672–681, 683–730) — the path the viewer's packets 215 and 217 take. Nothing in the oracle reimplements a decision; the recording captures what the pin's own code answered and stored.
+
+The users map names the ids the cases act with: the estate owner, the estate manager, the parcel's owner, a stranger, the parcel's group and the row agents `agentA`–`agentH` plus `banned` and the nil `zero`. Expiry offsets are recorded relative to the seed instant (`expiresOffset`), never absolute: `null` is the absolute 0, the never-expiring row (`LandObject.cs` 1085), and every positive offset is at least +60 seconds so no second-boundary drift between the seed instant and the reply's `now` can move a row across the keep rule. The boundary rows use offset 0 — they expire **at** the seed instant and are excluded by `expires > now` at any drift, which is what makes them a deterministic discriminator for `>` against `>=`.
+
+## The 33 cases
+
+The nine request cases (`both-lists`, `empty-lists`, `only-access`, `only-ban`, `expired-only`, `stored-order`, `unknown-parcel`, `request-flags-ignored`, `far-future`) fix what `SendAccessList` (1075–1113) answers: the two replies in bucket order with the stored order inside each bucket, the keep rule's three branches, the empty bucket's one zero entry, the missing parcel's silence, the request's own flags and sequence never reaching an answer (asked with 0x1B and sequence 42), and a far-future expiry kept.
+
+The twenty-four update cases fix `ClientOnParcelAccessListUpdateRequest` and `UpdateAccessList` (1115–1172): the two Use flags turning on per stored word (`access-update-turns-on-use-flag`, `ban-update-turns-on-use-flag`), the combined word storing under the mask (`combined-flags-store-masked-word`: flags 3, block flags 1 and 2, rows stored under 3), the lone zero agent's delete-all on both sides (`clear-all-access`, `clear-all-ban`), the mask gate's three shapes (`mask-gate-zero`, `mask-gate-outside`, `mask-mixed-5`), the `TaxFree` estate keeping the stored list (`tax-free-keeps-stored`), the permission fold (`stranger-refused`, `estate-manager-refused`, `admin-stores`, the three `group-member-*` cases, `stranger-no-permissions-module-stores`), the transaction cache's five shapes (`transaction-append`, `transaction-new-id-clears`, `transaction-per-flags` — three steps across two flags words —, `clear-all-removes-transaction`, `zero-agent-row-within-transaction`), the ban update keeping the access rows (`ban-update-keeps-access-bit`), and the two experience bits storing (`experience-allow-stores`, `experience-block-stores`).
+
+Each step records the flags word, the stored rows (agent, offset, flags), whether `UpdateLandObject` swapped the land object and how many `OnLandObjectAdded` events fired — the pin's trigger pair (252–275, `EventManager.cs` 2057–2060), one per store and none per refusal.
+
+## The 5 wire packets
+
+`wire-access-empty`, `wire-ban-empty`, `wire-access-filled`, `wire-ban-filled` and `wire-many-entries` build the reply packet the way `SendLandAccessListData` (`LLClientView.cs` 6895–6920) does — the viewer's own agent id, sequence 0, the bucket's flag on the packet and on every block including a zero entry's — and record the assembly's own bytes: `plain` is `ToBytes()` before the coder, `zero` is `Helpers.ZeroEncode` of the packet. The circuit test compares Ferroan's encoded datagram against `zero` byte for byte.
+
+## Reproduce
+
+```sh
+FERROAN_REF=<the reference checkouts root> cargo xtask access-list generate
+FERROAN_REF=<the reference checkouts root> cargo xtask access-list verify
+```
+
+`verify` rebuilds the observations and compares the file byte for byte. The
+build needs the task-owned clone at
+`.scratch/oracle-sources/OpenSim-Tranquillity` deepened past depth 1: the
+shared reference is a depth-1 clone and Nerdbank.GitVersioning fails with
+"Shallow clone lacks the objects required to calculate version height"
+(`docs/found/Q341.md` records the repair; deepening from a sibling lane's
+already-deepened clone is what worked here —
+`git fetch --deepen=40000 <that clone>` inside this clone). The revision in
+the file must be the Pin10 row of `docs/REFERENCES.md`.
+
+The scene replay is `cargo test -p ferroan-scene parcels::access` (every case
+through `list_replies`, `update_gate`, `required_powers` and
+`update_access_list`); the frame and circuit tests named in
+[docs/found/Q651.md](../../docs/found/Q651.md) drive the real dispatcher and
+compare the reply bytes.
