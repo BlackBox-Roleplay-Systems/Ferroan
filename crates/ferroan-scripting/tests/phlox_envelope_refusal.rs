@@ -54,7 +54,8 @@ const RECORDING: &str = include_str!("../../../fixtures/script-oracle/phlox-enve
 /// binary's starts carry.
 const SCRIPT: &str = include_str!("../../../fixtures/script-oracle/phlox-envelope.lsl");
 /// The recording's own digest file, as the sibling replay tests carry it.
-const RECORDING_SHA256: &str = include_str!("../../../fixtures/script-oracle/phlox-envelope.sha256");
+const RECORDING_SHA256: &str =
+    include_str!("../../../fixtures/script-oracle/phlox-envelope.sha256");
 /// The Pin10 revision in `docs/REFERENCES.md`, which the recording names.
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
@@ -219,7 +220,9 @@ fn the_phlox_envelope_refuses_the_start_and_names_the_item() {
         panic!("the start answered {error:?}, not the Phlox envelope refusal");
     };
     assert_eq!(refusal.item, item, "the refusal names a different item");
-    assert_eq!(refusal.route, PHLOX_ENVELOPE_ROUTE);
+    // The route as a literal, not as the constant the field was built from:
+    // a constant-vs-constant compare can never fail, and the route is this
+    // row's report channel only if the literal is this string.
     assert_eq!(refusal.route, "script.phlox-envelope");
     assert!(
         refusal.message.contains(&item.to_string()),
