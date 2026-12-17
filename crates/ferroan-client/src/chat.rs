@@ -2116,12 +2116,17 @@ mod tests {
             "the debug channel carries no range"
         );
         assert_eq!(rec.debug_channel, 2147483647);
-        assert_eq!(rec.sections.len(), 6, "the recording holds six sections");
+        assert_eq!(rec.sections.len(), 8, "the recording holds eight sections");
         assert_eq!(rec.queue, Some(0), "the listeners' queues are empty");
 
         // The frame holds every speaking prim the recording names, under the
-        // owner every one of its lines carries.
-        let mut parts = Vec::new();
+        // owner every one of its lines carries — one group per speaker. A group
+        // answers a member's pose from its root (`stored_scene.rs`'s `speaker`),
+        // so parts sharing one group would all report the first one's position:
+        // the five sections that stand at a single point would then pass without
+        // proving a pose for any of them, which is what the units section's
+        // speaker, standing apart, exposed.
+        let mut groups = Vec::new();
         for section in &rec.sections {
             let (name, uuid, at) = section
                 .speaker
@@ -2132,18 +2137,14 @@ mod tests {
             part.name = name;
             part.owner_id = rec.owner;
             part.group_position = at;
-            parts.push(part);
-        }
-        let frame = ferroan_scene::TerrainFrame::with_objects(
-            None,
-            Arc::new(vec![ferroan_scene::ObjectGroup {
+            groups.push(ferroan_scene::ObjectGroup {
                 from_item_id: Uuid::nil(),
                 rez_parameter: None,
-                parts,
-            }]),
-            None,
-        )
-        .unwrap();
+                parts: vec![part],
+            });
+        }
+        let frame =
+            ferroan_scene::TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
 
         // The places the pin resolved: every seat where it stands, every
         // speaker and every listener at the position the file carries. The
@@ -2231,7 +2232,7 @@ mod tests {
             }
 
             // The cut section carries no viewer line and no chat line: its
-            // evidence is the four digests, so the inputs are rebuilt here and
+            // evidence is the six digests, so the inputs are rebuilt here and
             // proved by their own digest before the cut is compared.
             for cut in &section.cuts {
                 let input = match cut.label.as_str() {
@@ -2239,6 +2240,15 @@ mod tests {
                     "over" => "b".repeat(1025),
                     "split" => format!("{}é", "c".repeat(1023)),
                     "empty" => String::new(),
+                    // The supplementary character's two boundaries, written as
+                    // the escape so this source file's encoding cannot change
+                    // the text: 256 emoji are exactly the cap's 1024 bytes, and
+                    // 1021 bytes of ASCII plus one emoji is 1025, so the pin
+                    // drops the four-byte character whole rather than split it.
+                    // Both counts are the pin encoder's, so a side that cut the
+                    // engine's three-byte form of a unit would land elsewhere.
+                    "emoji-exact" => "\u{1F600}".repeat(256),
+                    "emoji-split" => format!("{}{}", "a".repeat(1021), "\u{1F600}"),
                     other => panic!("the recording carries a {other} cut"),
                 };
                 assert_eq!(
@@ -2275,7 +2285,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(delivered.len(), 9, "the recording carries nine chat lines");
+        assert_eq!(
+            delivered.len(),
+            17,
+            "the recording carries seventeen chat lines: nine across the range, debug and channel sections and the four each the units and lone sections speak"
+        );
 
         // Pass one: the fields, per section, per seat.
         let hub = RegionChat::new();
@@ -2454,5 +2468,265 @@ mod tests {
     /// and keeps every byte before it.
     fn wss_field(bytes: &[u8]) -> &[u8] {
         bytes.strip_suffix(b"\0").unwrap_or(bytes)
+    }
+
+    /// One section of the recording by name, which a section count above has
+    /// already proved the file holds.
+    fn wss_section<'a>(rec: &'a WssRecording, name: &str) -> &'a WssSection {
+        rec.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+    }
+
+    /// One of the recording's speakers driven through the real region-start
+    /// path: the frame holds the part under the recording's own uuid, name,
+    /// owner and pose, the chat sink collects what the chat path hands it, and
+    /// `source` is the text the pin compiled. The sink's chats and the start's
+    /// says come back in the order they were made — the says rode the outbox and
+    /// the whisper and shout the sink, the split the pin's own `HostSimChat`
+    /// and the drive's says make.
+    fn wss_drive(
+        name: &str,
+        speaker: Uuid,
+        at: [f32; 3],
+        owner: Uuid,
+        source: &str,
+    ) -> (
+        Vec<ferroan_scene::chat::ScriptChat>,
+        Vec<ferroan_scene::HostSay>,
+    ) {
+        struct Collect(Arc<Mutex<Vec<ferroan_scene::chat::ScriptChat>>>);
+        impl ferroan_scene::chat::ScriptChatSink for Collect {
+            fn deliver(&self, chat: ferroan_scene::chat::ScriptChat) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(chat);
+            }
+        }
+
+        let part_id = speaker;
+        let item_id = Uuid::from_u128(0x5553);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.name = name.to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        let mut item = ferroan_scene::blank_item(1);
+        item.item_id = item_id;
+        item.inv_type = ferroan_scene::INV_TYPE_LSL;
+        item.running = true;
+        part.items.push(item);
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .expect("the frame builds");
+
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+            .expect("the sink installs")
+            .blocking_wait()
+            .expect("the sink is installed");
+
+        // The layout the shipped ini gives a region, as the scene crate's own
+        // whisper and shout tests use: Phlox the default, both engines loaded,
+        // and no saved state.
+        let outcome = frame
+            .start_region_script(
+                ferroan_scene::RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source.as_bytes(),
+                true,
+                Box::new(|_| {}),
+                ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            )
+            .expect("the start is taken")
+            .blocking_wait()
+            .expect("the start answers");
+
+        let says = match outcome {
+            ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+            other => panic!("the item did not start: {other:?}"),
+        };
+        let mut guard = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        (std::mem::take(&mut *guard), says)
+    }
+
+    /// One unit-shaped section driven on Ferroan's engine and compared against
+    /// the recording: every `line` under it answered by the chat sink or by the
+    /// outbox, in the order the script spoke them, carrying the type, channel,
+    /// message bytes, speaker, name and pose the pin's engine recorded. Returns
+    /// how many lines it compared, which is the section's own count.
+    fn wss_replay_lines(rec: &WssRecording, name: &str, source: &str) -> usize {
+        let section = wss_section(rec, name);
+        let (part, speaker, at) = section
+            .speaker
+            .clone()
+            .expect("a section names its speaker");
+        let (chats, says) = wss_drive(&part, speaker, at, rec.owner, source);
+        let mut chats = chats.into_iter();
+        let mut says = says.into_iter();
+        let mut spoken = 0;
+        for line in &section.lines {
+            if line.kind == "say" {
+                let got = says.next().unwrap_or_else(|| {
+                    panic!("the {} line rode no say into the start's outbox", line.kind)
+                });
+                assert_eq!(got.channel, line.channel, "the say's channel");
+                assert_eq!(
+                    got.message,
+                    line.message.as_slice(),
+                    "the say's message bytes: the engine's three-byte form of a UTF-16 unit must not reach the outbox"
+                );
+            } else {
+                let got = chats
+                    .next()
+                    .unwrap_or_else(|| panic!("the {} line reached no chat sink", line.kind));
+                assert_eq!(got.kind, wss_pin_type(&line.kind), "the spoken type");
+                assert_eq!(got.channel, line.channel, "the channel");
+                assert_eq!(
+                    got.message.as_bytes(),
+                    line.message.as_slice(),
+                    "the {} message bytes: the engine's three-byte form of a UTF-16 unit must not reach the chat path",
+                    line.kind
+                );
+                assert_eq!(
+                    got.speaker, line.from,
+                    "the {} line's speaking part",
+                    line.kind
+                );
+                assert_eq!(
+                    got.name.as_bytes(),
+                    line.name.as_slice(),
+                    "the speaker's name"
+                );
+                assert_eq!(got.position, line.at, "the speaking part's pose");
+            }
+            spoken += 1;
+        }
+        assert!(
+            says.next().is_none(),
+            "the engine said more than the recording carries"
+        );
+        assert!(
+            chats.next().is_none(),
+            "the engine spoke more than the recording carries"
+        );
+        spoken
+    }
+
+    /// Q364's UTF-16 unit cases end to end through Ferroan's own bindings. The
+    /// scripts are the ones the pin compiled: the set persists them beside the
+    /// recording as `whisper-say-shout-units.lsl`,
+    /// `whisper-say-shout-lone.lsl` and `whisper-say-shout-cut.lsl`, so this runs
+    /// the pin's text and not a copy of it, and compares what Ferroan's engine
+    /// answered against the lines and digests the pin's engine recorded.
+    ///
+    /// The recording compare above cannot see the conversion this row adds: it
+    /// hands the frame the text the pin already wrote, so a side that passed the
+    /// engine's three-byte form of a UTF-16 unit through `llWhisper` and
+    /// `llShout` would still match it. Here the script runs, the binding
+    /// converts, and the sink answers the pin's bytes or does not — eighteen
+    /// bytes for U+1F600 where the pin sends four, nine for a lone half where
+    /// the pin sends three — and the cap section counts the bytes the pin's
+    /// encoder wrote, so a side that cut the engine's form would drop a
+    /// different number of characters.
+    #[test]
+    fn the_unit_scripts_answer_the_pins_bytes_through_the_real_bindings() {
+        let text = include_str!("../../../fixtures/script-oracle/whisper-say-shout.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/whisper-say-shout.sha256");
+        assert_eq!(
+            sha256_hex(text.as_bytes()),
+            digest.trim(),
+            "the recording is not the digest the oracle wrote beside it"
+        );
+        let rec = parse_wss(text);
+        assert_eq!(rec.pin, "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
+
+        // The units section: the pair cases on all three types and the sliced
+        // pair control, in the order the script spoke them.
+        assert_eq!(
+            wss_replay_lines(
+                &rec,
+                "units",
+                include_str!("../../../fixtures/script-oracle/whisper-say-shout-units.lsl")
+            ),
+            4,
+            "the units section speaks the four cases the set declares"
+        );
+        // The lone section: each unpaired half on its own and the mixed case. No
+        // seat hears them, so the recording carries their chat lines and no
+        // viewer or packet row — the pin's own packet walk truncates a message
+        // at an unpaired unit, recorded in `WssLoneAt`'s comment and in
+        // `docs/found/Q364.md` — and this is where their bytes are compared
+        // against what Ferroan's engine answers.
+        let lone = wss_section(&rec, "lone");
+        assert!(
+            lone.viewers.is_empty() && lone.packets.is_empty(),
+            "the lone section carries a viewer or packet row, and the pin's packet walk truncates an unpaired unit's message"
+        );
+        assert_eq!(
+            wss_replay_lines(
+                &rec,
+                "lone",
+                include_str!("../../../fixtures/script-oracle/whisper-say-shout-lone.lsl")
+            ),
+            4,
+            "the lone section speaks the four cases the set declares"
+        );
+
+        // The cap section: the same run over the six texts, compared by the
+        // length and digest the file carries. The two supplementary-character
+        // cases are the conversion's witness here — the cut counts the bytes the
+        // pin's encoder wrote, so 256 emoji stay whole at exactly 1024 and
+        // 1021 bytes of ASCII plus one emoji lose the four-byte character whole.
+        let cut = wss_section(&rec, "cut");
+        let (name, speaker, at) = cut.speaker.clone().expect("a section names its speaker");
+        let source = include_str!("../../../fixtures/script-oracle/whisper-say-shout-cut.lsl");
+        let (chats, says) = wss_drive(&name, speaker, at, rec.owner, source);
+        assert!(says.is_empty(), "the cut section speaks no say");
+        assert_eq!(
+            chats.len(),
+            cut.cuts.len(),
+            "one chat per cut case the recording carries"
+        );
+        for (chat, row) in chats.iter().zip(&cut.cuts) {
+            assert_eq!(
+                chat.kind,
+                wss_pin_type("whisper"),
+                "the {} cut case is a whisper",
+                row.label
+            );
+            assert_eq!(
+                chat.channel, 0,
+                "the {} cut case is on channel 0",
+                row.label
+            );
+            assert_eq!(
+                chat.message.as_bytes().len(),
+                row.out_bytes,
+                "the {} cut's length",
+                row.label
+            );
+            assert_eq!(
+                sha256_hex(chat.message.as_bytes()),
+                row.out_sha,
+                "the {} cut is not the pin's",
+                row.label
+            );
+        }
     }
 }
