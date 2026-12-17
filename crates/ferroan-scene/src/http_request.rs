@@ -485,13 +485,15 @@ pub(crate) fn dotnet_to_string(item: &ListValue) -> String {
 /// The white the pin's integer parses trim, measured: the six ASCII controls
 /// and the space, and nothing else. `fixtures/grid-port/measurements.txt`'s
 /// `sweep` section carries the per-character verdicts on .NET 10.0.15
-/// (`tools/grid-port-oracle`, en-US), and this row's first-pass review re-ran
-/// the sweep over the flag parse's own call sites on the same runtime
-/// (`.scratch/probe-intparse`'s `probe-out.txt`, 16 December 2026): U+000B
-/// and U+000C answer at either end where the four-character set this row
-/// first carried dropped them, and U+0085, U+00A0 and the Unicode spaces
-/// refuse both — the wider set `char::is_whitespace` answers is not this set,
-/// and the divergence note's old claim had it the wrong way round.
+/// (`tools/grid-port-oracle`, en-US): U+000B and U+000C answer at either end
+/// where the four-character set this row first carried dropped them, and
+/// U+0085, U+00A0 and the Unicode spaces refuse both — the wider set
+/// `char::is_whitespace` answers is not this set, and the divergence note's
+/// old claim had it the wrong way round. The first-pass review re-ran the
+/// sweep over the flag parse's own call sites with its probe
+/// (`.scratch/probe-intparse`, 16 December 2026), and the digit-count rows
+/// that re-run's grammar rests on are committed as the same file's `flag`
+/// section.
 const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 
 /// `int.TryParse` on the flag text (`LSLSystemAPI.cs` 15092, and the verbose
@@ -503,8 +505,11 @@ const PIN_WHITE: &[char] = &['\t', '\n', '\x0B', '\x0C', '\r', ' '];
 /// the pin's only digit refusal is the i32 range, so `"00000000007"` answers
 /// 7 and `"2147483648"` refuses. The module's own parameter walk re-exports
 /// this one implementation (`script_http.rs`'s `parse_i32`), so the flag the
-/// body accepts is the flag the module re-parses. The verdicts the unit test
-/// beside `the_flag_parse_holds` asserts are the probe's rows.
+/// body accepts is the flag the module re-parses. Every verdict here is a row
+/// of `fixtures/grid-port/measurements.txt`: the `flag` section carries the
+/// digit-count and range rows, and
+/// `the_flag_parse_follows_the_measured_grammar` re-drives them through this
+/// parse.
 pub fn parse_flag_int(text: &str) -> Option<i32> {
     let trimmed = text
         .trim_start_matches(PIN_WHITE)
@@ -786,12 +791,15 @@ mod tests {
     }
 
     /// The trim the pin's parse actually runs, measured on .NET 10.0.15 by
-    /// `tools/grid-port-oracle`'s sweep and re-run over this row's call sites
-    /// by the first-pass review's probe (`.scratch/probe-intparse`'s
-    /// `probe-out.txt`, 16 December 2026) — every case below is a row of that
-    /// log, and the first group is what the old four-character set refused
-    /// while the pin answered: U+000B and U+000C at either end, the trailing
-    /// NULs, and the leading-zero runs the old digit-count rule dropped.
+    /// `tools/grid-port-oracle`: every case below composes from the committed
+    /// recording's rows — the `sweep` section's per-character trims, the
+    /// `port` section's NUL orders and signs — or was a row of the
+    /// first-pass review's probe (`.scratch/probe-intparse`, 16 December
+    /// 2026), whose digit-count and range rows the recording's `flag` section
+    /// now commits. The first group is what the old four-character set
+    /// refused while the pin answered: U+000B and U+000C at either end, the
+    /// trailing NULs, and the leading-zero runs the old digit-count rule
+    /// dropped.
     #[test]
     fn the_flag_parse_trims_the_pins_set() {
         // The finding's own example: the vertical tab leads, the flag is 0.
@@ -853,6 +861,102 @@ mod tests {
         assert_eq!(parse_flag_int("\u{000B}"), None);
         assert_eq!(parse_flag_int("\u{000B} "), None);
         assert_eq!(parse_flag_int(" \u{0000}"), None);
+    }
+
+    /// The measured grammar the committed recording carries: every `flag` line
+    /// of `fixtures/grid-port/measurements.txt` (written by
+    /// `tools/grid-port-oracle` on .NET 10.0.15 under en-US) re-driven through
+    /// `parse_flag_int` — the digit-count and range rows the first-pass
+    /// review's probe measured over the flag call sites now live in the tree,
+    /// and the file's digest guard is the port test's beside them
+    /// (`grid_info.rs`'s `the_port_parse_follows_the_pins_try_parse_grammar`,
+    /// which fails if the file moves without its digest).
+    #[test]
+    fn the_flag_parse_follows_the_measured_grammar() {
+        let text = include_str!("../../../fixtures/grid-port/measurements.txt");
+
+        // The section: comment lines describe, and `# section <name>`
+        // opens one.
+        let mut flags: Vec<&str> = Vec::new();
+        let mut in_section = false;
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("# section ") {
+                in_section = name == "flag";
+            } else if in_section && !line.starts_with('#') && !line.trim().is_empty() {
+                flags.push(line);
+            }
+        }
+        assert_eq!(flags.len(), 13, "the flag section's line count moved");
+
+        fn value<'a>(line: &'a str, key: &str) -> &'a str {
+            for word in line.split(' ') {
+                if let Some(rest) = word.strip_prefix(key)
+                    && let Some(found) = rest.strip_prefix('=')
+                {
+                    return found;
+                }
+            }
+            panic!("the line holds no {key}=: {line}");
+        }
+
+        /// The fixture's `in="..."` field, last on the line so its spaces are
+        /// safe — none of the flag texts carries one: the oracle's escapes
+        /// decoded, the copy `grid_info.rs`'s port-grammar test carries.
+        fn flag_input(line: &str) -> String {
+            let (_, rest) = line
+                .split_once(" in=\"")
+                .unwrap_or_else(|| panic!("the flag line holds no in= field: {line}"));
+            let escaped = rest
+                .strip_suffix('"')
+                .unwrap_or_else(|| panic!("the in= field is not closed: {line}"));
+            let mut decoded = String::new();
+            let mut chars = escaped.chars();
+            while let Some(c) = chars.next() {
+                if c != '\\' {
+                    decoded.push(c);
+                    continue;
+                }
+                match chars.next() {
+                    Some('t') => decoded.push('\t'),
+                    Some('\\') => decoded.push('\\'),
+                    Some('"') => decoded.push('"'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        let cp = u32::from_str_radix(&hex, 16)
+                            .unwrap_or_else(|e| panic!("the measurement's \\u field {hex}: {e}"));
+                        let c =
+                            char::from_u32(cp).unwrap_or_else(|| panic!("the code point {hex}"));
+                        decoded.push(c);
+                    }
+                    other => panic!("the measurement's escape \\{other:?}"),
+                }
+            }
+            decoded
+        }
+
+        for line in flags {
+            let parsed = match value(line, "parsed") {
+                "True" => true,
+                "False" => false,
+                other => panic!("the measurement's boolean {other}: {line}"),
+            };
+            let tmp_word = value(line, "tmp");
+            let want = if parsed {
+                Some(
+                    tmp_word
+                        .parse::<i32>()
+                        .unwrap_or_else(|e| panic!("the measurement's tmp {line}: {e}")),
+                )
+            } else {
+                assert_eq!(tmp_word, "-", "a refused line carries no value");
+                None
+            };
+            assert_eq!(
+                parse_flag_int(&flag_input(line)),
+                want,
+                "the flag parse at {line}"
+            );
+        }
     }
 
     /// The verbose scan reads the flag's value, skips a custom header's extra

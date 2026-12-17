@@ -4,10 +4,13 @@
 # int.TryParse under NumberStyles.Integer and the pin's own range check
 # (tmp < 0 || tmp > 65535) at the pin below. The values the pin's own engine
 # answers end to end are in fixtures/script-oracle/grid-info.txt; the
-# literals in crates/ferroan-scene/src/grid_info.rs cite this file.
+# literals in crates/ferroan-scene/src/grid_info.rs and http_request.rs
+# cite this file.
 # Sections: sweep - which characters around the digits the parse trims at
 # each end, against Char.IsWhiteSpace; port - the white space, NUL, sign,
-# digit and range cases, each with the pin's verdict chain's answer.
+# digit and range cases, each with the pin's verdict chain's answer; flag -
+# the digit-count and range rows the llHTTPRequest flag parse (Q372) rests
+# on, each the parse alone's answer.
 #
 # runtime: .NET 10.0.15
 # pin: 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -72,3 +75,17 @@ port parsed=True tmp=65536 verdict=False in="65536"
 port parsed=True tmp=-1 verdict=False in="-1"
 port parsed=False tmp=- verdict=False in="99999999999"
 port parsed=False tmp=- verdict=False in="2147483648"
+# section flag
+flag parsed=True tmp=0 in="\u000B0"
+flag parsed=True tmp=2 in="2\u0000"
+flag parsed=True tmp=7 in="00000000007"
+flag parsed=True tmp=-7 in="-00000000007"
+flag parsed=True tmp=1 in="00000000001"
+flag parsed=True tmp=7 in="0000000000000000000000007"
+flag parsed=True tmp=2147483647 in="000000002147483647"
+flag parsed=False tmp=- in="000000002147483648"
+flag parsed=True tmp=2147483647 in="2147483647"
+flag parsed=True tmp=-2147483648 in="-2147483648"
+flag parsed=False tmp=- in="-2147483649"
+flag parsed=False tmp=- in="2147483648"
+flag parsed=False tmp=- in="9223372036854775808"

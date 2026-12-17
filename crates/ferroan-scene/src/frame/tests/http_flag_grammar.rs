@@ -4,11 +4,13 @@
 //! The flag grammar of the `llHTTPRequest` options loop, driven through the
 //! handler: the first-pass review's check 7 named `parse_flag_int`'s
 //! four-character trim against the pin's `int.TryParse` on the script's flag
-//! text (`LSLSystemAPI.cs` 15092 at Pin10 7dbaf74dd6), and the probe
-//! (`.scratch/probe-intparse`'s `probe-out.txt`, .NET 10.0.15 en-US,
-//! 16 December 2026) measured the pin's grammar as the six ASCII white at
-//! either end, NULs at the back behind any white, and a digit run whose only
-//! refusal is the i32 range. The unit test beside `the_flag_parse_holds`
+//! text (`LSLSystemAPI.cs` 15092 at Pin10 7dbaf74dd6), and the grammar the
+//! review's probe measured (`.scratch/probe-intparse`, .NET 10.0.15 en-US,
+//! 16 December 2026) is committed in `fixtures/grid-port/measurements.txt`:
+//! the six ASCII white at either end in its `sweep` section, the NUL orders
+//! behind any white and the signs in its `port` section, and the digit run
+//! whose only refusal is the i32 range in its `flag` section. The unit test
+//! beside `the_flag_parse_holds`
 //! carries the grammar's rows; this is the run that proves the handler rides
 //! them — the review's own example `["\u{000B}0", "POST"]` through the
 //! frame's request channel to the door's start, and three controls beside
