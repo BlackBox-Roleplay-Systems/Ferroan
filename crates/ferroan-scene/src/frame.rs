@@ -3127,8 +3127,11 @@ struct Scene {
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
     parcel_seq: HashMap<i32, i32>,
     /// `LandObject.m_listTransactions` (LandObject.cs 64) for each local id:
-    /// the transaction ids whose first packet already cleared the parcel's
-    /// access and ban lists (Q651). The pin holds one cache per land object;
+    /// the transaction ids a stored update recorded at 1128-1130, so the next
+    /// packet on that flags word appends instead of clearing the parcel's access
+    /// and ban lists (Q651). An update the cap refuses records nothing, because
+    /// the pin's `Add` runs on the one path that then assigns
+    /// `ParcelAccessList` (1155-1171). The pin holds one cache per land object;
     /// the frame holds one per local id, which outlives a parcel replace the
     /// same way the pin's land object does.
     access_transactions: HashMap<i32, crate::parcels::access::ListTransactions>,

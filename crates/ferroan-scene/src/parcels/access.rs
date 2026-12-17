@@ -278,18 +278,30 @@ impl ListTransactions {
     /// different one, so this packet is the transaction's first and the lists
     /// clear before the add. A matching id answers without refreshing its
     /// expiry, as the pin's `TryGetValue` does (ExpiringCacheOS.cs 286-294).
-    pub fn take(&mut self, flags: u32, transaction: Uuid, now_ms: u64) -> bool {
-        let fresh = match self.entries.get(&flags) {
+    ///
+    /// It only reads. The pin's `Add` at 1128-1130 runs inside the lock on the
+    /// one path that then stores `ParcelAccessList` (1155-1171), and Ferroan's
+    /// cap refusal is a path the pin has no equivalent of, so the id is
+    /// recorded by [`ListTransactions::record`] after the cap has decided. A
+    /// first packet the cap refuses therefore leaves the cache as it found it,
+    /// and the next packet of that transaction is still its first and still
+    /// clears (Q651, `docs/found/Q651.md`).
+    pub fn is_first(&self, flags: u32, transaction: Uuid, now_ms: u64) -> bool {
+        match self.entries.get(&flags) {
             Some((id, added)) => {
-                *id == transaction && now_ms.saturating_sub(*added) < TRANSACTION_EXPIRE_MS
+                !(*id == transaction && now_ms.saturating_sub(*added) < TRANSACTION_EXPIRE_MS)
             }
-            None => false,
-        };
-        if fresh {
-            return false;
+            None => true,
         }
+    }
+
+    /// 1128-1130's `m_listTransactions.Add(flags, transactionID)`: the id the
+    /// next packet of this transaction appends to. `update_access_list` calls
+    /// it only once the update has decided to store, so a refused packet
+    /// records nothing and an update that fits records exactly what the pin
+    /// would have.
+    pub fn record(&mut self, flags: u32, transaction: Uuid, now_ms: u64) {
         self.entries.insert(flags, (transaction, now_ms));
-        true
     }
 
     /// 1149: the delete-all path removes the flags' entry, so the next packet
@@ -352,7 +364,8 @@ pub fn update_access_list(
     let mut work = parcel.access.clone();
     // 1124-1152: the first packet on a transaction clears before adding,
     // because the viewer protocol does not seem reliable.
-    if transactions.take(flags, transaction, now_ms) {
+    let first = transactions.is_first(flags, transaction, now_ms);
+    if first {
         // 1132-1139: every row whose flags touch the packet's goes.
         work.retain(|entry| entry.flags & flags == 0);
         // 1141-1151: a delete all command?
@@ -376,10 +389,11 @@ pub fn update_access_list(
     // a transaction id inside its 30 s window appends again with no dedup
     // (1126-1152), so the stored list is the one quantity outside this packet
     // with no ceiling. Past `MAX_PARCEL_ACCESS` the update stores nothing: the
-    // work copy goes with the refusal, the Use flags stay as they were and the
-    // packet answers as one the pin's own gates refuse does — no packet, the
-    // stored list untouched. The delete-all path above runs before this and so
-    // is never refused: it shrinks the list.
+    // work copy goes with the refusal, the Use flags stay as they were, the
+    // transaction cache keeps no id for the packet and the packet answers as
+    // one the pin's own gates refuse does — no packet, the stored list
+    // untouched. The delete-all path above runs before this and so is never
+    // refused: it shrinks the list.
     //
     // The reap below belongs to the guard and runs only where the cap is the
     // thing in the way. The pin never lets expired rows stand: `OnFrame`
@@ -410,6 +424,15 @@ pub fn update_access_list(
             "land",
         );
         return UpdateOutcome::default();
+    }
+    // 1128-1130, and only now: the pin adds the transaction id inside the lock
+    // on the one path that then stores, so a refused first packet must not have
+    // recorded it. Recording after the cap is what keeps the next packet of a
+    // refused transaction the first packet of that transaction — it clears the
+    // rows it was meant to replace instead of appending onto them (Q651,
+    // `docs/found/Q651.md`).
+    if first {
+        transactions.record(flags, transaction, now_ms);
     }
     // 1155-1165: each block stores under the packet's masked flags.
     for entry in entries {
@@ -1041,35 +1064,50 @@ mod tests {
 
     /// The transaction cache (1126-1152): a first or changed id clears, a
     /// matching id answers without refreshing, the 30-second expiry drops a
-    /// stale id at the read, and the delete-all path removes the entry.
+    /// stale id at the read, and the delete-all path removes the entry. The
+    /// read and the record are two calls here because they are two in
+    /// `update_access_list`: `is_first` only reads, and `record` runs once the
+    /// update has decided to store.
     #[test]
     fn the_transaction_cache_follows_the_pins_expiry() {
         let mut cache = ListTransactions::default();
         let t1 = Uuid::from_u128(0x7a1);
         let t2 = Uuid::from_u128(0x7a2);
-        assert!(cache.take(ACCESS, t1, 0), "the first packet clears");
-        assert!(!cache.take(ACCESS, t1, 29_999), "the same id appends");
+        assert!(cache.is_first(ACCESS, t1, 0), "the first packet clears");
+        cache.record(ACCESS, t1, 0);
+        assert!(!cache.is_first(ACCESS, t1, 29_999), "the same id appends");
         assert!(
-            cache.take(ACCESS, t2, 29_999),
+            cache.is_first(ACCESS, t2, 29_999),
             "a different id clears and refreshes"
         );
+        cache.record(ACCESS, t2, 29_999);
         assert!(
-            !cache.take(ACCESS, t2, 59_998),
+            !cache.is_first(ACCESS, t2, 59_998),
             "t2's expiry runs from its own add: 29_999 ms old is still fresh"
         );
         assert!(
-            cache.take(ACCESS, t2, 59_999),
+            cache.is_first(ACCESS, t2, 59_999),
             "t2 is gone at thirty seconds from its own add"
         );
         let mut cache = ListTransactions::default();
-        assert!(cache.take(ACCESS, t1, 0));
-        assert!(!cache.take(ACCESS, t1, 29_999));
+        assert!(cache.is_first(ACCESS, t1, 0));
+        cache.record(ACCESS, t1, 0);
+        assert!(!cache.is_first(ACCESS, t1, 29_999));
         assert!(
-            cache.take(ACCESS, t1, 30_000),
+            cache.is_first(ACCESS, t1, 30_000),
             "the id is gone at its expiry"
         );
         cache.remove(ACCESS);
-        assert!(cache.take(ACCESS, t1, 30_001), "the delete-all removal");
+        assert!(cache.is_first(ACCESS, t1, 30_001), "the delete-all removal");
+
+        // A read records nothing, which is the whole of what a refused first
+        // packet leaves behind: the next packet of that transaction is a first
+        // packet again. `the_stored_list_bound_refuses_an_update_past_its_live_rows`
+        // measures it through the list the two packets leave.
+        let reader = ListTransactions::default();
+        assert!(reader.is_first(ACCESS, t1, 0));
+        assert!(reader.is_first(ACCESS, t1, 1), "a read does not record");
+        assert!(reader.is_first(BAN, t1, 1), "the entry is keyed by flags");
     }
 
     /// The gates and the powers word (689-714): the mask refuses 0 and 4,
@@ -1150,9 +1188,12 @@ mod tests {
     /// 2126-2129, on the work copy and only where the cap is in the way): a
     /// parcel full of rows the reap would take still accepts the update, a
     /// parcel past the cap on live rows still refuses and keeps every row, and
-    /// an update that fits is never reaped. Every readout delta in this file
-    /// stays in this one function, because the counters are process global and
-    /// libtest runs these tests in parallel.
+    /// an update that fits is never reaped. The two cases after them are what a
+    /// refusal leaves in the transaction cache — nothing recorded and nothing
+    /// taken back, so the next packet of a refused transaction is still a first
+    /// packet and an id an earlier stored update recorded still appends. Every
+    /// readout delta in this file stays in this one function, because the
+    /// counters are process global and libtest runs these tests in parallel.
     #[test]
     fn the_stored_list_bound_refuses_an_update_past_its_live_rows() {
         let id = ferroan_diag::REGION_PARCEL_ACCESS_UPDATE;
@@ -1171,11 +1212,13 @@ mod tests {
             ]
         };
         // The append path: the id is already the parcel's transaction, so the
-        // clear at 1128-1130 does not run and the rows append as a resend
-        // inside the window does.
+        // clear at 1132-1139 does not run and the rows append as a resend
+        // inside the window does. The record here stands for a packet that
+        // stored, which is the only path the pin's `Add` (1128-1130) runs on.
         let appended = |transaction: Uuid| -> ListTransactions {
             let mut cache = ListTransactions::default();
-            assert!(cache.take(ACCESS, transaction, 0));
+            assert!(cache.is_first(ACCESS, transaction, 0));
+            cache.record(ACCESS, transaction, 0);
             cache
         };
 
@@ -1389,6 +1432,220 @@ mod tests {
             "the expired rows a fitting update passes over are left alone"
         );
         assert_eq!(refuse_hits(id) - hits, 0, "nothing is reported");
+
+        // What a refusal leaves in the transaction cache. The pin adds the id
+        // at 1128-1130 inside the lock on the one path that then stores
+        // `ParcelAccessList` (1155-1171) and takes it back out on the
+        // delete-all (1149), so the pin has no path where a recorded id meets a
+        // list that did not change. Ferroan's cap is such a path, and an id
+        // recorded before the cap decided would make the next packet of that
+        // transaction an append onto the rows it was meant to replace.
+        //
+        // The shape is the reachable one: 65,400 live ban rows and 100 live
+        // access rows, then a fresh access transaction whose first packet
+        // carries 255 entries — the most its one-byte count holds, and the same
+        // set the reap case above refuses with. The clear at 1132-1139 drops
+        // the 100, 136 rows of room stay, 255 do not fit and not one row has an
+        // expiry for the reap to take, so the packet is refused. A continuation
+        // of 30 entries on the same id inside the 30 s window then has to be a
+        // first packet again and clear the 100; with the id left recorded it
+        // instead fits the 36 rows of room and appends onto them — the 255 gone
+        // and the list still the one it was supposed to replace.
+        const BAN_ROWS: usize = 65_400;
+        const OLD_ROWS: usize = 100;
+        const CONTINUATION: usize = 30;
+        // A parcel of `ban` live ban rows and then `access` live access rows,
+        // agents 1..=ban+access and every expiry 0, so the reap has nothing to
+        // take and the cap is reached by live rows. `parcel_with_rows` seeds
+        // every row with the access word, so moving the first `ban` to the ban
+        // word leaves the rest under the word an access packet's clear drops.
+        let mixed = |ban: usize, access: usize| -> Parcel {
+            let mut parcel = parcel_with_rows(ban + access);
+            for row in parcel.access.iter_mut().take(ban) {
+                row.flags = BAN;
+            }
+            parcel
+        };
+        let mut parcel = mixed(BAN_ROWS, OLD_ROWS);
+        let continuation = || {
+            (0..CONTINUATION as u128)
+                .map(|index| LandAccess {
+                    agent: Uuid::from_u128(index + 0x2000),
+                    flags: 0,
+                    expires: 0,
+                })
+                .collect::<Vec<_>>()
+        };
+        let transaction = Uuid::from_u128(0x7c7);
+        let mut cache = ListTransactions::default();
+        let hits = refuse_hits(id);
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            transaction,
+            &many(),
+            &mut cache,
+            0,
+            REF_SECS,
+        );
+        assert!(
+            !outcome.stored,
+            "the transaction's first packet is refused at the cap"
+        );
+        assert_eq!(
+            parcel.access.len(),
+            BAN_ROWS + OLD_ROWS,
+            "the refusal stores nothing, the 100 old rows included"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            1,
+            "the refusal reported region.parcel-access-update"
+        );
+
+        // The continuation: thirty entries, one second into the window, on the
+        // id the refused packet carried.
+        let hits = refuse_hits(id);
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            transaction,
+            &continuation(),
+            &mut cache,
+            1_000,
+            REF_SECS,
+        );
+        assert!(
+            outcome.stored,
+            "the continuation fits the 136 rows the clear left"
+        );
+        let want = (0..CONTINUATION as u128)
+            .map(|index| Uuid::from_u128(index + 0x2000))
+            .collect::<Vec<_>>();
+        let stored_access = parcel
+            .access
+            .iter()
+            .filter(|row| row.flags == ACCESS)
+            .map(|row| row.agent)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stored_access, want,
+            "the continuation cleared the 100 rows it was meant to replace and \
+             stored its own thirty, so a refused first packet recorded no id"
+        );
+        assert_eq!(
+            parcel.access.len(),
+            BAN_ROWS + CONTINUATION,
+            "the list is the ban rows and the continuation, and nothing else"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            0,
+            "the continuation that fits reports nothing"
+        );
+
+        // The same no-op on the other side of the cache: a refusal must not
+        // disturb an id an earlier **stored** update recorded either. 1126-1152
+        // appends on a matched id, and an undo written as a `remove` on the
+        // refusal would drop that id and turn the resend below into a clear the
+        // pin does not perform — the thirty rows the stored update put there
+        // would go with it. So the record runs after the cap rather than the
+        // entry being taken back out, and this is the case that tells the two
+        // apart.
+        let mut parcel = mixed(BAN_ROWS, 0);
+        let first_id = Uuid::from_u128(0x7c8);
+        let other_id = Uuid::from_u128(0x7c9);
+        let resend = || {
+            (0..5u128)
+                .map(|index| LandAccess {
+                    agent: Uuid::from_u128(index + 0x3000),
+                    flags: 0,
+                    expires: 0,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut cache = ListTransactions::default();
+        let hits = refuse_hits(id);
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            first_id,
+            &continuation(),
+            &mut cache,
+            0,
+            REF_SECS,
+        );
+        assert!(
+            outcome.stored,
+            "the thirty entries fit the 136 rows of room the ban list leaves"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            0,
+            "the update that fits reports nothing"
+        );
+
+        // A different transaction id on the same parcel, refused at the cap for
+        // the same 255 entries the case above refuses with.
+        let hits = refuse_hits(id);
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            other_id,
+            &many(),
+            &mut cache,
+            1_000,
+            REF_SECS,
+        );
+        assert!(
+            !outcome.stored,
+            "the other transaction's first packet is refused at the cap"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            1,
+            "the refusal reported region.parcel-access-update"
+        );
+
+        // The first transaction's id, resent two seconds into its window: a
+        // matched id appends (1126-1152), so the thirty stored rows stand and
+        // the five join them.
+        let hits = refuse_hits(id);
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            first_id,
+            &resend(),
+            &mut cache,
+            2_000,
+            REF_SECS,
+        );
+        assert!(outcome.stored, "the resend fits the room it has");
+        let want = (0..CONTINUATION as u128)
+            .map(|index| Uuid::from_u128(index + 0x2000))
+            .chain((0..5u128).map(|index| Uuid::from_u128(index + 0x3000)))
+            .collect::<Vec<_>>();
+        let stored_access = parcel
+            .access
+            .iter()
+            .filter(|row| row.flags == ACCESS)
+            .map(|row| row.agent)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            stored_access, want,
+            "the refused update left the recorded id alone, so the resend appended \
+             onto the rows the stored update put there"
+        );
+        assert_eq!(
+            parcel.access.len(),
+            BAN_ROWS + CONTINUATION + 5,
+            "the list is the ban rows, the stored thirty and the resend's five"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            0,
+            "the resend that fits reports nothing"
+        );
     }
 
     /// `LandObject.ExpireAccessList`'s removal predicate on its own
