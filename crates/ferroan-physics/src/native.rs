@@ -15510,11 +15510,20 @@ impl RegionScene {
     /// controller was built from a clone of them at registration (14884), so
     /// the two agree where the pin reads `_vehicle.Settings`.
     ///
-    /// Three parts of the contact material are **not** ported, and
-    /// docs/found/Q162.md records each: the body's own friction and
-    /// restitution and the per-child part materials (2779-2783) are the
-    /// values the create wrote and nothing between there and here changed
-    /// them, so re-writing them is a no-op; `SetBodyFrictionMin` (2791) has no
+    /// The body's own friction (2779) **is** ported, written just before the
+    /// override below: a registration the section sets no override for must
+    /// give the body its material back, and the pin's own comment names the
+    /// case — "Called again whenever the type or a part's material changes, so
+    /// a vehicle changed from a sled to another type gets its material friction
+    /// back" (2769-2776). Two parts of the contact material are **not**
+    /// ported, and docs/found/Q162.md records each: the body's restitution and
+    /// the per-child part materials (2780-2783) have one writer between the
+    /// create and a registration, the material setter (5595-5610), and it
+    /// writes the prim's own current pair — into the law's part table for a
+    /// welded body (2247-2259, the part material this crate keeps, joltc's
+    /// symbol never being called here) and into the body itself for one that
+    /// is not welded — so a re-write answers what the body already carries;
+    /// `SetBodyFrictionMin` (2791) has no
     /// home here, joltc 1.6.0 carrying no friction-min symbol and the pin's
     /// flag being consumed only by its own `CombineMaterials`
     /// (`JoltPhysicsBackend.cs` 1455, record field 5509) where this crate's
@@ -15561,9 +15570,18 @@ impl RegionScene {
         // Lifetime: `bodies` lives until `Drop`; the id is one this system
         // issued and the part is placed.
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
-        // Bounds: one body id, not an index; one friction float the section's
-        // parse already bounded to [0, 10].
+        // Bounds: one body id, not an index; two friction floats, the part's
+        // own material (clamped to 0..=255 where it was stored, 1421-1423) and
+        // the section's, whose parse already bounded it to [0, 10].
         unsafe {
+            // 2779: the part's own material friction, written before the
+            // section's override so that a registration the section sets no
+            // override for gives the body its material back. The pin's own
+            // comment above the function names the case the write exists for:
+            // the contact material is "Called again whenever the type or a
+            // part's material changes, so a vehicle changed from a sled to
+            // another type gets its material friction back" (2769-2776).
+            JPH_BodyInterface_SetFriction(self.bodies, body, held.prim.material().0);
             if let Some(friction) = override_friction {
                 JPH_BodyInterface_SetFriction(self.bodies, body, friction);
             }
@@ -48522,59 +48540,92 @@ mod tests {
     /// path, a section that sets nothing, and the body unchanged — which is
     /// also why the closing carturn recording, a default InWorldz car, does
     /// not move.
+    ///
+    /// The last two reads are the review round's own finding, and they need
+    /// the section back to the shipped one: a sled and then a car with no
+    /// clear between, the transition every earlier one avoided by clearing
+    /// first. 2779 is what gives the car its material back — the pin's
+    /// comment above `ApplyVehicleContactMaterial` names the case, "a vehicle
+    /// changed from a sled to another type gets its material friction back"
+    /// (2769-2776) — and without it the sled's 0 stands on the car's body.
+    /// Measured, not argued: the read answers 0.0 where the pin answers 0.6,
+    /// and that one assert is the whole suite's only failure under the drop
+    /// (docs/found/Q162.md, the table's sixteenth row, M16).
     #[test]
     fn the_vehicle_takes_the_sections_contact_friction_and_the_clear_gives_the_material_back() {
         let _hold = hold_jolt();
-        let (before, car_shipped, car_configured, sled, cleared) = run_scene(|scene| {
-            let prim = ScenePrim {
-                local: 9202,
-                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                    half: [0.5, 0.25, 0.1],
-                }),
-                position: [128.0, 128.0, 40.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                sensor: false,
-                phantom: false,
-                physical: true,
-                convex: false,
-                shape_none: false,
-                dynamics: Some(crate::PrimDynamics {
-                    density: 1000.0,
-                    gravity_modifier: 1.0,
-                    buoyancy: 0.0,
-                }),
-                link_root: 9202,
-                friction: 0.6,
-                restitution: 0.5,
-                rotation_axis_locks: 0,
-            };
-            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
-            let read = |scene: &mut RegionScene| scene.body_friction(9202).expect("the read");
-            let before = read(scene);
-            // The car type under the shipped section takes no override.
-            assert!(scene.set_prim_vehicle_type(9202, 2));
-            let car_shipped = read(scene);
-            // A section that sets `VehicleContactFriction` reaches every other
-            // type, the clear first so the registration re-applies it.
-            let config = crate::jolt_config::JoltConfig {
-                vehicle_contact_friction: Some(0.65),
-                ..Default::default()
-            };
-            scene.with_vehicle_settings(
-                crate::vehicle_laws::VehicleSettings::from_config(&config),
-                config.vehicle_ground_gravity_factor,
-            );
-            assert!(scene.set_prim_vehicle_type(9202, 0));
-            assert!(scene.set_prim_vehicle_type(9202, 2));
-            let car_configured = read(scene);
-            // A sled takes `SledContactFriction`, 0 by default.
-            assert!(scene.set_prim_vehicle_type(9202, 1));
-            let sled = read(scene);
-            // The clear gives the prim's own material back.
-            assert!(scene.set_prim_vehicle_type(9202, 0));
-            let cleared = read(scene);
-            Ok((before, car_shipped, car_configured, sled, cleared))
-        });
+        let (before, car_shipped, car_configured, sled, cleared, sled_again, car_after_sled) =
+            run_scene(|scene| {
+                let prim = ScenePrim {
+                    local: 9202,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.5, 0.25, 0.1],
+                    }),
+                    position: [128.0, 128.0, 40.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: 9202,
+                    friction: 0.6,
+                    restitution: 0.5,
+                    rotation_axis_locks: 0,
+                };
+                assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+                let read = |scene: &mut RegionScene| scene.body_friction(9202).expect("the read");
+                let before = read(scene);
+                // The car type under the shipped section takes no override.
+                assert!(scene.set_prim_vehicle_type(9202, 2));
+                let car_shipped = read(scene);
+                // A section that sets `VehicleContactFriction` reaches every other
+                // type, the clear first so the registration re-applies it.
+                let config = crate::jolt_config::JoltConfig {
+                    vehicle_contact_friction: Some(0.65),
+                    ..Default::default()
+                };
+                scene.with_vehicle_settings(
+                    crate::vehicle_laws::VehicleSettings::from_config(&config),
+                    config.vehicle_ground_gravity_factor,
+                );
+                assert!(scene.set_prim_vehicle_type(9202, 0));
+                assert!(scene.set_prim_vehicle_type(9202, 2));
+                let car_configured = read(scene);
+                // A sled takes `SledContactFriction`, 0 by default.
+                assert!(scene.set_prim_vehicle_type(9202, 1));
+                let sled = read(scene);
+                // The clear gives the prim's own material back.
+                assert!(scene.set_prim_vehicle_type(9202, 0));
+                let cleared = read(scene);
+                // The direct transition, with the clear's substitute in place of
+                // the clear: back under the shipped section, which sets no
+                // override, a sled and then a car and nothing between them. 2779
+                // is what gives the car its material back.
+                let shipped = crate::jolt_config::JoltConfig::default();
+                scene.with_vehicle_settings(
+                    crate::vehicle_laws::VehicleSettings::from_config(&shipped),
+                    shipped.vehicle_ground_gravity_factor,
+                );
+                assert!(scene.set_prim_vehicle_type(9202, 1));
+                let sled_again = read(scene);
+                assert!(scene.set_prim_vehicle_type(9202, 2));
+                let car_after_sled = read(scene);
+                Ok((
+                    before,
+                    car_shipped,
+                    car_configured,
+                    sled,
+                    cleared,
+                    sled_again,
+                    car_after_sled,
+                ))
+            });
         assert_eq!(before, 0.6, "the placed body carries its material");
         assert_eq!(
             car_shipped, 0.6,
@@ -48591,6 +48642,16 @@ mod tests {
         assert_eq!(
             cleared, 0.6,
             "the clear puts the prim's own material friction back (2800)"
+        );
+        assert_eq!(
+            sled_again, 0.0,
+            "the sled's own registration zeroes it again (88, 2784-2787)"
+        );
+        assert_eq!(
+            car_after_sled, 0.6,
+            "a direct sled-to-car transition with no clear between gives the \
+             material back: 2779 writes it before the section's override, and \
+             a car under the shipped section sets none (2769-2776)"
         );
     }
 
