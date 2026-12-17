@@ -50,8 +50,11 @@
 //! replaces `estate_map` for one region and is not part of the settings write.
 //! An `EstateID` of 0 is refused, and so is an id above `i32::MAX`. An id
 //! below 100 is stored as given. `load_estate` keeps the store's row order.
-//! The unit tests cover SQLite. `cargo xtask estate cross` is the MySQL and
-//! PostgreSQL evidence.
+//! The unit tests cover SQLite, and the two gated tests — skipped unless
+//! `FERROAN_ESTATE_ADO_MYSQL` or `FERROAN_ESTATE_ADO_POSTGRES` names a live
+//! backend already holding the `EstateStore` schema — run the create paths
+//! against MySQL and PostgreSQL each. `cargo xtask estate cross` is the MySQL
+//! and PostgreSQL evidence for the read, write and link paths.
 
 use ferroan_db::Pool;
 use sqlx::Acquire;
@@ -1987,6 +1990,124 @@ mod tests {
         .unwrap()
     }
 
+    /// The tables the estate runs write, in the order the recording's reset
+    /// empties them.
+    const RESET_TABLES: [&str; 9] = [
+        "estate_settings",
+        "estate_map",
+        "estateban",
+        "estate_managers",
+        "estate_users",
+        "estate_groups",
+        "estate_allowed_experiences",
+        "estate_key_experiences",
+        "estate_blocked_experiences",
+    ];
+
+    /// The revision the estate service fixtures record at; a fixture
+    /// regenerated at another pin must not pass these tests unread.
+    const FIXTURE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    /// The `<Key>value</Key>` fields of one recorded estate reply, in the
+    /// reply's order. The reply is flat — the XML declaration, the root
+    /// element and nothing nested — so a pair walk is exact where a general
+    /// parse would have nothing to add.
+    fn recorded_fields(reply: &str) -> Vec<(String, String)> {
+        let mut fields = Vec::new();
+        let mut rest = reply;
+        while let Some(open) = rest.find('<') {
+            rest = &rest[open + 1..];
+            let Some(close) = rest.find('>') else { break };
+            let tag = &rest[..close];
+            rest = &rest[close + 1..];
+            if tag.is_empty() || tag.starts_with(['?', '!', '/']) {
+                continue;
+            }
+            let Some(end) = rest.find('<') else { break };
+            let value = &rest[..end];
+            if rest[end..].starts_with(&format!("</{tag}>")) {
+                fields.push((tag.to_owned(), value.to_owned()));
+            }
+        }
+        fields
+    }
+
+    /// The `region create` step's recorded reply fields of one estate service
+    /// fixture: the backend must be the one named, and the fixture the pin it
+    /// claims.
+    fn recorded_create(fixture: &str, backend: &str) -> Vec<(String, String)> {
+        let fixture: serde_json::Value = serde_json::from_str(fixture).expect("the fixture");
+        assert_eq!(fixture["backend"], backend);
+        assert_eq!(fixture["pin"], FIXTURE_PIN);
+        let step = fixture["steps"]
+            .as_array()
+            .expect("steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some("region create"))
+            .expect("the region create step");
+        let hex = step["reply"].as_str().expect("the reply");
+        let bytes: Vec<u8> = hex
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).expect("hex pairs"), 16)
+                    .expect("a hex byte")
+            })
+            .collect();
+        recorded_fields(&String::from_utf8(bytes).expect("the reply's utf8"))
+    }
+
+    /// The spelling the pinned handler writes a bool in.
+    fn yes_no(value: bool) -> String {
+        if value {
+            "True".to_owned()
+        } else {
+            "False".to_owned()
+        }
+    }
+
+    /// One recorded create field against the estate that holds it. Every key
+    /// the recording holds must be matched — 28 of them, one per scalar
+    /// [`StoredEstate`] holds — so a field the port drops, renames or miswrites
+    /// answers a refusal instead of passing quietly.
+    fn assert_recorded(stored: &StoredEstate, fields: &[(String, String)]) {
+        assert_eq!(fields.len(), 28);
+        for (key, want) in fields {
+            let got = match key.as_str() {
+                "EstateID" => stored.estate_id.to_string(),
+                "EstateName" => stored.name.clone(),
+                "AllowLandmark" => yes_no(stored.allow_landmark),
+                "AllowParcelChanges" => yes_no(stored.allow_parcel_changes),
+                "AllowSetHome" => yes_no(stored.allow_set_home),
+                "ParentEstateID" => stored.parent_estate_id.to_string(),
+                "BillableFactor" => stored.billable_factor.to_string(),
+                "PricePerMeter" => stored.price_per_meter.to_string(),
+                "RedirectGridX" => stored.redirect_grid_x.to_string(),
+                "RedirectGridY" => stored.redirect_grid_y.to_string(),
+                "UseGlobalTime" => yes_no(stored.use_global_time),
+                "FixedSun" => yes_no(stored.fixed_sun),
+                "SunPosition" => stored.sun_position.to_string(),
+                "AllowVoice" => yes_no(stored.allow_voice),
+                "AllowDirectTeleport" => yes_no(stored.allow_direct_teleport),
+                "DenyAnonymous" => yes_no(stored.deny_anonymous),
+                "DenyIdentified" => yes_no(stored.deny_identified),
+                "DenyTransacted" => yes_no(stored.deny_transacted),
+                "AbuseEmailToEstateOwner" => yes_no(stored.abuse_email_to_estate_owner),
+                "BlockDwell" => yes_no(stored.block_dwell),
+                "EstateSkipScripts" => yes_no(stored.estate_skip_scripts),
+                "ResetHomeOnTeleport" => yes_no(stored.reset_home_on_teleport),
+                "TaxFree" => yes_no(stored.tax_free),
+                "PublicAccess" => yes_no(stored.public_access),
+                "AbuseEmail" => stored.abuse_email.clone(),
+                "EstateOwner" => stored.owner.to_string(),
+                "DenyMinors" => yes_no(stored.deny_minors),
+                "AllowEnvironmentOverride" => yes_no(stored.allow_environment_override),
+                other => panic!("the recording holds a field this build does not: {other}"),
+            };
+            assert_eq!(&got, want, "{key}");
+        }
+    }
+
     #[test]
     fn sqlite_billable_is_the_double_nearest_to_the_shortest_text() {
         let stored = sqlite_billable(1.1f32);
@@ -2031,6 +2152,121 @@ mod tests {
         assert_eq!(loaded.name, "BrandNewEstate");
         assert_eq!(loaded.owner, Uuid::from_u128(0xf2));
         assert_eq!(loaded.estate_id, 102);
+    }
+
+    /// [`default_stored`] against the pin's own recorded create: the `region
+    /// create` step of `fixtures/estate-service/service.json` is the pinned
+    /// estate HTTP handler over `CreateNewEstate` on the SQLite backend, and
+    /// its reply holds every scalar the fresh `EstateSettings` carries — the
+    /// request names no name and no owner, so the reply is the create
+    /// defaults themselves. The comparison is against the recorded bytes, so
+    /// the defaults are pinned to the capture and not only to the constructor
+    /// the create writes from.
+    #[test]
+    fn default_stored_matches_the_recorded_pin_create() {
+        let fields = recorded_create(
+            include_str!("../../../fixtures/estate-service/service.json"),
+            "sqlite",
+        );
+        assert_recorded(&default_stored(101), &fields);
+    }
+
+    /// The MySQL create path against a live backend, in the pattern the estate
+    /// service tests use: skipped unless `FERROAN_ESTATE_ADO_MYSQL` names one.
+    /// The backend must already hold the `EstateStore` schema the recording
+    /// ran against (`fixtures/db/mysql/schema.sql`); the test empties it the
+    /// recording's reset does, runs [`create_new_estate`], and requires the
+    /// recorded create reply's fields and id, the auto-increment's next id,
+    /// the post-insert `es.Save()` leaving the row whole and readable by id,
+    /// and the name search finding the created estate.
+    #[tokio::test]
+    async fn mysql_create_new_estate_matches_the_pin_record() {
+        let Ok(connection) = std::env::var("FERROAN_ESTATE_ADO_MYSQL") else {
+            eprintln!("FERROAN_ESTATE_ADO_MYSQL unset; MySQL estate create comparison skipped");
+            return;
+        };
+        let pool = Pool::open(ferroan_db::Backend::Mysql, &connection, &["EstateStore"])
+            .await
+            .expect("the MySQL pool");
+        let db = pool.mysql().expect("the MySQL pool handle");
+        for table in RESET_TABLES {
+            sqlx::query(&format!("DELETE FROM {table}"))
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("ALTER TABLE estate_settings AUTO_INCREMENT = 101")
+            .execute(db)
+            .await
+            .unwrap();
+        let fields = recorded_create(
+            include_str!("../../../fixtures/estate-service/service-mysql.json"),
+            "mysql",
+        );
+        let created = create_new_estate(&pool).await.expect("the create");
+        assert_eq!(created.estate_id, 101);
+        assert_recorded(&created, &fields);
+        // The `es.Save()` MySQL's `DoCreate` ends with left the row whole.
+        let loaded = load_estate_by_id(&pool, 101).await.expect("the load");
+        assert_eq!(loaded.as_ref(), Some(&created));
+        // The name search finds the created estate while it is the only one.
+        let ids = estates_by_name(&pool, "My Estate")
+            .await
+            .expect("the search");
+        assert_eq!(ids, vec![101]);
+        // The next create takes the auto-increment's next id.
+        let second = create_new_estate(&pool).await.expect("the second create");
+        assert_eq!(second.estate_id, 102);
+        pool.close().await;
+    }
+
+    /// The PostgreSQL create path, as the MySQL test: skipped unless
+    /// `FERROAN_ESTATE_ADO_POSTGRES` names one. The backend must hold the
+    /// `EstateStore` schema (`fixtures/db/postgres/schema.sql`, the
+    /// `estate_settings_id` sequence start 100 and step 100); the test restarts
+    /// the sequence the recording's reset does, runs [`create_new_estate`], and
+    /// requires the recorded reply's fields and id, the sequence's next id
+    /// (200), the post-insert save's row, and the case-insensitive name search
+    /// its `GetEstates` query runs.
+    #[tokio::test]
+    async fn postgres_create_new_estate_matches_the_pin_record() {
+        let Ok(connection) = std::env::var("FERROAN_ESTATE_ADO_POSTGRES") else {
+            eprintln!(
+                "FERROAN_ESTATE_ADO_POSTGRES unset; PostgreSQL estate create comparison skipped"
+            );
+            return;
+        };
+        let pool = Pool::open(ferroan_db::Backend::Postgres, &connection, &["EstateStore"])
+            .await
+            .expect("the PostgreSQL pool");
+        let db = pool.postgres().expect("the PostgreSQL pool handle");
+        sqlx::query(&format!("TRUNCATE {}", RESET_TABLES.join(", ")))
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("ALTER SEQUENCE estate_settings_id RESTART WITH 100")
+            .execute(db)
+            .await
+            .unwrap();
+        let fields = recorded_create(
+            include_str!("../../../fixtures/estate-service/service-postgres.json"),
+            "postgres",
+        );
+        let created = create_new_estate(&pool).await.expect("the create");
+        assert_eq!(created.estate_id, 100);
+        assert_recorded(&created, &fields);
+        let loaded = load_estate_by_id(&pool, 100).await.expect("the load");
+        assert_eq!(loaded.as_ref(), Some(&created));
+        // The name search is case-insensitive, as its query lower()s both
+        // sides, and finds the created estate while it is the only one.
+        let ids = estates_by_name(&pool, "my estate")
+            .await
+            .expect("the search");
+        assert_eq!(ids, vec![100]);
+        // The sequence's step is 100, so the next id is 200.
+        let second = create_new_estate(&pool).await.expect("the second create");
+        assert_eq!(second.estate_id, 200);
+        pool.close().await;
     }
 
     #[tokio::test]

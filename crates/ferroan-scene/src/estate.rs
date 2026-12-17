@@ -342,15 +342,16 @@ pub async fn open_stored_estate_on(
     result
 }
 
-/// The pool the remote-admin create row keeps open (P5.75, Q689): the same
-/// `None` cases the read paths treat as "no store" — a SQLite file that is not
-/// on disk, a connection string that is not one of this build's — and the
-/// opened pool otherwise. The caller holds it for the life of the process
-/// instead of closing it after one read, because `CreateNewEstate`,
-/// `StoreEstateSettings` and `LinkRegion` each run per create call. A store
-/// that will not open, or is not at the pinned `EstateStore` migration, is
-/// `Err` with the driver's message, and the caller decides what that means for
-/// the listener (docs/found/Q689.md records the decision).
+/// The pool the remote-admin create row keeps open (P5.75, Q689): the one
+/// `None` case the read paths treat as "no store" — a SQLite file that is not
+/// on disk — and the opened pool otherwise. A connection string that
+/// `sqlite_filename` refuses is [`EstateError::Refused`] here as on the read
+/// path, and a store that will not open, or is not at the pinned
+/// `EstateStore` migration, is `Err` with the driver's message; the caller
+/// decides what that means for the listener (docs/found/Q689.md records the
+/// decision). The caller holds the pool for the life of the process instead of
+/// closing it after one read, because `CreateNewEstate`, `StoreEstateSettings`
+/// and `LinkRegion` each run per create call.
 pub async fn open_create_pool(
     connection: &str,
     kind: ObjectStoreKind,
