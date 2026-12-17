@@ -301,7 +301,9 @@ impl StartChat {
 
     /// The sink one started item hands its notes to. It queues and returns:
     /// it runs on the script thread, which the frame may be waiting for.
-    fn sink(&mut self, part_id: Uuid, item_id: Uuid) -> RegionSink {
+    /// The region's rez worker takes the same route for a rezzed object's
+    /// `on_rez` says (Q450b), so the route is `pub(crate)`.
+    pub(crate) fn sink(&mut self, part_id: Uuid, item_id: Uuid) -> RegionSink {
         let tx = self.open().map(|route| route.tx.clone());
         Box::new(move |note| {
             let Some(tx) = tx.as_ref() else {
@@ -608,6 +610,12 @@ pub fn log_summary(records: &[RegionStartRecord]) {
                 says_truncated,
                 sleep,
                 finished,
+                // A region start never posts `on_rez` — its arrival carries
+                // `post_on_rez` false (`Scene.Inventory.cs` 75) — so the
+                // record's `ran_on_rez` is always false here and the line
+                // stays as it was; the rez worker logs its own lines with
+                // the field (Q450b).
+                ..
             } => {
                 started += 1;
                 tracing::debug!(
@@ -625,6 +633,9 @@ pub fn log_summary(records: &[RegionStartRecord]) {
             RegionScriptOutcome::Paused {
                 queued_state_entry,
                 queued_changed,
+                // As above: a region start posts no `on_rez`, so the
+                // queued flag is always false here.
+                ..
             } => {
                 paused += 1;
                 tracing::info!(
@@ -941,6 +952,7 @@ mod tests {
             RegionScriptOutcome::Started {
                 ran_state_entry,
                 ran_changed,
+                ran_on_rez,
                 says,
                 says_truncated,
                 sleep,
@@ -948,6 +960,7 @@ mod tests {
             } => {
                 assert!(ran_state_entry);
                 assert!(ran_changed);
+                assert!(!ran_on_rez, "a region start posts no on_rez");
                 assert!(!says_truncated);
                 assert_eq!(says.len(), 2);
                 assert_eq!(says[0].channel, 0);

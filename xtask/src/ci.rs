@@ -14,7 +14,7 @@
 //! `merge_group` batch, a push to `main`, a schedule and a manual run it
 //! fails unless every parallel live job succeeded, and a documentation-only
 //! run succeeds only when those jobs were skipped. On a `pull_request` the
-//! seven work jobs are skipped by design and the full harness runs in the
+//! nine work jobs are skipped by design and the full harness runs in the
 //! merge queue and after the landing, so the gate takes a quick path: it
 //! succeeds when the scope job succeeded and every work job was skipped, and
 //! prints the note the job summary carries.
@@ -144,8 +144,16 @@ fn write_docs_only(docs_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-const LIVE_JOBS: [&str; 7] = [
-    "SCENARIOS",
+/// The direct dependencies of the required live gate, one entry per parallel
+/// work job. Q591c split the old `scenarios` job into `scenarios_region`,
+/// `scenarios_services` and `scenarios_harness`; the gate env names are the
+/// job ids upper-cased, which is the pairing
+/// `the_required_gate_reads_each_result_and_the_services_blocks_are_disjoint`
+/// checks against the workflow.
+const LIVE_JOBS: [&str; 9] = [
+    "SCENARIOS_REGION",
+    "SCENARIOS_SERVICES",
+    "SCENARIOS_HARNESS",
     "FERROBOT",
     "MEMORY",
     "SERVICES_REGION",
@@ -173,7 +181,7 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
 }
 
 /// The note the pull-request quick path prints and puts in the job summary.
-const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the seven live jobs were skipped here.";
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the nine live jobs were skipped here.";
 
 /// The quick path on a `pull_request`: the scope job must have succeeded and
 /// every work job must have been skipped, because a pull request never runs
@@ -548,6 +556,188 @@ mod tests {
                 assert!((1024..=32736).contains(&base) && base.is_multiple_of(crate::ports::SPAN));
                 assert!(bases.insert(base), "reused port base {base}");
             }
+        }
+    }
+
+    /// The verify commands the split delivered to each area job at Q591c:
+    /// 34 to `scenarios_region` and 18 to `scenarios_services`, in the old
+    /// job's order. Each area job must still carry every one of them — the
+    /// assertion is coverage, not equality — so a new row adds its verify
+    /// command to its area job and edits neither list, and only retiring a
+    /// command edits them. That keeps this test from becoming the shared
+    /// list every oracle pull request would conflict on (the
+    /// script_oracle_digests.rs lesson) while still failing when a merge
+    /// resolution or an edit drops a command.
+    const REGION_VERIFY_BASELINE: [&str; 34] = [
+        "cargo xtask sound verify",
+        "cargo xtask jolt substeps-verify",
+        "cargo xtask jolt config-verify",
+        "cargo xtask jolt file-verify",
+        "cargo xtask jolt record-verify",
+        "cargo xtask access verify",
+        "cargo xtask permissions verify",
+        "cargo xtask oar verify",
+        "cargo xtask oar-owners verify",
+        "cargo xtask creator-name verify",
+        "cargo xtask skywater verify",
+        "cargo xtask vector-render verify",
+        "cargo xtask linkset-data verify",
+        "cargo xtask oar-parcels verify",
+        "cargo xtask parcel-props verify",
+        "cargo xtask return verify",
+        "cargo xtask parcel-info verify",
+        "cargo xtask land-buy verify",
+        "cargo xtask oar-assets verify",
+        "cargo xtask oar-settings verify",
+        "cargo xtask raw32 verify",
+        "cargo xtask load-oar-options verify",
+        "cargo xtask oar-save verify",
+        "cargo xtask iar verify",
+        "cargo xtask terrain-member verify",
+        "cargo xtask maptile verify",
+        "cargo xtask object-media verify",
+        "cargo xtask wind verify",
+        "cargo xtask region-write verify",
+        "cargo xtask estate-access verify",
+        "cargo xtask map-refresh verify",
+        "cargo xtask sit-oracle verify",
+        "cargo xtask sit-height verify",
+        "cargo xtask remote-admin verify",
+    ];
+    const SERVICES_VERIFY_BASELINE: [&str; 18] = [
+        "cargo xtask oracle verify",
+        "cargo xtask schema verify",
+        "cargo xtask config verify",
+        "cargo xtask http verify",
+        "cargo xtask http status-verify",
+        "cargo xtask http auth-verify",
+        "cargo xtask avatar appearance-verify",
+        "cargo xtask avatar bakes-verify",
+        "cargo xtask asset verify",
+        "cargo xtask pin3 verify",
+        "cargo xtask throttle verify",
+        "cargo xtask viewer-bakes verify",
+        "cargo xtask presence verify",
+        "cargo xtask friends service-verify",
+        "cargo xtask mutelist service-verify",
+        "cargo xtask friends parse-verify",
+        "cargo xtask xmlrpc verify",
+        "cargo xtask offlineim parsers-verify",
+    ];
+
+    /// Q591c split the old single `scenarios` job into `scenarios_region`,
+    /// `scenarios_services` and `scenarios_harness`. The split must keep
+    /// every check of the old job: each area job still covers the verify
+    /// commands the split delivered to it (the two baselines above), no
+    /// `cargo xtask` command runs twice across the family, the two live-run
+    /// steps and the CAPS polls stay together in the harness job in their
+    /// original order, and each job keeps the scope dependency, the
+    /// documentation-only guard and the pull-request guard Q793 added to it.
+    #[test]
+    fn the_scenarios_split_keeps_every_check_exactly_once() {
+        let workflow = include_str!("../../.github/workflows/live.yml");
+        for job in [
+            "scenarios_region",
+            "scenarios_services",
+            "scenarios_harness",
+        ] {
+            let (_, rest) = workflow
+                .split_once(&format!("\n  {job}:\n"))
+                .unwrap_or_else(|| panic!("job {job} is gone from live.yml"));
+            let head = rest.split_once("\n\n").unwrap().0;
+            assert!(head.contains("needs: scope"), "{job} lost its scope");
+            // The guard is checked by the clauses it carries, not by the whole
+            // `if:` line as it stood before the split. Q793 prefixed the
+            // documentation-only clause with `github.event_name != 'pull_request'`
+            // to keep a pull request from starting the full live harness, and
+            // both clauses are things each area job must keep carrying: drop
+            // the first and a pull request runs a live harness, drop the second
+            // and a documentation-only batch does. Pinning the old spelling
+            // would fail on every change to either clause, which is the shared
+            // list this test exists to avoid becoming.
+            assert!(
+                head.contains("needs.scope.outputs.docs_only != 'true'"),
+                "{job} lost its documentation-only guard"
+            );
+            assert!(
+                head.contains("github.event_name != 'pull_request'"),
+                "{job} lost Q793's pull-request guard, so a pull request would run it"
+            );
+            assert!(head.contains("timeout-minutes:"), "{job} has no limit");
+        }
+        let (_, rest) = workflow.split_once("\n  scenarios_region:\n").unwrap();
+        let (family, _) = rest.split_once("\n  ferrobot:\n").unwrap();
+        let commands: Vec<&str> = family
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for command in &commands {
+            assert!(
+                seen.insert(*command),
+                "the split runs {command} in more than one job"
+            );
+        }
+        // Each area job still carries every verify command the split
+        // delivered to it: a dropped line — a merge resolution that lost a
+        // side, an edit that meant to move rather than delete — fails here.
+        let (region_block, after_region) = family
+            .split_once("\n  scenarios_services:\n")
+            .unwrap_or_else(|| panic!("the services job is gone from the family"));
+        let services_block = after_region
+            .split_once("\n  scenarios_harness:\n")
+            .unwrap_or_else(|| panic!("the harness job is gone from the family"))
+            .0;
+        let region_cmds: Vec<&str> = region_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let services_cmds: Vec<&str> = services_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        for want in REGION_VERIFY_BASELINE {
+            assert!(
+                region_cmds.contains(&want),
+                "the region job lost its baseline verify {want}"
+            );
+        }
+        for want in SERVICES_VERIFY_BASELINE {
+            assert!(
+                services_cmds.contains(&want),
+                "the services job lost its baseline verify {want}"
+            );
+        }
+        // The harness job keeps the old job's two run steps whole, in order.
+        let harness = {
+            let (_, rest) = workflow.split_once("\n  scenarios_harness:\n").unwrap();
+            rest.split_once("\n  ferrobot:\n").unwrap().0
+        };
+        let runs: Vec<&str> = harness
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let expected = [
+            "cargo xtask live build",
+            "cargo xtask live record-twice",
+            "cargo xtask live run all",
+            "cargo xtask live run all grid",
+            "cargo xtask live run neighbour grid",
+            "cargo xtask live run uploads",
+            "cargo xtask live run caps grid",
+            "cargo xtask live run caps grid --region ferroan",
+        ];
+        let mut at = 0;
+        for want in expected {
+            let found = runs[at..]
+                .iter()
+                .position(|line| *line == want)
+                .unwrap_or_else(|| panic!("the harness job lost {want}"));
+            at += found + 1;
         }
     }
 
