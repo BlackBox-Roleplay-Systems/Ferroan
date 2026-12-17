@@ -1747,6 +1747,20 @@ struct ContactLaw {
     /// id and its new active flag. Job workers push them inside `Update2`
     /// and the physics thread pushes them for an explicit activation
     /// change; the drain after `Update2` consumes them (5180–5202).
+    ///
+    /// Where its length is bounded: the drain empties it after every
+    /// `Update2`, so it never accumulates across updates and holds only what
+    /// the one update in flight reported — one entry per activation or
+    /// deactivation the engine's body manager or this thread's
+    /// body-interface calls make, over a body table `physics.scene-bodies`
+    /// caps at the configured `MaxBodies` less one. It carries no cap of its
+    /// own, and that is deliberate rather than an oversight: the pin's queue
+    /// is unbounded the same way (`JoltPhysicsBackend.cs` 463) and refuses
+    /// nothing, so a cap here would drop an activation the pin processes —
+    /// a behavioural divergence, not a bound. Unlike [`Self::sensor_pairs`],
+    /// whose marks a step could raise without limit and which is counted and
+    /// refused past [`SWEEP_PAIR_CAP`], an entry here is one per transition of
+    /// a body the table already admits.
     activations: Mutex<Vec<(u32, bool)>>,
     /// The sensor sweep of fast bodies is mid-update (`_sensorSweepActive`,
     /// `JoltPhysicsBackend.cs` 3466, Pin9): `BeginSensorSweep` sets it when it
@@ -1974,9 +1988,20 @@ impl ContactLaw {
     /// state it went to sleep with — touching if it touched at or after the
     /// step it slept at, because the engine reports no contacts for a
     /// sleeping body — and a body with a record answers whether its stamp
-    /// is the last step's counter. The motion type is the body's own, read
-    /// as the record's cached copy is; a body with no record answers false,
-    /// as the C# record lookup does.
+    /// is the last step's counter. A body with no record answers false, as
+    /// the C# record lookup does.
+    ///
+    /// The motion type below is read **live**, through the no-lock interface,
+    /// and not from a cached copy: C# reads `rec.MotionType`
+    /// (`JoltPhysicsBackend.cs` 2981, the record's field at 5496). The two
+    /// answer the same body, so this is not a divergence in behaviour and the
+    /// read is not a cached one either — the pin keeps its cache honest by
+    /// writing it at every change (`SetBodyMotionType` 2300, under `_simLock`)
+    /// and filling it from the create descriptor (2155), while this crate
+    /// keeps no cache at all and the only write to a placed body's motion type
+    /// is [`Self::set_kept_still`]'s hold and release (13579), which the live
+    /// read sees at once. What the pin's cached copy could not see is a change
+    /// made outside `SetBodyMotionType`, and there is none on either side.
     fn body_had_contact(&self, id: u32) -> bool {
         let (last, slept, awake) = {
             let guard = self.stamps_read();
@@ -5646,6 +5671,35 @@ impl RegionScene {
         };
         let id = self.prims.get(&root)?.id;
         self.sink.law()?.part_entry(id, local)
+    }
+
+    /// The body's live friction, read the way the contact callback reads it
+    /// (`JPH_Body_GetFriction`, [`combine_materials`]).
+    ///
+    /// A test read, and the only one that can see a vehicle's contact
+    /// override: [`Self::apply_vehicle_body_params`] writes the section's
+    /// friction to the body alone and leaves the stored actor pair
+    /// [`PrimRead::friction`] reporting the prim's own material, as C#'s
+    /// `_friction` does (`JoltPrim.cs` 1417 against the override at 2787),
+    /// so the stored read answers the material on both sides of the
+    /// override and witnesses nothing.
+    #[cfg(test)]
+    fn body_friction(&self, local: u32) -> Option<f32> {
+        let root = if self.prims.contains_key(&local) {
+            local
+        } else {
+            *self.linked_to.get(&local)?
+        };
+        let id = self.prims.get(&root)?.id;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read takes nothing and frees nothing.
+        // Lifetime: `id` is a body an entry of `prims` holds; `bodies` lives
+        // until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`,
+        // so no job worker reads the body meanwhile.
+        // Bounds: the id is one this system issued, not an index.
+        Some(unsafe { oxijolt_sys::JPH_BodyInterface_GetFriction(self.bodies, id) })
     }
 
     /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1187, Pin9) through the
@@ -14854,14 +14908,15 @@ impl RegionScene {
     ///
     /// `ApplyVehicleBodyParams` (2755-2767) is ported in part by Q162
     /// (P3.20c): [`RegionScene::apply_vehicle_body_params`] applies the
-    /// `LinearCast` motion quality and the zero gravity factor a registered
-    /// vehicle's body carries, and [`RegionScene::restore_vehicle_body_params`]
-    /// puts both back when the type leaves the controller. The contact material
-    /// and damping they re-apply carry the values the body was created with.
-    /// `SetBodyAllowSleeping(false)` stays unported: the allowance is
-    /// unobservable while the rest rule's `DeactivateBody` sleeps the body, and
-    /// joltc carries it only behind a body write lock (docs/found/Q162.md
-    /// corrects Q161's note that no such binding exists).
+    /// `LinearCast` motion quality, the zero gravity factor and the
+    /// `[Jolt]` section's contact friction a registered vehicle's body
+    /// carries, and [`RegionScene::restore_vehicle_body_params`] puts all
+    /// three back when the type leaves the controller. The damping and the
+    /// rest of the contact material they re-apply carry the values the body
+    /// was created with. `SetBodyAllowSleeping(false)` stays unported: the
+    /// allowance is unobservable while the rest rule's `DeactivateBody` sleeps
+    /// the body, and joltc carries it only behind a body write lock
+    /// (docs/found/Q162.md corrects Q161's note that no such binding exists).
     ///
     /// False for a local the scene does not hold.
     pub(crate) fn set_prim_vehicle_type(&mut self, local: u32, code: i32) -> bool {
@@ -14906,7 +14961,9 @@ impl RegionScene {
         if registered {
             // 2313-2322: the type set that registers applies the vehicle's
             // body params; Q162 (P3.20c) ports the portable part of them.
-            self.apply_vehicle_body_params(local);
+            // `code` is the type the controller was just given, which is what
+            // the pin's contact material reads off `_vehicle.Type` (2784).
+            self.apply_vehicle_body_params(local, code);
         } else {
             // `JoltScene.UnregisterVehicle` (2516-2519) and the controller's
             // destruction
@@ -14926,18 +14983,40 @@ impl RegionScene {
     /// `JoltPrim.ApplyVehicleBodyParams` (2755-2767, Pin9), the portable part
     /// (Q162, P3.20c): an active vehicle's body runs `LinearCast` —
     /// `SetBodyContinuousCollision(On)` maps to `MotionQuality.LinearCast`
-    /// (`JoltPhysicsBackend.cs` 2896, Pin9) — and holds a zero gravity factor
-    /// until the controller's first step share writes its own. The contact
-    /// material and damping it re-applies carry the values the body was
-    /// created with, so they change nothing here; `SetBodyAllowSleeping(false)`
-    /// is not written — the rest rule's `DeactivateBody` sleeps the body
-    /// regardless, and joltc carries the allowance only behind a body write
-    /// lock, so it is unobservable here (docs/found/Q162.md records the
-    /// disposition and corrects Q161's note that no such binding exists); and
-    /// the re-assert window (2592-2613) re-runs this same pair, which leaves
-    /// nothing new behind. The guard is the C# one (2757): a part that is not
-    /// physical keeps its body as it is.
-    fn apply_vehicle_body_params(&mut self, local: u32) {
+    /// (`JoltPhysicsBackend.cs` 2896, Pin9) — holds a zero gravity factor
+    /// until the controller's first step share writes its own, and takes the
+    /// `[Jolt]` section's contact friction through
+    /// `ApplyVehicleContactMaterial` (2777-2792): a sled's parts all take
+    /// `SledContactFriction` and every other type's take
+    /// `VehicleContactFriction`, each only when the section sets it (2784-2787;
+    /// `JoltConfig.cs` 87-88, the sled's default 0 and the other's null, the
+    /// part's own material). `code` is the type the controller was just given,
+    /// which is what the pin reads off `_vehicle.Type` (2784); the scene's
+    /// `vehicle_settings` are the region's `[Jolt]` section (2610-2612) and the
+    /// controller was built from a clone of them at registration (14884), so
+    /// the two agree where the pin reads `_vehicle.Settings`.
+    ///
+    /// Three parts of the contact material are **not** ported, and
+    /// docs/found/Q162.md records each: the body's own friction and
+    /// restitution and the per-child part materials (2779-2783) are the
+    /// values the create wrote and nothing between there and here changed
+    /// them, so re-writing them is a no-op; `SetBodyFrictionMin` (2791) has no
+    /// home here, joltc 1.6.0 carrying no friction-min symbol and the pin's
+    /// flag being consumed only by its own `CombineMaterials`
+    /// (`JoltPhysicsBackend.cs` 1455, record field 5509) where this crate's
+    /// combine writes the average rule and holds no per-body flag; and the
+    /// re-apply a part's material change triggers (1413-1427) is not here
+    /// either, so a material change on an active vehicle's part reverts the
+    /// override to that part's material.
+    ///
+    /// `SetBodyAllowSleeping(false)` is not written — the rest rule's
+    /// `DeactivateBody` sleeps the body regardless, and joltc carries the
+    /// allowance only behind a body write lock, so it is unobservable here
+    /// (docs/found/Q162.md records the disposition and corrects Q161's note
+    /// that no such binding exists); and the re-assert window (2592-2613)
+    /// re-runs this same pair, which leaves nothing new behind. The guard is
+    /// the C# one (2757): a part that is not physical keeps its body as it is.
+    fn apply_vehicle_body_params(&mut self, local: u32, code: i32) {
         let Some(held) = self.prims.get(&local) else {
             return;
         };
@@ -14948,14 +15027,33 @@ impl RegionScene {
         if body == INVALID_BODY {
             return;
         }
+        // 2784-2787: the sled's parts take `SledContactFriction` and every
+        // other type's take `VehicleContactFriction`, each only when the
+        // section sets one. Both keys are bounded finite values in [0, 10]
+        // before they reach here — the parse refuses anything else with a
+        // warning and keeps the material's or 0.0 (`jolt_config.rs`
+        // 826-844, `try_f` 1181-1188) — so this write carries no unbounded
+        // or non-finite outside value, and the sled's default 0 is what makes
+        // a sled hold a ramp (2788-2791).
+        let override_friction = if crate::vehicle_params::kind_of(code)
+            == crate::vehicle_params::Kind::Sled
+        {
+            Some(self.vehicle_settings.sled_contact_friction)
+        } else {
+            self.vehicle_settings.contact_friction
+        };
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the calls take no ownership of the body or the interface.
         // Lifetime: `bodies` lives until `Drop`; the id is one this system
         // issued and the part is placed.
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
-        // Bounds: one body id, not an index.
+        // Bounds: one body id, not an index; one friction float the section's
+        // parse already bounded to [0, 10].
         unsafe {
+            if let Some(friction) = override_friction {
+                JPH_BodyInterface_SetFriction(self.bodies, body, friction);
+            }
             JPH_BodyInterface_SetMotionQuality(self.bodies, body, JPH_MotionQuality_LinearCast);
             JPH_BodyInterface_SetGravityFactor(self.bodies, body, 0.0);
             // 2765: `ActivateBody`, synchronous. A body already awake stays
@@ -14966,12 +15064,17 @@ impl RegionScene {
 
     /// `JoltPrim.RestoreVehicleBodyParams` (2794-2810, Pin9), the portable part
     /// (Q162, P3.20c): the body goes back to `Discrete` motion quality, as
-    /// every created body carries, and to the prim's own script gravity factor
-    /// — the one its creation wrote (`ScriptGravityFactor`, 1813-1820). The
-    /// material and damping it restores are the values the body was created
-    /// with and nothing between here and there changed them; the sleeping
-    /// allowance it restores is not written, for the reason
-    /// `apply_vehicle_body_params` gives (docs/found/Q162.md).
+    /// every created body carries, to the prim's own material friction (2800),
+    /// which is what undoes the section's override
+    /// [`Self::apply_vehicle_body_params`] wrote, and to the prim's own script
+    /// gravity factor — the one its creation wrote (`ScriptGravityFactor`,
+    /// 1813-1820). The restitution, the per-child part materials and the
+    /// damping it restores (2802-2806) are the values the body was created
+    /// with and nothing between here and there changed them;
+    /// `SetBodyFrictionMin(false)` (2801) has nothing to reset, the flag never
+    /// being set here for the reason `apply_vehicle_body_params` gives, and the
+    /// sleeping allowance it restores is not written either
+    /// (docs/found/Q162.md).
     fn restore_vehicle_body_params(&mut self, local: u32) {
         let Some(held) = self.prims.get(&local) else {
             return;
@@ -14993,14 +15096,20 @@ impl RegionScene {
                 gravity_length: gravity_z.abs(),
             },
         );
+        // 2800: the prim's own material friction, the value the create wrote
+        // (`ScenePrim::material` clamps what it stores, 1421-1423) and the
+        // value `_friction` holds in C#, the override never having touched it.
+        let friction = held.prim.material().0;
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the calls take no ownership of the body or the interface.
         // Lifetime: `bodies` lives until `Drop`; the id is one this system
         // issued while the part is placed.
         // Threading: the physics thread holds `system_lock`, outside `Update2`.
-        // Bounds: one body id, not an index.
+        // Bounds: one body id, not an index; one friction float the part's own
+        // material carries, clamped to 0..=255 where it was stored.
         unsafe {
+            JPH_BodyInterface_SetFriction(self.bodies, body, friction);
             JPH_BodyInterface_SetMotionQuality(self.bodies, body, JPH_MotionQuality_Discrete);
             JPH_BodyInterface_SetGravityFactor(self.bodies, body, factor);
         }
@@ -46816,6 +46925,108 @@ mod tests {
         );
     }
 
+    /// Q162 (P3.20c), the first-pass review's finding on the body params:
+    /// `ApplyVehicleContactMaterial` (`JoltPrim.cs` 2777-2792, Pin9) gives a
+    /// registered vehicle's body the contact friction the `[Jolt]` section
+    /// sets — every part of a sled takes `SledContactFriction`, whose shipped
+    /// default is 0 (`JoltConfig.cs` 88), and every other type takes
+    /// `VehicleContactFriction`, null by default so the part's own material
+    /// stands (`JoltConfig.cs` 87) — and `RestoreVehicleBodyParams` (2800)
+    /// puts the prim's own material back when the type leaves the controller.
+    /// A sled left at its material's 0.6 slides on a 15 degree ramp where the
+    /// pin's 0 does not (2788-2791), so the override is the behaviour, not a
+    /// formality.
+    ///
+    /// The reads are the body's live friction, not `PrimRead.friction`: the
+    /// override is written to the body alone and the stored actor pair stays
+    /// the prim's material, as C#'s `_friction` does (1417 against 2787), so
+    /// the stored read answers the material on both sides and witnesses
+    /// nothing. Each read is on one side of its transition with no step
+    /// between, so neither the controller nor the rest rule stands in.
+    ///
+    /// The expected values come from the reference and not from a decode of
+    /// anything: the sled's `0.0` is `JoltConfig.cs` 88's
+    /// `SledContactFriction = 0f` read through `VehicleSettings::from_config`;
+    /// the car's `0.65` is the `VehicleContactFriction` this test's own
+    /// section sets, the value the pin reads at 2785-2787 and the one this
+    /// crate's config parse test already carries (`vehicle_laws.rs` 1153);
+    /// the `0.6` both the placed body and the clear carry is the part's own
+    /// material, which `JoltPrim.cs` 1417 stores in `_friction` and 2800
+    /// restores. The shipped-section car reading its material back is the
+    /// control that makes the sled's zero mean something: the same write
+    /// path, a section that sets nothing, and the body unchanged — which is
+    /// also why the closing carturn recording, a default InWorldz car, does
+    /// not move.
+    #[test]
+    fn the_vehicle_takes_the_sections_contact_friction_and_the_clear_gives_the_material_back() {
+        let _hold = hold_jolt();
+        let (before, car_shipped, car_configured, sled, cleared) = run_scene(|scene| {
+            let prim = ScenePrim {
+                local: 9202,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 0.1],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9202,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+            let read = |scene: &mut RegionScene| scene.body_friction(9202).expect("the read");
+            let before = read(scene);
+            // The car type under the shipped section takes no override.
+            assert!(scene.set_prim_vehicle_type(9202, 2));
+            let car_shipped = read(scene);
+            // A section that sets `VehicleContactFriction` reaches every other
+            // type, the clear first so the registration re-applies it.
+            let mut config = crate::jolt_config::JoltConfig::default();
+            config.vehicle_contact_friction = Some(0.65);
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            assert!(scene.set_prim_vehicle_type(9202, 0));
+            assert!(scene.set_prim_vehicle_type(9202, 2));
+            let car_configured = read(scene);
+            // A sled takes `SledContactFriction`, 0 by default.
+            assert!(scene.set_prim_vehicle_type(9202, 1));
+            let sled = read(scene);
+            // The clear gives the prim's own material back.
+            assert!(scene.set_prim_vehicle_type(9202, 0));
+            let cleared = read(scene);
+            Ok((before, car_shipped, car_configured, sled, cleared))
+        });
+        assert_eq!(before, 0.6, "the placed body carries its material");
+        assert_eq!(
+            car_shipped, 0.6,
+            "the shipped section sets no VehicleContactFriction, so the car keeps its material (87)"
+        );
+        assert_eq!(
+            car_configured, 0.65,
+            "a set VehicleContactFriction replaces every part's friction (2785-2787)"
+        );
+        assert_eq!(
+            sled, 0.0,
+            "a sled's parts all take SledContactFriction, 0 by default (88, 2784-2787)"
+        );
+        assert_eq!(
+            cleared, 0.6,
+            "the clear puts the prim's own material friction back (2800)"
+        );
+    }
+
     /// Q162 (P3.20c): a character's query marker touches nothing solid, and
     /// an ordinary part's touch does. Two halves, because the first only means
     /// something beside the second.
@@ -46836,7 +47047,7 @@ mod tests {
     /// for a marker pair therefore reaches the callback in the pin or here, so
     /// the skip is defensive in both. Measured, not assumed: dropping both
     /// `is_marker` terms leaves this test green, and the whole suite with it
-    /// (docs/found/Q162.md, M7).
+    /// (docs/found/Q162.md, the table's eighth row, M8).
     ///
     /// One scene, one character and two car bodies: the first touched only by
     /// the marker at its own centre, the second by an ordinary dynamic part at
