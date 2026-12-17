@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The five `llHTTPRequest` refusal pauses against the control the pin's own
+//! The eight `llHTTPRequest` refusal pauses against the control the pin's own
 //! recording carries: `fixtures/script-oracle/sleeps.txt`'s `http-refusals`
 //! section (Q372's first-pass review, check 4). The review named the gap: the
 //! handler ports the refusal pauses the pin's bodies run — the 1000 ms
@@ -23,15 +23,22 @@
 //! the run state, with the chat throttle on and off — 1000 ms and Sleeping on
 //! the two one-second refusals either way, their sleeps unconditional, and
 //! 15 ms with Sleeping on the three parameter refusals with the throttle on,
-//! none with Waiting with it off. This run drives each of the five through the
-//! frame's real request channel — `Request::ScriptScene`, the bridge's own
-//! answer shape, the one `http_flag_grammar.rs` carries — and compares
-//! [`SceneAnswer::ValueDelayed`]'s `sleep_ms` to the figures the recording
-//! carries, read under the fixture's digest and its pin header, never to a
-//! literal in `frame.rs`. The two states are the gate's two readings: a handler
-//! that dropped either pause parks 0 and fails its runs, one that gated the
-//! second on the chat throttle fails the off one-second runs, and one that
-//! dropped the gate fails the off parameter runs.
+//! none with Waiting with it off. The last three cases are the section's
+//! negative controls and answer the review's second half: the custom-header
+//! refusals the pin answers with no pause at all — the Content-Type runtime
+//! error's plain `ShoutError` (`LSLSystemAPI.cs` 15114-15118 over 658-663), the
+//! proxy- prefix name (15129-15134) and the 253-unit cut (15137-15140), both
+//! YEngine's error (15212-15219) — so a handler that gave any of them the 15 ms
+//! reads a wake here where the recording reads none. This run drives each of
+//! the eight through the frame's real request channel — `Request::ScriptScene`,
+//! the bridge's own answer shape, the one `http_flag_grammar.rs` carries — and
+//! compares [`SceneAnswer::ValueDelayed`]'s `sleep_ms` to the figures the
+//! recording carries, read under the fixture's digest and its pin header, never
+//! to a literal in `frame.rs`. The two states are the gate's two readings: a
+//! handler that dropped either pause parks 0 and fails its runs, one that gated
+//! the second on the chat throttle fails the off one-second runs, one that
+//! dropped the gate fails the off parameter runs, and one that added a pause to
+//! any of the three custom-header refusals fails all six of their runs.
 //!
 //! Each refusal's answer is checked for the shape the refusal family carries —
 //! a shout the pin's bodies run inside the call, and no reach to the door's
@@ -39,7 +46,7 @@
 //! value: the `http-requests` recording's refusals and mimetype sections
 //! compare both byte for byte through the replay, and the engine's honoring of
 //! a non-zero `sleep_ms` is the 80 ms pair's (`http_throttle.rs`, the replay's
-//! cap section). What this run adds is the five figures the pin's engine left
+//! cap section). What this run adds is the eight figures the pin's engine left
 //! and the gate between them.
 
 use super::*;
@@ -62,7 +69,7 @@ const REFUSAL_FILTERED_URL: &str = "http://10.1.2.3/x";
 /// grammar and throttle runs' ids that no two runs' items collide.
 const REFUSAL_PART: u128 = 37260;
 
-/// The request id the stub's start would answer. None of the five refusals
+/// The request id the stub's start would answer. None of the eight refusals
 /// reaches the start; the id exists so a mutant that let one through answers a
 /// key the run's assertions then refuse.
 const REFUSAL_REQUEST: u128 = 37240;
@@ -209,13 +216,13 @@ fn refusal_call(frame: &TerrainFrame, url: &str, options: &[Vec<u8>]) -> SceneAn
 
 /// The pin's refusal pauses, read off the recording rather than written here:
 /// `sleeps.txt`'s `http-refusals` section carries the wake the pin's engine
-/// left after each of the five refusals and the run state behind it, with the
+/// left after each of the eight refusals and the run state behind it, with the
 /// chat throttle on and off, the tool reading them off the frozen clock
 /// (`Sleeps.cs`'s `RunHttpRefusalsSection`/`RunRefusal`). Returning them is
-/// what anchors the handler's pauses to the pin: a handler that dropped or
-/// re-gated a pause reads different milliseconds than the ones this run
-/// produces, and no literal in `frame.rs` is the expected value anywhere in
-/// this file.
+/// what anchors the handler's pauses to the pin: a handler that dropped,
+/// re-gated or added a pause reads different milliseconds than the ones this
+/// run produces, and no literal in `frame.rs` is the expected value anywhere
+/// in this file.
 ///
 /// The digest is checked first, so the figures are the pinned recording's and
 /// not an edited copy's, and the pin header is checked beside it for the same
@@ -292,21 +299,26 @@ fn the_pin_s_refusal_pauses() -> BTreeMap<String, (Option<u32>, String)> {
     pauses
 }
 
-/// The five refusals on both sides of the gate: each parks the milliseconds
+/// The eight refusals on both sides of the gate: each parks the milliseconds
 /// the pin's engine left on the frozen clock and leaves the script in the run
 /// state behind it, the shout the pin's bodies run rides the answer, and none
-/// of them reaches the door's start — the five answer before it.
+/// of them reaches the door's start — the eight answer before it.
 #[test]
-fn the_five_refusal_pauses_match_the_pins_recording() {
-    // The five cases in the recording's order and the call each one drives:
+fn the_eight_refusal_pauses_match_the_pins_recording() {
+    // The eight cases in the recording's order and the call each one drives:
     // the name the recording spells, the URL, the option list the bridge would
     // carry for the recording's own script, and the filter's answer (`false`
     // is the refusal, `true` lets the call through to the option loop). The
-    // option lists are the recording's scripts' own — r1's `[1]`, r2's
-    // `[1.0, "x"]`, r3's `[5, "X-A"]` and the mimetype section's
+    // first five option lists are the recording's scripts' own — r1's `[1]`,
+    // r2's `[1.0, "x"]`, r3's `[5, "X-A"]` and the mimetype section's
     // `[HTTP_MIMETYPE, "json"]` (`HttpRequests.cs` 1124, 1128, 1131, 1216),
-    // the flag as the list writes it.
-    let cases: [(&str, &str, Vec<Vec<u8>>, bool); 5] = [
+    // the flag as the list writes it. The last three are the custom-header
+    // refusals the pin answers with no pause: a `Content-Type` pair
+    // (`LSLSystemAPI.cs` 15114-15118), a `proxy-` name (15129-15134) and a
+    // name and value of 130 characters each, 260 against the 253-unit cut
+    // (15137-15140), each of them past every other bound the loop reads
+    // before it.
+    let cases: [(&str, &str, Vec<Vec<u8>>, bool); 8] = [
         ("filter", REFUSAL_FILTERED_URL, Vec::new(), false),
         (
             "mime",
@@ -327,6 +339,32 @@ fn the_five_refusal_pauses_match_the_pins_recording() {
             vec![b"5".to_vec(), b"X-A".to_vec()],
             true,
         ),
+        (
+            "content-type",
+            REFUSAL_URL,
+            vec![
+                b"5".to_vec(),
+                b"Content-Type".to_vec(),
+                b"text/plain".to_vec(),
+            ],
+            true,
+        ),
+        (
+            "proxy-name",
+            REFUSAL_URL,
+            vec![
+                b"5".to_vec(),
+                b"Proxy-Connection".to_vec(),
+                b"keep-alive".to_vec(),
+            ],
+            true,
+        ),
+        (
+            "header-cut",
+            REFUSAL_URL,
+            vec![b"5".to_vec(), vec![b'a'; 130], vec![b'b'; 130]],
+            true,
+        ),
     ];
 
     let pauses = the_pin_s_refusal_pauses();
@@ -341,7 +379,7 @@ fn the_five_refusal_pauses_match_the_pins_recording() {
     assert_eq!(
         keys,
         want.iter().map(String::as_str).collect::<Vec<_>>(),
-        "the http-refusals section does not carry exactly the five refusals with \
+        "the http-refusals section does not carry exactly the eight refusals with \
          the chat throttle on and off"
     );
 
@@ -393,7 +431,9 @@ fn the_five_refusal_pauses_match_the_pins_recording() {
                     }
                     // The shout the pin's bodies run inside the call: the
                     // filter and the media type answer YEngine's error, the
-                    // three parameter refusals `ScriptShoutError`'s. The texts
+                    // three parameter refusals `ScriptShoutError`'s, the
+                    // Content-Type refusal the plain `ShoutError` and the
+                    // proxy- name and the cut YEngine's error again. The texts
                     // are the replay's, compared byte for byte there.
                     assert!(
                         shout.is_some(),
