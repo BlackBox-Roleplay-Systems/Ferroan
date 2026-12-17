@@ -47,8 +47,10 @@
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // This file was changed: the table and the comparer's three rules are the
 // pin's, reorganised into a place table built in a `const` from one byte
-// literal, compared over `char` rather than UTF-16 code units and sorted
-// stably; both changes are recorded below and in docs/found/Q447.md.
+// literal, walked over UTF-16 code units as the pin's `string` indexer
+// yields them — carrying the table's one non-ASCII exception, U+017F to
+// 'S', in an arm — and sorted stably; all three changes are recorded below
+// and in docs/found/Q447.md.
 // Ferroan changes:
 // Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -90,10 +92,10 @@
 //! other way. Both halves of an astral character's pair read -1 at the pin,
 //! no more than any other out-of-table unit. [`unit_place`] carries the
 //! table's one non-ASCII exception, U+017F (the long s) to 'S' at place 57,
-//! measured over the whole code point space at .NET 10.0.114; the sixteen
-//! supplementary code points .NET also answers 'S' for are a table artifact
-//! this port does not reproduce, and the record of both is in
-//! docs/found/Q447.md.
+//! measured by `tools/casemap-oracle` over the whole non-ASCII UTF-16
+//! code-unit space at .NET 10.0.114; no supplementary code point is in that
+//! space and none reaches the pin either, and the record of the scan and of
+//! the row's first truncated probe is in docs/found/Q447.md.
 
 use std::cmp::Ordering;
 
@@ -282,7 +284,7 @@ mod tests {
         assert_eq!(
             order_place('\u{1017F}'),
             None,
-            "the supplementary alias is a .NET table artifact, not reproduced"
+            "no supplementary code point reaches the pin's comparer, and this port maps U+017F alone"
         );
         assert_eq!(
             lsl_name_order("\u{017F}", "zz"),
