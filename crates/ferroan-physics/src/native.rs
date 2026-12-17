@@ -5778,6 +5778,38 @@ impl RegionScene {
         Some(unsafe { oxijolt_sys::JPH_BodyInterface_GetFriction(self.bodies, id) })
     }
 
+    /// The body's live motion quality, read the way the cast sweep reads it
+    /// (`JPH_BodyInterface_GetMotionQuality`, the sweep's own read at 3301).
+    ///
+    /// A test read, and the only one that can see the quality half of the body
+    /// params: [`Self::apply_vehicle_body_params`] writes `LinearCast` to the
+    /// body (2763, mapped at `JoltPhysicsBackend.cs` 2896) and
+    /// [`Self::restore_vehicle_body_params`] writes `Discrete` back (2809), and
+    /// the stored prim carries neither — `PrimRead` has no quality field. The
+    /// cast sweep undoes the apply's write on the first update it sees (the
+    /// record's `UpdateCastBySpeed` gap), so a read has to sit between the two
+    /// transitions with no step between them. The values are the binding's and
+    /// not a decode: `JPH_MotionQuality_Discrete` 0 and `JPH_MotionQuality_LinearCast`
+    /// 1 in the `oxijolt-sys` 1.6.0 bindings this crate links.
+    #[cfg(test)]
+    fn body_motion_quality(&self, local: u32) -> Option<u32> {
+        let root = if self.prims.contains_key(&local) {
+            local
+        } else {
+            *self.linked_to.get(&local)?
+        };
+        let id = self.prims.get(&root)?.id;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read takes nothing and frees nothing.
+        // Lifetime: `id` is a body an entry of `prims` holds; `bodies` lives
+        // until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`,
+        // so no job worker reads the body meanwhile.
+        // Bounds: the id is one this system issued, not an index.
+        Some(unsafe { oxijolt_sys::JPH_BodyInterface_GetMotionQuality(self.bodies, id) })
+    }
+
     /// `JoltPrim.IsPhysical` (`JoltPrim.cs` 1168–1187, Pin9) through the
     /// scene: the toggle of [`Self::recreate_prim_body`], followed by the
     /// create's stored-byte re-apply (`if (_rotationLocks != 0)
@@ -48398,42 +48430,64 @@ mod tests {
     /// `script_gravity_factor`, so a shared mistake would leave a
     /// `restored == before` compare green; the literal is what witnesses it,
     /// and the compare stays only as the secondary cross-check.
+    ///
+    /// The quality half is read beside it, through the test-only
+    /// `body_motion_quality` that sits beside `body_friction`: Discrete 0 on
+    /// the placed body, LinearCast 1 after the registration and Discrete 0
+    /// after the clear. It has to be read between the two transitions with no
+    /// step between them, because the cast sweep undoes the apply's write on
+    /// the first update it sees - the record's `UpdateCastBySpeed` gap, whose
+    /// faithful fix needs a per-body `Ccd` record this scene does not keep and
+    /// is deferred for that reason. What the recording still cannot see is the
+    /// write's effect on the run: the car never casts, so it is byte-identical
+    /// with and without.
     #[test]
     fn the_vehicle_body_params_follow_the_type_on_and_off() {
         let _hold = hold_jolt();
-        let (before, applied, restored) = run_scene(|scene| {
-            let prim = ScenePrim {
-                local: 9201,
-                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                    half: [0.5, 0.25, 0.1],
-                }),
-                position: [128.0, 128.0, 40.0],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                sensor: false,
-                phantom: false,
-                physical: true,
-                convex: false,
-                shape_none: false,
-                dynamics: Some(crate::PrimDynamics {
-                    density: 1000.0,
-                    gravity_modifier: 1.0,
-                    buoyancy: 0.0,
-                }),
-                link_root: 9201,
-                friction: 0.6,
-                restitution: 0.5,
-                rotation_axis_locks: 0,
-            };
-            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
-            let before = scene.prim_read(9201).expect("the read").gravity_factor;
-            // The car type registers (code 2, `VEHICLE_TYPE_CAR`).
-            assert!(scene.set_prim_vehicle_type(9201, 2));
-            let applied = scene.prim_read(9201).expect("the read").gravity_factor;
-            // The inactive type unwinds the registration (2324-2331).
-            assert!(scene.set_prim_vehicle_type(9201, 0));
-            let restored = scene.prim_read(9201).expect("the read").gravity_factor;
-            Ok((before, applied, restored))
-        });
+        let (before, applied, restored, quality_before, quality_applied, quality_restored) =
+            run_scene(|scene| {
+                let prim = ScenePrim {
+                    local: 9201,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.5, 0.25, 0.1],
+                    }),
+                    position: [128.0, 128.0, 40.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: 9201,
+                    friction: 0.6,
+                    restitution: 0.5,
+                    rotation_axis_locks: 0,
+                };
+                assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+                let before = scene.prim_read(9201).expect("the read").gravity_factor;
+                let quality_before = scene.body_motion_quality(9201).expect("the quality");
+                // The car type registers (code 2, `VEHICLE_TYPE_CAR`).
+                assert!(scene.set_prim_vehicle_type(9201, 2));
+                let applied = scene.prim_read(9201).expect("the read").gravity_factor;
+                let quality_applied = scene.body_motion_quality(9201).expect("the quality");
+                // The inactive type unwinds the registration (2324-2331).
+                assert!(scene.set_prim_vehicle_type(9201, 0));
+                let restored = scene.prim_read(9201).expect("the read").gravity_factor;
+                let quality_restored = scene.body_motion_quality(9201).expect("the quality");
+                Ok((
+                    before,
+                    applied,
+                    restored,
+                    quality_before,
+                    quality_applied,
+                    quality_restored,
+                ))
+            });
         assert_eq!(
             before, 1.0,
             "the placed prim carries the script's factor, (1 - 0) * 1 (1813-1819)"
@@ -48449,6 +48503,19 @@ mod tests {
         assert_eq!(
             restored, before,
             "the clear restores what the create wrote - the secondary cross-check"
+        );
+        assert_eq!(
+            quality_before, 0,
+            "the created body carries Discrete, as every created body does"
+        );
+        assert_eq!(
+            quality_applied, 1,
+            "the registration sets LinearCast (2763, mapped at JoltPhysicsBackend.cs \
+             2896; the binding's 0 Discrete and 1 LinearCast)"
+        );
+        assert_eq!(
+            quality_restored, 0,
+            "the clear sets Discrete back (2809, PhysicalPrimCcd)"
         );
     }
 
