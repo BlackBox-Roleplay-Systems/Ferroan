@@ -79,7 +79,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Q432d's worked example for need 3 — the three `osSetPenColor` forms of
-//! P4.G16.1 (Q523): the colour-name form, the vector form and the vector
+//! P4.G16.2 (Q523): the colour-name form, the vector form and the vector
 //! plus alpha form, and with them the pure path's first float and vector
 //! arguments.
 //!

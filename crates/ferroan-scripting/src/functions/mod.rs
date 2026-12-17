@@ -106,7 +106,7 @@ mod ossl_aes;
 // 2): both `osDrawLine` forms and the two polygon calls, the pure path's
 // first list-carrying bindings.
 mod ossl_draw;
-// The three `osSetPenColor` bodies of P4.G16.1's worked example (Q523, via
+// The three `osSetPenColor` bodies of P4.G16.2's worked example (Q523, via
 // Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
 // pure path's first float and vector arguments.
 mod ossl_pen_color;

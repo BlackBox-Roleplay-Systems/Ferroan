@@ -3613,9 +3613,10 @@ void register_intconv(lua_State *L, const char *table) {
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
 // `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
-// `register_numeric` carries their two keys. Q432d's need 4 adds P4.G16.1's
-// two scene reads — `iwGetLinkInventoryKey` and `iwGetLinkInventoryCreator`
-// (D181: scene calls the frame answers) — each under the same two-key pair,
+// `register_numeric` carries their two keys. Q432d's need 4 adds the two
+// scene reads of P4.G27.1 and P4.G27.2 — `iwGetLinkInventoryKey` (Q557) and
+// `iwGetLinkInventoryCreator` (Q558) (D181: scene calls the frame answers) —
+// each under the same two-key pair,
 // through `scene_set` lines beside the pure entries; the `ll` table carries
 // the generated registration's copies of the two names as well.
 // `register_numeric` carries their two keys. Q375's four notecard readers
