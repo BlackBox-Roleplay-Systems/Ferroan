@@ -43,11 +43,15 @@
 //! What the run proves, and what a wrong implementation does instead:
 //!
 //! - with the release hook wired, the stopped response completes nothing:
-//!   no "event", and `dropped_count` stays 0 — the release went through the
+//!   no "event", no `http_response` in the ran trace however it would have
+//!   landed, and `dropped_count` stays 0 — the release went through the
 //!   stop, not through the drain's ownership check;
 //! - with the hook's call removed from `apply_reset`, the released response
-//!   applies to the still-tracked entry, completes, and the frame delivers
-//!   `http_response` — "event" is said inside the window;
+//!   applies to the still-tracked entry and completes: the frame posts it,
+//!   and the script's own reset cycle then drops it from the posted queue
+//!   before any drive runs it — "event" is never said, but the ran trace
+//!   carries the `http_response` under `false`, which is the witness the
+//!   say alone is not (the queue clear would hide the post from it);
 //! - with the hook installed but the release deferred (a queued note or a
 //!   polled drain), the release could land after the fresh `state_entry`'s
 //!   own request is tracked — the second "requested" is the witness that
@@ -64,6 +68,7 @@ use ferroan_scene::{
     EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup, ObjectPart, RegionNote,
     RegionScriptItem, TerrainFrame, blank_part,
 };
+use ferroan_scripting::RanEvent;
 use uuid::Uuid;
 
 /// The longest the run waits for the first two cycles' marks. The script's
@@ -270,16 +275,31 @@ fn reset_door(transport: GatedTransport) -> Arc<ScriptHttpRequestDoor> {
 #[derive(Default)]
 struct Notes {
     says: Vec<ferroan_scene::HostSay>,
+    /// The drives' completion notes as the engine hands them: the event and
+    /// whether it ran (`true`) or a queue clear dropped it without running
+    /// (`false`). The run's delivery trace reads this list — a response the
+    /// release stopped is never posted, so no `http_response` appears here
+    /// in either field.
+    ran: Vec<(RanEvent, bool)>,
 }
 
 impl Notes {
     fn push(&mut self, note: RegionNote) {
         match note {
             RegionNote::Says(more) => self.says.extend(more),
-            RegionNote::Ran(_) => {}
+            RegionNote::Ran(more) => self.ran.extend(more),
             RegionNote::Fault(fault) => panic!("the session faulted: {fault}"),
             RegionNote::Killed { message } => panic!("the script was killed: {message}"),
         }
+    }
+
+    /// The `http_response` entries of the ran trace, however they landed.
+    fn http_ran(&self) -> Vec<(RanEvent, bool)> {
+        self.ran
+            .iter()
+            .copied()
+            .filter(|(event, _)| *event == RanEvent::HttpResponse)
+            .collect()
     }
 
     /// The channel-0 lines as text, in order.
@@ -405,6 +425,17 @@ fn a_reset_before_the_response_delivers_no_event() {
         notes.count("event") == 0,
         "the reset's late response was delivered: {:?}",
         notes.lines()
+    );
+    // The delivery's own trace, and the witness the say alone is not: the
+    // script's reset cycle clears the posted queue every half-second, so a
+    // response the release failed to stop is posted by the frame and then
+    // dropped by the next reset's queue clear — never said, but in the ran
+    // trace under `false` (or delivered under `true`, were a drive to run it
+    // first). The stopped entry completes nothing, so neither lands.
+    assert!(
+        notes.http_ran().is_empty(),
+        "the reset's late response was posted: {:?}",
+        notes.http_ran()
     );
     assert!(
         notes.shouts().is_empty(),
