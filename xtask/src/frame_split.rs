@@ -1468,15 +1468,30 @@ fn run_verify_move(root: &Path, sha: &str) -> Result<(), String> {
     kept_orig.extend_from_slice(&orig[RUN_END..]);
     kept_orig.remove(RUN_START - 1);
     match new.iter().position(|&l| l == "mod scene_open;") {
-        Some(at) => {
-            let decl_at = at - (DECL.len() - 1);
-            let mut stripped: Vec<&str> = new[..decl_at].to_vec();
-            stripped.extend_from_slice(&new[decl_at + DECL.len()..]);
-            check(
-                stripped == kept_orig,
-                "every line the move did not take is still there, in order, unedited".to_string(),
-            );
-        }
+        // The commit comes from the command line, so its shape is outside
+        // input: a file that puts `mod scene_open;` inside the declaration
+        // block's own lines reports a failed check rather than subtracting
+        // past zero, which in a debug build panics and in a release build
+        // wraps and then mis-slices.
+        Some(at) => match at.checked_sub(DECL.len() - 1) {
+            Some(decl_at) => {
+                let mut stripped: Vec<&str> = new[..decl_at].to_vec();
+                stripped.extend_from_slice(&new[decl_at + DECL.len()..]);
+                check(
+                    stripped == kept_orig,
+                    "every line the move did not take is still there, in order, unedited"
+                        .to_string(),
+                );
+            }
+            None => check(
+                false,
+                format!(
+                    "`mod scene_open;` sits at line {} of the post-move file, so the {}-line block above it would start before line 1",
+                    at + 1,
+                    DECL.len()
+                ),
+            ),
+        },
         None => check(
             false,
             "the post-move file holds no `mod scene_open;` line".to_string(),
