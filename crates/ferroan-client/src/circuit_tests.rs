@@ -1053,6 +1053,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
+            | SceneCall::BakeTerrain
             | SceneCall::SoundTrigger { .. }
             | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
@@ -7155,6 +7156,165 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
+}
+
+/// The 260 `terrain`/`bake` packet (Q739) posts the parameterless bake call:
+/// the case (`LLClientView.cs` 11235-11262) reads the method name and the
+/// first parameter block only, and the handler carries no parameter of the
+/// packet onward (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553). The
+/// gate at 11236 is the region's, so this posts for any client whose
+/// AgentData matches. The method's other parameter words — `download
+/// filename` (Q737) and `upload filename` (Q738) — post nothing here until
+/// they land, and neither does a doubled NUL in the name or the parameter, a
+/// packet with no block, or another method name carrying the same word.
+#[tokio::test]
+async fn estate_owner_message_terrain_bake_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"terrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"bake".to_vec(),
+        });
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The matching packet posts the call.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // One trailing NUL drops with the name (Utils.BytesToString); the
+    // parameter's own NULs follow the same rule, and two of them leave a
+    // word the pin's comparison does not match.
+    message.method_data.method = b"terrain\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.method_data.method = b"terrain".to_vec();
+    message.param_list[0].parameter = b"bake\0\0".to_vec();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The method's other parameter words post nothing here.
+    message.param_list[0].parameter = b"download filename".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.param_list[0].parameter = b"upload filename".to_vec();
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // No parameter block: the case reads the first at 11240 and finds none.
+    message.param_list.clear();
+    let bytes = wire(&message, 10, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name carrying the same word posts nothing: `bake` is
+    // the `terrain` case's parameter, not a command of its own.
+    message.method_data.method = b"setregionterrain".to_vec();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"bake".to_vec(),
+        });
+    let bytes = wire(&message, 11, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        2,
+        "only the matching and the NUL-dropped-name packets post"
+    );
+    assert!(matches!(seen[0], SceneCall::BakeTerrain));
+    assert!(matches!(seen[1], SceneCall::BakeTerrain));
 }
 
 /// The 260 `estatechangecovenantid` packet posts the converted covenant ids.
