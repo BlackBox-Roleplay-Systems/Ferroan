@@ -115,6 +115,7 @@ mod height;
 pub mod iar;
 mod initial;
 pub mod instant_message;
+mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
 mod keyframe;
@@ -164,6 +165,7 @@ mod store;
 mod stored_scene;
 mod terrain_brush;
 pub mod terrain_handshake;
+pub mod terrain_image;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
