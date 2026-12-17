@@ -167,7 +167,7 @@ const BANK_THRESHOLD: f32 = std::f32::consts::PI / 128.0;
 /// `SOPVehicle.MaxWindEfficiency` (`SOPVehicle.cs` 307).
 const MAX_WIND_EFFICIENCY: f32 = 10.0;
 /// The `timestep` every timescale case of the two `Process*VehicleParam`
-/// bodies opens with (`SOPVehicle.cs` 98 and 243).
+/// bodies opens with: `float timestep = 0.01f` at `SOPVehicle.cs` 99 and 244.
 const TIMESTEP: f32 = 0.01;
 /// The angular motor direction cap: 2 rps (`SOPVehicle.cs` 219, 258).
 const ANGULAR_MOTOR_CAP: f32 = 12.566;
@@ -972,15 +972,27 @@ mod tests {
         process_float(&mut record, BANKING_MIX, 2.0);
         assert_eq!(record.banking_mix, 1.0);
         // The timescale floor is one step, and the motor timescales clear the
-        // per-axis vector beside them.
+        // per-axis vector beside them. The floor is the pin's own figure
+        // spelled here and not read off the handler's `TIMESTEP`, the way the
+        // direction caps below are spelled beside `LINEAR_MOTOR_CAP` and
+        // `ANGULAR_MOTOR_CAP`: an expectation naming the implementation's own
+        // constant moves with it and stays green, which is the shape round 10's
+        // sixth finding removed from the two thresholds. `float timestep =
+        // 0.01f` opens both `Process*VehicleParam` bodies (`SOPVehicle.cs` 99
+        // and 244), and the recording ties the same figure's bits.
         process_float(&mut record, LINEAR_MOTOR_TIMESCALE, 0.0);
-        assert_eq!(record.linear_motor_timescale, TIMESTEP);
+        assert_eq!(record.linear_motor_timescale, 0.01);
         process_float(&mut record, LINEAR_MOTOR_DECAY_TIMESCALE, -1.0);
-        assert_eq!(record.linear_motor_decay_timescale, TIMESTEP);
+        assert_eq!(record.linear_motor_decay_timescale, 0.01);
         process_float(&mut record, ANGULAR_MOTOR_TIMESCALE, 0.5);
         assert_eq!(record.angular_motor_timescale, 0.5);
+        // The one floor the recording carries, so this compares the hex the
+        // recording holds: `float-26-floor` sets code 26, the hover timescale,
+        // to 0.005 — below the floor — and its store line reads `3C23D70A`, the
+        // bits of 0.01, in the field the `float-26` case reads `40600000`, the
+        // bits of the 3.5 that case sends.
         process_float(&mut record, HOVER_TIMESCALE, 0.005);
-        assert_eq!(record.hover_timescale, TIMESTEP);
+        assert_eq!(record.hover_timescale.to_bits(), 0x3C23D70A);
         // A single value sets all three axes and the cap scales the whole
         // vector's length down to the limit, which is not a per-axis clamp: 40
         // on every axis is a length of 69.282 and each axis lands at
@@ -1006,8 +1018,11 @@ mod tests {
         // Inside the cap the vector is stored as sent, axes included.
         process_float(&mut record, LINEAR_MOTOR_DIRECTION, 2.0);
         assert_eq!(record.linear_motor_direction, [2.0; 3]);
+        // The recording ties this field's floored axis too: `vector-16` sends
+        // `<1.5, 2.5, -3.5>` and its store line reads `3FC00000402000003C23D70A`,
+        // the third axis at 0.01's bits.
         process_float(&mut record, LINEAR_FRICTION_TIMESCALE, 0.0);
-        assert_eq!(record.linear_friction_timescale, [TIMESTEP; 3]);
+        assert_eq!(record.linear_friction_timescale, [0.01; 3]);
         process_float(&mut record, ANGULAR_FRICTION_TIMESCALE, 7.0);
         assert_eq!(record.angular_friction_timescale, [7.0; 3]);
         // The six InWorldz parameters hold to Halcyon's ranges, and both
@@ -1050,10 +1065,7 @@ mod tests {
     fn a_vector_param_keeps_its_axes_beside_the_single_value() {
         let mut record = fresh(TYPE_NONE);
         process_vector(&mut record, LINEAR_MOTOR_TIMESCALE, [0.0, 5.0, -1.0]);
-        assert_eq!(
-            record.linear_motor_timescale_axes,
-            Some([TIMESTEP, 5.0, TIMESTEP])
-        );
+        assert_eq!(record.linear_motor_timescale_axes, Some([0.01, 5.0, 0.01]));
         // The single value is untouched by the per-axis form.
         assert_eq!(record.linear_motor_timescale, 1000.0);
         process_vector(&mut record, LINEAR_MOTOR_DECAY_TIMESCALE, [2.0; 3]);
@@ -1094,9 +1106,9 @@ mod tests {
         process_vector(&mut record, LINEAR_MOTOR_OFFSET, [0.0, 0.0, 400.0]);
         assert_eq!(record.linear_motor_offset, [0.0, 0.0, 100.0]);
         process_vector(&mut record, LINEAR_FRICTION_TIMESCALE, [0.0, 1.0, 2.0]);
-        assert_eq!(record.linear_friction_timescale, [TIMESTEP, 1.0, 2.0]);
+        assert_eq!(record.linear_friction_timescale, [0.01, 1.0, 2.0]);
         process_vector(&mut record, ANGULAR_FRICTION_TIMESCALE, [0.0, 1.0, 2.0]);
-        assert_eq!(record.angular_friction_timescale, [TIMESTEP, 1.0, 2.0]);
+        assert_eq!(record.angular_friction_timescale, [0.01, 1.0, 2.0]);
         // A code the switch has no case for stores nothing.
         let before = record.clone();
         process_vector(&mut record, HOVER_HEIGHT, [1.0; 3]);
