@@ -44,6 +44,7 @@
 //! rather than compare one.
 
 use super::*;
+use crate::terse::{ViewerFeed, ViewerUpdate};
 use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 use ferroan_types::TextureEntry;
 
@@ -791,6 +792,215 @@ fn a_repeated_link_number_paints_the_part_the_storage_order_names() {
             }
         }
     }
+}
+
+/// One viewer attached to the frame and its feed returned: the same attach,
+/// seeds, handshake, login, reuse and frame wait
+/// `frame/tests/lookat_replay.rs`'s `lookat_viewer` runs, which is the pattern
+/// `frame/tests/probes.rs` uses too. Every name it needs comes from `frame.rs`
+/// through `use super::*`, as it does in those two files.
+fn colour_viewer(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame
+        .attach(agent, link)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the attach answered");
+    seeds.store(true, Ordering::Release);
+    frame
+        .handshake_reply(agent, 0x7)
+        .expect("the handshake answered");
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    reuse(frame, agent);
+    wait_frames(frame, 2);
+    feed
+}
+
+/// One write through the frame's request channel and the full updates the
+/// viewer's feed was left holding, as the local ids they name. A write the pin
+/// answers with anything but `Void`, or a feed carrying any other kind of
+/// update, fails here rather than in the caller.
+fn offered_fulls(frame: &TerrainFrame, feed: &ViewerFeed, call: SceneCall) -> Vec<u32> {
+    assert_eq!(
+        scene_call_answer(frame, call),
+        SceneAnswer::Value(SceneValue::Void),
+        "a colour or alpha write answers the pin's void"
+    );
+    let mut ids = Vec::new();
+    while let Some(update) = feed.take_update() {
+        match update {
+            ViewerUpdate::Full { part, .. } => ids.push(part.local_id),
+            // `ViewerUpdate` implements no `Debug`, so the kind is named rather
+            // than printed.
+            ViewerUpdate::Probe { .. } => {
+                panic!("a write left the viewer holding a probe, not a full update")
+            }
+            ViewerUpdate::Kill { .. } => panic!("a write left the viewer holding a kill"),
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {
+                panic!("a write left the viewer holding a terse block")
+            }
+        }
+    }
+    ids
+}
+
+/// The viewer-visible half of the row, which no other test in this file
+/// observes: `colour_frame` builds its frame with `TerrainFrame::with_objects`,
+/// which takes a heightmap, the groups and the scale limits and no viewer, so
+/// `offer_appearance` runs over an empty viewer order everywhere else here and
+/// deleting that call would keep every test green. This one logs a viewer in
+/// and reads the frame's own feed, so a colour or alpha write is proved to
+/// reach the viewer for the part it addressed — and a write that stored nothing
+/// is proved to reach it for no part.
+///
+/// The pin does not make that second half of the claim: `SetColor`
+/// (`LSLSystemAPI.cs` 7254-7263 at Pin10) calls `SendFullUpdateToAllClients`
+/// unconditionally at 7262, so on the pin a colour the face already holds and a
+/// face outside `[0, sides)` both still send, while `SetAlpha` (7266-7299) ends
+/// at `UpdateTextureEntry` and sends nothing. The two no-op cases below are
+/// therefore the divergence `D-Q499-colour-write-offers-on-change` records,
+/// asserted as what Ferroan does, not as a defect claimed to match.
+#[test]
+fn a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not() {
+    // Three ids past every one the recording names: the two parts of the
+    // linkset and the viewer.
+    const ROOT: u128 = 0x4990_0111;
+    const CHILD: u128 = 0x4990_0112;
+    const AGENT: u128 = 0x4990_0113;
+    let root = Uuid::from_u128(ROOT);
+    let child = Uuid::from_u128(CHILD);
+    let frame = colour_frame(vec![
+        colour_part(root, 1, None),
+        colour_part(child, 2, None),
+    ]);
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root)
+        .expect("the frame holds the root");
+    let child_local = frame
+        .objects
+        .local_id_of_uuid(child)
+        .expect("the frame holds the child");
+    let feed = colour_viewer(&frame, Uuid::from_u128(AGENT));
+    // The arrival pass leaves the linkset in the viewer's queue. The test is
+    // about what the writes add to it, so that pass is drained first.
+    while feed.take_update().is_some() {}
+    // Both parts' face 0 before any write, read through the stored scene's own
+    // entry: the blank part's default face, which is what the last two asserts
+    // measure the move from rather than a literal the wire's own text would
+    // have to match.
+    let before_root = colour_face_rgba(&read_texture(&frame, root).1, 0);
+    let before_child = colour_face_rgba(&read_texture(&frame, child).1, 0);
+
+    let host = SceneOwner::Part(root);
+    let colour_call = |colour: [f32; 3], face: i32| SceneCall {
+        func: SCENE_SET_COLOUR,
+        owner: host,
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            ints: vec![face],
+            floats: Vec::new(),
+            vectors: vec![colour],
+            ..SceneArgs::default()
+        },
+    };
+    let alpha_call = |alpha: f32, face: i32| SceneCall {
+        func: SCENE_SET_ALPHA,
+        owner: host,
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            ints: vec![face],
+            floats: vec![alpha],
+            vectors: Vec::new(),
+            ..SceneArgs::default()
+        },
+    };
+    let link_call = |func, link: i32, face: i32| SceneCall {
+        func,
+        owner: host,
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            ints: vec![link, face],
+            floats: vec![0.125],
+            vectors: vec![[0.25, 0.5, 0.75]],
+            ..SceneArgs::default()
+        },
+    };
+
+    // A colour the entry does not hold, on the host's own face: the offer names
+    // the part the write addressed, and only that part.
+    assert_eq!(
+        offered_fulls(&frame, &feed, colour_call([0.25, 0.5, 0.75], 0)),
+        vec![root_local],
+        "a colour write that stored something offered no full update for the part it addressed"
+    );
+    // The same colour again stores nothing, so the pin's unconditional send is
+    // the only thing this case separates and Ferroan offers nothing.
+    assert_eq!(
+        offered_fulls(&frame, &feed, colour_call([0.25, 0.5, 0.75], 0)),
+        Vec::<u32>::new(),
+        "a colour write that stored nothing offered the viewer a full update"
+    );
+    // A face outside [0, sides) writes nothing at all (SetColor's two branches
+    // and no else), and the entry's bytes do not move.
+    assert_eq!(
+        offered_fulls(&frame, &feed, colour_call([0.25, 0.5, 0.75], 6)),
+        Vec::<u32>::new(),
+        "a past-the-sides write offered the viewer a full update"
+    );
+    // The alpha form on a face whose alpha the entry already holds: 1.0 is the
+    // blank part's default, so this stores nothing either.
+    assert_eq!(
+        offered_fulls(&frame, &feed, alpha_call(1.0, 0)),
+        Vec::<u32>::new(),
+        "an alpha write that stored nothing offered the viewer a full update"
+    );
+    // And an alpha the entry does not hold, which does offer.
+    assert_eq!(
+        offered_fulls(&frame, &feed, alpha_call(0.125, 0)),
+        vec![root_local],
+        "an alpha write that stored something offered no full update"
+    );
+    // The link form reaches the part the link number names, which is the child
+    // here, and the child's own face moves with it.
+    assert_eq!(
+        offered_fulls(&frame, &feed, link_call(SCENE_SET_LINK_COLOUR, 2, 0),),
+        vec![child_local],
+        "llSetLinkColor offered a full update for a part other than the one it addressed"
+    );
+    // A link number that selects nothing stores nothing and offers nothing.
+    assert_eq!(
+        offered_fulls(&frame, &feed, link_call(SCENE_SET_LINK_COLOUR, 99, 0),),
+        Vec::<u32>::new(),
+        "a link write that selected no part offered the viewer a full update"
+    );
+    // The host's own face 0 was written twice over the run and the child's by
+    // the link write, so read both back against the snapshot above: the offers
+    // are not the only thing these calls did, and a part that was offered a
+    // full update without its entry moving would pass every assert above.
+    let root_face = colour_face_rgba(&read_texture(&frame, root).1, 0);
+    let child_face = colour_face_rgba(&read_texture(&frame, child).1, 0);
+    assert!(
+        !same_quad(root_face, before_root),
+        "the host's face 0 never moved"
+    );
+    assert!(
+        !same_quad(child_face, before_child),
+        "the child's face 0 never moved"
+    );
 }
 
 /// One scene call on the frame's request channel — the bridge's own shape
