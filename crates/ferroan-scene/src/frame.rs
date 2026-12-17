@@ -53720,7 +53720,9 @@ mod tests {
     /// The region the oracle's fixture scene runs under: its `RegionInfo`
     /// carries `RegionID = Id("739")`, and `SaveBakedTerrain`
     /// (`Scene.cs` 2291-2296) stores every `bakedterrain` row under it. The
-    /// region's own worker test writes its row under the same id.
+    /// region's own worker test tags its rows with the item's number instead,
+    /// `Uuid::from_u128(0x739)` — the same low bits, not this id, as the
+    /// file's other tests tag theirs with their own row's number.
     const BAKE_FIXTURE_REGION: &str = "00000000-0000-4000-8000-000000000739";
 
     fn bake_fixture() -> BakeFixture {
