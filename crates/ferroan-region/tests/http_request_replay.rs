@@ -689,7 +689,7 @@ fn wire_transport(transport: Transport) -> impl FnMut(HttpWire) -> HttpWireResul
 /// Everything the sink handed over, in order. The ran list is the drives'
 /// completion notes: the delivered `http_response` appears in it under its
 /// decoded ran code (the self-review's check 4 at this row's tip named the
-/// emitted code 19 the row first shipped undecoded, and
+/// emitted ran code the row first shipped undecoded, and
 /// [`docs/found/Q372.md`](../../../docs/found/Q372.md) carries the round).
 /// Q245 gave the trace its second field, whether the event ran or the pin
 /// dropped it; this file's one assertion reads the first field and leaves the
@@ -1029,7 +1029,7 @@ fn the_normal_section_matches_the_pin_recording() {
     // the `http_response` handler says its lines and hands its ran list over
     // right after (`thread.rs`'s `hand_says` before `hand_ran`), so the
     // delivered response appears in `RegionNote::Ran` under the decoded ran
-    // code 19 — a delivery whose code decoded to nothing stalls here and the
+    // code 20 — a delivery whose code decoded to nothing stalls here and the
     // section fails on the stall, which is the assertion the self-review's
     // check 4 asked for.
     let run = run_section(&frame, item, Some(as_door(door)), &source, |notes| {

@@ -121,11 +121,11 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
     SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST,
-    SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS,
-    SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES,
-    SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
-    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
+    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -135,11 +135,11 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::events::{
-    DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, HttpResponsePost, ListenPost, ObjectEvent,
-    ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, HttpResponsePost, LinkMessagePost, ListenPost,
+    ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
     POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES,
-    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
-    SessionPost,
+    POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent,
+    PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -880,6 +880,15 @@ enum Command {
     PostShout {
         item: Uuid,
         text: String,
+    },
+    /// Post one `link_message` event to the held region-start session `item`
+    /// (Q243's delivery seam). As `PostRemoteData` it carries no reply and is
+    /// never blocked on, and an item the thread does not hold is dropped, as
+    /// the pin's `PostScriptEvent` answers false for an item its scheduler
+    /// does not run.
+    PostLinkMessage {
+        item: Uuid,
+        post: LinkMessagePost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -2192,6 +2201,23 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // queued at a reset leaves with the clear and reports
             // `FERROAN_RAN_EMAIL` (17).
             SessionPost::Email(_) => RanEvent::Email,
+            // The link-message kind is Q243's and arrived after this match was
+            // written: main's `clear_session_queues` enumerates the kinds the
+            // queue held when it was written, and this row added the seventh
+            // to the enum without touching the match, so git merged the two
+            // cleanly and the combination was the one non-exhaustive pattern
+            // the compile gate caught. The pin posts a message to every script
+            // of the targeted prim through the same posted-event path as every
+            // other kind: `llMessageLinked` builds one `EventParams` carrying
+            // the empty detect array its call passes (`LSLSystemAPI.cs`
+            // 3076-3089 at Pin10) and `PostObjectEvent` defers it to
+            // `DrainPrimLane`, which walks the prim's stored inventory and
+            // hands every LSL item the same params (`PhloxEngine.cs`
+            // 2022-2058, the walk at 2036-2044). `Reset` signals each queued
+            // `PostedEvent` and clears it whatever its kind (RuntimeState.cs
+            // 410-423), so a message still queued at a reset leaves with the
+            // clear and reports `FERROAN_RAN_LINK_MESSAGE` (19).
+            SessionPost::LinkMessage(_) => RanEvent::LinkMessage,
             // The response kind is Q372's and arrived after this match was
             // written. The pin's pump posts each completed request to every
             // script of the prim through `PostObjectEvent`, the same
@@ -2199,7 +2225,7 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // `PhloxEngine.cs` 1968-1971). `Reset` signals each queued
             // `PostedEvent` and clears it whatever its kind (RuntimeState.cs
             // 410-423), so a completion still queued at a reset leaves with
-            // the clear and reports `FERROAN_RAN_HTTP_RESPONSE` (19).
+            // the clear and reports `FERROAN_RAN_HTTP_RESPONSE` (20).
             SessionPost::HttpResponse(_) => RanEvent::HttpResponse,
         };
         dropped.push((event, false));
@@ -5205,6 +5231,50 @@ impl ScriptThread {
         self.submit(Command::PostShout { item, text })
     }
 
+    /// Post one `link_message` event to the held region-start session `item`
+    /// (Q243's delivery seam): the region posts one to every script of the
+    /// targeted prim, as the pin's `PostObjectEvent` posts to the prim's lane
+    /// and `DrainPrimLane` to every LSL item in it (`PhloxEngine.cs`
+    /// 1968-2043), and this is one of those posts. The event carries the
+    /// pin's four values and the empty detect array the call builds
+    /// (`LSLSystemAPI.cs` 3081-3083), joins the session's posted queue under
+    /// the queue's own admission, and makes the session runnable for its next
+    /// drive. A state with no `link_message` handler drops it at the delivery
+    /// point, as the pin's `FindEventHandler` null does
+    /// (`PhloxExecutionScheduler.cs` 1811).
+    ///
+    /// Unlike [`ScriptThread::post_listen`] this never waits, for the reason
+    /// [`ScriptThread::post_remote_data`] states: the post happens while the
+    /// script thread may sit inside a scene call whose answer the frame owes,
+    /// and a wait for admission would deadlock that call. An item the thread
+    /// does not hold is dropped on the command loop, as the pin's
+    /// `PostScriptEvent` answers false for an item the scheduler does not run
+    /// and its callers ignore the answer.
+    ///
+    /// The `str` is bounded before the command queues, under
+    /// `script.link-message-bytes`; the key is fixed at 16 bytes and the two
+    /// integers are the caller's own.
+    pub fn post_link_message(
+        &self,
+        item: Uuid,
+        post: LinkMessagePost,
+    ) -> Result<(), ScheduleError> {
+        let text_len = u64::try_from(post.text.len()).unwrap_or(u64::MAX);
+        if text_len > count(POST_LINK_TEXT_BYTES) {
+            refuse(
+                SCRIPT_LINK_MESSAGE_POST,
+                Kind::Hard,
+                count(POST_LINK_TEXT_BYTES),
+                text_len,
+                "link-message-post",
+            );
+            return Err(ScheduleError::Engine(
+                "link_message text exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostLinkMessage { item, post })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -7066,6 +7136,22 @@ fn script_main(
                         channel: DEBUG_CHANNEL,
                         message: text.into_bytes(),
                     }]));
+                }
+            }
+            Command::PostLinkMessage { item, post } => {
+                // The pin's `PostScriptEvent` answers false when the scheduler
+                // is gone or the item is not registered, and `DrainPrimLane`
+                // ignores the answer (`PhloxEngine.cs` 2022-2059): a script
+                // the region let go between the walk and the post loses the
+                // message with no readout, and this does the same. A queued
+                // event makes the session runnable for its next drive, and a
+                // session the lane holds is not woken, for the reason
+                // `Command::PostListen` states (P4.21).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::LinkMessage(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
                 }
             }
             Command::SessionState { item, reply } => {
@@ -10863,6 +10949,204 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 "the byte-past-cap post was not refused on its own cap: {error}"
             );
         }
+        thread.stop().unwrap();
+    }
+
+    /// The link-message text cap at its recorded size (Q243):
+    /// docs/LIMITS.md's `script.link-message-bytes` row holds 1,048,576 bytes,
+    /// the script-chunk buffer bound, and this test pins that number by literal
+    /// — a bound test built from the constant itself follows the constant up and
+    /// down and kills no mutation of it. The pin caps no link-message text:
+    /// `llMessageLinked` builds its `EventParams` from the caller's string
+    /// (`LSLSystemAPI.cs` 3076-3089 at Pin10) and the engine's script memory
+    /// limit is the only ceiling it has, so this is Ferroan's own bound on the
+    /// copy the frame makes once per posted prim. A post at the cap is accepted
+    /// (the item is not held, so the command loop drops it as the pin's pump
+    /// drops an unregistered item's post, `XmlRequest.cs` 121-126), one byte
+    /// past the cap is refused before the command queues on its own text, and
+    /// the refusal reports on `script.link-message-bytes` with the length that
+    /// would have been copied.
+    #[test]
+    fn the_link_message_text_cap_holds_at_its_recorded_size() {
+        assert_eq!(POST_LINK_TEXT_BYTES, 1_048_576);
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_link_message(
+                item(243),
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: Arc::from(vec![b'h'; 1_048_576]),
+                    key: [0x42; 16],
+                },
+            )
+            .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        let before = limit_hits("script.link-message-bytes", "refuse");
+        let error = thread
+            .post_link_message(
+                item(243),
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: Arc::from(vec![b'h'; 1_048_577]),
+                    key: [0x42; 16],
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("link_message text exceeds the cap")),
+            "the byte-past-cap post was not refused on its own cap: {error}"
+        );
+        assert!(
+            limit_hits("script.link-message-bytes", "refuse") > before,
+            "the refused post must report on script.link-message-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A link message posted behind a busy handler's sleep leaves with the
+    /// reset that wakes it as a dropped `LINK_MESSAGE` completion, under its
+    /// own ran code and never run (Q243's kind meeting Q245's queue clear).
+    /// The pin keeps one `EventQueue` per script and clears it whatever its
+    /// kind, signalling every queued `PostedEvent` on the way
+    /// (`RuntimeState.cs` 410-423 at Pin10), so a message still queued when
+    /// the script resets leaves without its handler running and the trace
+    /// carries the drop.
+    ///
+    /// This is the merge round's own proof. `clear_session_queues` enumerates
+    /// the kinds the posted queue held when Q245 wrote it, and this row added
+    /// the seventh to the enum without touching that match, so git merged the
+    /// two texts cleanly — the two-sided identity holds for this file — and
+    /// the combination was the one non-exhaustive pattern the compile gate
+    /// caught. The arm in that match is the re-applied half of the merge; a
+    /// wrong variant there names the wrong code in the dropped list and this
+    /// test goes red, which no other test in the workspace does.
+    ///
+    /// The shape is the one `a_reset_drops_the_posted_listen_queued_behind_the_sleep`
+    /// uses in `crates/ferroan-scripting/tests/reset_run.rs`, and the reason
+    /// for it is the head the drive delivers: a message posted while the
+    /// session waits in its start's sleep becomes that drive's head, and the
+    /// engine consumes it as delivered or dropped before Q245's clear runs, so
+    /// nothing is left for the clear to drop. A drive word that puts the
+    /// handler to sleep first leaves the message in the queue for the reset.
+    #[test]
+    fn a_reset_drops_the_posted_link_message_queued_behind_the_sleep() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            listen(integer channel, string name, key id, string message) {\
+                if (message == \"go\") { llSleep(0.3); llResetScript(); }\
+            }\
+            link_message(integer sender_num, integer num, string str, key id) {\
+                llSay(0, \"got \" + (string)num);\
+            }\
+        }";
+        let id = item(2431);
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                id,
+                asset(2431),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The drive word puts the handler to sleep, and the reset it wakes
+        // into is what clears the queues.
+        thread
+            .post_listen(id, 7, b"tester", [0x74; 16], b"go")
+            .unwrap();
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let state = thread
+                .session_state(id)
+                .unwrap()
+                .expect("the session is held");
+            if state.runstate == RunState::Sleeping {
+                break;
+            }
+            assert!(Instant::now() < until, "the handler never slept: {state:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        thread
+            .post_link_message(
+                id,
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: Arc::from(b"hello".to_vec()),
+                    key: [0x42; 16],
+                },
+            )
+            .unwrap();
+        let held = thread
+            .session_state(id)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(
+            held.queue,
+            vec!["LINK_MESSAGE"],
+            "the message did not queue behind the sleep"
+        );
+        // The sleep wakes into the reset, whose clear hands the drop over on
+        // its own note before the drive's, and the fresh state's entry then
+        // runs. Drain until the drop is seen and the channel goes quiet.
+        let mut ran: Vec<(RanEvent, bool)> = Vec::new();
+        let mut says: Vec<HostSay> = Vec::new();
+        let deadline = Instant::now() + NOTE_WAIT;
+        let mut idle = 0u32;
+        while !ran.contains(&(RanEvent::LinkMessage, false)) || idle < 10 {
+            assert!(
+                Instant::now() < deadline,
+                "the reset never handed over the drop: {ran:?}"
+            );
+            match notes.recv_timeout(Duration::from_millis(20)) {
+                Ok(RegionNote::Says(more)) => {
+                    says.extend(more);
+                    idle = 0;
+                }
+                Ok(RegionNote::Ran(entries)) => {
+                    ran.extend(entries);
+                    idle = 0;
+                }
+                Ok(RegionNote::Fault(text)) => panic!("the session faulted: {text}"),
+                Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+                Err(RecvTimeoutError::Timeout) => idle += 1,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(
+            ran.contains(&(RanEvent::LinkMessage, false)),
+            "the queued message did not leave with the reset's clear as a dropped LINK_MESSAGE completion: {ran:?}"
+        );
+        assert!(
+            !ran.contains(&(RanEvent::LinkMessage, true)),
+            "the queued message ran instead of leaving with the clear: {ran:?}"
+        );
+        assert!(
+            !says.iter().any(|line| line.message.starts_with(b"got")),
+            "the queued message reached its handler: {says:?}"
+        );
+        assert_eq!(
+            says,
+            vec![say(0, b"entered")],
+            "the reset's fresh state did not run its own entry alone"
+        );
+        let after = thread
+            .session_state(id)
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            after.queue.is_empty(),
+            "the posted queue still holds {:?} after the clear",
+            after.queue
+        );
         thread.stop().unwrap();
     }
 

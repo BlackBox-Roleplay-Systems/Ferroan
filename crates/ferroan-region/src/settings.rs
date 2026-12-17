@@ -101,14 +101,29 @@ pub fn region_info_model_for(
     settings: Option<&RegionSettings>,
     estate: Option<&ferroan_scene::StoredEstate>,
 ) -> ferroan_scene::RegionInfoModel {
-    ferroan_scene::RegionInfoModel::new(
+    let mut model = ferroan_scene::RegionInfoModel::new(
         &config.name,
         &config.handshake.product_name,
         config.agent_capacity,
         config.object_capacity,
         settings,
         estate,
-    )
+    );
+    // `EstateManagementModule.RegionLoaded` (122-123) folds the two
+    // `[EstateManagement]` ignore keys into the `EstateSettings` `DoDeny*`
+    // fields at region load, replacing their `true` initialisers
+    // (EstateSettings.cs 307-308), and the `DenyAnonymous`/`DenyMinors`
+    // getters (156-159, 236-239) fold the factor into the stored bit the
+    // estate word reads. `config`'s two keys are the pin's own reads
+    // (`estate_access_ignores` in config.rs), so the model carries the same
+    // factor the word must apply: a stock region — the shipped ini's keys
+    // commented out (636-645) — stores the bits and does not answer them,
+    // and the parcel gate folds the same two keys the same way for the
+    // edit path. The fixture's two `DoDeny=false` rows measure the
+    // suppression on the pin's own property.
+    model.estate.do_deny_minors = !config.estate_ignore_minors;
+    model.estate.do_deny_anonymous = !config.estate_ignore_anonymous;
+    model
 }
 
 #[cfg(test)]

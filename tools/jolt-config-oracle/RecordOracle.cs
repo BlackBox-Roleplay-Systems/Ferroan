@@ -120,6 +120,19 @@
 // It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
 // rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
 // integrated channel and the pin's own summary figures (BoatOracle.cs).
+// It also writes script-force.txt: the pin's script-force path on a real
+// JoltScene - the region-axes vectors through the engine's capped
+// ApplyForce/ApplyTorque, the prim-axes vectors through the
+// ScriptForceStepProvider's per-slice impulses, the clear that detaches it,
+// the two recreations that drop and re-arm it, and the absurd vectors both
+// paths cut to the speed-cap impulses, each beat carrying the live backend
+// state, the provider count, the collision-slice count, the armed flag, the
+// body handle and the awake flag (ScriptForceOracle.cs).
+// It also writes carturn.txt (Q162, P3.20c): the harness carturn scenario at
+// physics rate 0 with the shipped [Jolt] section - the stock InWorldz car with
+// its motor and angular motor held for the hold and released, the angular
+// motor's integrated ramp and decay, and the pin's own summary figures
+// (CarTurnOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -333,6 +346,10 @@ static partial class RecordOracle
         // new radius with the old shape gone.
         manifest.Append("avatar-size").Append('\n');
         manifest.Append("boat").Append('\n');
+        manifest.Append("script-force").Append('\n');
+        // Q162 (P3.20c): the carturn recording — the angular motor and banking's
+        // integrated channel, shared with P3.22a (Q165).
+        manifest.Append("carturn").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -579,6 +596,13 @@ static partial class RecordOracle
         string boat = BoatText();
         RejectMachinePaths(boat, reference);
         File.WriteAllText(Path.Combine(directory, "boat.txt"), boat);
+        string scriptForce = ScriptForceText();
+        RejectMachinePaths(scriptForce, reference);
+        File.WriteAllText(Path.Combine(directory, "script-force.txt"), scriptForce);
+        // Q162 (P3.20c): the carturn channel, the angular motor's integrated run.
+        string carturn = CarTurnText();
+        RejectMachinePaths(carturn, reference);
+        File.WriteAllText(Path.Combine(directory, "carturn.txt"), carturn);
     }
 
 

@@ -341,6 +341,9 @@ pub enum RanEvent {
     /// dropped post — no handler, or a state change took it — leaves no ran
     /// entry, as the pin's trace never runs a dropped event.
     OnRez,
+    /// A posted `link_message` event ran to completion (Q243): one of the
+    /// targeted prim's scripts took the message the region posted to it.
+    LinkMessage,
     /// A posted `http_response` event ran to completion (Q372): the
     /// completed request the frame's pump posted from the module's drained
     /// queue, the script's handler reading the request id, the status, the
@@ -348,7 +351,7 @@ pub enum RanEvent {
     /// (`AsyncCommand/Plugins/HttpRequest.cs` 58-115 at Pin10). The pin runs
     /// it through the same posted-event pipeline as the dataserver and email
     /// events, and the engine reports its completion with the ran code this
-    /// row's shim writes for it (`executor.cpp` 9460-9462).
+    /// row's shim writes for it (`executor.cpp` 9537-9539).
     HttpResponse,
 }
 
@@ -385,12 +388,13 @@ impl RanEvent {
             | Self::Dataserver
             | Self::Email
             | Self::OnRez
+            | Self::LinkMessage
             | Self::HttpResponse => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these nineteen). The
+    /// (the drive's own completion list only carries these twenty). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -412,7 +416,8 @@ impl RanEvent {
             16 => Some(Self::Dataserver),
             17 => Some(Self::Email),
             18 => Some(Self::OnRez),
-            19 => Some(Self::HttpResponse),
+            19 => Some(Self::LinkMessage),
+            20 => Some(Self::HttpResponse),
             _ => None,
         }
     }
@@ -452,6 +457,7 @@ impl fmt::Display for RanEvent {
             Self::Dataserver => "DATASERVER",
             Self::Email => "EMAIL",
             Self::OnRez => "ON_REZ",
+            Self::LinkMessage => "LINK_MESSAGE",
             Self::HttpResponse => "HTTP_RESPONSE",
         })
     }
@@ -2405,6 +2411,11 @@ fn region_continue_inner(
         head_ds_key,
         head_ds_data,
         head_ds_data_len,
+        head_lm_sender,
+        head_lm_num,
+        head_lm_text,
+        head_lm_text_len,
+        head_lm_key,
         head_hr_key,
         head_hr_key_len,
         head_hr_status,
@@ -2436,6 +2447,11 @@ fn region_continue_inner(
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2466,6 +2482,11 @@ fn region_continue_inner(
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2496,6 +2517,11 @@ fn region_continue_inner(
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2529,6 +2555,11 @@ fn region_continue_inner(
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2559,6 +2590,52 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+        }
+        // A link-message head (Q243) carries the sender's link number, the
+        // message number, the text and the key. Its kind is 7: the rows were
+        // cut apart and each claimed the next free kind, and main's is the
+        // published one each time — Q375's dataserver event holds 5 and
+        // Q273a's email event holds 6 — so this row takes the next free kind,
+        // 7 (FERROAN_HEAD_LINK_MESSAGE in `ferroan_executor.h`).
+        Some(crate::events::PostRef::LinkMessage(link)) => {
+            head_kind = 7;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_lm_sender = link.sender_link;
+            head_lm_num = link.num;
+            head_lm_text = link.text.as_ptr();
+            head_lm_text_len = link.text.len();
+            head_lm_key = link.key.as_ptr();
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2569,11 +2646,12 @@ fn region_continue_inner(
         // and the body the module's pump posted to the prim's scripts. The
         // metadata list the pin's post builds is always empty
         // (HttpRequest.cs 94-100 at Pin10), so the arm carries no slot for
-        // it and the shim's push writes the empty table. Kind 7 — Q273a's
-        // email head took 6 by the time this merge landed
+        // it and the shim's push writes the empty table. Kind 8 — Q243's
+        // link-message head took 7 as main's published kind by the time
+        // this merge landed, so this row moved to the next free kind
         // (FERROAN_HEAD_HTTP_RESPONSE in `ferroan_executor.h`).
         Some(crate::events::PostRef::HttpResponse(http)) => {
-            head_kind = 7;
+            head_kind = 8;
             head_channel = 0;
             head_name = core::ptr::null();
             head_name_len = 0;
@@ -2596,6 +2674,11 @@ fn region_continue_inner(
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = http.request_id.as_ptr();
             head_hr_key_len = http.request_id.len();
             head_hr_status = http.status;
@@ -2606,7 +2689,8 @@ fn region_continue_inner(
         // object or dataserver payload: its five values ride the packed
         // buffer below, which the boundary checks for its own kind
         // (FERROAN_HEAD_EMAIL in `ferroan_executor.h`, kind 6 — Q375's
-        // dataserver event holds 5, and Q272's object event holds 4).
+        // dataserver event holds 5, Q272's object event holds 4, and Q243's
+        // link message holds 7).
         Some(crate::events::PostRef::Email(_)) => {
             head_kind = 6;
             head_channel = 0;
@@ -2631,6 +2715,11 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2661,6 +2750,11 @@ fn region_continue_inner(
             head_ds_key = core::ptr::null();
             head_ds_data = core::ptr::null();
             head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
             head_hr_key = core::ptr::null();
             head_hr_key_len = 0;
             head_hr_status = 0;
@@ -2716,12 +2810,13 @@ fn region_continue_inner(
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
-    // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_KEY_BYTES` and
+    // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
+    // for a link message's text, Q243, `POST_KEY_BYTES` and
     // `POST_HTTP_BODY_BYTES` for an http_response, Q372), checked when the
-    // event was posted, and `EMAIL_POST_BYTES` plus its twenty bytes of
+    // event was posted, and at `EMAIL_POST_BYTES` plus its twenty bytes of
     // headers for an email, Q273a, checked when the event was posted and
-    // again at the boundary. An object head's `head_count` is the detect record
-    // count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
+    // again at the boundary. An object head's `head_count` is the detect
+    // record count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
     // `head_event` is one the shim checks against the engine's
     // touch-to-land-collision range; the three `head_pos_*` floats are the
     // post's vector argument and hold finite values the post checked.
@@ -2762,6 +2857,11 @@ fn region_continue_inner(
             head_ds_data_len,
             head_email,
             head_email_len,
+            head_lm_sender,
+            head_lm_num,
+            head_lm_text,
+            head_lm_text_len,
+            head_lm_key,
             head_hr_key,
             head_hr_key_len,
             head_hr_status,
@@ -5207,6 +5307,11 @@ unsafe extern "C" {
         head_ds_data_len: usize,
         head_email: *const u8,
         head_email_len: usize,
+        head_lm_sender: i32,
+        head_lm_num: i32,
+        head_lm_text: *const u8,
+        head_lm_text_len: usize,
+        head_lm_key: *const u8,
         head_hr_key: *const u8,
         head_hr_key_len: usize,
         head_hr_status: i32,
