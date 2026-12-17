@@ -24,14 +24,18 @@
 //! (`LSLSystemAPI.cs` 691-697), before the queue clears and the fresh
 //! `state_entry` runs (`ResetNow`, `PhloxExecutionScheduler.cs` 841-902).
 //!
-//! Four runs, each on a fresh thread with its own hook recording:
+//! Five runs, each on a fresh thread with its own hook recording:
 //!
 //! 1. a chat-driven `llResetScript` fires the hook once, with the part's
 //!    local id and the item, and the fresh `state_entry` runs after it;
 //! 2. a state change fires nothing — the recorded says prove the change
 //!    ran, so the empty recording is the pin's StateChange arm;
 //! 3. a killed script fires nothing — the `Killed` note proves the kill ran;
-//! 4. a session started without a part local fires nothing at its reset —
+//! 4. a kill on a later drive fires nothing either — the same mechanism
+//!    with a sleep before it, so the kill lands on the resume drive through
+//!    the held session's fault close, the site a held session's fault and
+//!    kill notes ride;
+//! 5. a session started without a part local fires nothing at its reset —
 //!    the double `entry` says prove the reset ran, so the empty recording
 //!    is the local gate, not an unreset session.
 //!
@@ -110,6 +114,21 @@ state quiet {
 const KILL_SCRIPT: &str = r#"default {
     state_entry() {
         llSay(0, "before");
+        integer m = (integer)(llGetTime() * 0.0);
+        llModPow(1, 0, m);
+        llSay(0, "after");
+    }
+}
+"#;
+
+/// The kill script with the sleep before the fatal call, as the int-kill
+/// recording's later-drive sibling carries: the sleep parks the start, and
+/// the drive the scheduler resumes it with meets the kill — the held
+/// session's fault close, not the first drive inside the start.
+const LATER_KILL_SCRIPT: &str = r#"default {
+    state_entry() {
+        llSay(0, "before");
+        llSleep(0.05);
         integer m = (integer)(llGetTime() * 0.0);
         llModPow(1, 0, m);
         llSay(0, "after");
@@ -396,7 +415,53 @@ fn a_killed_script_fires_nothing() {
     session.stop();
 }
 
-/// 4. A session without a part local releases nothing at its reset: the
+/// 4. A kill on a later drive fires nothing: the sleep parks the start and
+///    the resume drive meets the kill, so the notes ride the held session's
+///    fault close — the shared site every delivery path's fault and kill
+///    notes go through. The pin releases no HTTP there either
+///    (`TerminateWithError`, `PhloxExecutionScheduler.cs` 3452-3476), and
+///    this is the run that guards the adjudication at that site: a release
+///    wired into the fault close reddens here while the start-path kill run
+///    above stays green.
+#[test]
+fn a_kill_on_a_later_drive_fires_nothing() {
+    let mut session = Session::start(LATER_KILL_SCRIPT, 0x372_0036, Some(7));
+    session.settle();
+    assert!(
+        !session.killed,
+        "the start did not park on its sleep: said {:?}",
+        session.said
+    );
+    assert_eq!(
+        session.said,
+        ["before".to_string()],
+        "the parked drive said past its sleep: {:?}",
+        session.said
+    );
+    // The frozen clock steps past the sleep's deadline and the pump resumes
+    // the session; the resume drive meets the kill.
+    session.now += 1_000;
+    session.settle();
+    assert!(
+        session.killed,
+        "the resume drive did not meet the kill: said {:?}",
+        session.said
+    );
+    assert_eq!(
+        session.said,
+        ["before".to_string()],
+        "the killed script said past the kill: {:?}",
+        session.said
+    );
+    assert!(
+        session.fired().is_empty(),
+        "the later-drive kill fired the release hook: {:?}",
+        session.fired()
+    );
+    session.stop();
+}
+
+/// 5. A session without a part local releases nothing at its reset: the
 ///    reset ran — the double `entry` says — and the hook stays empty, the
 ///    local gate rather than an unreset session. A restored session carries
 ///    no part local either, holding no request, its scene calls being
