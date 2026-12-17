@@ -12,8 +12,8 @@
 //! is the run that produces them.
 //!
 //! [`HTTP_CAPPED_DELAY_MS`] sits behind that one switch at two of the handler's
-//! three reads: the throttle refusal's (`frame.rs` 18132) and the capped start's
-//! (18330). Both are driven here, on and off, through the region-start path the
+//! three reads: the throttle refusal's (`frame.rs` 19083) and the capped start's
+//! (19286). Both are driven here, on and off, through the region-start path the
 //! production start runs and the real bridge, so a handler that dropped a guard
 //! parks 80 ms with the switch off and one that dropped the sleep parks nothing
 //! with it on. Each pair is the control for the other: the same call, the same
@@ -41,7 +41,7 @@
 //! compared the way `notecard_replay.rs` 1792 compares a recorded wake.
 //!
 //! What this does not reach is the handler's first read — the queue-pressure
-//! park at `frame.rs` 18097-18113, which needs a genuinely full queue and the
+//! park at `frame.rs` 19047-19063, which needs a genuinely full queue and the
 //! frame exposes no public post to fill one with. `http_pressure.rs`'s module
 //! doc records that gap and carries `queue_pressure_sleep`'s own readings; with
 //! no script runtime the depth reads `None` and the park is none either way, so
@@ -251,7 +251,7 @@ fn stored_part(local: u128) -> (ObjectPart, RegionScriptItem) {
 
 /// A frame with the engine's switch set, holding the two parts and their items.
 /// The switch is the frame's own reading of `[InWorldz.Phlox]
-/// HttpInFlightThrottle` (`frame.rs` 4011, 4036) taken through the public
+/// HttpInFlightThrottle` (`frame/scene_open.rs` 192, 353) taken through the public
 /// constructor the region's start uses, so the test turns the real key and not a
 /// test-only field — the way the pin's harness sets it
 /// (`Sleeps.cs` 218: `cfg.Configs["InWorldz.Phlox"].Set(...)`).

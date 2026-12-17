@@ -192,7 +192,7 @@ pub struct ScriptHttpRequestDoor {
     /// caps nothing and sleeps nothing — the sleep side is the frame's own.
     /// Ferroan's reading of that key is
     /// `ferroan_scripting::EngineThrottles::http_in_flight_throttle`, which the
-    /// scene takes once per open (`frame.rs` 4011, 4036); whoever mounts this
+    /// scene takes once per open (`frame/scene_open.rs` 192, 353); whoever mounts this
     /// door passes that field and not a second reading of the config, so the
     /// two sides cannot disagree about the switch. Nothing mounts it in
     /// production until the transport row does (`docs/found/Q372.md`), which is
