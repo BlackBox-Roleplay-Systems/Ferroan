@@ -94,9 +94,18 @@ const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
 /// `AssetType.LSLText`: the asset type a script's own inventory item carries,
-/// the one check the pin's `GetInventorySelf` makes on the item it finds
-/// (`TaskInventoryItem.Type`, `LSLSystemAPI.cs` 544 at Pin10 — Q476).
-const ASSET_TYPE_LSL_TEXT: i32 = 10;
+/// the check the pin makes on the item it finds in `GetInventorySelf`
+/// (`TaskInventoryItem.Type`, `LSLSystemAPI.cs` 544 at Pin10 — Q476) and in
+/// `DrainPrimLane`'s link-message walk (`PhloxEngine.cs` 2042 — Q243). It is
+/// the **asset-type** column (`TaskInventoryItem.Type`, filled from the
+/// `assetType` column at `SQLiteSimulationData.cs` 1979), not the
+/// inventory-type column beside it, and the two are independent: the object
+/// XML carries `<InvType>` and `<Type>` as separate elements
+/// (`SceneObjectSerializer.cs` 557, 569). The value is `AssetType.LSLText`
+/// itself, read from the OpenMetaverse assembly the harness links (Q476's
+/// probe; `fixtures/script-oracle/animation.txt`'s `atype lsltext 10` head
+/// line).
+pub(crate) const ASSET_TYPE_LSL_TEXT: i32 = 10;
 
 /// The grant one task-inventory row carries, as the pin's `GetInventorySelf`
 /// reads it (Q476): the row with the given item id whose asset type is
