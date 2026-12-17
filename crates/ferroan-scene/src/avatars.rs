@@ -203,6 +203,13 @@ pub enum AvatarPacket {
     /// circuit carries it reliable and zero-coded like the other task
     /// packets.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateCovenantInformation` (Q724): the `EstateCovenantReply` (204)
+    /// the (203) `EstateCovenantRequest` answers, built by
+    /// [`crate::region_info::RegionInfoModel::estate_covenant_reply`] from the
+    /// live model. C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6688), like the `RegionInfo` above; the template
+    /// marks it `Unencoded`, so the circuit carries it reliable and plain.
+    EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends, built by the region's installed
     /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and

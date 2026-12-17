@@ -1048,6 +1048,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetTerrainHeights(_)
             | SceneCall::SetRegionTerrain(_)
             | SceneCall::RefreshMapVisibility
+            | SceneCall::ChangeEstateCovenant(_)
+            | SceneCall::EstateCovenantRequest
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
@@ -1397,6 +1399,90 @@ async fn a_fed_parcel_info_reply_is_the_pinned_datagram() {
     // own, so the four sequence bytes are the part not compared.
     assert_eq!(raw[0], pinned[0], "the flags byte");
     assert_eq!(raw[5..], pinned[5..], "the id and body");
+}
+
+/// Q724: the `EstateCovenantReply` (204) the region frame puts on the feed
+/// leaves with the pinned packet's flags and body. The pinned bytes are the
+/// oracle's own `ToBytes()` for the packet class —
+/// `fixtures/region-write/cases/covenantreply.txt`, the `covenantreply` rows, the pin's
+/// `SendEstateCovenantInformation` (`LLClientView.cs` 6679-6689) over
+/// libopenmetaverse `a3596616c`'s `EstateCovenantReplyPacket`
+/// (`_Packets_.cs` 36303-36379) — with the sequence zeroed the way the pin's
+/// fresh `ToBytes` leaves it. The same compare
+/// `a_fed_parcel_info_reply_is_the_pinned_datagram` makes: each row decodes
+/// into the message, the circuit re-encodes it, and the flags byte and
+/// everything after the four sequence bytes must match.
+///
+/// Seven of the nine recorded rows round-trip. The two that do not are the
+/// pin's own length wrap: `name_255` and `name_300` carry 256 and 301 name
+/// bytes under a length byte of 0 and 45 — `(byte)EstateName.Length` at
+/// `_Packets_.cs` 36351, TB298's shape at its third call site — which a
+/// decoder reads as an empty name with the rest of the text standing in for
+/// the owner. Ferroan's `text_field` cut never produces such a datagram, so
+/// there is nothing to compare there; the rows stay in the fixture as the
+/// pin's recorded form.
+#[tokio::test(start_paused = true)]
+async fn a_fed_estate_covenant_reply_is_the_pinned_datagram() {
+    use ferroan_protocol::msgs::EstateCovenantReply;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/region-write/cases/covenantreply.txt");
+    let text = std::fs::read_to_string(path).unwrap();
+    let pinned_for = |name: &str| -> Vec<u8> {
+        let prefix = format!("covenantreply {name} -> ");
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("the fixture carries the {name} row"));
+        let hex = line.rsplit(" -> ").next().unwrap();
+        (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+            .collect()
+    };
+
+    for name in [
+        "default",
+        "negative_stamp",
+        "zero_fields",
+        "empty_name",
+        "wide_name",
+        "name_254",
+        "nul_name",
+    ] {
+        let pinned = pinned_for(name);
+        let message: EstateCovenantReply = parse_packet(&pinned).unwrap().decode().unwrap();
+
+        let source = Arc::new(BlockFeed::default());
+        source
+            .packets
+            .lock()
+            .unwrap()
+            .push(crate::AvatarPacket::EstateCovenantReply(Box::new(message)));
+        let arrival = ArrivalConfig {
+            updates: Some(crate::EntityFeed {
+                updates: source,
+                wake: Arc::new(Notify::new()),
+            }),
+            ..ArrivalConfig::default()
+        };
+        let mut state = State::new(captured_config(), arrival);
+        state.peer = Some(peer());
+        let blob = ferroan_bot::throttle::initial_throttle_bytes();
+        state.throttle.set_throttles(&blob, 1.0);
+        let io = FakeIo::default();
+        state.maintain(&io).await.unwrap();
+        release_throttled(&mut state, &io).await;
+        let sent = io.sent.lock().unwrap();
+        let replies: Vec<&Vec<u8>> = sent
+            .iter()
+            .filter(|bytes| parse_packet(bytes).unwrap().id == EstateCovenantReply::ID)
+            .collect();
+        assert_eq!(replies.len(), 1, "the {name} row leaves once");
+        let raw = replies[0];
+        assert_eq!(raw[0], pinned[0], "the {name} row's flags byte");
+        assert_eq!(raw[5..], pinned[5..], "the {name} row's id and body");
+    }
 }
 
 /// Q616a: the `RegionInfo` packet leaves with the circuit's own session, through
@@ -7069,6 +7155,231 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
     assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
+}
+
+/// The 260 `estatechangecovenantid` packet posts the converted covenant ids.
+/// The case in `HandleEstateOwnerMessage` (`LLClientView.cs` 11137-11146)
+/// gates on `CanIssueEstateCommand` at 11138 — the region's login-scene
+/// closure owns that gate, not the circuit — then walks the packet's
+/// parameter blocks in order (`foreach` at 11140), converts each with
+/// `new UUID(Utils.BytesToString(block.Parameter))` (11142) and fires the
+/// event once per block (11143). A block that throws ends the walk: the
+/// exception escapes the `foreach` to the job queue, so the blocks after it
+/// never fire, and the handler's own assignments run once per surviving
+/// block — the last id the walk converts is the one the model holds.
+/// A packet whose AgentData does not name this circuit is dropped before the
+/// handler (the pin's `NeedValidateIDs` check, `LLUDPServer.cs` 1327-1331),
+/// an empty packet posts nothing (the `foreach` fires the handler zero
+/// times), and another method name posts nothing.
+#[tokio::test]
+async fn estate_owner_message_estatechangecovenantid_posts_converted_ids() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"estatechangecovenantid".to_vec();
+    // The oracle's `covenant260 uuid [hyphenated]` row's id, which the
+    // `[plain]` row shows the same bytes convert to without the hyphens.
+    let hyphenated = Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c975").unwrap();
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec(),
+        });
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The matching packet posts the one converted id.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // A second block posts both ids in packet order, the plain form and the
+    // hyphenated one converting to the same id.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"b8d3965aad78bf43699bbff8eca6c975".to_vec(),
+        });
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // A block that throws ends the walk: the two good blocks post, and the
+    // block after the throwing one never does.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"not-a-uuid".to_vec(),
+        });
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"00000000-0000-0000-0000-0000000000d3".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // An empty packet posts nothing: the pin's `foreach` fires the handler
+    // zero times.
+    message.param_list.clear();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing. `getinfo` is not one any more: Q715
+    // gave it the pin's case (11024-11029), so it posts `EstateInfoRequest`,
+    // which `estate_info_request_posts_the_invoice` below carries on its own.
+    message.method_data.method = b"unknownmethod".to_vec();
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 3, "the matching packets post, one each");
+    let SceneCall::ChangeEstateCovenant(ids) = &seen[0] else {
+        panic!("not a ChangeEstateCovenant post");
+    };
+    assert_eq!(ids.as_slice(), &[hyphenated]);
+    let SceneCall::ChangeEstateCovenant(ids) = &seen[1] else {
+        panic!("not a ChangeEstateCovenant post");
+    };
+    assert_eq!(ids.as_slice(), &[hyphenated, hyphenated]);
+    let SceneCall::ChangeEstateCovenant(ids) = &seen[2] else {
+        panic!("not a ChangeEstateCovenant post");
+    };
+    assert_eq!(
+        ids.as_slice(),
+        &[hyphenated, hyphenated],
+        "the walk stopped at the throwing block"
+    );
+}
+
+/// The (203) `EstateCovenantRequest` posts for any client: the pin's
+/// `HandleEstateCovenantRequest` (`LLClientView.cs` 11358-11362, registered
+/// at 8642) casts the packet and reads nothing of it — no estate gate and no
+/// permission check runs before `SendEstateCovenantInformation` answers — and
+/// the frame's request path is likewise ungated. The packet's
+/// `NeedValidateIDs` check still runs (`LLUDPServer.cs` 1327-1331): a packet
+/// whose AgentData does not name this circuit is dropped before the handler.
+#[tokio::test]
+async fn estate_covenant_request_posts_for_any_client() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut request = ferroan_protocol::msgs::EstateCovenantRequest::default();
+    // A mismatched session never reaches the handler.
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&request, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
+    // The matching packet posts the request.
+    request.agent_data.session_id = expect.session_id;
+    let bytes = wire(&request, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        matches!(seen.as_slice(), [SceneCall::EstateCovenantRequest]),
+        "the request posted, got {seen:?}"
+    );
 }
 
 /// `RequestRegionInfo` (141, Q714) posts the call and carries nothing else.
