@@ -14829,9 +14829,9 @@ impl RegionScene {
     /// type `code`. A type that leaves the controller inactive unwinds the
     /// registration and destroys the controller, as 2324-2331 does; a type
     /// that makes it active registers it with the per-frame drive
-    /// (`RegisterVehicle`, 2508-2514).
+    /// (`JoltScene.RegisterVehicle`, 2508-2514).
     ///
-    /// `ApplyVehicleBodyParams` (2755-2768) is ported in part by Q162
+    /// `ApplyVehicleBodyParams` (2755-2767) is ported in part by Q162
     /// (P3.20c): [`RegionScene::apply_vehicle_body_params`] applies the
     /// `LinearCast` motion quality and the zero gravity factor a registered
     /// vehicle's body carries, and [`RegionScene::restore_vehicle_body_params`]
@@ -14887,9 +14887,10 @@ impl RegionScene {
             // body params; Q162 (P3.20c) ports the portable part of them.
             self.apply_vehicle_body_params(local);
         } else {
-            // `UnregisterVehicle` (2516-2519) and the controller's destruction
+            // `JoltScene.UnregisterVehicle` (2516-2519) and the controller's
+            // destruction
             // (2328-2330): the attachment leaves with the provider, and the
-            // body goes back to the prim's own physics (2323, 2792-2812).
+            // body goes back to the prim's own physics (2324-2331, 2794-2810).
             if let Some(index) = self.vehicles.iter().position(|host| host.local == local) {
                 let host = self.vehicles.remove(index);
                 if let Some(attachment) = host.attachment {
@@ -14901,7 +14902,7 @@ impl RegionScene {
         true
     }
 
-    /// `JoltPrim.ApplyVehicleBodyParams` (2755-2768, Pin9), the portable part
+    /// `JoltPrim.ApplyVehicleBodyParams` (2755-2767, Pin9), the portable part
     /// (Q162, P3.20c): an active vehicle's body runs `LinearCast` —
     /// `SetBodyContinuousCollision(On)` maps to `MotionQuality.LinearCast`
     /// (`JoltPhysicsBackend.cs` 2896, Pin9) — and holds a zero gravity factor
@@ -14942,7 +14943,7 @@ impl RegionScene {
         }
     }
 
-    /// `JoltPrim.RestoreVehicleBodyParams` (2792-2812, Pin9), the portable part
+    /// `JoltPrim.RestoreVehicleBodyParams` (2794-2810, Pin9), the portable part
     /// (Q162, P3.20c): the body goes back to `Discrete` motion quality, as
     /// every created body carries, and to the prim's own script gravity factor
     /// — the one its creation wrote (`ScriptGravityFactor`, 1813-1820). The
@@ -46726,7 +46727,7 @@ mod tests {
 
     /// Q162: the body params the vehicle type puts on and takes off -
     /// `ApplyVehicleBodyParams` and `RestoreVehicleBodyParams`
-    /// (`JoltPrim.cs` 2755-2768, 2792-2812): registration zeroes the body's
+    /// (`JoltPrim.cs` 2755-2767, 2794-2810): registration zeroes the body's
     /// gravity factor until the controller's first step share writes its own,
     /// and the clear gives the prim's own script factor back. The motion
     /// quality half is unobservable at these speeds - the carturn recording
@@ -46778,11 +46779,11 @@ mod tests {
         );
         assert_eq!(
             applied, 0.0,
-            "the registration zeroes the body's factor (2762)"
+            "the registration zeroes the body's factor (2761)"
         );
         assert_eq!(
             restored, before,
-            "the clear gives the prim's own factor back (2808)"
+            "the clear gives the prim's own factor back (2807)"
         );
     }
 
@@ -46802,7 +46803,7 @@ mod tests {
     /// on the AvatarQuery layer, which "collides with NOTHING - no push, no
     /// contacts", and says so itself — "a query-only marker never enters the
     /// solve" (3084-3090), the stamp's own comment reading "A sensor or an
-    /// avatar's query marker touches nothing solid" (1618-1619). No manifold
+    /// avatar's query marker touches nothing solid" (1618-1620). No manifold
     /// for a marker pair therefore reaches the callback in the pin or here, so
     /// the skip is defensive in both. Measured, not assumed: dropping both
     /// `is_marker` terms leaves this test green, and the whole suite with it
