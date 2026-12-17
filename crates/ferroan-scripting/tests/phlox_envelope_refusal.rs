@@ -87,13 +87,8 @@ fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
 /// before the call returns, and the read ends at the first empty one.
 fn drained_notes(notes: &Receiver<RegionNote>) -> Vec<RegionNote> {
     let mut seen = Vec::new();
-    loop {
-        match notes.recv_timeout(DRAIN) {
-            Ok(note) => seen.push(note),
-            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break;
-            }
-        }
+    while let Ok(note) = notes.recv_timeout(DRAIN) {
+        seen.push(note);
     }
     seen
 }

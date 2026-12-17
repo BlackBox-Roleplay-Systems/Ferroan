@@ -164,8 +164,9 @@ internal static partial class Program
 
         // The fixture's envelope: the same writer over the captured state with
         // the four run-varying fields pinned, so the fixture regenerates byte
-        // for byte. The pinned literals are UTC-kind so no host time zone
-        // enters the blob.
+        // for byte. The pinned literals keep the captured values' own Kind, so
+        // the serializer sees what it always sees and the date itself never
+        // moves between runs.
         captured.StateCapturedOn = Pinned(captured.StateCapturedOn);
         captured.NextWakeup = Pinned(captured.NextWakeup);
         captured.TimerLastScheduledOn = Pinned(captured.TimerLastScheduledOn);
