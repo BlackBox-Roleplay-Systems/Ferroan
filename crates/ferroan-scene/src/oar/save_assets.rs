@@ -1337,12 +1337,26 @@ fn as_uuid(value: &ferroan_llsd::Llsd) -> Option<Uuid> {
 /// bytes.
 ///
 /// The pin's two `while` loops each `break` on their first iteration (931–936
-/// and 941–946), so they are the `if` they read as: an escaped `<` or `>`
-/// advances the slice once and is then taken at face value. The escape
-/// handling's own arithmetic is the pin's — after `SubUTF8Self(st + 1)` the
-/// `st` it increments still names the position in the slice it advanced past —
-/// and is reproduced rather than corrected, because a corrected scan finds
-/// nodes the pin does not.
+/// and 941–946), so each is the `if` it reads as. The first is reproduced: an
+/// escaped `<` advances the slice once and the scan goes on past it.
+///
+/// The second is not, deliberately, and
+/// [docs/found/Q679.md](../../../../docs/found/Q679.md) records the difference.
+/// The pin tests `data[st - 1]` after incrementing
+/// `st`, and `st` still names the position in the slice the first loop may have
+/// advanced — so on ordinary input it re-tests the `<` it just consumed and the
+/// branch never runs, and after an advance it indexes a byte unrelated to `>`.
+/// This tests the byte before the `>` it found. The two agree on the node
+/// header the pin's own serializer writes — `WriteUUID`
+/// (`SceneObjectSerializer.cs` 1843–1851) nests `<UUID>` directly inside
+/// `CollisionSound`, `SoundID`, `SculptTexture` and the task inventory's
+/// `AssetID`, with no text and no escape between — and they part on a `>` in
+/// the text before the next `<`, and on a backslash before the header's `<` or
+/// `>`. Which the pin answers on those needs `osUTF8Slice`'s own source, which
+/// is not in the pin's tree (`docs/tranquillity-bugs/tb343-the-scan-runs-for.md`
+/// names libopenmetaverse at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` as the
+/// only place), so the scan stays the readable one and the parting is recorded
+/// rather than reproduced from an index the pin does not explain.
 struct NodeCursor<'a> {
     data: &'a [u8],
     at: usize,
@@ -1531,6 +1545,42 @@ where
         );
     }
     (members, write)
+}
+
+/// The `(id, type)` list [`crate::oar::save::save_oar`] takes as its `assets`
+/// argument: every gathered id with the type its `assets/` member is named by.
+///
+/// The name comes from the type the asset service answered, not the one the
+/// gatherer assumed. `AssetsRequest.Execute` (`AssetsRequest.cs` 163–168)
+/// overwrites `asset.Type` only when the gathered type is `Unknown`, and
+/// `AssetsArchiver.WriteData` (`AssetsArchiver.cs` 120–140) looks the extension
+/// up by that field (125) — so the member is named by the fetched type, with
+/// the gathered-`Unknown` overwrite as the only replacement.
+/// [`request_assets`] applies that rule to every id it fetched and keeps the
+/// result in [`SavedAsset::type_code`]; this puts it back over the gather's own
+/// list so the member plan and the fetch name one member one way.
+///
+/// An id the service answered nothing for keeps the gatherer's type. The pin
+/// writes no member for it (146–150) and so names nothing, and the name is
+/// carried only so the plan still lists every gathered id and `save_oar`'s
+/// `assets_missing` can report it.
+///
+/// The gather's own list is **not** the naming list. Handing it to `save_oar`
+/// names a member by the type the gatherer assumed, which is not the type the
+/// pin names it by whenever the service answers another one; the two rules then
+/// stand apart and the archive carries the wrong name.
+pub fn asset_naming(gathered: &[(Uuid, i8)], members: &[SavedAsset]) -> Vec<(Uuid, i8)> {
+    let fetched: std::collections::HashMap<Uuid, i8> = members
+        .iter()
+        .map(|member| (member.id, member.type_code))
+        .collect();
+    gathered
+        .iter()
+        .map(|&(id, gathered_type)| {
+            let type_code = fetched.get(&id).copied().unwrap_or(gathered_type);
+            (id, type_code)
+        })
+        .collect()
 }
 
 /// `AssetsArchiver.LOG_ASSET_LOAD_NOTIFICATION_INTERVAL` (46).

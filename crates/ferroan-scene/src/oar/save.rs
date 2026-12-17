@@ -602,12 +602,16 @@ fn indent(out: &mut String, depth: u32) {
 /// assets.
 ///
 /// `assets` is what [`crate::oar::save_assets::UuidGatherer`] gathered, in gather
-/// order, and the `assets/` members go last because
-/// `ArchiveWriteRequest.Save` writes them after `ForEachScene` has written
-/// every region's members (168–200). An empty `assets` is the whole of
-/// `--noassets`'s effect on the layout: `ArchiveOneRegion` gathers only inside
-/// `if (SaveAssets)` (250), so nothing is gathered and nothing is named here.
-/// `assets_included` in the control file follows `SaveAssets` either way.
+/// order, each id carrying the type its member is named by — the
+/// [`crate::oar::save_assets::asset_naming`] list, not the gather's own, because
+/// `AssetsArchiver.WriteData` (120–140) takes the extension from the type the
+/// asset service answered (125) and not from the one the gatherer assumed. The
+/// `assets/` members go last because `ArchiveWriteRequest.Save` writes them
+/// after `ForEachScene` has written every region's members (168–200). An empty
+/// `assets` is the whole of `--noassets`'s effect on the layout:
+/// `ArchiveOneRegion` gathers only inside `if (SaveAssets)` (250), so nothing
+/// is gathered and nothing is named here. `assets_included` in the control file
+/// follows `SaveAssets` either way.
 pub fn member_plan(
     group: &ScenesGroup<'_>,
     multi_region: bool,
@@ -653,7 +657,9 @@ pub fn member_plan(
     }
     // `AssetsArchiver.WriteData` (127, 133) names every asset member at the
     // top of the archive, with no region directory in front of it, so the
-    // `--all` prefix the region members carry does not reach these.
+    // `--all` prefix the region members carry does not reach these. The type
+    // each name comes from is the one the asset service answered: `assets` is
+    // the [`crate::oar::save_assets::asset_naming`] list, not the gather's own.
     for (id, type_code) in assets {
         let (path, _recognized) = crate::oar::save_assets::asset_member_path(*id, *type_code);
         plan.push(SaveMember {
@@ -751,10 +757,21 @@ impl From<io::Error> for SaveError {
 
 /// Write one archive to `out`, which is the stream the gzip container is written
 /// to. `body_of` supplies one member's bytes; a planned member it answers `None`
-/// for is not written.
+/// for is not written, and for an `assets/` member that is recorded in
+/// `assets_missing`.
 ///
 /// `regions` are the scenes the pin would archive: with `--all` every one of
 /// them, and without it the first alone, which is the root scene.
+///
+/// `assets` is the gather's ids **with the type each `assets/` member is named
+/// by**, which is the type the asset service answered and not the one the
+/// gatherer assumed: `AssetsRequest.Execute` (`AssetsRequest.cs` 163–168)
+/// overwrites `asset.Type` only when the gathered type is `Unknown`, and
+/// `AssetsArchiver.WriteData` (`AssetsArchiver.cs` 120–140) takes the
+/// extension from that field (125). Build it with
+/// [`crate::oar::save_assets::asset_naming`] over [`crate::oar::save_assets::request_assets`]'s
+/// output; passing the gather's own list names a member by a type the pin does
+/// not use. Empty under `--noassets`, where nothing was gathered.
 pub fn save_oar<W, F>(
     out: W,
     options: &SaveOarOptions,
@@ -2091,6 +2108,9 @@ mod tests {
         gatherer.gather_all(&mut source);
         let gathered = gatherer.gathered().to_vec();
         let (members, write) = request_assets(&gathered, &mut source);
+        // The naming list the writer takes: every gathered id with the type the
+        // service answered, which is the type the pin names the member by.
+        let naming = crate::oar::save_assets::asset_naming(&gathered, &members);
 
         let recorded_asked: Vec<String> = assets["asked"]
             .as_array()
@@ -2154,7 +2174,8 @@ mod tests {
             );
 
             // `--noassets` gathers nothing, so its replay passes the empty
-            // list; the assets save passes the gather's ids.
+            // list; the assets save passes the naming list, which carries the
+            // type the pin names each member by.
             let with_assets = !options.no_assets;
             let mut out = Vec::new();
             let report = save_oar(
@@ -2162,7 +2183,7 @@ mod tests {
                 &options,
                 std::slice::from_ref(&scene),
                 stamp,
-                if with_assets { &gathered } else { &[] },
+                if with_assets { &naming } else { &[] },
                 body_of,
             )
             .unwrap();
@@ -2203,7 +2224,7 @@ mod tests {
                 .unwrap_or(expected.len());
             let mut plan_expected: Vec<String> = expected[..split].to_vec();
             if with_assets {
-                for (id, type_code) in &gathered {
+                for (id, type_code) in &naming {
                     let name = crate::oar::save_assets::asset_member_path(*id, *type_code).0;
                     let recorded = expected[split..]
                         .iter()
@@ -2975,6 +2996,80 @@ mod tests {
         assert!(
             names.contains(&"terrains/Home.r32".to_string()),
             "{names:?}"
+        );
+    }
+
+    /// The `assets/` member's name comes from the type the asset service
+    /// answered, and the writer has to be handed that name.
+    /// `AssetsRequest.Execute` (`AssetsRequest.cs` 163–168) keeps `asset.Type`
+    /// unless the gathered type is `Unknown`, `AssetsArchiver.WriteData` (125)
+    /// takes the extension from that field, and
+    /// [`crate::oar::save_assets::asset_naming`] is the list that carries it
+    /// into [`member_plan`]. The gatherer holds this id as a texture — a stored
+    /// object's `SculptTexture` names one — and the service answers a sound, so
+    /// the gather's own list and the fetch's name two different members, and
+    /// only the naming list puts the pin's in the archive.
+    #[test]
+    fn the_writer_names_the_member_by_the_type_the_service_answered() {
+        use crate::oar::save_assets::{
+            AssetData, UuidGatherer, asset_member_id, asset_naming, request_assets,
+        };
+
+        let scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
+        let id = asset_id(0x33);
+
+        let mut gatherer = UuidGatherer::new();
+        assert!(gatherer.add_gathered(id, crate::oar::save_assets::TEXTURE));
+        let gathered = gatherer.gathered().to_vec();
+        let mut source = |_queried: Uuid| {
+            Some(AssetData {
+                type_code: crate::oar::save_assets::SOUND,
+                data: b"sound-bytes".to_vec(),
+            })
+        };
+        let (members, _write) = request_assets(&gathered, &mut source);
+        let naming = asset_naming(&gathered, &members);
+
+        let mut out = Vec::new();
+        let report = save_oar(
+            &mut out,
+            &options(false),
+            &[scene],
+            0,
+            &naming,
+            |member| match member.kind {
+                MemberKind::Settings => Some(b"<RegionSettings/>".to_vec()),
+                MemberKind::Terrain => Some(vec![0u8; 1024]),
+                MemberKind::Asset => members
+                    .iter()
+                    .find(|asset| asset_member_id(&member.path) == Some(asset.id))
+                    .map(|asset| asset.data.clone()),
+                _ => None,
+            },
+        )
+        .unwrap();
+
+        let expected = format!("assets/{id}_sound.ogg");
+        let mut raw = Vec::new();
+        flate2::read::MultiGzDecoder::new(out.as_slice())
+            .read_to_end(&mut raw)
+            .unwrap();
+        let names = tar_names(&raw);
+        assert!(
+            names.contains(&expected),
+            "the archive holds {names:?} where the pin's WriteData (125) names \
+             the member by the fetched type: {expected}"
+        );
+        // The gather's own list names a different member, which is why the
+        // writer takes the naming list: handed the gather's, it writes this one
+        // instead, and the two rules must differ on this id for the test to say
+        // anything.
+        let assumed =
+            crate::oar::save_assets::asset_member_path(id, crate::oar::save_assets::TEXTURE).0;
+        assert_ne!(assumed, expected, "the two naming rules must differ here");
+        assert!(
+            !names.contains(&assumed),
+            "the archive holds the assumed name {assumed}: {names:?}"
         );
     }
 
