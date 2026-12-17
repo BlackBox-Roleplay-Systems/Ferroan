@@ -658,6 +658,15 @@ pub enum SceneCall {
     /// this one is awaited on the circuit's task: the frame owns the three
     /// flags, so the work *is* the answer. Nothing goes back to the viewer.
     SetRegionDebug(crate::estate_owner_message::RegionDebugMessage),
+    /// `EstateOwnerMessage` with the method `texturecommit` (Q623,
+    /// LLClientView.cs 11092–11094), which reads no field of the packet beyond
+    /// the method name and carries no estate gate, unlike `texturedetail` and
+    /// `textureheights`. One post, no answer. The pin fires
+    /// `OnCommitEstateTerrainTextureRequest` into an empty handler
+    /// (EstateManagementModule.cs 715–718, subscribed at 2339): the commit
+    /// changes no setting and resends no handshake, and the region's arm is
+    /// that empty handler.
+    CommitEstateTerrainTexture,
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -3457,7 +3466,8 @@ impl State {
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
             // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
-            // blocks; `texturecommit` (11092–11094) is Q623, and `getinfo` and
+            // blocks; `texturecommit` (11092–11094, Q623) posts
+            // the parameterless commit call below, and `getinfo` and
             // the access cases are later rows. `setregiondebug` (11202–11214,
             // Q741) is the same shape with three parameter blocks and the same
             // gate, and posts nothing on fewer than three.
@@ -3488,6 +3498,15 @@ impl State {
                 // there is no per-block walk and no converted prefix here.
                 if let Some(terrain) = crate::estate_owner_message::set_region_terrain(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionTerrain(terrain));
+                }
+                // Q623: `texturecommit` (11092–11094) reads nothing beyond the
+                // name and carries no estate gate, so any client's commit posts
+                // the parameterless call. The pin fires
+                // `OnCommitEstateTerrainTextureRequest` into an empty handler
+                // (EstateManagementModule.cs 715–718), which the region's arm
+                // mirrors: no setting changes and no handshake is resent.
+                if crate::estate_owner_message::commit_estate_terrain_texture(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::CommitEstateTerrainTexture);
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -6769,6 +6788,7 @@ mod tests {
                 | SceneCall::RefreshMapVisibility
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
+                | SceneCall::CommitEstateTerrainTexture
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
