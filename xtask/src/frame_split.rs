@@ -1978,6 +1978,58 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_central_lists_are_in_name_order() {
+        // The record's standing commitment for the two lists that stay in
+        // `frame.rs`: they hold in name order. This is the committed guard
+        // on that order, and it runs in every `cargo test -p xtask` — the
+        // gate's suite included — on the tree that ships, because no
+        // behaviour witness can cover it: reordering an arm changes no
+        // observable result, so the workspace suite stays green either way,
+        // and a merge resolution that dropped the sort would ship unsorted.
+        // It reads the shipped file and asserts nothing historical: the
+        // merged image's entry sets are main's sets unedited, and that
+        // half stays a report-block measurement (the record's merge
+        // section says so, with the reason), while `verify-sort` re-proves
+        // the sort's own commit and no later image.
+        let text =
+            std::fs::read_to_string(repo_root().join("crates/ferroan-scene/src/frame.rs")).unwrap();
+        let sc = scan(&text).unwrap();
+        let lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        let enum_it = one_item(
+            &sc,
+            |it| it.kind == "type" && it.label == "Request",
+            "shipped",
+            "enum Request",
+        )
+        .unwrap();
+        let match_it = one_item(
+            &sc,
+            |it| {
+                it.kind == "match" && it.label == "request" && it.path.iter().any(|p| p == "answer")
+            },
+            "shipped",
+            "the `match request` in `fn answer`",
+        )
+        .unwrap();
+        let enum_entries = entries(&lines, enum_it.brace_line, enum_it.end, 4).unwrap();
+        let match_entries = entries(&lines, match_it.brace_line, match_it.end, 8).unwrap();
+        for (what, list) in [("enum", &enum_entries), ("match", &match_entries)] {
+            // Non-empty first: an empty list would pass a sortedness check
+            // vacuously, which is the guard proving nothing.
+            assert!(!list.is_empty(), "the shipped {what} list is empty");
+            let ns = names(list);
+            let mut sorted = ns.clone();
+            sorted.sort_unstable();
+            assert_eq!(
+                ns, sorted,
+                "the shipped {what} list is not in name order; the \
+                 record's move map keeps it that way and a merge resolution \
+                 must land new entries into the order, not out of it"
+            );
+        }
+    }
+
+    #[test]
     fn entries_split_with_their_doc_lines_and_sort() {
         let lines: Vec<String> = [
             "pub(crate) enum Request {",
