@@ -343,6 +343,15 @@ fn collect_into(rx: &mpsc::Receiver<RegionNote>, notes: &mut Notes, want: impl F
     }
 }
 
+/// The gate's sender, in a newtype the test declares after the door. Rust
+/// drops locals in reverse declaration order, so a failed assertion unwinds
+/// through the channel's close first: every held and queued send answers the
+/// failure shape at once and the door's drop-join returns at once, instead of
+/// the worker burning its 60-second timeout per send on the failure path the
+/// run exists to keep honest — the shape the door's own drop test carries,
+/// with the close standing in for its release send.
+struct ReleaseGate(mpsc::Sender<()>);
+
 /// The run: a reset before the response delivers no event.
 #[test]
 fn a_reset_before_the_response_delivers_no_event() {
@@ -354,6 +363,10 @@ fn a_reset_before_the_response_delivers_no_event() {
     };
     let seen = transport.seen_handle();
     let door = reset_door(transport);
+    // The sender moves into the guard only now, so the guard is the local
+    // declared after the door and the first to drop when an assertion
+    // unwinds, closing the channel while the worker is still held.
+    let release = ReleaseGate(release_tx);
     // The production install: the door reaches the frame, and the frame puts
     // the release hook on the script thread's runtime with it.
     frame
@@ -401,7 +414,7 @@ fn a_reset_before_the_response_delivers_no_event() {
 
     // The release: the held send answers now, after the reset — and after
     // the reset's release has run, the second mark being its witness.
-    release_tx.send(()).unwrap();
+    release.0.send(()).unwrap();
 
     // Phase two: the window over the answered send. The frame pumps every
     // tick and the script thread drives every post, so an event that was
@@ -461,5 +474,5 @@ fn a_reset_before_the_response_delivers_no_event() {
     // Teardown: dropping the release channel answers every held and queued
     // send with the failure shape at once, so the door's worker drains its
     // queue instead of hanging on its timeout while the frame comes down.
-    drop(release_tx);
+    drop(release);
 }
