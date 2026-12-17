@@ -1910,7 +1910,7 @@ fn name_row(value: &Value) -> MapBlockRow {
 /// the double took — the searched text itself, specials and all, and the 20
 /// the module asks for (MapSearchModule.cs 122).
 ///
-/// The four cases the handler answers with silence are asserted from the
+/// The three cases the handler answers with silence are asserted from the
 /// recording rather than replayed, because each is a guard the Rust shape
 /// models elsewhere or not at all: `no-grid` is a module the region never
 /// installs (`request_map_name` answers nothing without one), `inactive` and

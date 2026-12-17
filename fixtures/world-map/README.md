@@ -226,13 +226,13 @@ datagrams the client sent, each tagged with its category.
   every row it is given because the cap is what it asks for and not what it
   filters; and one region above 256 in both sizes, turning the Size block on
   for the whole batch.
-- The seven silence cases are the guards: `flags == 2` with nothing back
-  answers the modal agent alert (156-160) and `flags` 0 and 3 do not, the test
-  being equality with 2; a null answer skips the loop (130) and alerts; a
-  throwing service is swallowed by the handler's own catch (101, 162) and
-  answers nothing, the call recorded before the throw; an inactive client is
-  fetched for and then dropped (124-125); and a module with no grid service
-  returns before anything (98-99).
+- The seven guard cases are the rest, three of which answer with nothing:
+  `flags == 2` with nothing back answers the modal agent alert (156-160) and
+  `flags` 0 and 3 do not, the test being equality with 2; a null answer skips
+  the loop (130) and alerts; a throwing service is swallowed by the handler's
+  own catch (101, 162) and answers nothing, the call recorded before the throw;
+  an inactive client is fetched for and then dropped (124-125); and a module
+  with no grid service returns before anything (98-99).
 
 `decode` — 4 `HandleMapNameRequest` runs over the packet's name field: the
 terminated field, the unterminated one (10704 counts bytes, not NULs, so `Home`
