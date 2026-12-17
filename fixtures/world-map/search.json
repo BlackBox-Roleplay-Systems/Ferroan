@@ -695,7 +695,47 @@
     },
     {
       "id": "hash4-flags2",
-      "note": "Four characters ending in #: the endsWith# arm only shortens under four, so this reaches the grid, and \u0027#\u0027 is not in the IndexOfAny set, so the block keeps the region\u0027s name.",
+      "note": "Exactly four UTF-16 code units ending in #: the endsWith# arm of 104 shortens only under four, so the strict comparison sends this to the grid, where a \u0060\u003C= 4\u0060 or \u0060\u003C 5\u0060 reading would shorten it, and \u0027#\u0027 is not in the IndexOfAny set, so the block keeps the region\u0027s name.",
+      "name": "abc#",
+      "name_hex": "61626323",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc#",
+          "name_hex": "61626323",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 98,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200005486f6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee00000000056162632300ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "hash5-flags2",
+      "note": "Five characters ending in #: the same arm shortens only under four, so this reaches the grid too, and \u0027#\u0027 is not in the IndexOfAny set, so the block keeps the region\u0027s name.",
       "name": "abcd#",
       "name_hex": "6162636423",
       "flags": 2,

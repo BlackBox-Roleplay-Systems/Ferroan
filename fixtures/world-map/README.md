@@ -196,13 +196,13 @@ copy `blocks.json` already records for every flag, from the identical method on
 handler sees it. The grid service is a harness double whose `GetRegionsByName`
 answers the case's rows and records the call, and whose every other interface
 member records and throws, so a handler that reached one fails the recording
-(`unexpected` is empty for all thirty cases). The handler runs on a real
+(`unexpected` is empty for all thirty-one cases). The handler runs on a real
 `LLClientView` under a real client, as `blocks.json`'s datagrams do, and its
 `SendAlertMessage` (3186-3192) and `SendAgentAlertMessage` (3232-3243) put the
 two alerts on the Task category beside the blocks on Land; `land_category` and
 `task_category` name the two outbox indexes the datagrams are tagged with.
 
-`cases` — 30 handler invocations. Each carries the searched name and its hex,
+`cases` — 31 handler invocations. Each carries the searched name and its hex,
 the flags, whether the client was active, what the double answered (`rows`,
 `null`, `throws` or `absent`), the rows, the calls the double took — the scope,
 the searched text and its hex, and the 20 (MapSearchModule.cs 122) — and the
@@ -212,14 +212,16 @@ datagrams the client sent, each tagged with its category.
   ask the grid (104-113): `a` and `ab`, `ab#` and `a#`, and `🦊` — one astral
   character is two UTF-16 code units, so `Length < 3` holds where a byte count
   would read four and search it. `ab#` is the `EndsWith("#")` arm: three
-  characters ending in `#` are short, and `abcd#` below is four and long.
-- The eighteen match cases reach the grid: one match under both flag values,
+  characters ending in `#` are short, and `abc#` below is one unit past that
+  arm, at four, and long.
+- The nineteen match cases reach the grid: one match under both flag values,
   the searched text replacing the region's name when the name carries one of
   `. ! + | : %` (118) and the flags are 2 and one region came back (140-141) —
   and not replacing it when either term fails, including `raw-flags` whose
   0x10002 the reply carries unmasked, unlike the block path's 0xffff;
-  `🦊🦊`, four units, long where a character count would stop it; `abcd#`,
-  four characters past the `#` arm and `#` absent from the IndexOfAny set; a
+  `🦊🦊`, four units, long where a character count would stop it; `abc#` at
+  exactly four units and `abcd#` at five, both past the `#` arm, `#` absent
+  from the IndexOfAny set in both; a
   non-ASCII search; twenty matches at the cap; twenty 200-character names,
   cutting the batch into seven datagrams the way `split-long-names` does;
   twenty-five rows to a request for twenty, the handler building a block for

@@ -1924,6 +1924,11 @@ fn name_row(value: &Value) -> MapBlockRow {
 /// short where a byte count would search it, and `astral-two` is two
 /// characters but four units, so it is long where a character count would not
 /// search it.
+///
+/// The `#` arm of 104 is witnessed at its own boundary: `hash4-flags2` is
+/// exactly four units ending in `#` and reaches the grid, which a `<= 4` or
+/// `< 5` reading of the arm would answer short, and `hash5-flags2` is the same
+/// name one unit longer.
 #[tokio::test]
 async fn every_recorded_search_is_answered_as_the_pin_answers() {
     use crate::entity_feed::{agent_alert, alert_message};
@@ -1941,7 +1946,7 @@ async fn every_recorded_search_is_answered_as_the_pin_answers() {
         .expect("cases")
         .iter()
         .collect();
-    assert_eq!(cases.len(), 30, "the case count the recording holds");
+    assert_eq!(cases.len(), 31, "the case count the recording holds");
     let mut replayed = 0;
     let mut silenced = 0;
     for entry in &cases {
@@ -2159,8 +2164,8 @@ async fn every_recorded_search_is_answered_as_the_pin_answers() {
         }
     }
     assert_eq!(
-        replayed, 27,
-        "the cases a Rust source can answer: 30 minus the three silences"
+        replayed, 28,
+        "the cases a Rust source can answer: 31 minus the three silences"
     );
     assert_eq!(silenced, 3, "the cases the recording answers with silence");
 }

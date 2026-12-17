@@ -156,8 +156,10 @@ static class SearchCases
             "The flags past the mask the block path applies: the reply carries 0x10002 whole, the image switch sees a flag that is neither 0 nor 2 and answers the zero id, and the original-name override does not fire because the flags are not 2.");
         yield return Search("astral-two", "\U0001F98A\U0001F98A", 0, [home],
             "Two astral characters are four UTF-16 units, so this name is long: the grid is asked for it as it was searched, where a character count would stop it at the short path.");
-        yield return Search("hash4-flags2", "abcd#", 2, [home],
-            "Four characters ending in #: the endsWith# arm only shortens under four, so this reaches the grid, and '#' is not in the IndexOfAny set, so the block keeps the region's name.");
+        yield return Search("hash4-flags2", "abc#", 2, [home],
+            "Exactly four UTF-16 code units ending in #: the endsWith# arm of 104 shortens only under four, so the strict comparison sends this to the grid, where a `<= 4` or `< 5` reading would shorten it, and '#' is not in the IndexOfAny set, so the block keeps the region's name.");
+        yield return Search("hash5-flags2", "abcd#", 2, [home],
+            "Five characters ending in #: the same arm shortens only under four, so this reaches the grid too, and '#' is not in the IndexOfAny set, so the block keeps the region's name.");
         yield return Search("utf8-search", "Étage", 2, [home],
             "A non-ASCII search: the closing block's name field is the pin's osUTF8Getbytes write of it.");
         yield return Search("twenty-matches", "Twenty", 0, Many(20, "Region "),
