@@ -46,6 +46,10 @@
 //      749–786 and the follow pass 810–818, `StartFollowingAvatar`
 //      1082–1105, the follow distance constants 1107–1110,
 //      `ReadFollowOptions` 1116–1142 and the arrival test 778–780)
+//     (Q633 adds the two console commands `RegionLoaded` registers:
+//      `RegisterConsoleCommands` 1821–1834, `HandleListPersistentBots`
+//      1836–1867 and `HandleClearPersistentBots` 1869–1887, ported as the
+//      three render functions beside the create door)
 //   Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs
 //     (the `IBotManager` surface 77–251, `TravelMode` 63–70, and Q634 adds
 //      `BotMovementResult` 51–57)
@@ -111,6 +115,7 @@ use std::collections::HashMap;
 use md5::{Digest, Md5};
 use uuid::Uuid;
 
+use crate::bot_persistence::ActiveBot;
 use crate::npc::{NpcAppearance, NpcCreate};
 
 /// The route the bot create door reports its refusals under, beside the NPC
@@ -971,6 +976,70 @@ pub(crate) fn npc_create_input(
     }
 }
 
+// ── Q633 (P5.45b): the two console commands the bot module registers in
+// `RegionLoaded` (`BotManager.cs` 226, 1821–1834). The data behind them —
+// `ListActiveBots`, `ClearAllPersistentBots` and `ClearOwnerPersistentBots` —
+// is `crate::bot_persistence`'s and is measured against the pin there; these
+// three render what `HandleListPersistentBots` (1836–1867) and
+// `HandleClearPersistentBots` (1869–1887) write. ───────────────────────────────
+
+/// The line both commands write when `RegionLoaded` never ran, so
+/// `m_persistence` (157) is still null (1838–1842, 1871–1875). Q633.
+#[must_use]
+pub fn persistent_bots_disabled() -> &'static str {
+    "Bot persistence is not enabled."
+}
+
+/// `HandleListPersistentBots` (1836–1867): the lines `list persistent bots`
+/// writes, one per `MainConsole.Instance.Output` call. The count header, the
+/// column header, the 140-dash rule and one row per bot, each field left-aligned
+/// at the pin's width and the position at `F0`. Q633.
+#[must_use]
+pub fn list_persistent_bots(bots: &[ActiveBot]) -> Vec<String> {
+    if bots.is_empty() {
+        // 1845–1849.
+        return vec!["No active persistent bots.".to_owned()];
+    }
+    let mut lines = vec![format!("Active persistent bots: {}", bots.len())];
+    // 1852–1853: the column header, each field left-aligned at its width.
+    lines.push(format!(
+        "{:<38} {:<25} {:<38} {:<20} Expires",
+        "Bot ID", "Name", "Owner", "Position"
+    ));
+    // 1854: `new string('-', 140)`.
+    lines.push("-".repeat(140));
+    for bot in bots {
+        // 1858–1865: the name is the two words joined, the position is the three
+        // components at `F0` inside angle brackets, and the expiry is the pin's
+        // `yyyy-MM-dd HH:mm` or `never`.
+        let name = format!("{} {}", bot.first_name, bot.last_name);
+        let position = format!(
+            "<{:.0},{:.0},{:.0}>",
+            bot.position.x, bot.position.y, bot.position.z
+        );
+        let expires = match bot.expires_at {
+            Some(moment) => moment.format("%Y-%m-%d %H:%M").to_string(),
+            None => "never".to_owned(),
+        };
+        lines.push(format!(
+            "{:<38} {:<25} {:<38} {:<20} {expires}",
+            bot.bot_id, name, bot.owner_id, position
+        ));
+    }
+    lines
+}
+
+/// `HandleClearPersistentBots` (1869–1887): the line `clear persistent bots`
+/// writes. An owner argument clears that owner's bots and names them (1877–
+/// 1880); with no argument every bot in the region is cleared (1882–1886). Q633.
+#[must_use]
+pub fn clear_persistent_bots(cleared: usize, owner: Option<Uuid>) -> String {
+    match owner {
+        Some(owner) => format!("Cleared {cleared} persistent bots for owner {owner}"),
+        None => format!("Cleared {cleared} persistent bots"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1434,5 +1503,76 @@ mod tests {
         let mut floaty = BotOptions::new();
         floaty.insert(1, BotOptionValue::Float(1.0));
         assert!(follow_settings(&floaty).allow_running);
+    }
+
+    /// Q633: the two console commands render the pin's lines. The count header,
+    /// the 140-dash rule, the row's id, name, `F0` position and expiry, and — the
+    /// part the row names — the owner filter on the clear.
+    #[test]
+    fn the_console_commands_render_the_pins_lines() {
+        assert_eq!(
+            persistent_bots_disabled(),
+            "Bot persistence is not enabled."
+        );
+        assert_eq!(
+            list_persistent_bots(&[]),
+            vec!["No active persistent bots.".to_owned()],
+            "the empty list is the pin's 1847 line"
+        );
+
+        let bot_id = Uuid::parse_str("00000632-0000-4000-8000-000000b00001").expect("literal");
+        let owner_id = Uuid::parse_str("00000632-0000-4000-8000-000000c00001").expect("literal");
+        let moment = chrono::DateTime::parse_from_rfc3339("2026-03-04T05:06:00Z")
+            .expect("literal")
+            .with_timezone(&chrono::Utc);
+        let bot = ActiveBot {
+            bot_id,
+            owner_id,
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            position: glam::Vec3::new(128.0, 256.0, 300.0),
+            parcel_id: Uuid::nil(),
+            created_at: moment,
+            expires_at: Some(moment),
+        };
+
+        let lines = list_persistent_bots(std::slice::from_ref(&bot));
+        assert_eq!(lines.len(), 4, "header, columns, rule, one row");
+        assert_eq!(lines[0], "Active persistent bots: 1");
+        for column in ["Bot ID", "Name", "Owner", "Position", "Expires"] {
+            assert!(
+                lines[1].contains(column),
+                "the column header lost {column:?}"
+            );
+        }
+        assert_eq!(lines[2].len(), 140, "the rule is 140 dashes");
+        assert!(lines[2].chars().all(|ch| ch == '-'));
+        let row = &lines[3];
+        assert!(row.contains(&bot_id.to_string()), "the row lost the bot id");
+        assert!(row.contains("Bot Resident"), "the row lost the name");
+        assert!(
+            row.contains(&owner_id.to_string()),
+            "the row lost the owner"
+        );
+        assert!(
+            row.contains("<128,256,300>"),
+            "the row lost the F0 position"
+        );
+        assert!(row.contains("2026-03-04 05:06"), "the row lost the expiry");
+
+        // An expiry of null reads `never` (1858–1860).
+        let no_expiry = ActiveBot {
+            expires_at: None,
+            ..bot
+        };
+        let lines = list_persistent_bots(&[no_expiry]);
+        assert!(lines[3].ends_with("never"), "a null expiry reads never");
+
+        // The clear, with and without the owner filter (1877–1886).
+        assert_eq!(clear_persistent_bots(3, None), "Cleared 3 persistent bots");
+        assert_eq!(
+            clear_persistent_bots(2, Some(owner_id)),
+            format!("Cleared 2 persistent bots for owner {owner_id}")
+        );
     }
 }

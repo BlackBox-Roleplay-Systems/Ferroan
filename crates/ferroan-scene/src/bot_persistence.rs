@@ -32,10 +32,18 @@
 //! is the eight codes at 33–43, and [`BotPersistenceStore::capacity`] is the
 //! three-count test at 599–647 that decides whether one more bot may be stored.
 //!
-//! What is *not* here, and where it goes. The respawn queue, the cleanup pass,
-//! the position-save timer and the two console commands are P5.45b (Q633),
-//! which depends on this row; `BotPersistenceManager.cs` 140–144 are its four
-//! intervals. The five `bot*` script calls are P4.S26 (Q550). The outfit and
+//! What Q633 (P5.45b) added here. The respawn queue, the cleanup pass, the
+//! position save and the admin controls the two console commands reach are now
+//! in this file — [`BotPersistenceStore::load_persistent_bots`],
+//! [`BotPersistenceStore::run_cleanup`], [`BotPersistenceStore::save_all_positions`]
+//! and [`BotPersistenceStore::list_active_bots`] with its two clears — each
+//! taking the scene reads it makes through [`BotPersistenceWorld`], as this row
+//! left `SetPersistent`'s. The console commands' own lines are rendered in
+//! `crate::bot` from `BotManager.cs` 1836–1887. The five `bot*` script calls
+//! stay on P4.S26 (Q550), and wiring this store into the running frame — the
+//! `RegionLoaded` sequence and the timers the frame loop drives at the four
+//! intervals of `BotPersistenceManager.cs` 140–144 — is the integration these
+//! methods are ready for, not a behaviour this row leaves unport. The outfit and
 //! tag maps are P5.47c (Q638), so this row's insert stores SQL NULL in `tags`
 //! and `custom_data`: the pin fills `custom_data` with `DBNull.Value` on every
 //! insert (357) and takes `tags` from `BotManager.GetBotTags` (313), and
@@ -71,7 +79,7 @@
 //! wrote starts empty and [`BotPersistenceStore::is_persistent`] answers false
 //! for every row until Q633's `LoadPersistentBots` runs.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -130,6 +138,18 @@ pub const REMOVE_ROUTE: &str = "bot.remove-persistent";
 pub const CAPACITY_ROUTE: &str = "bot.capacity";
 /// The route a database failure the pin swallows is logged under.
 pub const STORE_ROUTE: &str = "bot.persistence";
+/// The route `RunCleanup` (778–853) logs its swallowed failure under (851). Q633.
+pub const CLEANUP_ROUTE: &str = "bot.cleanup";
+/// The route `SaveAllPositions` (684–764) logs its swallowed failure under (762).
+/// Q633.
+pub const POSITION_SAVE_ROUTE: &str = "bot.position-save";
+/// The route `LoadPersistentBots` (903–1016) logs its swallowed load failure
+/// under (977). Q633.
+pub const LOAD_ROUTE: &str = "bot.load-persistent";
+/// The route the admin controls — `DeactivateRecord` (1204), `ClearAll` (1237),
+/// `ClearOwner` (1279) and `ListActiveBots` (1326) — log their swallowed failures
+/// under. Q633.
+pub const ADMIN_ROUTE: &str = "bot.admin";
 
 /// The eight codes `BotPersistError` (33–43) declares. The values are the
 /// pin's own literals and the oracle's `error-codes` scenario names each
@@ -514,6 +534,19 @@ pub struct BotPersistenceStore {
     /// `m_persistentBotIDs` (104). See the module documentation: `Initialize`
     /// does not read the table into it.
     persistent: Mutex<HashSet<Uuid>>,
+    /// `m_respawnQueue` (103), the validated records `LoadPersistentBots`
+    /// (982–996) queued and `OnRespawnTick` (1065) dequeues one at a time. Q633.
+    /// The pin drains it on a `System.Timers.Timer` at `1000 / RespawnRate` ms
+    /// (1011–1015); Ferroan's frame loop drives [`Self::respawn_next`] at that
+    /// rate once the store is wired, so the queue and the rate are the port and
+    /// the timer scheduling is the wiring's.
+    respawn_queue: Mutex<VecDeque<PersistentBotRecord>>,
+    /// `m_dirtyAppearance` (109): the bots whose appearance changed since the
+    /// last save and so get their appearance column rewritten by the next
+    /// [`Self::save_all_positions`]. `MarkAppearanceDirty` (560–565) adds,
+    /// `SaveAllPositions` (692–697) snapshots and clears, and the removals and
+    /// `OnRegionShutdown` (866–874) also touch it. Q633.
+    dirty_appearance: Mutex<HashSet<Uuid>>,
 }
 
 impl BotPersistenceStore {
@@ -603,6 +636,8 @@ impl BotPersistenceStore {
             pool: Some(pool),
             initialized: true,
             persistent: Mutex::new(HashSet::new()),
+            respawn_queue: Mutex::new(VecDeque::new()),
+            dirty_appearance: Mutex::new(HashSet::new()),
         })
     }
 
@@ -616,6 +651,8 @@ impl BotPersistenceStore {
             pool: None,
             initialized: false,
             persistent: Mutex::new(HashSet::new()),
+            respawn_queue: Mutex::new(VecDeque::new()),
+            dirty_appearance: Mutex::new(HashSet::new()),
         }
     }
 
@@ -919,7 +956,727 @@ VALUES
             ferroan_db::close_sqlx_pool(pool).await;
         }
     }
+
+    // ── Q633 (P5.45b): respawn, cleanup, position save and admin ────────────
+
+    /// The size of `m_persistentBotIDs` (104), the count `ValidateForRespawn`
+    /// (1041) tests the region cap against. It is the in-memory set, not a table
+    /// count, so on a store `Initialize` just opened it is zero and the cap
+    /// clause never refuses on a fresh load — the pin's behaviour, `Initialize`
+    /// (116–167) not reading the table into the set.
+    #[must_use]
+    pub fn persistent_count(&self) -> usize {
+        self.set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
+    }
+
+    /// `MarkAppearanceDirty` (560–565): mark one bot's appearance dirty so the
+    /// next [`Self::save_all_positions`] rewrites its appearance column. The
+    /// `IsPersistent` gate (561) is the pin's: a bot not in the set is not marked.
+    pub fn mark_appearance_dirty(&self, bot: Uuid) {
+        if !self.is_persistent(bot) {
+            return;
+        }
+        self.dirty_appearance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(bot);
+    }
+
+    /// `DeactivateRecord` (1184–1207): take one row inactive with a reason and
+    /// drop it from the persistent set. The `active = 1` guard (1192) means a row
+    /// already inactive is left alone and answers no rows. A failure is logged and
+    /// swallowed as the pin does (1202–1206), so this never answers an error.
+    pub async fn deactivate_record(&self, bot: Uuid, reason: &str) {
+        let Some(pool) = self.pool.as_ref() else {
+            return;
+        };
+        let bot_id = bot.to_string();
+        let now = round_trip(&Utc::now());
+        let deactivated = async {
+            sqlx::query(
+                "UPDATE persistent_bots SET active = 0, deactivation_reason = ?, updated_at = ?
+WHERE bot_id = ? AND active = 1",
+            )
+            .bind(reason)
+            .bind(&now)
+            .bind(&bot_id)
+            .execute(pool)
+            .await?;
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(source) = deactivated.await {
+            ferroan_diag::log_error(ADMIN_ROUTE, &source);
+            return;
+        }
+        // 1199–1200.
+        self.set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&bot);
+    }
+
+    /// `UpdateBotIDInDb` (1155–1175): move a row to the key a respawn gave the bot
+    /// when it could not have its old one (1135–1136). A failure is logged and
+    /// swallowed as the pin does (1170–1174).
+    pub async fn update_bot_id_in_db(&self, old_id: Uuid, new_id: Uuid) {
+        let Some(pool) = self.pool.as_ref() else {
+            return;
+        };
+        let old = old_id.to_string();
+        let new = new_id.to_string();
+        let now = round_trip(&Utc::now());
+        let updated = async {
+            sqlx::query("UPDATE persistent_bots SET bot_id = ?, updated_at = ? WHERE bot_id = ?")
+                .bind(&new)
+                .bind(&now)
+                .bind(&old)
+                .execute(pool)
+                .await?;
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(source) = updated.await {
+            ferroan_diag::log_error(STORE_ROUTE, &source);
+        }
+    }
+
+    /// `SpawnBot`'s persistent-set move (1138–1142): drop the old key and add the
+    /// new one, the two steps a respawn takes once the NPC is back. Memory only;
+    /// the row move is [`Self::update_bot_id_in_db`].
+    pub fn move_persistent_id(&self, old_id: Uuid, new_id: Uuid) {
+        let mut set = self
+            .set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.remove(&old_id);
+        set.insert(new_id);
+    }
+
+    /// `ListActiveBots` (1287–1330): the active rows of this region in the
+    /// SELECT's `created_at ASC` order (1301), the ten columns the `list
+    /// persistent bots` console command prints. A query or row that fails is
+    /// logged and answers the empty list, as the pin's catch (1324–1327) does.
+    pub async fn list_active_bots(&self) -> Vec<ActiveBot> {
+        let Some(pool) = self.pool.as_ref() else {
+            return Vec::new();
+        };
+        let region = self.region_id.to_string();
+        let rows = async {
+            sqlx::query(
+                "SELECT bot_id, owner_id, bot_first_name, bot_last_name,
+       position_x, position_y, position_z, parcel_id, created_at, expires_at
+FROM persistent_bots
+WHERE region_id = ? AND active = 1
+ORDER BY created_at ASC",
+            )
+            .bind(&region)
+            .fetch_all(pool)
+            .await
+        };
+        let rows = match rows.await {
+            Ok(rows) => rows,
+            Err(source) => {
+                ferroan_diag::log_error(ADMIN_ROUTE, &source);
+                return Vec::new();
+            }
+        };
+        let mut result = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let parsed = self.active_bot_from_row(row);
+            match parsed {
+                Some(bot) => result.push(bot),
+                None => {
+                    // The pin's `UUID.Parse`/`DateTime.Parse` (1310–1318) throw on
+                    // a column that is not one, and the catch at 1324 logs and
+                    // answers the list built so far. Ferroan logs and answers the
+                    // rows it could read.
+                    ferroan_diag::log_error(ADMIN_ROUTE, &ReadFailure);
+                    break;
+                }
+            }
+        }
+        result
+    }
+
+    fn active_bot_from_row(&self, row: &sqlx::sqlite::SqliteRow) -> Option<ActiveBot> {
+        use sqlx::Row;
+        // The three position columns are REAL, which sqlx-sqlite decodes as f64;
+        // the pin wrote f32 values (948–949), so the f64→f32 cast is exact.
+        Some(ActiveBot {
+            bot_id: Uuid::parse_str(&row.try_get::<String, _>("bot_id").ok()?).ok()?,
+            owner_id: Uuid::parse_str(&row.try_get::<String, _>("owner_id").ok()?).ok()?,
+            first_name: row.try_get::<String, _>("bot_first_name").ok()?,
+            last_name: row.try_get::<String, _>("bot_last_name").ok()?,
+            position: Vec3::new(
+                row.try_get::<f64, _>("position_x").ok()? as f32,
+                row.try_get::<f64, _>("position_y").ok()? as f32,
+                row.try_get::<f64, _>("position_z").ok()? as f32,
+            ),
+            parcel_id: Uuid::parse_str(&row.try_get::<String, _>("parcel_id").ok()?).ok()?,
+            created_at: parse_stored_time(&row.try_get::<String, _>("created_at").ok()?)?,
+            expires_at: match row.try_get::<Option<String>, _>("expires_at").ok()? {
+                Some(text) => Some(parse_stored_time(&text)?),
+                None => None,
+            },
+        })
+    }
+
+    /// `ClearAllPersistentBots` (1212–1240): take every active row of this region
+    /// inactive with reason `admin_clear` and empty the persistent set, answering
+    /// the rows it took. A failure is logged and answers zero, as the pin's catch
+    /// (1235–1239) does.
+    pub async fn clear_all_persistent_bots(&self) -> usize {
+        let Some(pool) = self.pool.as_ref() else {
+            return 0;
+        };
+        let region = self.region_id.to_string();
+        let now = round_trip(&Utc::now());
+        let cleared = async {
+            let result = sqlx::query(
+                "UPDATE persistent_bots SET active = 0, deactivation_reason = 'admin_clear', updated_at = ?
+WHERE region_id = ? AND active = 1",
+            )
+            .bind(&now)
+            .bind(&region)
+            .execute(pool)
+            .await?;
+            Ok::<_, sqlx::Error>(result.rows_affected() as usize)
+        };
+        match cleared.await {
+            Ok(count) => {
+                // 1228–1229.
+                self.set()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+                count
+            }
+            Err(source) => {
+                ferroan_diag::log_error(ADMIN_ROUTE, &source);
+                0
+            }
+        }
+    }
+
+    /// `ClearOwnerPersistentBots` (1245–1282): take every active row of this
+    /// region owned by `owner` inactive with reason `admin_clear_owner`, then
+    /// rebuild the persistent set dropping the ids `world.bot_owner` attributes to
+    /// that owner (1262–1273), answering the rows it took. A failure is logged and
+    /// answers zero, as the pin's catch (1277–1281) does.
+    pub async fn clear_owner_persistent_bots(
+        &self,
+        owner: Uuid,
+        world: &impl BotPersistenceWorld,
+    ) -> usize {
+        let Some(pool) = self.pool.as_ref() else {
+            return 0;
+        };
+        let region = self.region_id.to_string();
+        let owner_id = owner.to_string();
+        let now = round_trip(&Utc::now());
+        let cleared = async {
+            let result = sqlx::query(
+                "UPDATE persistent_bots SET active = 0, deactivation_reason = 'admin_clear_owner', updated_at = ?
+WHERE region_id = ? AND owner_id = ? AND active = 1",
+            )
+            .bind(&now)
+            .bind(&region)
+            .bind(&owner_id)
+            .execute(pool)
+            .await?;
+            Ok::<_, sqlx::Error>(result.rows_affected() as usize)
+        };
+        match cleared.await {
+            Ok(count) => {
+                // 1262–1273: rebuild the set, dropping this owner's bots.
+                let ids: Vec<Uuid> = self
+                    .set()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .iter()
+                    .copied()
+                    .collect();
+                let mut set = self
+                    .set()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                for id in ids {
+                    if world.bot_owner(id) == owner {
+                        set.remove(&id);
+                    }
+                }
+                count
+            }
+            Err(source) => {
+                ferroan_diag::log_error(ADMIN_ROUTE, &source);
+                0
+            }
+        }
+    }
+
+    /// `RunCleanup` (778–853): expire the rows whose `expires_at` has passed and
+    /// orphan the rows whose creator object is gone, both for this region only.
+    ///
+    /// The expiry is the pin's text comparison (792–797): `expires_at < @now`
+    /// against the round-trip text, sound only while every value carries the same
+    /// fixed-width form, which [`round_trip`] guarantees. The orphan sweep (800–
+    /// 841) reads each active row's `creator_object`, and a row whose creator
+    /// parses and `world.creator_object_exists` answers false for is taken
+    /// inactive with reason `orphaned` and dropped from the persistent set; a row
+    /// whose creator does not parse is left alone, as the pin's `UUID.TryParse`
+    /// (814) leaves it. A failure is logged and answers the counts so far, as the
+    /// pin's catch (849–852) does.
+    pub async fn run_cleanup(&self, world: &impl BotPersistenceWorld) -> CleanupReport {
+        let Some(pool) = self.pool.as_ref() else {
+            return CleanupReport::default();
+        };
+        let region = self.region_id.to_string();
+        let now = round_trip(&Utc::now());
+        let mut report = CleanupReport::default();
+        // 1. Mark expired bots inactive (790–798).
+        let expired = async {
+            let result = sqlx::query(
+                "UPDATE persistent_bots SET active = 0, deactivation_reason = 'expired'
+WHERE region_id = ? AND active = 1 AND expires_at IS NOT NULL AND expires_at < ?",
+            )
+            .bind(&region)
+            .bind(&now)
+            .execute(pool)
+            .await?;
+            Ok::<_, sqlx::Error>(result.rows_affected() as usize)
+        };
+        match expired.await {
+            Ok(count) => report.expired = count,
+            Err(source) => {
+                ferroan_diag::log_error(CLEANUP_ROUTE, &source);
+                return report;
+            }
+        }
+        // 2. Collect the orphaned rows (800–823): active rows whose creator object
+        // parses and is gone.
+        let orphans = async {
+            sqlx::query(
+                "SELECT bot_id, creator_object FROM persistent_bots
+WHERE region_id = ? AND active = 1",
+            )
+            .bind(&region)
+            .fetch_all(pool)
+            .await
+        };
+        let orphans = match orphans.await {
+            Ok(orphans) => orphans,
+            Err(source) => {
+                ferroan_diag::log_error(CLEANUP_ROUTE, &source);
+                return report;
+            }
+        };
+        use sqlx::Row;
+        let mut to_orphan = Vec::new();
+        for row in &orphans {
+            let Ok(bot_id) = row.try_get::<String, _>("bot_id") else {
+                continue;
+            };
+            let Ok(creator) = row.try_get::<String, _>("creator_object") else {
+                continue;
+            };
+            // 814: `UUID.TryParse` — an unparseable creator is never orphaned.
+            let Ok(creator_uuid) = Uuid::parse_str(&creator) else {
+                continue;
+            };
+            if !world.creator_object_exists(creator_uuid) {
+                to_orphan.push((bot_id, creator_uuid));
+            }
+        }
+        // 3. Deactivate each orphan and drop it from the set (825–841).
+        for (bot_id, _) in &to_orphan {
+            let deactivated = async {
+                sqlx::query(
+                    "UPDATE persistent_bots SET active = 0, deactivation_reason = 'orphaned'
+WHERE bot_id = ? AND active = 1",
+                )
+                .bind(bot_id)
+                .execute(pool)
+                .await
+            };
+            match deactivated.await {
+                Ok(result) => report.orphaned += result.rows_affected() as usize,
+                Err(source) => {
+                    ferroan_diag::log_error(CLEANUP_ROUTE, &source);
+                }
+            }
+            if let Ok(bot_uuid) = Uuid::parse_str(bot_id) {
+                self.set()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(&bot_uuid);
+            }
+        }
+        report
+    }
+
+    /// `SaveAllPositions` (684–764): rewrite the position, rotation and — for a
+    /// dirty bot whose presence still carries an appearance — the appearance
+    /// column of every active row this store holds, in one transaction, and clear
+    /// the dirty set. `world.presence_pose` supplies what the pin reads off
+    /// `m_scene.GetScenePresence` (705, 743–752); a bot whose presence is gone is
+    /// skipped (706). The dirty set is snapshotted and cleared before the writes
+    /// (692–697), so a bot that was dirty but is skipped or refused stays cleared,
+    /// as the pin's does. A failure is logged, as the pin's catch (760–763) does.
+    ///
+    /// Answers how many rows it wrote, which the pin's void return does not; the
+    /// frame loop and the tests read it, the pin's behaviour does not depend on it.
+    pub async fn save_all_positions(&self, world: &impl BotPersistenceWorld) -> usize {
+        let Some(pool) = self.pool.as_ref() else {
+            return 0;
+        };
+        let bot_ids: Vec<Uuid> = self
+            .set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        if bot_ids.is_empty() {
+            return 0;
+        }
+        // 692–697: snapshot and clear the dirty set.
+        let dirty: HashSet<Uuid> = self
+            .dirty_appearance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .drain()
+            .collect();
+        let now = round_trip(&Utc::now());
+        let mut written = 0usize;
+        let mut transaction = match pool.begin().await {
+            Ok(transaction) => transaction,
+            Err(source) => {
+                ferroan_diag::log_error(POSITION_SAVE_ROUTE, &source);
+                return 0;
+            }
+        };
+        for bot_id in &bot_ids {
+            let Some(pose) = world.presence_pose(*bot_id) else {
+                // 706: no presence, no write.
+                continue;
+            };
+            let id = bot_id.to_string();
+            // 710: `dirtySet.Contains(botID) && sp.Appearance != null`.
+            let with_appearance = dirty.contains(bot_id) && pose.appearance.is_some();
+            let outcome = if with_appearance {
+                // 723–731: position, rotation and appearance.
+                sqlx::query(
+                    "UPDATE persistent_bots SET
+    position_x = ?, position_y = ?, position_z = ?,
+    rotation_x = ?, rotation_y = ?, rotation_z = ?, rotation_w = ?,
+    appearance_data = ?, updated_at = ?
+WHERE bot_id = ? AND active = 1",
+                )
+                .bind(pose.position.x)
+                .bind(pose.position.y)
+                .bind(pose.position.z)
+                .bind(pose.rotation.x)
+                .bind(pose.rotation.y)
+                .bind(pose.rotation.z)
+                .bind(pose.rotation.w)
+                .bind(pose.appearance.as_deref())
+                .bind(&now)
+                .bind(&id)
+                .execute(&mut *transaction)
+                .await
+            } else {
+                // 735–741: position and rotation only.
+                sqlx::query(
+                    "UPDATE persistent_bots SET
+    position_x = ?, position_y = ?, position_z = ?,
+    rotation_x = ?, rotation_y = ?, rotation_z = ?, rotation_w = ?,
+    updated_at = ?
+WHERE bot_id = ? AND active = 1",
+                )
+                .bind(pose.position.x)
+                .bind(pose.position.y)
+                .bind(pose.position.z)
+                .bind(pose.rotation.x)
+                .bind(pose.rotation.y)
+                .bind(pose.rotation.z)
+                .bind(pose.rotation.w)
+                .bind(&now)
+                .bind(&id)
+                .execute(&mut *transaction)
+                .await
+            };
+            match outcome {
+                Ok(result) => written += result.rows_affected() as usize,
+                Err(source) => {
+                    ferroan_diag::log_error(POSITION_SAVE_ROUTE, &source);
+                }
+            }
+        }
+        if let Err(source) = transaction.commit().await {
+            ferroan_diag::log_error(POSITION_SAVE_ROUTE, &source);
+        }
+        written
+    }
+
+    /// `LoadPersistentBots` (903–1016): run the cleanup first (914), read every
+    /// active row of this region in `created_at ASC` order (922–931), validate
+    /// each (`ValidateForRespawn`, 1018–1046), deactivate the refusals and queue
+    /// the rest. Answers the [`RespawnPlan`]: the queue, the deactivated count and
+    /// the stagger interval `1000 / max(1, RespawnRate)` (1011), or a `None`
+    /// interval when the queue is empty and the pin starts no timer (1000–1005).
+    ///
+    /// A disabled store answers the empty plan without touching the table (905–
+    /// 909). A load that fails is logged and answers the empty plan, as the pin's
+    /// catch (975–979) does. The queue is stored for [`Self::respawn_next`]; the
+    /// spawn each dequeue feeds is the caller's, as Q632 left `SetPersistent`'s
+    /// scene half.
+    pub async fn load_persistent_bots(&self, world: &impl BotPersistenceWorld) -> RespawnPlan {
+        if !self.is_enabled() {
+            return RespawnPlan::default();
+        }
+        // 1. Run cleanup first (914).
+        let cleanup = self.run_cleanup(world).await;
+        let _ = cleanup;
+        // 2. Load all active records (917–979).
+        let Some(pool) = self.pool.as_ref() else {
+            return RespawnPlan::default();
+        };
+        let region = self.region_id.to_string();
+        let rows = async {
+            sqlx::query(
+                "SELECT bot_id, owner_id, creator_script, creator_object, region_id, parcel_id,
+       bot_first_name, bot_last_name,
+       position_x, position_y, position_z,
+       rotation_x, rotation_y, rotation_z, rotation_w,
+       appearance_data, tags, custom_data,
+       created_at, updated_at, expires_at
+FROM persistent_bots
+WHERE region_id = ? AND active = 1
+ORDER BY created_at ASC",
+            )
+            .bind(&region)
+            .fetch_all(pool)
+            .await
+        };
+        let rows = match rows.await {
+            Ok(rows) => rows,
+            Err(source) => {
+                ferroan_diag::log_error(LOAD_ROUTE, &source);
+                return RespawnPlan::default();
+            }
+        };
+        let mut records = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match self.persistent_bot_from_row(row) {
+                Some(record) => records.push(record),
+                None => {
+                    ferroan_diag::log_error(LOAD_ROUTE, &ReadFailure);
+                    return RespawnPlan::default();
+                }
+            }
+        }
+        // 3. Validate each record (981–996).
+        let mut queue = Vec::new();
+        let mut deactivated = 0usize;
+        for record in records {
+            match self.validate_for_respawn(&record, world) {
+                Some(reason) => {
+                    self.deactivate_record(record.bot_id, &reason).await;
+                    deactivated += 1;
+                }
+                None => queue.push(record),
+            }
+        }
+        // 4. The stagger interval (998–1015).
+        let to_spawn = queue.len();
+        let interval_ms = if to_spawn == 0 {
+            None
+        } else {
+            Some(1000.0 / f64::from(i32::max(1, self.config.respawn_rate)))
+        };
+        // Store the queue for `respawn_next`.
+        {
+            let mut stored = self
+                .respawn_queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            stored.clear();
+            stored.extend(queue.iter().cloned());
+        }
+        RespawnPlan {
+            queue,
+            deactivated,
+            interval_ms,
+        }
+    }
+
+    fn persistent_bot_from_row(
+        &self,
+        row: &sqlx::sqlite::SqliteRow,
+    ) -> Option<PersistentBotRecord> {
+        use sqlx::Row;
+        Some(PersistentBotRecord {
+            bot_id: Uuid::parse_str(&row.try_get::<String, _>("bot_id").ok()?).ok()?,
+            owner_id: Uuid::parse_str(&row.try_get::<String, _>("owner_id").ok()?).ok()?,
+            creator_script: Uuid::parse_str(&row.try_get::<String, _>("creator_script").ok()?)
+                .ok()?,
+            creator_object: Uuid::parse_str(&row.try_get::<String, _>("creator_object").ok()?)
+                .ok()?,
+            region_id: Uuid::parse_str(&row.try_get::<String, _>("region_id").ok()?).ok()?,
+            parcel_id: Uuid::parse_str(&row.try_get::<String, _>("parcel_id").ok()?).ok()?,
+            first_name: row.try_get::<String, _>("bot_first_name").ok()?,
+            last_name: row.try_get::<String, _>("bot_last_name").ok()?,
+            position: Vec3::new(
+                row.try_get::<f64, _>("position_x").ok()? as f32,
+                row.try_get::<f64, _>("position_y").ok()? as f32,
+                row.try_get::<f64, _>("position_z").ok()? as f32,
+            ),
+            rotation: Quat::from_xyzw(
+                row.try_get::<f64, _>("rotation_x").ok()? as f32,
+                row.try_get::<f64, _>("rotation_y").ok()? as f32,
+                row.try_get::<f64, _>("rotation_z").ok()? as f32,
+                row.try_get::<f64, _>("rotation_w").ok()? as f32,
+            ),
+            appearance: row
+                .try_get::<Option<Vec<u8>>, _>("appearance_data")
+                .ok()
+                .flatten(),
+            tags_json: row.try_get::<Option<String>, _>("tags").ok().flatten(),
+            custom_data_json: row
+                .try_get::<Option<String>, _>("custom_data")
+                .ok()
+                .flatten(),
+            created_at: parse_stored_time(&row.try_get::<String, _>("created_at").ok()?)?,
+            updated_at: parse_stored_time(&row.try_get::<String, _>("updated_at").ok()?)?,
+            expires_at: match row.try_get::<Option<String>, _>("expires_at").ok()? {
+                Some(text) => Some(parse_stored_time(&text)?),
+                None => None,
+            },
+        })
+    }
+
+    /// `ValidateForRespawn` (1018–1046): `None` when the record may respawn, the
+    /// pin's refusal reason otherwise. The four checks in the pin's order — the
+    /// parcel under the position, the owner's rez rights there, the owner's ban,
+    /// then the region cap against the in-memory set (1041), which is zero on a
+    /// fresh load so the cap clause never refuses one.
+    fn validate_for_respawn(
+        &self,
+        record: &PersistentBotRecord,
+        world: &impl BotPersistenceWorld,
+    ) -> Option<String> {
+        // 1021–1029: the parcel under the position, else `parcel_not_found`. The
+        // `else` is the pin's `if (parcel == null) return "parcel_not_found"`; a
+        // `?` here would answer the function's `None` — its "valid" — and queue a
+        // bot under no parcel.
+        let Some(parcel) = world.parcel_at(record.position.x, record.position.y) else {
+            return Some("parcel_not_found".to_owned());
+        };
+        // 1031–1032: the owner's rez rights there, else `permission_denied`.
+        let agent_group = world.agent_group_id(record.owner_id);
+        if !check_rez_rights(record.owner_id, &parcel, agent_group) {
+            return Some("permission_denied".to_owned());
+        }
+        // 1034–1036: the owner banned from the region.
+        if world.owner_banned(record.owner_id) {
+            return Some("owner_banned".to_owned());
+        }
+        // 1038–1043: the region cap against the in-memory set.
+        if self.persistent_count() >= self.config.max_per_region as usize {
+            return Some("cap_exceeded".to_owned());
+        }
+        None
+    }
+
+    /// `OnRespawnTick`'s dequeue (1065): the next record to spawn, or `None` when
+    /// the queue is empty — the pin's `m_respawnQueue.Count == 0` case (1050–
+    /// 1058), which stops and disposes the respawn timer. The spawn the record
+    /// feeds (`SpawnBot`, 1069–1153) is the caller's: it reseats the NPC, applies
+    /// the saved appearance and rotation, and reports the outcome back through
+    /// [`Self::update_bot_id_in_db`], [`Self::move_persistent_id`] and
+    /// [`Self::deactivate_record`].
+    #[must_use]
+    pub fn respawn_next(&self) -> Option<PersistentBotRecord> {
+        self.respawn_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .pop_front()
+    }
+
+    /// Whether the respawn queue still holds records, the `m_respawnQueue.Count
+    /// == 0` test (1050) that tells the frame loop the stagger is done.
+    #[must_use]
+    pub fn respawn_pending(&self) -> bool {
+        !self
+            .respawn_queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
+
+    /// `OnBotRemoved` (1340–1348): when a bot the store holds is removed, take its
+    /// row inactive with reason `bot_removed` and drop it from the dirty set. A bot
+    /// not in the persistent set is left alone (1342).
+    pub async fn on_bot_removed(&self, bot: Uuid) {
+        if !self.is_persistent(bot) {
+            return;
+        }
+        self.deactivate_record(bot, "bot_removed").await;
+        self.dirty_appearance
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&bot);
+    }
+
+    /// `OnRegionShutdown` (862–893): mark every persistent bot's appearance dirty,
+    /// run the final save, and close the file. The pin stops its three timers here
+    /// (880–885); Ferroan's frame loop owns them, so the queue is simply left for
+    /// the store's drop and the close is this store's half. A disabled store does
+    /// nothing (864).
+    pub async fn on_region_shutdown(&self, world: &impl BotPersistenceWorld) {
+        if !self.is_enabled() {
+            return;
+        }
+        // 866–874: mark all appearances dirty so they get saved.
+        {
+            let ids: Vec<Uuid> = self
+                .set()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .copied()
+                .collect();
+            let mut dirty = self
+                .dirty_appearance
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            for id in ids {
+                dirty.insert(id);
+            }
+        }
+        // 877: final save.
+        self.save_all_positions(world).await;
+        // 888–889: close the database.
+        self.close().await;
+    }
 }
+
+/// A row column that is not what its type says it is — a UUID or timestamp that
+/// will not parse. The pin's `UUID.Parse`/`DateTime.Parse` throw on these and the
+/// surrounding catch logs; Ferroan logs the same shape of failure under the same
+/// route. There is no source to hand `log_error`, so this carries the message.
+#[derive(Debug)]
+struct ReadFailure;
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a persistent_bots column did not parse")
+    }
+}
+
+impl std::error::Error for ReadFailure {}
 
 /// Charge the two bounds this row adds before any of `write` is bound into a
 /// statement: the appearance bytes against [`APPEARANCE_BYTES`] and each name
@@ -979,10 +1736,220 @@ fn round_trip(moment: &DateTime<Utc>) -> String {
     format!("{}.{ticks:07}Z", moment.format("%Y-%m-%dT%H:%M:%S"))
 }
 
+// ── Q633 (P5.45b): respawn, cleanup, position save and the two console
+// commands. The methods below are `BotPersistenceManager.cs`'s own; the scene
+// reads they make through `m_scene` and `m_botManager` come from the caller
+// through [`BotPersistenceWorld`], as Q632 left `SetPersistent`'s presence,
+// parcel and land reads to its caller. ───────────────────────────────────────
+
+/// `ParcelFlags.CreateObjects` (587), the everyone-can-rez bit. The pin casts the
+/// OpenMetaverse enum at 582 and 587; the oracle prints both values out of the
+/// assembly it links (`CreateObjects 64`, `CreateGroupObjects 67108864`), and
+/// [`check_rez_rights`] tests the two the same way.
+pub const PARCEL_FLAG_CREATE_OBJECTS: u32 = 64;
+/// `ParcelFlags.CreateGroupObjects` (582), the group-member rez bit.
+pub const PARCEL_FLAG_CREATE_GROUP_OBJECTS: u32 = 67_108_864;
+
+/// The parcel a position resolves to, the three fields `CheckRezRights`
+/// (571–592) reads off `parcel.LandData`: the owner, the group and the flags.
+/// The land channel answers it from `GetLandObject` (1024).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BotParcel {
+    /// `land.OwnerID` (576).
+    pub owner_id: Uuid,
+    /// `land.GroupID` (580).
+    pub group_id: Uuid,
+    /// `land.Flags` (582, 587).
+    pub flags: u32,
+}
+
+/// A persistent bot's current pose for [`BotPersistenceStore::save_all_positions`]:
+/// the three values `SaveAllPositions` reads off the presence (743–752) plus the
+/// packed appearance it writes when the bot is dirty (710–731).
+///
+/// The appearance is the UTF-8 bytes of the LLSD XML `SerializeLLSDXmlString`
+/// gives the packed look (716–720), already packed by the caller, or `None` for
+/// the SQL NULL the pin stores when the presence has no appearance (295–296) or
+/// packing throws (305–309).
+#[derive(Debug, Clone)]
+pub struct PersistentBotPose {
+    /// `sp.AbsolutePosition` (743–745).
+    pub position: Vec3,
+    /// `sp.Rotation` (746–749).
+    pub rotation: Quat,
+    /// The packed appearance bytes, or `None` (see [`PersistentBotPose`]).
+    pub appearance: Option<Vec<u8>>,
+}
+
+/// One row `LoadPersistentBots` (903–1016) read back and validated, the fields
+/// of `PersistentBotRecord` (48–74) the load's SELECT (922–968) fills. This is
+/// what the respawn queue holds and what [`BotPersistenceStore::respawn_next`]
+/// hands to the caller's spawn.
+#[derive(Debug, Clone)]
+pub struct PersistentBotRecord {
+    /// `bot_id` (940).
+    pub bot_id: Uuid,
+    /// `owner_id` (941).
+    pub owner_id: Uuid,
+    /// `creator_script` (942), the script item `RespawnBot` re-registers.
+    pub creator_script: Uuid,
+    /// `creator_object` (943), the part the cleanup pass orphans on.
+    pub creator_object: Uuid,
+    /// `region_id` (944).
+    pub region_id: Uuid,
+    /// `parcel_id` (945).
+    pub parcel_id: Uuid,
+    /// `bot_first_name` (946).
+    pub first_name: String,
+    /// `bot_last_name` (947).
+    pub last_name: String,
+    /// `position` (948–949), the three `GetFloat` columns.
+    pub position: Vec3,
+    /// `rotation` (950–952), the four `GetFloat` columns.
+    pub rotation: Quat,
+    /// `appearance_data` (958–962), the BLOB or `None`.
+    pub appearance: Option<Vec<u8>>,
+    /// `tags` (953). Q632 stores SQL NULL and Q638 fills it, so this is `None`
+    /// for every row Ferroan wrote and `SpawnBot`'s tag restore (1119–1132) has
+    /// nothing to restore from one.
+    pub tags_json: Option<String>,
+    /// `custom_data` (954), SQL NULL on every row Ferroan wrote (Q632's note).
+    pub custom_data_json: Option<String>,
+    /// `created_at` (965).
+    pub created_at: DateTime<Utc>,
+    /// `updated_at` (966).
+    pub updated_at: DateTime<Utc>,
+    /// `expires_at` (967–968), `None` when the column is SQL NULL.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// One row `ListActiveBots` (1287–1330) read for the `list persistent bots`
+/// console command: the ten columns its SELECT (1296–1301) fills.
+#[derive(Debug, Clone)]
+pub struct ActiveBot {
+    /// `bot_id` (1310).
+    pub bot_id: Uuid,
+    /// `owner_id` (1311).
+    pub owner_id: Uuid,
+    /// `bot_first_name` (1312).
+    pub first_name: String,
+    /// `bot_last_name` (1313).
+    pub last_name: String,
+    /// `position` (1314–1315), the three `GetFloat` columns.
+    pub position: Vec3,
+    /// `parcel_id` (1316).
+    pub parcel_id: Uuid,
+    /// `created_at` (1317).
+    pub created_at: DateTime<Utc>,
+    /// `expires_at` (1318), `None` when the column is SQL NULL.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// What [`BotPersistenceStore::load_persistent_bots`] decided: the validated
+/// records to respawn in the pin's order, how many it deactivated, and the
+/// stagger interval the respawn timer would run at (1011).
+#[derive(Debug, Clone, Default)]
+pub struct RespawnPlan {
+    /// The records that passed `ValidateForRespawn` (985–996), in the SELECT's
+    /// `created_at ASC` order (931). Empty when nothing valid was found, which
+    /// is the pin's `toSpawn == 0` early return (1000–1005): no timer starts.
+    pub queue: Vec<PersistentBotRecord>,
+    /// How many records `ValidateForRespawn` refused and `DeactivateRecord`
+    /// (990) took out (the pin's `deactivated`).
+    pub deactivated: usize,
+    /// `1000.0 / Math.Max(1, m_respawnRate)` (1011), milliseconds between two
+    /// `OnRespawnTick` fires. `None` when the queue is empty and the pin starts
+    /// no timer (1000–1005).
+    pub interval_ms: Option<f64>,
+}
+
+/// What [`BotPersistenceStore::run_cleanup`] did: the two counts the pin logs
+/// at 845–846.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CleanupReport {
+    /// Rows the expiry UPDATE (792–797) took inactive.
+    pub expired: usize,
+    /// Rows the orphan sweep (800–841) took inactive.
+    pub orphaned: usize,
+}
+
+/// The scene reads the pin's `BotPersistenceManager` makes through `m_scene`
+/// (98) and `m_botManager` (99) that this crate does not hold. The caller
+/// supplies them — the frame's scene for a wired store, the oracle's doubles for
+/// the recording — exactly as Q632 left `SetPersistent`'s presence, parcel and
+/// rez-right reads to its caller.
+///
+/// Every method answers the one read the pin makes at the cited line; none of
+/// them decides anything the manager decides itself.
+pub trait BotPersistenceWorld {
+    /// `m_scene.GetScenePresence(botID)` then `sp.AbsolutePosition`,
+    /// `sp.Rotation` and the packed `sp.Appearance` for the position save
+    /// (705, 743–752, 710–720). `None` when the presence is gone (706), which
+    /// skips that bot.
+    fn presence_pose(&self, bot: Uuid) -> Option<PersistentBotPose>;
+
+    /// `m_scene.GetSceneObjectPart(creatorObject)` for the orphan sweep
+    /// (817–819): whether the part the row names still exists. The pin null-tests
+    /// the answer and orphans the row when it is null.
+    fn creator_object_exists(&self, creator: Uuid) -> bool;
+
+    /// `m_scene.LandChannel.GetLandObject(rec.Position.X, rec.Position.Y)` for
+    /// `ValidateForRespawn` (1024): the parcel under a position, or `None` for
+    /// the `parcel_not_found` refusal (1028–1029).
+    fn parcel_at(&self, x: f32, y: f32) -> Option<BotParcel>;
+
+    /// `GetAgentGroupID(ownerID)` (594–598), the `sp?.ControllingClient?
+    /// .ActiveGroupId ?? UUID.Zero` `CheckRezRights` (580) compares the parcel's
+    /// group against.
+    fn agent_group_id(&self, owner: Uuid) -> Uuid;
+
+    /// `m_scene.RegionInfo.EstateSettings.IsBanned(rec.OwnerID)` (1035) for the
+    /// `owner_banned` refusal.
+    fn owner_banned(&self, owner: Uuid) -> bool;
+
+    /// `m_botManager.GetBotOwner(id)` (1268) for `ClearOwnerPersistentBots`'
+    /// persistent-set rebuild (1262–1273): the owner a live bot id belongs to.
+    fn bot_owner(&self, bot: Uuid) -> Uuid;
+}
+
+/// `CheckRezRights` (571–592): whether `owner` may rez on `parcel`. The pin's
+/// three clauses in its order — the owner, a group member with the group bit,
+/// then everyone with the create bit — and the null-parcel refusal at 573.
+///
+/// `agent_group_id` is `GetAgentGroupID` (594–598), read once per call as the
+/// pin reads it inside the group clause's second test (580).
+fn check_rez_rights(owner: Uuid, parcel: &BotParcel, agent_group_id: Uuid) -> bool {
+    // 576–577: the owner of the parcel.
+    if parcel.owner_id == owner {
+        return true;
+    }
+    // 580–585: a group member with the group rez bit, the group the agent is in.
+    if parcel.group_id != Uuid::nil()
+        && parcel.group_id == agent_group_id
+        && (parcel.flags & PARCEL_FLAG_CREATE_GROUP_OBJECTS) != 0
+    {
+        return true;
+    }
+    // 587–588: everyone can rez.
+    (parcel.flags & PARCEL_FLAG_CREATE_OBJECTS) != 0
+}
+
+/// Parse one stored timestamp back to an instant. The three columns are written
+/// by [`round_trip`] (358–361) and read by `DateTime.Parse` (965–968, 1317–1318),
+/// so the text is the round-trip form and [`DateTime::parse_from_rfc3339`] reads
+/// it; `None` on text that is not, which the load and list turns into the row's
+/// absence rather than a panic.
+fn parse_stored_time(text: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|moment| moment.with_timezone(&Utc))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sqlx::Row;
+    use std::collections::HashMap;
 
     /// Read one of the three timestamp columns back. The pin parses them with
     /// `DateTime.Parse` (965–968), which accepts the round-trip form; Q633's
@@ -3407,5 +4374,526 @@ mod tests {
         assert!(text.ends_with('Z'), "{text:?}");
         let parsed = parse_round_trip(text).unwrap_or_else(|| panic!("{text:?} does not parse"));
         assert_eq!(round_trip(&parsed), text, "{text:?} did not survive");
+    }
+
+    // ── Q633 (P5.45b): the respawn, cleanup, position-save and admin verdicts
+    // against the persistence oracle's four new scenarios. The ids are the
+    // oracle's own literals (`BotId`, `OwnerId`, `ParcelId`, `ObjectId`), so a
+    // queue order or a row the pin recorded is the row this port produced. ─────
+
+    fn obot(n: u32) -> Uuid {
+        Uuid::parse_str(&format!("00000632-0000-4000-8000-000000b0{n:04}")).expect("literal")
+    }
+    fn oowner(n: u32) -> Uuid {
+        Uuid::parse_str(&format!("00000632-0000-4000-8000-000000c0{n:04}")).expect("literal")
+    }
+    fn oparcel(n: u32) -> Uuid {
+        Uuid::parse_str(&format!("00000632-0000-4000-8000-000000d0{n:04}")).expect("literal")
+    }
+    fn oobject(n: u32) -> Uuid {
+        Uuid::parse_str(&format!("00000632-0000-4000-8000-000000f0{n:04}")).expect("literal")
+    }
+    fn oscrypt(n: u32) -> Uuid {
+        Uuid::parse_str(&format!("00000632-0000-4000-8000-000000e0{n:04}")).expect("literal")
+    }
+
+    /// The scene reads the Q633 methods make, fed by the test. `parcel_at`
+    /// answers the one band the oracle's first parcel covers (`[0, 1000)`), with
+    /// the create bit set so `check_rez_rights` passes for every owner, exactly
+    /// as the oracle's `StubLandChannel` does; an X outside it answers `None`,
+    /// the `parcel_not_found` refusal.
+    #[derive(Default)]
+    struct TestWorld {
+        poses: HashMap<Uuid, PersistentBotPose>,
+        parts: HashSet<Uuid>,
+        banned: HashSet<Uuid>,
+        owners: HashMap<Uuid, Uuid>,
+    }
+
+    impl TestWorld {
+        fn with_pose(mut self, bot: Uuid, pose: PersistentBotPose) -> Self {
+            self.poses.insert(bot, pose);
+            self
+        }
+        fn with_part(mut self, creator: Uuid) -> Self {
+            self.parts.insert(creator);
+            self
+        }
+        fn with_owner(mut self, bot: Uuid, owner: Uuid) -> Self {
+            self.owners.insert(bot, owner);
+            self
+        }
+    }
+
+    impl BotPersistenceWorld for TestWorld {
+        fn presence_pose(&self, bot: Uuid) -> Option<PersistentBotPose> {
+            self.poses.get(&bot).cloned()
+        }
+        fn creator_object_exists(&self, creator: Uuid) -> bool {
+            self.parts.contains(&creator)
+        }
+        fn parcel_at(&self, x: f32, _y: f32) -> Option<BotParcel> {
+            if (0.0..1000.0).contains(&x) {
+                Some(BotParcel {
+                    owner_id: Uuid::nil(),
+                    group_id: Uuid::nil(),
+                    flags: PARCEL_FLAG_CREATE_OBJECTS,
+                })
+            } else {
+                None
+            }
+        }
+        fn agent_group_id(&self, _owner: Uuid) -> Uuid {
+            Uuid::nil()
+        }
+        fn owner_banned(&self, owner: Uuid) -> bool {
+            self.banned.contains(&owner)
+        }
+        fn bot_owner(&self, bot: Uuid) -> Uuid {
+            self.owners.get(&bot).copied().unwrap_or_else(Uuid::nil)
+        }
+    }
+
+    /// One write the oracle's `AddBot` would produce: the bot under its owner on
+    /// its parcel, at the first parcel band's X, with a creator object of its own.
+    fn oracle_write(bot: u32, owner: u32, parcel: u32) -> PersistentBotWrite {
+        PersistentBotWrite {
+            bot_id: obot(bot),
+            owner_id: oowner(owner),
+            creator_script: oscrypt(bot),
+            creator_object: oobject(bot),
+            parcel_id: oparcel(parcel),
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            position: Vec3::new(0.5, 0.0, 0.0),
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+            appearance: Some(b"<osd/>".to_vec()),
+            ttl_seconds: 600,
+        }
+    }
+
+    async fn pool(store: &BotPersistenceStore) -> sqlx::SqlitePool {
+        store.pool.as_ref().expect("an open store").clone()
+    }
+
+    /// Overwrite one column of one row through the store's own pool.
+    async fn set_column(store: &BotPersistenceStore, bot: Uuid, column: &str, value: Option<&str>) {
+        sqlx::query(&format!(
+            "UPDATE persistent_bots SET {column} = ? WHERE bot_id = ?"
+        ))
+        .bind(value)
+        .bind(bot.to_string())
+        .execute(&pool(store).await)
+        .await
+        .expect("a valid column");
+    }
+
+    async fn set_real_column(store: &BotPersistenceStore, bot: Uuid, column: &str, value: f64) {
+        sqlx::query(&format!(
+            "UPDATE persistent_bots SET {column} = ? WHERE bot_id = ?"
+        ))
+        .bind(value)
+        .bind(bot.to_string())
+        .execute(&pool(store).await)
+        .await
+        .expect("a valid column");
+    }
+
+    async fn active_flag(store: &BotPersistenceStore, bot: Uuid) -> i64 {
+        sqlx::query_scalar("SELECT active FROM persistent_bots WHERE bot_id = ?")
+            .bind(bot.to_string())
+            .fetch_one(&pool(store).await)
+            .await
+            .expect("a row")
+    }
+
+    async fn reason_of(store: &BotPersistenceStore, bot: Uuid) -> String {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT deactivation_reason FROM persistent_bots WHERE bot_id = ?",
+        )
+        .bind(bot.to_string())
+        .fetch_one(&pool(store).await)
+        .await
+        .expect("a row")
+        .unwrap_or_else(|| "<null>".to_owned())
+    }
+
+    async fn count_reason(store: &BotPersistenceStore, reason: &str) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots WHERE deactivation_reason = ?")
+            .bind(reason)
+            .fetch_one(&pool(store).await)
+            .await
+            .expect("a count")
+    }
+
+    async fn position_of(store: &BotPersistenceStore, bot: Uuid) -> (f64, f64, f64) {
+        let row = sqlx::query(
+            "SELECT position_x, position_y, position_z FROM persistent_bots WHERE bot_id = ?",
+        )
+        .bind(bot.to_string())
+        .fetch_one(&pool(store).await)
+        .await
+        .expect("a row");
+        (
+            row.try_get::<f64, _>("position_x").expect("x"),
+            row.try_get::<f64, _>("position_y").expect("y"),
+            row.try_get::<f64, _>("position_z").expect("z"),
+        )
+    }
+
+    /// The pinned `RunCleanup`'s verdicts: one expiry, one orphan, the standing
+    /// row and the unparseable-creator row left alone.
+    #[tokio::test]
+    async fn the_cleanup_verdicts_match_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-cleanup-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        for bot in 1..=4 {
+            assert_eq!(
+                store.set_persistent(&oracle_write(bot, 1, 1)).await,
+                BotPersistError::Ok
+            );
+        }
+        // Bot 1 expired yesterday, bot 2 tomorrow, bot 3 never, bot 4's creator
+        // is not a UUID. Only bot 2's creator object exists.
+        let yesterday = Utc::now() - TimeDelta::days(1);
+        let tomorrow = Utc::now() + TimeDelta::days(1);
+        set_column(&store, obot(1), "expires_at", Some(&round_trip(&yesterday))).await;
+        set_column(&store, obot(2), "expires_at", Some(&round_trip(&tomorrow))).await;
+        set_column(&store, obot(3), "expires_at", None).await;
+        set_column(&store, obot(4), "creator_object", Some("not-a-uuid")).await;
+
+        let world = TestWorld::default().with_part(oobject(2));
+        let report = store.run_cleanup(&world).await;
+
+        assert_eq!(
+            report.expired as i64,
+            recorded_number(&table, "cleanup-pass", "expired_rows")
+        );
+        assert_eq!(
+            report.orphaned as i64,
+            recorded_number(&table, "cleanup-pass", "orphaned_rows")
+        );
+        // The same two counts read off the rows, independent of the report.
+        assert_eq!(count_reason(&store, "expired").await, 1);
+        assert_eq!(count_reason(&store, "orphaned").await, 1);
+        assert_eq!(active_flag(&store, obot(1)).await, 0);
+        assert_eq!(
+            reason_of(&store, obot(1)).await,
+            recorded(&table, "cleanup-pass", "bot1_reason")
+        );
+        assert_eq!(active_flag(&store, obot(2)).await, 1);
+        assert_eq!(
+            reason_of(&store, obot(2)).await,
+            recorded(&table, "cleanup-pass", "bot2_reason")
+        );
+        assert_eq!(active_flag(&store, obot(3)).await, 0);
+        assert_eq!(
+            reason_of(&store, obot(3)).await,
+            recorded(&table, "cleanup-pass", "bot3_reason")
+        );
+        assert_eq!(active_flag(&store, obot(4)).await, 1);
+        assert_eq!(
+            reason_of(&store, obot(4)).await,
+            recorded(&table, "cleanup-pass", "bot4_reason")
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The pinned `SaveAllPositions`: both positions written, only the dirty bot's
+    /// appearance rewritten, the dirty set cleared.
+    #[tokio::test]
+    async fn the_position_save_matches_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-save-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&oracle_write(1, 1, 1)).await,
+            BotPersistError::Ok
+        );
+        assert_eq!(
+            store.set_persistent(&oracle_write(2, 1, 1)).await,
+            BotPersistError::Ok
+        );
+
+        let world = TestWorld::default()
+            .with_pose(
+                obot(1),
+                PersistentBotPose {
+                    position: Vec3::new(111.5, 222.25, 33.75),
+                    rotation: Quat::from_xyzw(0.5, 0.25, 0.125, 0.0625),
+                    appearance: Some(b"q633-first-new".to_vec()),
+                },
+            )
+            .with_pose(
+                obot(2),
+                PersistentBotPose {
+                    position: Vec3::new(44.5, 55.25, 66.5),
+                    rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                    appearance: Some(b"q633-second-new".to_vec()),
+                },
+            );
+        store.mark_appearance_dirty(obot(1));
+        store.save_all_positions(&world).await;
+
+        // Both positions match what the pin wrote, read off the fixture.
+        assert_position_matches(
+            &table,
+            "save-positions",
+            "bot1_position",
+            position_of(&store, obot(1)).await,
+        );
+        assert_position_matches(
+            &table,
+            "save-positions",
+            "bot2_position",
+            position_of(&store, obot(2)).await,
+        );
+        // The dirty bot's appearance was rewritten to the pose's bytes; the clean
+        // bot's still carries what its create wrote. The fixture records the same
+        // two verdicts as flags, against the pin's packed form.
+        let appearance1 = appearance_of(&store, obot(1)).await;
+        let appearance2 = appearance_of(&store, obot(2)).await;
+        assert_eq!(
+            appearance1.as_deref(),
+            Some(&b"q633-first-new"[..]),
+            "the dirty bot's appearance was not rewritten"
+        );
+        assert_eq!(
+            appearance2.as_deref(),
+            Some(&b"<osd/>"[..]),
+            "the clean bot's appearance was rewritten"
+        );
+        assert!(recorded_bool(
+            &table,
+            "save-positions",
+            "bot1_carries_new_look"
+        ));
+        assert!(recorded_bool(
+            &table,
+            "save-positions",
+            "bot2_did_not_write_new_look"
+        ));
+        // A second save leaves the cleared dirty set alone: the clean bot's
+        // appearance is still the one its create wrote, and the dirty bot's is
+        // still the one the first save wrote.
+        store.save_all_positions(&world).await;
+        assert_eq!(
+            appearance_of(&store, obot(2)).await.as_deref(),
+            Some(&b"<osd/>"[..]),
+            "the second save rewrote the clean bot's appearance"
+        );
+        assert_eq!(
+            appearance_of(&store, obot(1)).await.as_deref(),
+            Some(&b"q633-first-new"[..]),
+            "the second save did not keep the dirty bot's appearance"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The position the pin recorded, three comma-separated components, against
+    /// the three the store wrote.
+    fn assert_position_matches(table: &Fixture, scenario: &str, key: &str, got: (f64, f64, f64)) {
+        let recorded = recorded(table, scenario, key);
+        let parts: Vec<&str> = recorded.split(',').collect();
+        assert_eq!(parts.len(), 3, "{scenario} {key} is {recorded:?}");
+        for (index, name) in ["x", "y", "z"].iter().enumerate() {
+            let want: f64 = parts[index]
+                .parse()
+                .unwrap_or_else(|error| panic!("{scenario} {key} {name}: {error}"));
+            let got_component = match index {
+                0 => got.0,
+                1 => got.1,
+                _ => got.2,
+            };
+            assert!(
+                (got_component - want).abs() < 1e-3,
+                "{scenario} {key} {name}: store wrote {got_component}, pin recorded {want}"
+            );
+        }
+    }
+
+    async fn appearance_of(store: &BotPersistenceStore, bot: Uuid) -> Option<Vec<u8>> {
+        sqlx::query_scalar("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
+            .bind(bot.to_string())
+            .fetch_one(&pool(store).await)
+            .await
+            .expect("a row")
+    }
+
+    /// The pinned admin controls: the list order, the owner clear and the clear
+    /// all, each with the reason its UPDATE writes.
+    #[tokio::test]
+    async fn the_admin_controls_match_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-admin-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&oracle_write(1, 1, 1)).await,
+            BotPersistError::Ok
+        );
+        assert_eq!(
+            store.set_persistent(&oracle_write(2, 2, 1)).await,
+            BotPersistError::Ok
+        );
+        set_column(
+            &store,
+            obot(1),
+            "created_at",
+            Some("2026-01-01T00:00:00.0000000Z"),
+        )
+        .await;
+        set_column(
+            &store,
+            obot(2),
+            "created_at",
+            Some("2026-01-02T00:00:00.0000000Z"),
+        )
+        .await;
+
+        let listed = store.list_active_bots().await;
+        assert_eq!(
+            listed.len(),
+            recorded_number(&table, "list-clear", "listed") as usize
+        );
+        assert_eq!(listed[0].bot_id, obot(1));
+        assert_eq!(listed[1].bot_id, obot(2));
+        assert_eq!(listed[0].owner_id, oowner(1));
+
+        let world = TestWorld::default()
+            .with_owner(obot(1), oowner(1))
+            .with_owner(obot(2), oowner(2));
+        let owner_cleared = store.clear_owner_persistent_bots(oowner(1), &world).await;
+        assert_eq!(
+            owner_cleared as i64,
+            recorded_number(&table, "list-clear", "owner_cleared")
+        );
+        assert_eq!(active_flag(&store, obot(1)).await, 0);
+        assert_eq!(
+            reason_of(&store, obot(1)).await,
+            recorded(&table, "list-clear", "bot1_reason_after_owner_clear")
+        );
+        assert_eq!(active_flag(&store, obot(2)).await, 1);
+
+        let all_cleared = store.clear_all_persistent_bots().await;
+        assert_eq!(
+            all_cleared as i64,
+            recorded_number(&table, "list-clear", "all_cleared")
+        );
+        assert_eq!(active_flag(&store, obot(2)).await, 0);
+        assert_eq!(
+            reason_of(&store, obot(2)).await,
+            recorded(&table, "list-clear", "bot2_reason_after_all_clear")
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The pinned `LoadPersistentBots`: the queue in `created_at ASC` order and
+    /// the stagger interval, and the parcel-less refusal.
+    #[tokio::test]
+    async fn the_respawn_plan_matches_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-respawn-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        for bot in 1..=3 {
+            assert_eq!(
+                store.set_persistent(&oracle_write(bot, 1, 1)).await,
+                BotPersistError::Ok
+            );
+        }
+        set_column(
+            &store,
+            obot(1),
+            "created_at",
+            Some("2026-02-01T00:00:00.0000000Z"),
+        )
+        .await;
+        set_column(
+            &store,
+            obot(2),
+            "created_at",
+            Some("2026-02-02T00:00:00.0000000Z"),
+        )
+        .await;
+        set_column(
+            &store,
+            obot(3),
+            "created_at",
+            Some("2026-02-03T00:00:00.0000000Z"),
+        )
+        .await;
+
+        // Every creator object exists, so the cleanup the load runs first (914)
+        // orphans nothing and the validation is what decides the queue.
+        let world = TestWorld::default()
+            .with_part(oobject(1))
+            .with_part(oobject(2))
+            .with_part(oobject(3));
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(
+            plan.queue.len(),
+            recorded_number(&table, "respawn-pass", "queued") as usize
+        );
+        let order: Vec<String> = plan
+            .queue
+            .iter()
+            .map(|record| record.bot_id.to_string())
+            .collect();
+        assert_eq!(
+            order.join(","),
+            recorded(&table, "respawn-pass", "queue_order")
+        );
+        let interval = plan.interval_ms.expect("a timer was started");
+        assert!(
+            (interval - 500.0).abs() < 1e-6,
+            "the interval is {interval}"
+        );
+        assert_eq!(active_flag(&store, obot(1)).await, 1);
+        // The dequeue answers the same order and drains.
+        assert_eq!(store.respawn_next().expect("first").bot_id, obot(1));
+        assert_eq!(store.respawn_next().expect("second").bot_id, obot(2));
+        assert_eq!(store.respawn_next().expect("third").bot_id, obot(3));
+        assert!(store.respawn_next().is_none());
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The parcel-less refusal: a bot under no parcel is deactivated
+    /// `parcel_not_found` and the queue stays empty, so no timer starts.
+    #[tokio::test]
+    async fn the_parcel_less_refusal_matches_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-respawn-bad-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&oracle_write(4, 1, 1)).await,
+            BotPersistError::Ok
+        );
+        set_real_column(&store, obot(4), "position_x", -5000.0).await;
+
+        let world = TestWorld::default().with_part(oobject(4));
+        let plan = store.load_persistent_bots(&world).await;
+        assert!(plan.queue.is_empty());
+        assert!(plan.interval_ms.is_none());
+        assert_eq!(active_flag(&store, obot(4)).await, 0);
+        assert_eq!(
+            reason_of(&store, obot(4)).await,
+            recorded(&table, "respawn-pass", "bad_bot4_reason")
+        );
+        store.close().await;
+        dir.assert_removed();
     }
 }
