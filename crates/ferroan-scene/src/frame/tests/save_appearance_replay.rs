@@ -1254,7 +1254,7 @@ fn the_long_name_is_refused_before_the_write() {
     assert_eq!(
         outfit_names(&frame, avatar).len(),
         1,
-        "the bound-length name stored nothing"
+        "the bound-length name did not store exactly one entry"
     );
 
     // Two hundred and fifty-six: refused before the fold, the all-zeros key, and
@@ -1583,7 +1583,7 @@ fn the_look_past_its_bound_is_refused_before_the_write() {
     assert_eq!(
         outfit_names(&frame, owner).len(),
         1,
-        "the bound-length look stored nothing"
+        "the bound-length look did not store exactly one entry"
     );
     assert_eq!(
         limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES),
