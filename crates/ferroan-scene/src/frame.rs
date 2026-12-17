@@ -76,13 +76,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
-    REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
-    REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
-    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
-    refuse,
+    Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE,
+    REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
+    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
+    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
+    REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -2002,6 +2002,21 @@ pub(crate) enum Request {
         write: crate::region_info::RegionInfoWrite,
         reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
     },
+    /// One covenant write to the live model (Q724):
+    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
+    /// 787-796) assigns `RegionSettings.Covenant` and
+    /// `CovenantChangedDateTime` before `Save()` and `TriggerRegionInfoChange`
+    /// — and no fan-out, so viewers in the region are not pushed. The frame
+    /// holds the model, so the write lands here; the region's worker persists
+    /// the stored row after it answers. `at` is the Unix seconds the pin's
+    /// `Util.UnixTimeSinceEpoch()` (Util.cs 1143-1147) would have stamped,
+    /// taken once when the pin's `foreach` ran. The reply carries the
+    /// post-write model, as `WriteRegionInfo`'s does.
+    WriteCovenant {
+        covenant: Uuid,
+        at: i32,
+        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
+    },
     /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621), installed
     /// from the loaded row before logins.
     SetTerrainSettings {
@@ -2373,6 +2388,14 @@ pub(crate) enum Request {
     ScriptScene {
         call: SceneCall,
         reply: Sender<SceneAnswer>,
+    },
+    /// One dynamic-texture request (Q604): the frame's manager runs the
+    /// pin's `DynamicTextureModule` over the scene the frame owns and
+    /// answers the id the call returned. The `os*` bodies that call it are
+    /// P4.S16's (Q524, Q525); this is the module they enter.
+    DynamicTexture {
+        req: crate::dynamic_texture::DynamicTextureRequest,
+        reply: oneshot::Sender<crate::dynamic_texture::DynamicTextureAnswer>,
     },
     /// The live region facts the `llRequestSimulatorData` lane body reads
     /// (Q460): the body runs on a lane worker and must not hold the scene,
@@ -2879,6 +2902,17 @@ enum Inbound {
     RefreshMapVisibility {
         agent: Uuid,
     },
+    /// The (203) `EstateCovenantRequest` (Q724):
+    /// `HandleEstateCovenantRequest` (EstateManagementModule.cs 1922-1924)
+    /// answers it with `SendEstateCovenantInformation`
+    /// (LLClientView.cs 6679-6689), reading the live model and sending the
+    /// reply to the requesting client only. No gate: the pin's case reads no
+    /// permission and the packet's own `NeedValidateIDs` check ran at the
+    /// circuit. One inbound slot, no answer: the reply rides the agent's
+    /// feed, so a refused post is lost.
+    EstateCovenantRequest {
+        agent: Uuid,
+    },
     /// A viewer's `ModifyLand` packet (Q624), one post per packet carrying
     /// every `ParcelData` block in packet order:
     /// `HandlerModifyLand` (`LLClientView.cs` 9283-9307) fires
@@ -3129,6 +3163,14 @@ struct CameraWait {
     agent: Uuid,
     viewer: u32,
     reply: mpsc::Receiver<ferroan_physics::CameraReply>,
+}
+
+/// One registered dynamic-texture updater with its registration order
+/// (Q604): the pin's dictionary keys on the updater's own random id (70);
+/// the sequence is Ferroan's eviction key when the map is full.
+struct DynamicUpdaterEntry {
+    seq: u64,
+    updater: crate::dynamic_texture::DynamicTextureUpdater,
 }
 
 /// One `PlayAttachedSound` call site's six arguments as the seam receives
@@ -3426,6 +3468,18 @@ struct Scene {
     /// same way the pin's land object does.
     access_transactions: HashMap<i32, crate::parcels::access::ListTransactions>,
     objects: Arc<StoredScene>,
+    /// The region's local dynamic-texture assets (Q604), the frame side of
+    /// the `Arc` the handle gives the region's `GetTexture` binding. The
+    /// pin's `iac.Cache` (DynamicTextureModule.cs 534) fills it.
+    dynamic_assets: Arc<crate::dynamic_texture::DynamicTextureAssets>,
+    /// The in-flight dynamic-texture updaters (Q604): the pin's `Updaters`
+    /// dictionary (70), bounded by
+    /// [`crate::dynamic_texture::MAX_DYNAMIC_UPDATERS`] with the oldest
+    /// registration evicted.
+    dynamic_updaters: HashMap<Uuid, DynamicUpdaterEntry>,
+    /// The registration order of [`Self::dynamic_updaters`], the eviction
+    /// key when the map is full.
+    dynamic_seq: u64,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
     /// `PhloxEngine.AllowGodFunctions` (`PhloxEngine.cs` 164-165, read at
@@ -4081,6 +4135,10 @@ pub struct TerrainFrame {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     has_map: bool,
     objects: Arc<StoredScene>,
+    /// The region's local dynamic-texture asset store (Q604), the handle
+    /// side of the `Arc` the frame thread's scene caches into. The region
+    /// binds it to its `GetTexture` cap.
+    dynamic_assets: Arc<crate::dynamic_texture::DynamicTextureAssets>,
     local_ids: Arc<LocalIds>,
     board: AvatarBoard,
     watch: Arc<ChildWatch>,
@@ -4385,6 +4443,10 @@ impl TerrainFrame {
             viewer_objects_cache,
             || local_ids.allocate(),
         ));
+        // The region's local dynamic-texture assets (Q604), shared with the
+        // handle so the region's `GetTexture` binding reads what the scene
+        // caches.
+        let dynamic_assets = Arc::new(crate::dynamic_texture::DynamicTextureAssets::new());
         let watch = Arc::new(ChildWatch::new());
         // Culling stays off until `set_interest`. The cache flag is the same
         // value admission already used, so a disabled region cache sends full
@@ -4457,6 +4519,9 @@ impl TerrainFrame {
             parcel_seq: HashMap::new(),
             access_transactions: HashMap::new(),
             objects: Arc::clone(&objects),
+            dynamic_assets: Arc::clone(&dynamic_assets),
+            dynamic_updaters: HashMap::new(),
+            dynamic_seq: 0,
             fly_slow: false,
             allow_god_functions: false,
             legacy_sit_offsets: true,
@@ -4574,6 +4639,7 @@ impl TerrainFrame {
             has_map,
             parcels,
             objects,
+            dynamic_assets,
             local_ids,
             board,
             watch,
@@ -4603,6 +4669,15 @@ impl TerrainFrame {
             attached_seam,
             stats,
         })
+    }
+
+    /// The region's local dynamic-texture asset store (Q604): the handle
+    /// side of the `Arc` the frame thread's scene caches into. The region
+    /// binds it to its `GetTexture` cap, so a viewer reads the asset the
+    /// pin's `FlotsamAssetCache` would have kept region-local
+    /// (DynamicTextureModule.cs 534).
+    pub fn dynamic_assets(&self) -> Arc<crate::dynamic_texture::DynamicTextureAssets> {
+        Arc::clone(&self.dynamic_assets)
     }
 
     /// The region task takes this once and writes each queued batch.
@@ -5456,6 +5531,28 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::region_info::RegionInfoSettings>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::WriteRegionInfo { write, reply })?;
+        Ok(answer)
+    }
+
+    /// One covenant write to the live model (Q724). The C#
+    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
+    /// 787-796) assigns `Covenant` and `CovenantChangedDateTime` in place
+    /// before `Save()` and `TriggerRegionInfoChange()` — and no fan-out, so
+    /// this is the in-place mutation only, and the caller runs the store after
+    /// it answers. The answer is the post-write model settings, which
+    /// [`crate::region_info::RegionInfoSettings::apply_row`] carries onto the
+    /// stored row, as `write_region_info`'s is.
+    pub fn write_covenant(
+        &self,
+        covenant: Uuid,
+        at: i32,
+    ) -> Result<Pending<crate::region_info::RegionInfoSettings>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteCovenant {
+            covenant,
+            at,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -6420,6 +6517,15 @@ impl TerrainFrame {
     /// closure before this post; the frame runs the case's own checks.
     pub fn refresh_map_visibility(&self, agent: Uuid) -> Result<(), TerrainError> {
         self.push(Inbound::RefreshMapVisibility { agent })
+    }
+
+    /// The (203) `EstateCovenantRequest` (Q724). One inbound slot, no answer:
+    /// the case answers only with its `EstateCovenantReply` on `agent`'s feed,
+    /// so a refused post is lost. No estate gate ran before this post — the
+    /// pin's `HandleEstateCovenantRequest` reads no permission and any client
+    /// may request the reply.
+    pub fn estate_covenant_request(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::EstateCovenantRequest { agent })
     }
 
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714).
@@ -7529,6 +7635,19 @@ impl TerrainFrame {
         reply_rx.recv().map_err(|_| TerrainError::Stopped)
     }
 
+    /// One dynamic-texture request (Q604), answered by the frame thread:
+    /// the pin's `AddDynamicTextureData` / `AddDynamicTextureURL` over the
+    /// scene the frame owns. The `os*` bodies that call it are P4.S16's
+    /// (Q524, Q525); this is the module they enter.
+    pub fn dynamic_texture(
+        &self,
+        req: crate::dynamic_texture::DynamicTextureRequest,
+    ) -> Result<Pending<crate::dynamic_texture::DynamicTextureAnswer>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DynamicTexture { req, reply })?;
+        Ok(answer)
+    }
+
     /// Positions for one forwarded `ChatFromViewer`. Missing agents are omitted.
     pub fn chat_positions(
         &self,
@@ -8269,6 +8388,7 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
+        Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
         Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
         Inbound::ObjectLink {
             agent,
@@ -8900,6 +9020,19 @@ fn answer(
             // write left in memory included.
             let _ = reply.send(scene.region_info.settings.clone());
         }
+        Request::WriteCovenant {
+            covenant,
+            at,
+            reply,
+        } => {
+            // `HandleChangeEstateCovenantRequest` (EstateManagementModule.cs
+            // 793-794): the two assignments, in the source's order.
+            scene.region_info.settings.covenant = covenant;
+            scene.region_info.settings.covenant_changed = at;
+            // The post-write model, which the worker persists, as
+            // `WriteRegionInfo`'s is.
+            let _ = reply.send(scene.region_info.settings.clone());
+        }
         Request::SetTerrainSettings { settings, reply } => {
             scene.terrain = settings;
             let _ = reply.send(());
@@ -9389,6 +9522,15 @@ fn answer(
             // answers that read the way the worker-less requests above do.
             let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
+        }
+        Request::DynamicTexture { req, reply } => {
+            // Q604: the pin's `AddDynamicTextureData` / `AddDynamicTextureURL`
+            // over the scene the frame owns (D39: the frame owns the scene
+            // state). The vector render runs here — the pin's `AsyncConvertData`
+            // is not asynchronous (VectorRenderModule.cs 152) — so the
+            // answer the call returns rides the reply, and the face write
+            // and the viewers' texture update run before it.
+            let _ = reply.send(scene.dynamic_texture_add(&req));
         }
         Request::SimulatorFacts { reply } => {
             // Q460: the live region facts the `llRequestSimulatorData` lane
@@ -12031,6 +12173,18 @@ impl Scene {
                 self.map_regen.complete(now);
             }
         }
+    }
+
+    /// `HandleEstateCovenantRequest` (EstateManagementModule.cs 1922-1924) →
+    /// `LLClientView.SendEstateCovenantInformation` (6679-6689), the (203)
+    /// request's answer (Q724). The reply reads the live model's covenant, its
+    /// change time and the estate's owner and name, and goes to the requesting
+    /// client only: no gate, no push to the other viewers. A client the frame
+    /// does not hold a viewer for — one that has not arrived — gets nothing,
+    /// as every feed answer does.
+    fn estate_covenant_request(&mut self, agent: Uuid) {
+        let reply = self.region_info.estate_covenant_reply();
+        self.send(&agent, AvatarPacket::EstateCovenantReply(Box::new(reply)));
     }
 
     /// The regeneration the `refreshmapvisibility` case asks for (11313):
@@ -25392,6 +25546,305 @@ impl Scene {
         }
     }
 
+    /// The pin's `DynamicTextureModule.AddDynamicTextureData` /
+    /// `AddDynamicTextureURL` (224-307, 178-208) over the scene the frame
+    /// owns: the content-type gate, the part lookup, the parameter walk, the
+    /// registered updater, the vector render and the face write, in the
+    /// order the pin runs them.
+    ///
+    /// The pin's `RegisteredScenes` dictionary (65) is structural here — the
+    /// frame is one scene, and the `ReturnData` lookup at 120 cannot miss.
+    /// The parse runs before the updater registers: the pin registers first
+    /// (281-287) and its `Draw` throws out of `AsyncConvertData`, leaving
+    /// the updater in the dictionary; Ferroan refuses before registering, so
+    /// a refused request leaves nothing behind. The answer the script gets
+    /// is the throw's either way, and the stray updater the pin keeps is not
+    /// observable. The render's refusal arm cannot be reached by any request
+    /// — the walk clamps both edges to 1..=2048 — but it withdraws the
+    /// registration it made, so the contract holds there too; a rendered
+    /// request leaves nothing behind either, `return_data` removing the
+    /// updater as the pin's does (133-139). The replay's per-case registry
+    /// count guards both halves of that contract.
+    fn dynamic_texture_add(
+        &mut self,
+        req: &crate::dynamic_texture::DynamicTextureRequest,
+    ) -> crate::dynamic_texture::DynamicTextureAnswer {
+        use crate::dynamic_texture::{
+            CONTENT_TYPE_VECTOR, DynamicTextureAnswer, DynamicTextureBody, RenderRefusal,
+        };
+        // 182, 227-228: no plugin for the content type — the pin answers
+        // the zero before anything else. "vector" is the plugin this row
+        // registers; "image" is Q605's LoadImageURLModule.
+        if req.content_type != CONTENT_TYPE_VECTOR {
+            return DynamicTextureAnswer::Id {
+                asset: Uuid::nil(),
+                chat: None,
+            };
+        }
+        match &req.body {
+            DynamicTextureBody::Data => {
+                // 236-239: a missing part answers the zero. The part is
+                // resolved again inside `DataReceived`, as the pin resolves
+                // it twice (236, 475). Both resolutions walk
+                // `local_of_uuid`, the runtime-aware sibling of the
+                // admitted-only `local_id_of_uuid`: the pin's
+                // `GetSceneObjectPart` answers any part in the graph
+                // (`SceneGraph.cs` 1316-1336, `m_scenePartsByID`
+                // populated at insertion 506-508), so a prim rezzed this
+                // session — whose uuid exists only in `runtime.parts` —
+                // takes the request as an admitted part does.
+                if self.objects.local_of_uuid(req.prim).is_none() {
+                    return DynamicTextureAnswer::Id {
+                        asset: Uuid::nil(),
+                        chat: None,
+                    };
+                }
+                // The walk runs before the updater registers
+                // (VectorRenderModule.cs 294-429, through `ConvertData`
+                // 132-135 and `AsyncConvertData` 145-156). The draw list
+                // itself is not consumed — `GDIDraw` (558-933) is a later
+                // row — so the body carries nothing the render reads.
+                let params = match ferroan_modules::draw::parse(&req.extra_params) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        return DynamicTextureAnswer::Refused(RenderRefusal::Params(error));
+                    }
+                };
+                // 243-244 and 259-276: the reuse cache is Q607's. With
+                // reuse off — the shipped default — every call takes the
+                // 279-294 path, which is what runs here.
+                let updater = crate::dynamic_texture::DynamicTextureUpdater {
+                    prim: req.prim,
+                    content_type: req.content_type.clone(),
+                    // 256: the data path's "URL" is the literal the
+                    // description carries.
+                    url: crate::dynamic_texture::LOCAL_IMAGE.to_owned(),
+                    // 251: `UUID.Random()`.
+                    updater_id: Uuid::new_v4(),
+                    params: req.extra_params.clone(),
+                    blend: req.blend,
+                    front_alpha: req.alpha,
+                    face: req.face,
+                    disp: req.disp,
+                };
+                let updater_id = updater.updater_id;
+                self.register_updater(updater);
+                // 293: `AsyncConvertData`. VectorRenderModule's (145-156)
+                // is not asynchronous — "XXX: This isn't actually being
+                // done asynchronously!" — so `ConvertData` runs here,
+                // `ReturnData` is called inline, and the new id reaches
+                // the caller.
+                let rendered = match crate::dynamic_texture::render_vector(&params) {
+                    Ok(rendered) => rendered,
+                    Err(refusal) => {
+                        // The refusal withdraws the registration it made, so
+                        // a refused request leaves nothing behind on this arm
+                        // too. No request can reach it — the walk clamps both
+                        // edges to 1..=2048, and the bitmap refuses only an
+                        // edge at or below zero or past 4096 — so no test
+                        // drives the removal; the replay's per-case registry
+                        // count guards the withdrawal the rendered requests
+                        // make, and `render_vector`'s own unit test is the
+                        // evidence the arm answers a refusal at all.
+                        self.dynamic_updaters.remove(&updater_id);
+                        return DynamicTextureAnswer::Refused(refusal);
+                    }
+                };
+                let (asset, chat) = self.return_data(updater_id, rendered.data);
+                DynamicTextureAnswer::Id { asset, chat }
+            }
+            DynamicTextureBody::Url(url) => {
+                // The bound runs before the updater retains the string:
+                // `modules.image-url-bytes`, the id the other
+                // script-supplied URLs in this repository carry. The pin
+                // stores whatever the caller passed (188).
+                if !crate::dynamic_texture::url_within_bound(url) {
+                    return DynamicTextureAnswer::Id {
+                        asset: Uuid::nil(),
+                        chat: None,
+                    };
+                }
+                // The pin never walks the URL request's parameters — the
+                // vector plugin's `AsyncConvertUrl` ignores them (140-143)
+                // — but the updater retains the string for the reuse key
+                // (Q607), so the walk's bound runs on it here: a string
+                // past it refuses under `modules.draw-params-bytes`, and
+                // the request answers the zero the pin answers, without
+                // the registration.
+                if ferroan_modules::draw::parse(&req.extra_params).is_err() {
+                    return DynamicTextureAnswer::Id {
+                        asset: Uuid::nil(),
+                        chat: None,
+                    };
+                }
+                // 184-194: the updater, as the pin builds it.
+                let updater = crate::dynamic_texture::DynamicTextureUpdater {
+                    prim: req.prim,
+                    content_type: req.content_type.clone(),
+                    url: url.clone(),
+                    updater_id: Uuid::new_v4(),
+                    params: req.extra_params.clone(),
+                    blend: req.blend,
+                    front_alpha: req.alpha,
+                    face: req.face,
+                    disp: req.disp,
+                };
+                self.register_updater(updater);
+                // 204: `AsyncConvertUrl`. The vector plugin's (140-143)
+                // does nothing and answers false; the fetch behind a URL
+                // is Q605's `LoadImageURLModule`. The updater stays
+                // registered, as the pin's does, until a `ReturnData`
+                // removes it.
+                // 205: return `updater.newTextureID` — still the zero the
+                // field started with, the fetch not having completed.
+                DynamicTextureAnswer::Id {
+                    asset: Uuid::nil(),
+                    chat: None,
+                }
+            }
+        }
+    }
+
+    /// The pin's `Updaters.Add` (200, 285), bounded: at
+    /// [`crate::dynamic_texture::MAX_DYNAMIC_UPDATERS`] the oldest
+    /// registration leaves, with the `region.dynamic-updaters` readout. The
+    /// pin's dictionary grows without bound; the only reader is
+    /// `ReturnData`, keyed by the fresh id, so an eviction is not
+    /// observable.
+    fn register_updater(&mut self, updater: crate::dynamic_texture::DynamicTextureUpdater) {
+        self.dynamic_seq = self.dynamic_seq.saturating_add(1);
+        if self.dynamic_updaters.len() >= crate::dynamic_texture::MAX_DYNAMIC_UPDATERS {
+            if let Some(oldest) = self
+                .dynamic_updaters
+                .iter()
+                .min_by_key(|(_, entry)| entry.seq)
+                .map(|(id, _)| *id)
+            {
+                self.dynamic_updaters.remove(&oldest);
+            }
+            ferroan_diag::drop_bound(
+                DYNAMIC_UPDATERS,
+                Kind::Hard,
+                crate::dynamic_texture::MAX_DYNAMIC_UPDATERS as u64,
+                (crate::dynamic_texture::MAX_DYNAMIC_UPDATERS as u64).saturating_add(1),
+                crate::dynamic_texture::ROUTE,
+            );
+        }
+        self.dynamic_updaters.insert(
+            updater.updater_id,
+            DynamicUpdaterEntry {
+                seq: self.dynamic_seq,
+                updater,
+            },
+        );
+    }
+
+    /// The pin's `ReturnData` (106-142): find the updater, run
+    /// `DataReceived` over the scene — structural here, the frame is the
+    /// scene — and remove the updater. The pin stores the new id on the
+    /// updater just before removing it (133-139) and nothing reads a
+    /// removed updater, so the id and the chat ride back instead. A missing
+    /// updater leaves the zero standing, as the pin's null arm does (118).
+    fn return_data(
+        &mut self,
+        updater_id: Uuid,
+        data: Vec<u8>,
+    ) -> (Uuid, Option<crate::dynamic_texture::DynamicTextureChat>) {
+        let Some(entry) = self.dynamic_updaters.remove(&updater_id) else {
+            return (Uuid::nil(), None);
+        };
+        self.data_received(&entry.updater, data)
+    }
+
+    /// The pin's `DynamicTextureUpdater.DataReceived` (468-549): the asset
+    /// for the rendered data, cached, and the face write. The blend arms
+    /// (489-514) are Q606's; with blend off and the alpha at 255 — every
+    /// value a Q604 caller can pass — the front bytes are copied as they
+    /// stand (517-521). The `DISP_EXPIRE` expiry of the replaced temporary
+    /// asset (538-546) is Q606's too.
+    fn data_received(
+        &mut self,
+        updater: &crate::dynamic_texture::DynamicTextureUpdater,
+        data: Vec<u8>,
+    ) -> (Uuid, Option<crate::dynamic_texture::DynamicTextureChat>) {
+        // 471-473: `iac == null` answers the zero. The store is built with
+        // the frame, so the cache the pin asks the scene for is always
+        // here.
+        // 475: the part, through the same runtime-aware resolver the
+        // request's 236-239 check used — the pin's `GetSceneObjectPart`
+        // answers any part in the graph, rezzed this session included.
+        let Some(local_id) = self.objects.local_of_uuid(updater.prim) else {
+            // 477-484: the null-part arm dereferences `part.ParentGroup`
+            // and throws — unreachable from the vector path, which resolved
+            // the part before it registered. Ferroan answers the zero the
+            // arm returns beside the chat it cannot write.
+            return (Uuid::nil(), None);
+        };
+        let Some((part, root)) = self.objects.parts_of(local_id) else {
+            return (Uuid::nil(), None);
+        };
+        if data.len() <= 1 {
+            // 477-484: the error chat and the zero. The chat's position is
+            // the root's `AbsolutePosition`, which for a root is its group
+            // position.
+            let chat = crate::dynamic_texture::DynamicTextureChat {
+                text: format!(
+                    "DynamicTextureModule: Error preparing image using URL {}",
+                    updater.url
+                ),
+                position: root.group_position,
+                name: part.name.clone(),
+                source: part.uuid,
+            };
+            return (Uuid::nil(), Some(chat));
+        }
+        // 524-532: the asset.
+        let asset =
+            crate::dynamic_texture::build_asset(part.owner_id, &updater.url, data, updater.disp);
+        // 534: `iac.Cache(asset)`.
+        self.dynamic_assets.cache(asset.clone());
+        // 536: `UpdatePart` — the face write and the dirty gate. The pin
+        // checks the part at 475 before it builds or caches anything, so a
+        // part gone by now already answered the zero above and nothing was
+        // cached; the cache-then-write order (534 before 536) shows here
+        // only for the write's own refusal arm — the part hidden between
+        // the 475 resolution and this call, which the frame's single thread
+        // cannot produce — and there the asset stays cached and the id
+        // still answers, as the pin's order leaves it.
+        let written = self
+            .objects
+            .apply_dynamic_texture(local_id, asset.id, updater.face);
+        // The schedule rides the dirty gate (SceneObjectPart.cs 5410-5412):
+        // the viewers hear the new texture id when the stored entry
+        // changed.
+        if written.is_some_and(|update| update.changed) {
+            self.offer_textures(local_id);
+        }
+        (asset.id, None)
+    }
+
+    /// The wire half of the pin's `ScheduleUpdate(PrimUpdateFlags.Textures)`
+    /// (SceneObjectPart.cs 3471-3500), for the part a dynamic texture's
+    /// `UpdatePart` wrote (Q604): `Textures` is one of the bits
+    /// `SendEntityUpdate` lets an improved-terse block carry
+    /// (LLClientView.cs 5246-5257), so every open viewer's queue takes the
+    /// bit and the drain builds the part's terse block with its texture
+    /// entry (5635).
+    fn offer_textures(&self, local_id: u32) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                continue;
+            };
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            viewer.link.feed.offer_textures(priority, local_id);
+        }
+    }
+
     /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
     /// A group-member grant is not applied.
     fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
@@ -26583,6 +27036,8 @@ mod tests {
     mod cache_states;
     mod creation_replay;
     mod detected_pose_replay;
+    mod dynamic_texture_bounds;
+    mod dynamic_texture_replay;
     mod gltf_replay;
     mod grid_info_replay;
     mod ground_replay;
@@ -26717,6 +27172,9 @@ mod tests {
             parcel_seq: HashMap::new(),
             access_transactions: HashMap::new(),
             objects,
+            dynamic_assets: Arc::default(),
+            dynamic_updaters: HashMap::new(),
+            dynamic_seq: 0,
             fly_slow: false,
             allow_god_functions: false,
             legacy_sit_offsets: true,
@@ -44946,14 +45404,16 @@ mod tests {
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
-                // terrain write, and carries no agent id to report.
+                // terrain write, and carries no agent id to report. The
+                // covenant reply (Q724) falls on a viewer's own (203) request.
                 | AvatarPacket::RegionHandshake(_)
                 // A parcel selection (Q705) forces ids on the viewer that
                 // asked for them, never on an arrival.
                 | AvatarPacket::ForceObjectSelect { .. }
                 // One viewer's estate floater reply (Q715) falls on the client
                 // that opened it, never on an arrival.
-                | AvatarPacket::EstateOwnerMessage(_) => None,
+                | AvatarPacket::EstateOwnerMessage(_)
+                | AvatarPacket::EstateCovenantReply(_) => None,
             })
             .collect()
     }
@@ -45497,6 +45957,198 @@ mod tests {
         assert_ne!(flags & (1 << 1), 0, "AllowLandmark");
         assert_ne!(flags & (1 << 2), 0, "AllowSetHome");
         assert_ne!(flags & (1 << 28), 0, "AllowVoice");
+    }
+
+    /// Q724's covenant write and the (203) request through the real frame:
+    /// `write_covenant` moves the installed model in place and fans out to
+    /// nobody — the pin's `HandleChangeEstateCovenantRequest`
+    /// (`EstateManagementModule.cs` 787-796) assigns, saves and triggers, and
+    /// never sends — and the request path answers from the model the write
+    /// left, with the estate fields the write does not carry. The seed and the
+    /// assertions read the fixture's `covenantreply default` row
+    /// (`fixtures/region-write/cases/covenantreply.txt`): covenant `...d2`, stamp 1234567,
+    /// owner `...2a`, name "My Estate"; the write replaces the first two with
+    /// values no seed holds, so a reply built from anything but the post-write
+    /// model fails here.
+    ///
+    /// The (204) is unicast, and a second viewer is what proves it:
+    /// `SendEstateCovenantInformation` (`LLClientView.cs` 6679-6689) is an
+    /// instance method on the requester's own client view and `OutPacket`s to
+    /// that client, which `HandleEstateCovenantRequest` (1922-1924) reaches
+    /// through the `remote_client` it was handed. One attached feed cannot tell
+    /// that routing from a broadcast — a broadcast would still deliver exactly
+    /// one reply here — so the bystander's feed, empty of `EstateCovenantReply`
+    /// after each request, is the witness.
+    #[test]
+    fn a_covenant_write_moves_the_model_and_the_request_answers_it() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(724);
+        let (_, feed, _) = attach(&frame, agent);
+        let bystander = Uuid::from_u128(725);
+        let (_, bystander_feed, _) = attach(&frame, bystander);
+        let mut model = crate::region_info::RegionInfoModel::default();
+        model.settings.covenant = Uuid::from_u128(0xd2);
+        model.settings.covenant_changed = 1_234_567;
+        model.estate.owner = Uuid::from_u128(0x2a);
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let covenant_replies = |feed: &std::sync::Arc<ViewerFeed>| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // The seeded model, before any write: the request answers the seed.
+        frame.estate_covenant_request(agent).unwrap();
+        let seeded = wait_for_covenant_replies(&feed);
+        assert_eq!(seeded.len(), 1, "one reply per request");
+        assert_eq!(seeded[0].data.covenant_id, Uuid::from_u128(0xd2));
+        assert_eq!(seeded[0].data.covenant_timestamp, 1_234_567);
+        assert_eq!(seeded[0].data.estate_owner_id, Uuid::from_u128(0x2a));
+        assert_eq!(seeded[0].data.estate_name, b"My Estate\0");
+        assert!(
+            covenant_replies(&bystander_feed).is_empty(),
+            "the (204) is the requester's own, not a push to every viewer"
+        );
+
+        // The write itself: the answer carries both fields, and the viewer's
+        // feed stays empty of replies — viewers already in the region are not
+        // pushed.
+        let settings = frame
+            .write_covenant(Uuid::from_u128(0xd3), 1_700_000_123)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(settings.covenant, Uuid::from_u128(0xd3));
+        assert_eq!(settings.covenant_changed, 1_700_000_123);
+        assert!(
+            covenant_replies(&feed).is_empty(),
+            "the covenant write pushes nobody"
+        );
+
+        // And the next request reads the written model, estate fields still
+        // the seed's.
+        frame.estate_covenant_request(agent).unwrap();
+        let written = wait_for_covenant_replies(&feed);
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].data.covenant_id, Uuid::from_u128(0xd3));
+        assert_eq!(written[0].data.covenant_timestamp, 1_700_000_123);
+        assert_eq!(written[0].data.estate_owner_id, Uuid::from_u128(0x2a));
+        assert_eq!(written[0].data.estate_name, b"My Estate\0");
+        assert!(
+            covenant_replies(&bystander_feed).is_empty(),
+            "the second request answers its own requester alone too"
+        );
+    }
+
+    /// The two covenant rows the fixture records that no other covenant test
+    /// reaches (Q724): `covenant260 write zero_id` and
+    /// `covenant260 write same_id` (`fixtures/region-write/cases/covenant260.txt`), each
+    /// `saves=1`. The pin's `HandleChangeEstateCovenantRequest`
+    /// (`EstateManagementModule.cs` 787-796) assigns unconditionally: it has
+    /// no zero-id guard, unlike the terrain writes' `if (texture.IsZero())
+    /// return;` at 637-638, and it does not compare the incoming id against the
+    /// one the model already holds. So a nil id lands like any other, and a
+    /// write of the held id still re-stamps and saves. Every other covenant
+    /// write test here and in `crates/ferroan-region/src/region_info_write.rs`
+    /// writes a non-nil id that differs from the seed, which leaves a mutant
+    /// that added either guard green; the two cases below are what redden it.
+    ///
+    /// The oracle re-seeds before each write (`Program.cs` 1078-1092), so this
+    /// re-installs the model too: the seed is covenant `...d2` at stamp 1234567
+    /// in both, and each write replaces the id and the stamp together.
+    #[test]
+    fn a_covenant_write_lands_a_zero_id_and_re_stamps_the_id_it_holds() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(726);
+        let (_, feed, _) = attach(&frame, agent);
+        let seed_model = || {
+            let mut model = crate::region_info::RegionInfoModel::default();
+            model.settings.covenant = Uuid::from_u128(0xd2);
+            model.settings.covenant_changed = 1_234_567;
+            model
+        };
+        let install = |model: crate::region_info::RegionInfoModel| {
+            frame
+                .set_region_info_model(model)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        };
+        install(seed_model());
+
+        // `zero_id`: a nil covenant over the seeded `...d2` lands.
+        let settings = frame
+            .write_covenant(Uuid::nil(), 1_700_000_101)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            settings.covenant,
+            Uuid::nil(),
+            "the pin's handler has no zero-id guard, so a nil id stores"
+        );
+        assert_eq!(settings.covenant_changed, 1_700_000_101);
+        frame.estate_covenant_request(agent).unwrap();
+        let zeroed = wait_for_covenant_replies(&feed);
+        assert_eq!(zeroed.len(), 1, "one reply per request");
+        assert_eq!(zeroed[0].data.covenant_id, Uuid::nil());
+        assert_eq!(zeroed[0].data.covenant_timestamp, 1_700_000_101);
+
+        // `same_id`: re-seeded, the write of the id the model already holds
+        // still re-stamps. An early-out on a held id would leave the answer at
+        // the seed's 1234567.
+        install(seed_model());
+        let held = Uuid::from_u128(0xd2);
+        let settings = frame
+            .write_covenant(held, 1_700_000_102)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(settings.covenant, held, "the held id is written back");
+        assert_eq!(
+            settings.covenant_changed, 1_700_000_102,
+            "the handler does not compare against the held id, so the stamp is taken again"
+        );
+        frame.estate_covenant_request(agent).unwrap();
+        let repeated = wait_for_covenant_replies(&feed);
+        assert_eq!(repeated.len(), 1, "one reply per request");
+        assert_eq!(repeated[0].data.covenant_id, held);
+        assert_eq!(repeated[0].data.covenant_timestamp, 1_700_000_102);
+    }
+
+    /// Poll `feed` until it holds a covenant reply, then return every reply it
+    /// held. The request is an inbound post with no answer of its own, so the
+    /// test waits on the feed the way [`frames_at_first_terse`] waits on a
+    /// terse update.
+    fn wait_for_covenant_replies(
+        feed: &std::sync::Arc<ViewerFeed>,
+    ) -> Vec<ferroan_protocol::msgs::EstateCovenantReply> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let found: Vec<_> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+                .collect();
+            if !found.is_empty() {
+                return found;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no covenant reply arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The `RegionHandshake` packets one feed holds, in queue order (Q621).
@@ -46269,6 +46921,9 @@ mod tests {
             parcel_seq: HashMap::new(),
             access_transactions: HashMap::new(),
             objects: Arc::default(),
+            dynamic_assets: Arc::default(),
+            dynamic_updaters: HashMap::new(),
+            dynamic_seq: 0,
             fly_slow: false,
             allow_god_functions: false,
             legacy_sit_offsets: true,
@@ -62472,7 +63127,7 @@ mod tests {
         drain_updates(feed)
             .into_iter()
             .filter_map(|update| match update {
-                crate::terse::ViewerUpdate::PrimTerse(block) => Some(block),
+                crate::terse::ViewerUpdate::PrimTerse { block, .. } => Some(block),
                 _ => None,
             })
             .collect()
@@ -70698,6 +71353,162 @@ mod tests {
         assert!(
             sounds_in(&beyond_feed).is_empty(),
             "101 m is outside the stored 100 m too"
+        );
+    }
+
+    /// The pin resolves the request's part through `GetSceneObjectPart`
+    /// (`DynamicTextureModule.cs` 236, 475), which answers any part in the
+    /// graph: `m_scenePartsByID` is populated at insertion
+    /// (`SceneGraph.cs` 506-508) and read at 1316-1336, deleted groups
+    /// excepted. A prim rezzed this session — whose uuid exists only in
+    /// `runtime.parts`, the admitted `by_uuid` map being written at admit
+    /// alone — therefore takes a dynamic-texture request exactly as an
+    /// admitted part does, and the frame's two resolution points (the
+    /// 236-239 check in `dynamic_texture_add` and the `DataReceived`
+    /// re-resolution at 475) walk the runtime-aware `local_of_uuid`, the
+    /// sibling the sit and sound paths already use.
+    ///
+    /// The production rez is the sound test's, and the request drives the
+    /// public entry — the same `Request::DynamicTexture` the frame thread
+    /// serves — with the recording's all-sides vector request: empty
+    /// extras, blend off, alpha 255, `DISP_TEMP | DISP_EXPIRE` (3), face
+    /// `ALL_SIDES`. The mutation this kills: either resolution point
+    /// reading the admitted-only `local_id_of_uuid` answers the zero the
+    /// pin's null arm answers, and the first assertion fails.
+    #[test]
+    fn a_rezzed_prim_takes_a_dynamic_texture_request() {
+        use crate::dynamic_texture::{
+            ALL_SIDES, DynamicTextureAnswer, DynamicTextureBody, DynamicTextureRequest,
+        };
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(0x817);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+
+        // The production rez: the worker's completion call, with the item
+        // and its asset as the worker's read would hand them. A copyable
+        // item stays and the answer is false.
+        let mut stored = blank_part();
+        stored.uuid = Uuid::from_u128(0x717);
+        stored.name = "Rez Box".into();
+        stored.owner_id = owner;
+        stored.owner_mask = PERM_ALL_AND_EXPORT;
+        stored.base_mask = PERM_ALL_AND_EXPORT;
+        stored.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        stored.shape.pcode = 9;
+        stored.shape.scale = [0.5; 3];
+        let asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored],
+        })
+        .into_bytes();
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                RezFromInventory {
+                    item: RezItem {
+                        id: Uuid::from_u128(0x517),
+                        asset_id: Uuid::from_u128(0x518),
+                        folder: Uuid::from_u128(0x519),
+                        owner,
+                        name: "Rez Box".into(),
+                        description: "from the inventory".into(),
+                        current_permissions: PERM_ALL_AND_EXPORT,
+                        base_permissions: PERM_ALL_AND_EXPORT,
+                        next_permissions: PERM_MOVE | PERM_TRANSFER,
+                        everyone_permissions: 0,
+                        group_permissions: 0,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                    },
+                    asset: RezAsset::Data(asset),
+                    ray_start: [128.0, 128.0, 40.0],
+                    ray_end: [128.0, 128.0, 25.0],
+                    ray_target: Uuid::nil(),
+                    ray_end_is_intersection: false,
+                    rez_selected: false,
+                    group: Uuid::nil(),
+                    propagate: true,
+                    bypass: false,
+                    region_name: "Fixture".into(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .consumed;
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+
+        let local_id = frame.objects.runtime_ids()[0];
+        let prim = frame
+            .objects
+            .view(local_id)
+            .expect("the runtime part")
+            .part
+            .uuid;
+        assert!(
+            frame.objects.local_id_of_uuid(prim).is_none(),
+            "the admitted index misses the rezzed uuid"
+        );
+
+        // The recording's all-sides vector request.
+        let request = DynamicTextureRequest {
+            prim,
+            content_type: "vector".to_owned(),
+            body: DynamicTextureBody::Data,
+            extra_params: String::new(),
+            blend: false,
+            alpha: 255,
+            disp: 3,
+            face: ALL_SIDES,
+        };
+        let answer = frame
+            .dynamic_texture(request)
+            .expect("the request")
+            .blocking_wait()
+            .expect("the answer");
+        let (asset_id, chat) = match answer {
+            DynamicTextureAnswer::Id { asset, chat } => (asset, chat),
+            other => panic!("the request answered {other:?}"),
+        };
+        assert!(chat.is_none(), "the data path wrote a chat");
+        assert_ne!(
+            asset_id,
+            Uuid::nil(),
+            "the request on a rezzed prim answered the zero"
+        );
+        assert_eq!(asset_id.get_version_num(), 4, "the id is not version 4");
+
+        // The asset is cached and the face write landed on the runtime part.
+        assert!(
+            frame.dynamic_assets().get(asset_id).is_some(),
+            "the rendered asset never reached the cache"
+        );
+        let part = frame.objects.view(local_id).expect("the runtime part").part;
+        let entry = crate::prim_appearance::parsed_entry(&part.shape.texture);
+        assert_eq!(
+            entry
+                .default_view()
+                .map(|face| face.texture_id)
+                .unwrap_or(Uuid::nil()),
+            asset_id,
+            "the face write never landed on the rezzed part"
         );
     }
 
