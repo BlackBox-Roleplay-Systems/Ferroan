@@ -2177,6 +2177,15 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // queued at a reset leaves with the clear and reports
             // `FERROAN_RAN_EMAIL` (17).
             SessionPost::Email(_) => RanEvent::Email,
+            // The response kind is Q372's and arrived after this match was
+            // written. The pin's pump posts each completed request to every
+            // script of the prim through `PostObjectEvent`, the same
+            // posted-event path as every other kind (`HttpRequest.cs` 57-103,
+            // `PhloxEngine.cs` 1968-1971). `Reset` signals each queued
+            // `PostedEvent` and clears it whatever its kind (RuntimeState.cs
+            // 410-423), so a completion still queued at a reset leaves with
+            // the clear and reports `FERROAN_RAN_HTTP_RESPONSE` (19).
+            SessionPost::HttpResponse(_) => RanEvent::HttpResponse,
         };
         dropped.push((event, false));
     }

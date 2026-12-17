@@ -691,6 +691,10 @@ fn wire_transport(transport: Transport) -> impl FnMut(HttpWire) -> HttpWireResul
 /// decoded ran code (the self-review's check 4 at this row's tip named the
 /// emitted code 19 the row first shipped undecoded, and
 /// [`docs/found/Q372.md`](../../../docs/found/Q372.md) carries the round).
+/// Q245 gave the trace its second field, whether the event ran or the pin
+/// dropped it; this file's one assertion reads the first field and leaves the
+/// second to the rows that assert it, the shape `notecard_replay.rs` and
+/// `service_email.rs` carry.
 #[derive(Default)]
 struct Notes {
     says: Vec<ferroan_scene::HostSay>,
@@ -701,7 +705,9 @@ impl Notes {
     fn push(&mut self, note: RegionNote) {
         match note {
             RegionNote::Says(more) => self.says.extend(more),
-            RegionNote::Ran(more) => self.ran.extend(more),
+            RegionNote::Ran(more) => {
+                self.ran.extend(more.into_iter().map(|(event, _ran_or_dropped)| event))
+            }
             RegionNote::Fault(fault) => panic!("the session faulted: {fault}"),
             RegionNote::Killed { message } => panic!("the script was killed: {message}"),
         }
