@@ -94,6 +94,11 @@ It calls the pinned `AvatarStatus` through `HandleJoltConsole` over real
 cast, and writes `fixtures/jolt-file/avatar-status`: the console text and
 the per-avatar `RayCast` log, including the one cast the `!nan` gate at
 826 skips.
+It calls the pinned `VehicleStatus` through `HandleJoltConsole` over prims
+whose controllers the pin's own constructor built over a counting mirror
+body, and writes `fixtures/jolt-file/vehicle-status`: the console text and
+the prim, controller and water state the handler read. The handler makes no
+backend call and touches no body, and the capture fails if either happens.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 

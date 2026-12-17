@@ -1,0 +1,70 @@
+format 1
+source JoltScene.cs 854-866
+dispatch JoltScene.cs 665-687
+dispatch JoltScene.cs 745-748
+source JoltPrim.cs 183-184 194-200
+source VehicleController.cs 388-391 413 4114-4131
+region North
+settings VehicleSettings.Default
+clock fixed 2000-01-01T00:00:00Z
+native not_called
+case no-backend 24
+[JOLT SCENE] no backend.
+case empty-scene 396
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 0 prims, 0 with a vehicle controller (water=20.0):
+  NO prim has a vehicle. If you set llSetVehicleType and see this, the vehicle did NOT reach physics (script/plumbing) - reset the script to re-run state_entry.
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case no-vehicles 396
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 3 prims, 0 with a vehicle controller (water=20.0):
+  NO prim has a vehicle. If you set llSetVehicleType and see this, the vehicle did NOT reach physics (script/plumbing) - reset the script to re-run state_entry.
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case boat-live 327
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 1 prims, 1 with a vehicle controller (water=20.0):
+  id=4200   'AlphaNight' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case all-types 976
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 8 prims, 8 with a vehicle controller (water=7.5):
+  id=21     'Sled21' physical=Y  type=TYPE_SLED active=Y buoyancy=0.00 hoverHeight=0.00
+  id=22     'Car22' physical=Y  type=TYPE_CAR active=Y buoyancy=0.00 hoverHeight=0.00
+  id=23     'Boat23' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=24     'Airplane24' physical=Y  type=TYPE_AIRPLANE active=Y buoyancy=0.00 hoverHeight=0.00
+  id=25     'Balloon25' physical=Y  type=TYPE_BALLOON active=Y buoyancy=1.00 hoverHeight=5.00
+  id=26     'Sailboat26' physical=Y  type=TYPE_SAILBOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=27     'Motorcycle27' physical=Y  type=TYPE_MOTORCYCLE active=Y buoyancy=0.00 hoverHeight=0.00
+  id=28     'NeverTyped28' physical=Y  type=TYPE_NONE active=N buoyancy=0.50 hoverHeight=0.00
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case id-widths 588
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 4 prims, 4 with a vehicle controller (water=0.0):
+  id=7      'W7' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=999999 'W999999' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=1234567 'W1234567' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=4294967295 'WMax' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case physical-mixed 409
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 2 prims, 2 with a vehicle controller (water=20.0):
+  id=31     'PhysY' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=32     'PhysN' physical=N  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case order-mixed 503
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 6 prims, 3 with a vehicle controller (water=-1.5):
+  id=41     'Alpha' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=43     'Bob's Boat' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  id=46     'Charlie' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case param-overrides 325
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] vehiclestatus: 1 prims, 1 with a vehicle controller (water=20.0):
+  id=55     'DeltaCar' physical=Y  type=TYPE_CAR active=Y buoyancy=-0.50 hoverHeight=1.25
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+case region-scoped 291
+[JOLT SCENE] vehiclestatus: 1 prims, 1 with a vehicle controller (water=20.0):
+  id=15     'PapaScoped' physical=Y  type=TYPE_BOAT active=Y buoyancy=1.00 hoverHeight=0.00
+  EXPECT for a live boat: type=Boat active=Y buoyancy=1.00 physical=Y. Then it should HOVER at water+0.5, not fall/sink.
+digest 099E45ADD58B54DC983D88A6BF40B4F2B0C0909A0C070624A71C8DEEFEDAA24E
