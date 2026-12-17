@@ -178,6 +178,8 @@ pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
 pub const CONSOLE_SESSIONS: &str = "console.sessions";
 pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
+pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
+pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -636,6 +638,8 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Prims one `jolt vehiclestatus` report may hold.
+pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
