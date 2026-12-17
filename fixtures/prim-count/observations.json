@@ -1,0 +1,562 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "regionSize": 256,
+  "cases": [
+    {
+      "id": "owner-group-others-buckets",
+      "summary": "The three buckets: the parcel owner\u0027s prim counts as Owner, a stranger\u0027s prim in the parcel\u0027s group counts as Group, and a stranger\u0027s prim with no group match counts as Others.",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": "00000000-0000-4000-8000-0000000000f1"
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        },
+        {
+          "owner": "00000000-0000-4000-8000-0000000000b1",
+          "group": "00000000-0000-4000-8000-0000000000f1",
+          "parts": [
+            [
+              20,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        },
+        {
+          "owner": "00000000-0000-4000-8000-0000000000b1",
+          "group": null,
+          "parts": [
+            [
+              30,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 1,
+          "group": 1,
+          "others": 1,
+          "selected": 0,
+          "total": 3,
+          "simulator": 3
+        }
+      ]
+    },
+    {
+      "id": "group-bucket-needs-parcel-group",
+      "summary": "The Group bucket needs a parcel group: with the parcel group nil, a group-tagged prim falls to Others (the !GroupID.IsZero guard).",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000b1",
+          "group": "00000000-0000-4000-8000-0000000000f1",
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 0,
+          "group": 0,
+          "others": 1,
+          "selected": 0,
+          "total": 1,
+          "simulator": 1
+        }
+      ]
+    },
+    {
+      "id": "selected-counts",
+      "summary": "A selected prim adds its part count to Selected; an unselected one does not.",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": true,
+          "sitting": false,
+          "attached": false
+        },
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              20,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 2,
+          "group": 0,
+          "others": 0,
+          "selected": 1,
+          "total": 2,
+          "simulator": 2
+        }
+      ]
+    },
+    {
+      "id": "sitting-counts-as-selected",
+      "summary": "A sitting avatar counts the prim as selected (AddObject 209-210, GetSittingAvatarsCount \u003E 0) without it being selected.",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": true,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 1,
+          "group": 0,
+          "others": 0,
+          "selected": 1,
+          "total": 1,
+          "simulator": 1
+        }
+      ]
+    },
+    {
+      "id": "sitting-on-child-counts",
+      "summary": "GetSittingAvatarsCount counts a sitter on any part, so a sitter on a child of a two-part linkset selects the whole group (Selected \u002B= 2).",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ],
+            [
+              12,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": true,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 2,
+          "group": 0,
+          "others": 0,
+          "selected": 2,
+          "total": 2,
+          "simulator": 2
+        }
+      ]
+    },
+    {
+      "id": "attachment-not-counted",
+      "summary": "An attachment is not counted (AddObject 169-170 skips IsAttachment): it reaches no bucket and not the total or the simwide total.",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": true
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 0,
+          "group": 0,
+          "others": 0,
+          "selected": 0,
+          "total": 0,
+          "simulator": 0
+        }
+      ]
+    },
+    {
+      "id": "temporary-not-counted",
+      "summary": "A TemporaryOnRez root is not counted (AddObject 171-172).",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": true,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 0,
+          "group": 0,
+          "others": 0,
+          "selected": 0,
+          "total": 0,
+          "simulator": 0
+        }
+      ]
+    },
+    {
+      "id": "ownership-change-before-read",
+      "summary": "A buy\u0027s SetOwner moves the count: the prim is built owned by a stranger and re-owned to the parcel owner before the first read, so the tainted module recounts from the new owner (SetOwner itself writes no taint at the pin).",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 1,
+          "group": 0,
+          "others": 0,
+          "selected": 0,
+          "total": 1,
+          "simulator": 1
+        }
+      ]
+    },
+    {
+      "id": "simwide-sums-across-parcels",
+      "summary": "The simwide total is keyed by land owner and sums across parcels: one prim on each of two parcels the same owner holds gives each parcel a SimWideTotalPrims of 2.",
+      "layout": "east-west",
+      "parcels": [
+        {
+          "side": "west",
+          "globalId": "00000000-0000-4000-8000-0000000000d1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        },
+        {
+          "side": "east",
+          "globalId": "00000000-0000-4000-8000-0000000000e2",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000b1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        },
+        {
+          "owner": "00000000-0000-4000-8000-0000000000b1",
+          "group": null,
+          "parts": [
+            [
+              200,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "west",
+          "owner": 0,
+          "group": 0,
+          "others": 1,
+          "selected": 0,
+          "total": 1,
+          "simulator": 2
+        },
+        {
+          "side": "east",
+          "owner": 0,
+          "group": 0,
+          "others": 1,
+          "selected": 0,
+          "total": 1,
+          "simulator": 2
+        }
+      ]
+    },
+    {
+      "id": "linkset-crosses-boundary",
+      "summary": "A two-part linkset on the east parcel counts 2 there and 0 on the west. The move across the boundary is driven end to end by the Rust frame test; this pins the resulting per-parcel counts.",
+      "layout": "east-west",
+      "parcels": [
+        {
+          "side": "west",
+          "globalId": "00000000-0000-4000-8000-0000000000d1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        },
+        {
+          "side": "east",
+          "globalId": "00000000-0000-4000-8000-0000000000e2",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              200,
+              10,
+              30
+            ],
+            [
+              202,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "west",
+          "owner": 0,
+          "group": 0,
+          "others": 0,
+          "selected": 0,
+          "total": 0,
+          "simulator": 2
+        },
+        {
+          "side": "east",
+          "owner": 2,
+          "group": 0,
+          "others": 0,
+          "selected": 0,
+          "total": 2,
+          "simulator": 2
+        }
+      ]
+    },
+    {
+      "id": "linkset-counts-once",
+      "summary": "A two-part linkset counts once, at its root\u0027s parcel, with its member count (GetPartCount).",
+      "layout": "cover",
+      "parcels": [
+        {
+          "side": "cover",
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null
+        }
+      ],
+      "objects": [
+        {
+          "owner": "00000000-0000-4000-8000-0000000000a1",
+          "group": null,
+          "parts": [
+            [
+              10,
+              10,
+              30
+            ],
+            [
+              12,
+              10,
+              30
+            ]
+          ],
+          "temporary": false,
+          "selected": false,
+          "sitting": false,
+          "attached": false
+        }
+      ],
+      "counts": [
+        {
+          "side": "cover",
+          "owner": 2,
+          "group": 0,
+          "others": 0,
+          "selected": 0,
+          "total": 2,
+          "simulator": 2
+        }
+      ]
+    }
+  ]
+}

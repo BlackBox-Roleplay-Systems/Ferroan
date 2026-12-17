@@ -1025,6 +1025,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelDwellRequest { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
+            | SceneCall::ParcelAccessRequest { .. }
+            | SceneCall::ParcelAccessUpdate { .. }
             | SceneCall::ModifyTerrain(_)
             | SceneCall::ParcelSelectObjects { .. }
             | SceneCall::ObjectDeselect(_)
@@ -5793,6 +5795,379 @@ async fn the_return_objects_packet_forwards_both_lists() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 2, "the return mismatch posted nothing");
+}
+
+// ---- Q651: the access and ban list packets ----
+
+/// Q651's two inbound packets forward the way the pin's handlers pass
+/// them on: the request carries the parcel's local id and nothing else —
+/// `SendAccessList` (LandObject.cs 1075-1077) reads none of the request's
+/// ids — and the update posts the packet's flags, transaction id and local
+/// id with each block's ID and Time in packet order; the block's own flags
+/// never travel, because a stored row carries the packet's flags word
+/// (LandObject.cs 1157-1162). A mismatched session drops at the generic
+/// check for both.
+#[tokio::test]
+async fn the_access_list_packets_forward_the_ids_and_the_blocks() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The request: flags and sequence stay in the packet; only the local
+    // id forwards.
+    let mut request = ferroan_protocol::msgs::ParcelAccessListRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.data.sequence_id = 42;
+    request.data.flags = 0x1B;
+    request.data.local_id = 7;
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelAccessRequest { local_id } => {
+                assert_eq!(*local_id, 7);
+            }
+            other => panic!("expected an access request, got {other:?}"),
+        }
+    }
+
+    // The update: every block's ID and Time posts, in packet order, under
+    // the packet's flags and transaction.
+    let transaction = Uuid::from_u128(0x7a1);
+    let agent_a = Uuid::from_u128(0x61);
+    let agent_b = Uuid::from_u128(0x62);
+    let mut update = ferroan_protocol::msgs::ParcelAccessListUpdate::default();
+    update.agent_data.agent_id = expect.agent_id;
+    update.agent_data.session_id = expect.session_id;
+    update.data.flags = 3;
+    update.data.local_id = 7;
+    update.data.transaction_id = transaction;
+    update.data.sequence_id = 9;
+    update
+        .list
+        .push(ferroan_protocol::msgs::parcel_access_list_update::List {
+            id: agent_a,
+            time: 100,
+            flags: 1,
+        });
+    update
+        .list
+        .push(ferroan_protocol::msgs::parcel_access_list_update::List {
+            id: agent_b,
+            time: 0,
+            flags: 2,
+        });
+    let bytes = wire(&update, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelAccessUpdate {
+                flags,
+                transaction_id,
+                local_id,
+                entries,
+            } => {
+                assert_eq!(*flags, 3, "the packet's raw flags post");
+                assert_eq!(*transaction_id, transaction);
+                assert_eq!(*local_id, 7);
+                assert_eq!(
+                    entries.as_slice(),
+                    &[(agent_a, 100), (agent_b, 0)][..],
+                    "only the block's ID and Time travel"
+                );
+            }
+            other => panic!("expected an access update, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops both packets at the generic check.
+    let mut foreign = ferroan_protocol::msgs::ParcelAccessListUpdate::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.data.flags = 1;
+    foreign.data.local_id = 7;
+    let bytes = wire(&foreign, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let mut foreign_request = ferroan_protocol::msgs::ParcelAccessListRequest::default();
+    foreign_request.agent_data.agent_id = expect.agent_id;
+    foreign_request.agent_data.session_id = Uuid::from_u128(99);
+    foreign_request.data.local_id = 7;
+    let bytes = wire(&foreign_request, 4, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the mismatches posted nothing");
+}
+
+/// The reply datagram against the pinned assembly's own bytes: for each
+/// of the fixture's five wire cases, the message the frame builds and the
+/// circuit encodes is byte-identical to the packet
+/// `SendLandAccessListData` (LLClientView.cs 6895-6920) put on the wire —
+/// the flag byte 0xC0 (reliable and zero-coded, the packet class's
+/// defaults), sequence 0, the parcel's local id, the bucket's flag on the
+/// packet and stamped on every block including the zero entry's, and the
+/// entries in the order the frame queued them. The plain recording is the
+/// same packet before the run-length zero coder; the datagram that leaves
+/// is the zero-coded one.
+#[test]
+fn the_access_list_reply_bytes_match_the_pinned_packets() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/access-list/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    let users = fixture["users"].as_object().expect("the users map");
+    let user = |name: &str| {
+        Uuid::parse_str(users[name].as_str().expect("a user uuid"))
+            .unwrap_or_else(|error| panic!("the fixture's {name} parses: {error}"))
+    };
+    let cases = fixture["wire"].as_array().expect("the wire cases");
+    assert_eq!(cases.len(), 5, "the five recorded packets");
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.data.agent_id = user(case["agent"].as_str().expect("the agent"));
+        message.data.sequence_id = 0;
+        message.data.flags = case["flags"].as_u64().expect("the bucket flag") as u32;
+        message.data.local_id = case["localId"].as_i64().expect("the local id") as i32;
+        for entry in case["entries"].as_array().expect("the entries") {
+            message
+                .list
+                .push(ferroan_protocol::msgs::parcel_access_list_reply::List {
+                    id: user(entry["agent"].as_str().expect("the entry agent")),
+                    time: entry["time"].as_i64().expect("the entry time") as i32,
+                    flags: entry["blockFlags"].as_u64().expect("the block flags") as u32,
+                });
+        }
+        let bytes = wire(&message, 0, &[]);
+        // The fixture records upper-case hex, the way the pin's
+        // `Convert.ToHexString` writes it.
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(
+            hex,
+            case["zero"].as_str().expect("the recorded datagram"),
+            "{id}: the datagram is the pinned packet's"
+        );
+        // The flag byte reads off both recordings: 0xC0 is
+        // MSG_RELIABLE (0x40) with MSG_ZEROCODED (0x80), the packet
+        // class's own defaults the pin's send path leaves alone.
+        assert!(bytes[0] & 0xC0 == 0xC0, "{id}: reliable and zero-coded");
+        assert_eq!(bytes[1..5], [0, 0, 0, 0], "{id}: sequence 0");
+    }
+}
+
+/// Q651's reply is the one avatar packet whose size depends on stored state:
+/// a bucket past `udp.datagram` refuses with the readout and the circuit
+/// stays up while a bucket that still fits leaves as the framed 216. The
+/// boundary is the raw payload plus the header: 169 blocks give 4095 bytes
+/// and 170 give 4119.
+///
+/// The pin does not drop an oversized reply, and the drop this test pins is
+/// not its behavior. `ParcelAccessListReplyPacket` sets `HasVariableBlocks`
+/// (libopenmetaverse `_Packets_.cs` 38612), so `LLUDPServer.SendPacket`
+/// splits one whose length plus 20 passes the 1400 MTU
+/// (`LLUDPServer.cs` 691-692, 694) into segments bounded by `Packet.MTU`
+/// 1200 (`_Packets_.cs` 693, 38687): probed off the pinned assembly, the
+/// 169-block reply below is cut into four segments of raw length 1191, 1191,
+/// 1191 and 639, and the first split falls at 56 blocks. This crate does not
+/// split messages (`docs/PROTOCOL.md`), the divergence the cached texture
+/// reply carries too, and `docs/found/Q651.md` records it.
+#[tokio::test]
+async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
+    let expect = identity(Uuid::from_u128(1));
+    let reply = |count: usize| {
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.data.agent_id = expect.agent_id;
+        message.data.flags = 1;
+        message.data.local_id = 7;
+        for index in 0..count {
+            message
+                .list
+                .push(ferroan_protocol::msgs::parcel_access_list_reply::List {
+                    id: Uuid::from_u128(index as u128),
+                    time: 0,
+                    flags: 1,
+                });
+        }
+        message
+    };
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::AccessListReply(reply(170)));
+    // The feed's own slot is the trait object; the concrete `source` stays
+    // reachable for the second push, and both name one allocation.
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    // The oversized reply refuses and the circuit stays up: `maintain`
+    // answers Ok, the readout counts, and nothing queues or leaves.
+    let before = limit_hits(UDP_DATAGRAM, "refuse");
+    state.maintain(&io).await.unwrap();
+    assert!(
+        limit_hits(UDP_DATAGRAM, "refuse") > before,
+        "the oversized reply reported udp.datagram"
+    );
+    assert!(state.pending_task.is_empty(), "nothing queued");
+    assert!(io.sent.lock().unwrap().is_empty(), "nothing sent");
+
+    // The bucket that still fits leaves as one 216 datagram with all 169
+    // blocks, the stored order kept to the last.
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::AccessListReply(reply(169)));
+    state.maintain(&io).await.unwrap();
+    let sent = io.sent.lock().unwrap();
+    let replies: Vec<Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes).is_ok_and(|packet| packet.id == ferroan_protocol::MsgId::Low(216))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(replies.len(), 1, "exactly one 216 datagram left");
+    let packet = parse_packet(&replies[0]).unwrap();
+    let message = packet
+        .decode::<ferroan_protocol::msgs::ParcelAccessListReply>()
+        .unwrap();
+    assert_eq!(message.data.agent_id, expect.agent_id);
+    assert_eq!(message.data.local_id, 7);
+    assert_eq!(message.list.len(), 169, "all the blocks that fit");
+    assert_eq!(message.list[168].id, Uuid::from_u128(168));
+    assert_eq!(message.list[168].flags, 1);
+}
+
+/// The scene's reply budget is the encoder's own boundary, measured in both
+/// directions. `ferroan-scene`'s `answer_access_list` refuses a bucket past
+/// `MAX_REPLY_ENTRIES` before it copies the rows, so that constant has to be
+/// the number `encode_payload` answers with; this pins it against the encoder,
+/// so a change to `MAX_DATAGRAM`, the header size or the template's block
+/// widths turns this red instead of leaving the guard and the encoder to
+/// disagree in silence. The pin sends this packet whole to 55 blocks and splits
+/// it from 56 up (`LLUDPServer.cs` 691-701); this crate does not split
+/// (`docs/PROTOCOL.md`, `docs/found/Q651.md`).
+#[test]
+fn the_access_list_reply_budget_constant_is_the_encoder_s_own() {
+    let reply = |count: usize| {
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.data.agent_id = Uuid::from_u128(1);
+        message.data.flags = 1;
+        message.data.local_id = 7;
+        for index in 0..count {
+            message
+                .list
+                .push(ferroan_protocol::msgs::parcel_access_list_reply::List {
+                    id: Uuid::from_u128(index as u128),
+                    time: 0,
+                    flags: 1,
+                });
+        }
+        message
+    };
+    let budget = ferroan_scene::parcels::access::MAX_REPLY_ENTRIES;
+    let fits = encode_payload(&reply(budget)).expect("a bucket of exactly the budget leaves");
+    assert!(
+        matches!(
+            encode_payload(&reply(budget + 1)),
+            Err(CircuitError::TooLarge)
+        ),
+        "one block past the budget refuses"
+    );
+    // The exact counts and not only two inequalities: the encoder charges the
+    // payload it wrote plus the header, and the guard's number has to be that
+    // number. A `Low` id is four bytes (`FF FF` and a big-endian `u16`),
+    // `Data` is 28 and the variable list's count is one, so a bucket is
+    // 33 + 24n raw bytes and the datagram 39 + 24n. Two inequalities cannot
+    // see a two-byte gap in either direction, and the bound round's first
+    // constant did carry one.
+    assert_eq!(
+        fits.bytes.len(),
+        33 + 24 * budget,
+        "the payload the encoder wrote for the bucket that fits"
+    );
+    assert_eq!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget),
+        fits.bytes.len() + ferroan_protocol::packet::HEADER_SIZE,
+        "the reported count is the encoder's own charge"
+    );
+    assert_eq!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget),
+        4095,
+        "169 blocks, the budget, are 4095 bytes"
+    );
+    assert_eq!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget + 1),
+        4119,
+        "one block past the budget is 4119, one block more"
+    );
+    // The bytes the guard reports for the same bucket are the bytes the
+    // encoder's own check computes: header, the reply's fixed bytes and one
+    // block per row.
+    assert!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget)
+            <= ferroan_protocol::packet::MAX_DATAGRAM,
+        "the reported byte count fits the datagram"
+    );
+    assert!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget + 1)
+            > ferroan_protocol::packet::MAX_DATAGRAM,
+        "one block past it does not"
+    );
 }
 
 /// The ModifyLand packet posts one terrain post carrying its blocks in wire
