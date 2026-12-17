@@ -158,7 +158,11 @@ impl Default for XferIdSource {
 
 impl XferIdSource {
     /// The next xfer id, as the pin's `ulong mXferID` holds it (75, 80).
-    pub fn next(&mut self) -> u64 {
+    ///
+    /// Not named `next`: clippy's `should_implement_trait` reads a method of
+    /// that name on a type that is not an iterator as a missing
+    /// [`Iterator`](std::iter::Iterator) implementation.
+    pub fn next_xfer_id(&mut self) -> u64 {
         let id = u64::from(self.0);
         // `nextXferID++` on a C# uint wraps; a wrapped id is still a legal id.
         self.0 = self.0.wrapping_add(1);
@@ -336,7 +340,8 @@ impl XferUpload {
     }
 
     /// `RequestStartXfer` (78-82): take `xfer_id` — the caller's next id from
-    /// [`XferIdSource::next`], as the pin's `Util.GetNextXferID` (80) does —
+    /// [`XferIdSource::next_xfer_id`], as the pin's `Util.GetNextXferID` (80)
+    /// does —
     /// and build the `RequestXfer` that asks the viewer to start sending
     /// `file_name`.
     ///
@@ -846,11 +851,11 @@ mod tests {
         // back would still pass with the seed changed, and the recording's
         // first ask carries 5000 from `Util.cs` 159.
         let mut source = XferIdSource::default();
-        assert_eq!(source.next(), 5000);
-        assert_eq!(source.next(), 5001);
+        assert_eq!(source.next_xfer_id(), 5000);
+        assert_eq!(source.next_xfer_id(), 5001);
         let mut top = XferIdSource(u32::MAX);
-        assert_eq!(top.next(), u64::from(u32::MAX));
-        assert_eq!(top.next(), 0);
+        assert_eq!(top.next_xfer_id(), u64::from(u32::MAX));
+        assert_eq!(top.next_xfer_id(), 0);
     }
 
     /// The ceiling is the largest figure the pin's own caller can produce, so

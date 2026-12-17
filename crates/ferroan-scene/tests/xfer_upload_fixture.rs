@@ -94,7 +94,7 @@ fn the_xfer_upload_replays_branch_for_branch_datagram_for_datagram_and_state_for
     );
     assert_eq!(
         first_step["id"].as_u64(),
-        Some(XferIdSource::default().next()),
+        Some(XferIdSource::default().next_xfer_id()),
         "the seed the pin's counter starts at"
     );
 
@@ -529,7 +529,7 @@ fn an_inbound_xfer_packet_datagram_decodes_to_the_values_the_handler_reads() {
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0, "an odd-length hex string");
+    assert!(text.len().is_multiple_of(2), "an odd-length hex string");
     (0..text.len() / 2)
         .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("a hex pair"))
         .collect()
