@@ -21420,9 +21420,18 @@ mod tests {
     /// torque that is not a number is refused (`JoltPrim.cs` 1659, 1642 —
     /// `NonFiniteGuard.Rejected` logs and returns before the store), leaves the
     /// part's last vector and its set membership alone, and attaches nothing.
+    /// Each refusal is a report as well as a return: it moves
+    /// `physics.prim-finite` by exactly one, carrying the refused vector's
+    /// three floats as the configured value and the one component that failed
+    /// as the observed. The counter is the only part of that report a test can
+    /// read — `docs/limits/physics.prim-finite.md` records the rest as going
+    /// to a log ring with no reader — so each refusal is asserted as a delta
+    /// under the crate-wide lock every test counting a shared id takes, and
+    /// the admissible vector at the end is the control that draws none.
     #[test]
     fn the_script_force_setters_refuse_what_is_not_a_number() {
         let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
         run_scene(|scene| {
             let prim = ScenePrim {
                 local: 5150,
@@ -21446,9 +21455,22 @@ mod tests {
                 restitution: 0.0,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
             let refused = f32::NAN;
+            let before = hit();
             assert!(!scene.set_script_force(5150, [refused, 0.0, 0.0], true));
+            assert_eq!(
+                hit(),
+                before + 1,
+                "the refused force drew no report from physics.prim-finite"
+            );
+            let before = hit();
             assert!(!scene.set_script_torque(5150, [0.0, f32::INFINITY, 0.0], false));
+            assert_eq!(
+                hit(),
+                before + 1,
+                "the refused torque drew no report from physics.prim-finite"
+            );
             assert_eq!(
                 provider_count(scene),
                 0,
@@ -21468,9 +21490,13 @@ mod tests {
                 0,
                 "a refused vector joined the set"
             );
-            // The finite vector after the refusals is taken, and joins the set.
+            // The finite vector after the refusals is taken, joins the set,
+            // and draws no report: without this control a setter that reported
+            // every call would pass the two deltas above.
+            let before = hit();
             assert!(scene.set_script_force(5150, [25.0, 0.0, 0.0], true));
             assert_eq!(scene.script_forced.len(), 1);
+            assert_eq!(hit(), before, "an admissible force drew a report");
             Ok(())
         });
     }
@@ -21487,6 +21513,11 @@ mod tests {
     #[test]
     fn the_script_force_setters_forward_a_welded_child_to_its_root() {
         let _hold = hold_jolt();
+        // The refused child vector below reports `physics.prim-finite`, an id
+        // other tests count by delta, so this raiser runs under the
+        // crate-wide lock (the convention `body_flags.rs`'s refusal test
+        // states: a shared counter is only sound under one lock).
+        let _guard = crate::terrain::test_refusal_lock();
         run_scene(|scene| {
             let prim = |local: u32, link: u32| ScenePrim {
                 local,
@@ -23290,6 +23321,9 @@ mod tests {
     #[test]
     fn a_refused_speed_leaves_the_placed_body_alone() {
         let _hold = hold_jolt();
+        // The refused spin below reports `physics.prim-finite`, an id other
+        // tests count by delta, so this raiser runs under the crate-wide lock.
+        let _guard = crate::terrain::test_refusal_lock();
         let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
         let refused = run_scene(move |scene| {
             let scenario = build(scene, heartbeat)?;
@@ -26676,6 +26710,10 @@ mod tests {
     #[test]
     fn a_refused_link_delink_or_spin_leaves_the_part_as_it_was() {
         let _hold = hold_jolt();
+        // The two refused spins below report `physics.prim-finite`, an id
+        // other tests count by delta, so this raiser runs under the
+        // crate-wide lock.
+        let _guard = crate::terrain::test_refusal_lock();
         let dt = 1.0 / HEARTBEAT_HZ as f32;
         let config = ferroan_config::Config::parse(
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",

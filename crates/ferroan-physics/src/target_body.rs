@@ -1709,6 +1709,10 @@ mod tests {
     /// degree turn about Z written with a length of 2.5.
     #[test]
     fn the_rotation_request_is_stored_normalised() {
+        // The refused requests below report `physics.prim-finite`, an id other
+        // tests count by delta, so this raiser runs under the crate-wide lock
+        // (the convention `body_flags.rs`'s refusal test states).
+        let _guard = crate::terrain::test_refusal_lock();
         let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
         // A 45 degree turn about Z written with a length of 2.5: the same
         // orientation, and not unit. Both bit patterns are the .NET 10 x64 ones
