@@ -2471,6 +2471,43 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
     args.rotation_count = slot + 1;
 }
 
+// The text and integer fillers (Q535): the two argument kinds five of the
+// inventory-name getters of P4.G19.1 carry; the sixth's key argument crosses
+// through the `scene_key` reader Q496's arena shape below provides. Q432c
+// shipped the block, the Rust decode and the vector, rotation and list
+// fillers, and named the text and integer readers as the pure path's own in
+// the section header above; the two bindings that row shipped (`llGetScale`,
+// which takes nothing, and `llSetScale`, a vector) carried none of the two,
+// and `scene_rotation` and `scene_list` still have no caller, so the fill
+// waited for the first row that needs one. A text and a key share the block's
+// text slots — a key crosses as its text, bounded by
+// `script.scene-key-bytes` in the key readers — so both write the same two
+// arrays and the same count, and the marker's `args` is what says which of
+// the two a call passes.
+//
+// The slot guards are the block's own shape as `scene_vector` and
+// `scene_rotation` carry it: the markers cap the kinds at the arrays, and the
+// guard is the shape's defense. The readers' refusals raise in their own
+// words — the pure path's for a text and an integer — and stop the script,
+// as every reader here does.
+void scene_text(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: text slot %d is past the block", slot);
+    }
+    size_t len = 0;
+    args.text[slot] = pure_string(L, idx, &len);
+    args.text_len[slot] = len;
+    args.text_count = slot + 1;
+}
+
+void scene_int(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
+    if (slot < 0 || slot >= 4) {
+        luaL_error(L, "scene function: integer slot %d is past the block", slot);
+    }
+    args.ints[slot] = pure_int(L, idx);
+    args.int_count = slot + 1;
+}
+
 // The list reader walks the Lua list into the flat preorder the codec
 // carries: every element is charged its block against the budget before it
 // is read and each text element its bytes, so a refusal fires at the site
@@ -8892,11 +8929,12 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ossl");
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
-    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
-    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
-    // `register_ossl` wrote the way the pure ones do, and a script the region
-    // did not start on a part is refused by the Rust entry with its own text,
-    // so the registration is the same here as it is on `ll` (D181). The frame
+    // engine-identity and volume detect calls (P4.G18.2), Q546's three
+    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
+    // getters (P4.G19.1). They replace the placeholders `register_ossl`
+    // wrote the way the pure ones do, and a script the region did not start
+    // on a part is refused by the Rust entry with its own text, so the
+    // registration is the same here as it is on `ll` (D181). The frame
     // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
 }
@@ -10624,13 +10662,15 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ossl");
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
-    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
-    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
-    // `register_ossl` wrote the way the pure ones do, and a script the region
-    // did not start on a part is refused by the Rust entry with its own text,
-    // so the registration is the same here as it is on `ll` (D181). The frame
+    // engine-identity and volume detect calls (P4.G18.2), Q546's three
+    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
+    // getters (P4.G19.1). They replace the placeholders `register_ossl`
+    // wrote the way the pure ones do, and a script the region did not start
+    // on a part is refused by the Rust entry with its own text, so the
+    // registration is the same here as it is on `ll` (D181). The frame
     // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
+
     register_lane(L, "ll", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "ll", "llRequestUsername", "RequestUsername");
@@ -15322,11 +15362,12 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ossl");
     // The scene-call entries the patched compiler imports from `ossl` under
     // their full names (D167): Q530's six inertia calls, Q531's four
-    // engine-identity and volume detect calls (P4.G18.2) and Q546's three
-    // creation stamps and `osGetPSTWallclock`. They replace the placeholders
-    // `register_ossl` wrote the way the pure ones do, and a script the region
-    // did not start on a part is refused by the Rust entry with its own text,
-    // so the registration is the same here as it is on `ll` (D181). The frame
+    // engine-identity and volume detect calls (P4.G18.2), Q546's three
+    // creation stamps and `osGetPSTWallclock`, and Q535's six inventory-name
+    // getters (P4.G19.1). They replace the placeholders `register_ossl`
+    // wrote the way the pure ones do, and a script the region did not start
+    // on a part is refused by the Rust entry with its own text, so the
+    // registration is the same here as it is on `ll` (D181). The frame
     // thread answers them (D39), like the `ll` scene calls registered above.
     register_scene(L, "ossl");
 }

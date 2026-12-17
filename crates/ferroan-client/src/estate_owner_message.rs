@@ -440,6 +440,26 @@ pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool
     bytes_to_string(&message.method_data.method) == "texturecommit"
 }
 
+/// `LLClientView.cs` 11024–11029, the `getinfo` case: the viewer opened the
+/// region's estate floater. The case reads nothing but the method name and
+/// `MethodData.Invoice`, which the reply carries back unchanged
+/// (`EstateManagementModule.ClientSendDetailedEstateData` 495–499 passes it to
+/// both senders, and `SendEstateList`/`SendDetailedEstateData` write it at
+/// 6520 and 6699). It reads no parameter block and runs no conversion, so
+/// unlike [`set_region_info`] there is no count and no grammar that can throw:
+/// a `getinfo` message with no parameter blocks at all still answers.
+///
+/// `None` is every other method name, which posts nothing — the pin's switch
+/// has no case for them and falls through to its end. The `CanIssueEstateCommand`
+/// gate of 11025 is the region's, where the staff state lives, and a refusal
+/// there is silent exactly as `None` posts nothing here.
+pub fn estate_info_invoice(message: &msgs::EstateOwnerMessage) -> Option<Uuid> {
+    if bytes_to_string(&message.method_data.method) != "getinfo" {
+        return None;
+    }
+    Some(message.method_data.invoice)
+}
+
 /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902): the empty field is
 /// the empty string; one trailing NUL byte is dropped; what remains decodes
 /// as UTF-8 with the bytes that do not decode replaced. Embedded NULs stay.
@@ -956,9 +976,9 @@ mod tests {
         ConversionError, Decimal, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
         TerrainHeightsMessage, TerrainTextureMessage, bytes_to_string,
         commit_estate_terrain_texture, convert_param_string_to_bool, decimal_en_us,
-        int16_from_text, parse_uuid_ctor, refresh_map_visibility, set_region_debug,
-        set_region_info, set_region_terrain, single_en_us, split_fields, terrain_heights,
-        terrain_textures, to_int16_plain,
+        estate_info_invoice, int16_from_text, parse_uuid_ctor, refresh_map_visibility,
+        set_region_debug, set_region_info, set_region_terrain, single_en_us, split_fields,
+        terrain_heights, terrain_textures, to_int16_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -1739,6 +1759,49 @@ mod tests {
         assert_eq!(write.max_agents, 2);
         assert_eq!(write.object_bonus_factor, 0.5);
         assert_eq!(write.mature_level, 13);
+    }
+
+    /// `getinfo` (LLClientView.cs 11024–11029): the method name and the
+    /// invoice, and nothing else. The two cases of the pin's switch are told
+    /// apart by the name and each returns, so one message answers one of them.
+    #[test]
+    fn estate_info_invoice_reads_the_method_and_the_invoice() {
+        let invoice = Uuid::from_u128(0x715);
+        let mut request = message(b"getinfo", &[]);
+        request.method_data.invoice = invoice;
+        assert_eq!(estate_info_invoice(&request), Some(invoice));
+        // The name with one trailing NUL is the name; two is not.
+        let mut one_nul = request.clone();
+        one_nul.method_data.method = b"getinfo\0".to_vec();
+        assert_eq!(estate_info_invoice(&one_nul), Some(invoice));
+        let mut two_nul = request.clone();
+        two_nul.method_data.method = b"getinfo\0\0".to_vec();
+        assert_eq!(estate_info_invoice(&two_nul), None);
+        // The other methods post nothing here, `getinfo` with a pad included.
+        for method in [
+            &b""[..],
+            b"setregioninfo".as_slice(),
+            b"texturedetail",
+            b"getinfo ",
+            b"GETINFO",
+            b"get",
+        ] {
+            let mut other = message(b"getinfo", &[]);
+            other.method_data.method = method.to_vec();
+            assert_eq!(estate_info_invoice(&other), None, "{method:?}");
+        }
+        // No parameter blocks, and blocks the case never reads: both answer,
+        // because 11024–11029 reads neither.
+        let mut with_blocks = request.clone();
+        with_blocks.param_list = vec![msgs::estate_owner_message::ParamList {
+            parameter: b"ignored".to_vec(),
+        }];
+        assert_eq!(estate_info_invoice(&with_blocks), Some(invoice));
+        // The nil invoice is a real answer: the pin passes whatever the packet
+        // carried, and a viewer that sent none gets a nil back.
+        let mut nil = request.clone();
+        nil.method_data.invoice = Uuid::nil();
+        assert_eq!(estate_info_invoice(&nil), Some(Uuid::nil()));
     }
 
     /// The `Decimal` value the parse produces keeps the exact digits, so the

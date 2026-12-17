@@ -236,6 +236,7 @@ pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_head
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
     OSSL_LIST_ENTRIES, OsslConfigError, OsslError, OsslGate, OsslWorld, ThreatLevel,
+    parse_openmetaverse_uuid,
 };
 pub use routing::{
     Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
