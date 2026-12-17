@@ -11949,7 +11949,17 @@ unsafe extern "C" fn on_body_activated(
     body_id: JPH_BodyID,
     _body_user_data: u64,
 ) {
-    // SAFETY: as above; the sink is only read through `&`.
+    // SAFETY:
+    // Ownership: nothing is taken; `user` is borrowed, the sink behind it is
+    // read through `&`, and the id is copied by value.
+    // Lifetime: joltc passes both live for this call, on a listener
+    // `new_activation_listener` made for a boxed `ContactSink` that outlives
+    // it.
+    // Threading: a job worker inside `Update2` calls this, as
+    // `push_activation`'s note says; the only lock taken here is the queue
+    // mutex, which the drain releases before it takes the stamps lock.
+    // Bounds: `body_id` is an engine-issued body id, not an array index; the
+    // drain looks it up in a map and skips a body with no record.
     queue_activation(user, body_id, true);
 }
 
@@ -11963,7 +11973,18 @@ unsafe extern "C" fn on_body_deactivated(
     body_id: JPH_BodyID,
     _body_user_data: u64,
 ) {
-    // SAFETY: as above; the sink is only read through `&`.
+    // SAFETY:
+    // Ownership: nothing is taken; `user` is borrowed, the sink behind it is
+    // read through `&`, and the id is copied by value.
+    // Lifetime: joltc passes both live for this call, on a listener
+    // `new_activation_listener` made for a boxed `ContactSink` that outlives
+    // it.
+    // Threading: a job worker inside `Update2` calls this, as
+    // `push_activation`'s note says; the only lock taken here is the queue
+    // mutex, which the drain releases before it takes the stamps lock.
+    // Bounds: `body_id` is an engine-issued body id, not an array index; the
+    // drain looks it up in a map and skips a body with no record — and this
+    // delta is the one that stamps the step the body slept at.
     queue_activation(user, body_id, false);
 }
 
