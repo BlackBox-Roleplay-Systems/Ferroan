@@ -216,10 +216,13 @@ pub use environment_module::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
-    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
-    open_estate_on, open_stored_estate_on,
+    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_create_pool,
+    open_estate, open_estate_on, open_stored_estate_on,
 };
-pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
+pub use estate_store::{
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
+    load_estate, load_estate_by_id, write_estate,
+};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
     EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,

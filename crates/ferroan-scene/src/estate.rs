@@ -342,6 +342,36 @@ pub async fn open_stored_estate_on(
     result
 }
 
+/// The pool the remote-admin create row keeps open (P5.75, Q689): the same
+/// `None` cases the read paths treat as "no store" — a SQLite file that is not
+/// on disk, a connection string that is not one of this build's — and the
+/// opened pool otherwise. The caller holds it for the life of the process
+/// instead of closing it after one read, because `CreateNewEstate`,
+/// `StoreEstateSettings` and `LinkRegion` each run per create call. A store
+/// that will not open, or is not at the pinned `EstateStore` migration, is
+/// `Err` with the driver's message, and the caller decides what that means for
+/// the listener (docs/found/Q689.md records the decision).
+pub async fn open_create_pool(
+    connection: &str,
+    kind: ObjectStoreKind,
+) -> Result<Option<Pool>, EstateError> {
+    if kind == ObjectStoreKind::Sqlite {
+        let path = ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+    }
+    let backend = match kind {
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+    };
+    let pool = Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
+    Ok(Some(pool))
+}
+
 async fn read_remote_estate(
     pool: &Pool,
     kind: ObjectStoreKind,
