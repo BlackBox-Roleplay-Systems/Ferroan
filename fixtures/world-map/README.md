@@ -212,22 +212,21 @@ datagrams the client sent, each tagged with its category.
   ask the grid (104-113): `a` and `ab`, `ab#` and `a#`, and `🦊` — one astral
   character is two UTF-16 code units, so `Length < 3` holds where a byte count
   would read four and search it. `ab#` is the `EndsWith("#")` arm: three
-  characters ending in `#` are short, and `abc#` below is one unit past that
-  arm, at four, and long.
+  characters ending in `#` are short, and `abc#` below is four units, one
+  past that arm, and long.
 - The nineteen match cases reach the grid: one match under both flag values,
   the searched text replacing the region's name when the name carries one of
   `. ! + | : %` (118) and the flags are 2 and one region came back (140-141) —
   and not replacing it when either term fails, including `raw-flags` whose
   0x10002 the reply carries unmasked, unlike the block path's 0xffff;
   `🦊🦊`, four units, long where a character count would stop it; `abc#` at
-  exactly four units and `abcd#` at five, both past the `#` arm, `#` absent
-  from the IndexOfAny set in both; a
-  non-ASCII search; twenty matches at the cap; twenty 200-character names,
-  cutting the batch into seven datagrams the way `split-long-names` does;
-  twenty-five rows to a request for twenty, the handler building a block for
-  every row it is given because the cap is what it asks for and not what it
-  filters; and one region above 256 in both sizes, turning the Size block on
-  for the whole batch.
+  exactly four units and `abcd#` at five, both past the `#` arm and both with
+  `#` absent from the IndexOfAny set; a non-ASCII search; twenty matches at
+  the cap; twenty 200-character names, cutting the batch into seven
+  datagrams the way `split-long-names` does; twenty-five rows to a request
+  for twenty, the handler building a block for every row it is given because
+  the cap is what it asks for and not what it filters; and one region above
+  256 in both sizes, turning the Size block on for the whole batch.
 - The seven guard cases are the rest, three of which answer with nothing:
   `flags == 2` with nothing back answers the modal agent alert (156-160) and
   `flags` 0 and 3 do not, the test being equality with 2; a null answer skips
