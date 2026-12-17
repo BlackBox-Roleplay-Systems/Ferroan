@@ -253,6 +253,7 @@ impl TerrainFrame {
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (save_tx, save_rx) = appearance_channel();
@@ -342,6 +343,8 @@ impl TerrainFrame {
             #[cfg(test)]
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -437,6 +440,7 @@ impl TerrainFrame {
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
+            script_rez_rx: Mutex::new(Some(script_rez_rx)),
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
