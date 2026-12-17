@@ -1010,17 +1010,33 @@ mod tests {
         assert_eq!(record.linear_friction_timescale, [TIMESTEP; 3]);
         process_float(&mut record, ANGULAR_FRICTION_TIMESCALE, 7.0);
         assert_eq!(record.angular_friction_timescale, [7.0; 3]);
-        // The six InWorldz parameters hold to Halcyon's ranges.
+        // The six InWorldz parameters hold to Halcyon's ranges, and both
+        // thresholds are the pin's arithmetic spelled beside the handler, not
+        // the handler's own constants: `MouselookThreshold = MathF.PI / 32f`
+        // and `BankThreshold = MathF.PI / 128f` (`SOPVehicle.cs` 87-88, the
+        // Halcyon limits `VehicleDynamics.cs` 84-85), each clamped with
+        // `MathF.PI` above (185-195). The recording ties 11001's floor
+        // (`float-11001-floor`) and 11006's cap (`float-11006-high`), but no
+        // recorded case reaches either bound of 11002 or 11003 - their cases
+        // carry 0.4 and 0.5, inside the ranges - so the spellings below hold
+        // those bounds until the oracle gains edge cases for them, the open
+        // gap the row's found record names.
         process_float(&mut record, MOUSELOOK_AZIMUTH, 0.0);
-        assert_eq!(record.mouselook_azimuth, MOUSELOOK_THRESHOLD);
+        assert_eq!(record.mouselook_azimuth, std::f32::consts::PI / 32.0);
         process_float(&mut record, MOUSELOOK_AZIMUTH, 100.0);
         assert_eq!(record.mouselook_azimuth, std::f32::consts::PI);
+        process_float(&mut record, MOUSELOOK_ALTITUDE, 0.0);
+        assert_eq!(record.mouselook_altitude, std::f32::consts::PI / 32.0);
         process_float(&mut record, BANKING_AZIMUTH, 0.0);
-        assert_eq!(record.banking_azimuth, BANK_THRESHOLD);
+        assert_eq!(record.banking_azimuth, std::f32::consts::PI / 128.0);
+        process_float(&mut record, BANKING_AZIMUTH, 100.0);
+        assert_eq!(record.banking_azimuth, std::f32::consts::PI);
         process_float(&mut record, INVERTED_BANKING_MODIFIER, 50.0);
         assert_eq!(record.inverted_banking_modifier, 10.0);
         process_float(&mut record, DISABLE_MOTORS_ABOVE, -3.0);
         assert_eq!(record.disable_motors_above, -3.0);
+        process_float(&mut record, DISABLE_MOTORS_AFTER, -4.0);
+        assert_eq!(record.disable_motors_after, -4.0);
         // A code the switch has no case for stores nothing.
         let before = record.clone();
         process_float(&mut record, REFERENCE_FRAME, 1.0);
