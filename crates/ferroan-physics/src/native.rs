@@ -46914,6 +46914,119 @@ mod tests {
         );
     }
 
+    /// Q162 (P3.20c): the activation drain is what tells the two branches of
+    /// `BodyHadContact` apart, and this is the witness for it. The engine's
+    /// activation listener queues one delta per body
+    /// (`JoltPhysicsBackend.cs` 1420-1423, Pin9) and the drain after `Update2`
+    /// stamps them (`Step`'s own drain, 5180-5202), so an awake body answers
+    /// `last == step` and one that slept answers `last != 0 && last >= slept`.
+    ///
+    /// A body in contact every step gives the same word either way, which is
+    /// why the carturn recording cannot see this path: its car touches from
+    /// beat 1 through the sleep, and with the drain dropped every stamp keeps
+    /// `awake = false` and `slept = 0`, so the sleeping branch answers
+    /// `last != 0` and stays true forever after. The witness therefore has to
+    /// separate the two: a car rests on a platform and reports its contact,
+    /// then the platform is taken from under it while it is still awake and
+    /// still above the terrain, and its ground check must go false.
+    ///
+    /// Both awake reads are asserted beside their ground checks, so a car the
+    /// rest rule had already put to sleep — or one that reached the terrain —
+    /// reddens here under its own name rather than passing for the wrong
+    /// reason. Dropping the drain reddens the last assert alone: the resting
+    /// half and both awake reads are the same with and without it.
+    #[test]
+    fn the_activation_drain_tells_a_body_that_left_contact() {
+        let _hold = hold_jolt();
+        let (resting, resting_awake, gone, gone_awake) = run_scene(|scene| {
+            let config = crate::jolt_config::JoltConfig::default();
+            scene.with_vehicle_settings(
+                crate::vehicle_laws::VehicleSettings::from_config(&config),
+                config.vehicle_ground_gravity_factor,
+            );
+            scene.set_height_map(&level_map(25.0)).expect("terrain");
+            let prim = |local: u32, half: [f32; 3], position: [f32; 3]| crate::ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.0,
+                rotation_axis_locks: 0,
+            };
+            // A static platform 0.75 m over the terrain and a dynamic car
+            // overlapping its top face, so the car's only support is the
+            // platform and the terrain is out of reach for the two updates
+            // after the platform goes.
+            let platform = crate::ScenePrim {
+                physical: false,
+                dynamics: None,
+                ..prim(9401, [2.0, 0.25, 2.0], [128.0, 128.0, 26.0])
+            };
+            let car = prim(9402, [0.5, 0.25, 1.0], [128.0, 128.0, 26.4]);
+            assert_eq!(scene.sync_prims(&[], &[platform, car]), 2);
+            assert!(
+                scene.set_prim_vehicle_type(9402, 2),
+                "the car type registers"
+            );
+            let dt = (1.0 / HEARTBEAT_HZ) as f32;
+            scene.update(dt, 6).expect("step");
+            scene.update(dt, 6).expect("step");
+            let resting = scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == 9402)
+                .is_some_and(|host| host.is_colliding);
+            let resting_awake = scene.prim_read(9402).is_some_and(|read| read.active);
+            // The platform leaves and the car falls, awake and touching
+            // nothing: two updates of it, still short of the terrain.
+            scene.sync_prims(&[9401], &[]);
+            assert!(
+                !scene.prims.contains_key(&9401),
+                "the platform left the scene, so the car's only support is gone"
+            );
+            scene.update(dt, 6).expect("step");
+            scene.update(dt, 6).expect("step");
+            let gone = scene
+                .vehicles
+                .iter()
+                .find(|host| host.local == 9402)
+                .is_some_and(|host| host.is_colliding);
+            let gone_awake = scene.prim_read(9402).is_some_and(|read| read.active);
+            Ok((resting, resting_awake, gone, gone_awake))
+        });
+        assert!(
+            resting,
+            "the car resting on its platform reports its contact"
+        );
+        assert!(
+            resting_awake,
+            "the car is awake while it rests, before the rest rule sleeps it"
+        );
+        assert!(
+            gone_awake,
+            "the car is still awake once its platform is gone, so the awake \
+             branch of the ground check is the one answering"
+        );
+        assert!(
+            !gone,
+            "the car that left contact reports none: the drain stamped its \
+             awake flag, so the ground check reads this step's stamp and not \
+             the last one that touched"
+        );
+    }
+
     // =======================================================================
     // Q195 (P3.75): the shuttle channels. A rider stands on a deck that
     // keyframed motion — `PhysicsActor.MovedByKeyframedMotion`, the hint core
