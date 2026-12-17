@@ -79,9 +79,10 @@ use ferroan_diag::{
     Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
     REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -195,6 +196,7 @@ use crate::region_start::{
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::script_rez;
 use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
@@ -1401,6 +1403,23 @@ fn cross_channel() -> (
     tokio::sync::mpsc::channel(crate::crossing::CROSS_JOBS)
 }
 
+/// One admitted script rez and the answer it is owed (Q450d). The reply rides
+/// inside the job, so no second table keys an in-flight rez by an id.
+pub(crate) type ScriptRezSlot = (
+    script_rez::RezJob,
+    oneshot::Sender<script_rez::ScriptRezAnswer>,
+);
+
+/// The queue the region's script-rez worker drains.
+pub(crate) type ScriptRezQueue = tokio::sync::mpsc::Receiver<ScriptRezSlot>;
+
+fn script_rez_channel() -> (tokio::sync::mpsc::Sender<ScriptRezSlot>, ScriptRezQueue) {
+    // The queue the region's script-rez worker drains, bounded by
+    // [`SCRIPT_REZ_JOBS`]. Each entry carries the caller's reply, so no second
+    // table keys an in-flight job (Q450d).
+    tokio::sync::mpsc::channel(SCRIPT_REZ_JOBS)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -2295,6 +2314,23 @@ pub(crate) enum Request {
         agent: Uuid,
         rez: Box<inventory_rez::RezFromInventory>,
         reply: oneshot::Sender<RezInventoryAnswer>,
+    },
+    /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
+    /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
+    /// that reaches the asset is queued to the region's script-rez worker with
+    /// its reply inside the job, so the answer rides back through
+    /// [`Request::ScriptRezAsset`] instead of a second table.
+    ScriptRez {
+        request: Box<crate::script_rez::ScriptRezRequest>,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+    },
+    /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
+    /// worker. The frame thread runs the plan and answers the reply the job
+    /// carried, which the worker holds alongside it in its queue.
+    ScriptRezAsset {
+        job: Box<crate::script_rez::RezJob>,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+        asset: crate::inventory_rez::RezAsset,
     },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
@@ -3537,6 +3573,17 @@ struct Scene {
     held_answered_pose: Option<Pose>,
     /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
     time_dilation: Arc<AtomicU32>,
+    /// `Scene.ScriptRezzedObjectsDieAtEdge` (`Scene.cs` 269), read from
+    /// `[EntityTransfer] ScriptRezzedObjectsDieAtEdge` at construction with a
+    /// false default (`Scene.cs` 1172) and false in the shipped ini
+    /// (`RegionServerDefaults.ini` 1023). Ferroan's config reads no
+    /// `[EntityTransfer]` section, so a script rez keeps the pin's default
+    /// until a row supplies the section; the field is the seam that row sets.
+    script_rez_die_at_edge: AtomicBool,
+    /// A clone of the handle [`TerrainFrame::script_rez`] sends on: the frame
+    /// thread admits a script rez job into the region's script-rez queue from
+    /// here, because the checks that decide whether to admit it run here (Q450d).
+    script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     backup: crate::persist::BackupPolicy,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -3743,6 +3790,15 @@ pub const NOTECARD_ASSET_JOBS: usize = 16;
 /// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
 pub const INVENTORY_REZ_JOBS: usize = 16;
+
+/// `region.script-rez-jobs`: script rez jobs waiting for the region's
+/// script-rez worker (Q450d). One job is one `llRezObject` or `llRezAtRoot`
+/// call that passed every check reading no asset and is waiting for the object
+/// asset, which the frame thread cannot fetch (D39). C# runs `Scene.RezObject`
+/// to completion on the script's own async worker, unqueued, so this is a
+/// Ferroan bound: a full queue answers [`script_rez::Refusal::JobQueue`] and
+/// the item stays.
+pub const SCRIPT_REZ_JOBS: usize = 16;
 
 /// Offers waiting for the region's give worker (`region.give-jobs`). C# runs
 /// `Scene.GiveInventoryItem` to completion on the packet's own handler thread
@@ -4053,6 +4109,12 @@ pub struct TerrainFrame {
     /// [`INVENTORY_REZ_JOBS`].
     inventory_rez_tx: tokio::sync::mpsc::Sender<inventory_rez::RezObjectRequest>,
     inventory_rez_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_rez::RezObjectRequest>>>,
+    /// Script rez jobs [`Scene`] has admitted and the region's script-rez
+    /// worker has not taken yet, bounded by [`SCRIPT_REZ_JOBS`]. The sender
+    /// lives on [`Scene`], because the checks that decide whether to admit a
+    /// job run on the frame thread; the handle keeps only the receiver, to
+    /// hand the worker once (Q450d).
+    script_rez_rx: Mutex<Option<ScriptRezQueue>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -4340,6 +4402,7 @@ impl TerrainFrame {
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (save_tx, save_rx) = appearance_channel();
@@ -4429,6 +4492,8 @@ impl TerrainFrame {
             #[cfg(test)]
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -4524,6 +4589,7 @@ impl TerrainFrame {
             terrain_rx: Mutex::new(Some(terrain_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
+            script_rez_rx: Mutex::new(Some(script_rez_rx)),
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
@@ -6064,6 +6130,56 @@ impl TerrainFrame {
             reply,
         })?;
         Ok(answer)
+    }
+
+    /// One `llRezObject` or `llRezAtRoot` (Q450d): the internal call Q450
+    /// binds, and the production flow behind it. The frame thread runs
+    /// `RezChecked`'s asset-free checks — the null host, the NaN rotation, the
+    /// 10 m rule, the task-inventory lookup and its type — and answers a
+    /// refusal at once. A call that reaches the object asset is queued to the
+    /// region's script-rez worker, which fetches it and hands it back through
+    /// [`Self::script_rez_asset`]; the frame thread does no I/O (D39).
+    ///
+    /// The answer is the caller's to carry. The pin's `llRezObject` and
+    /// `llRezAtRoot` are `RunAsync` calls: the script parks and its key reaches
+    /// it through `SysReturn` (`LSLSystemAPI.cs` 2198–2211, 6510–6515), which
+    /// is Q273a's lane and Q450's binding, not this row. A scene-call handler
+    /// running on the frame thread must not block on this answer — the frame
+    /// thread is what produces it — so the binding takes the lane's path.
+    pub fn script_rez(
+        &self,
+        request: crate::script_rez::ScriptRezRequest,
+    ) -> Result<Pending<crate::script_rez::ScriptRezAnswer>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptRez {
+            request: Box::new(request),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The object asset a [`Self::script_rez`] job asked for, back from the
+    /// region's script-rez worker. The frame thread runs the plan and answers
+    /// the reply the job carried.
+    pub fn script_rez_asset(
+        &self,
+        job: crate::script_rez::RezJob,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+        asset: inventory_rez::RezAsset,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::ScriptRezAsset {
+            job: Box::new(job),
+            reply,
+            asset,
+        })
+    }
+
+    /// The region's script-rez worker takes this once.
+    pub fn script_rez_inbox(&self) -> Option<ScriptRezQueue> {
+        self.script_rez_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// `ObjectName`. One inbound slot, no answer.
@@ -9452,6 +9568,13 @@ fn answer(
             let answer = scene.rez_inventory(agent, *rez);
             let _ = reply.send(answer);
         }
+        Request::ScriptRez { request, reply } => {
+            scene.script_rez_call(*request, reply);
+        }
+        Request::ScriptRezAsset { job, reply, asset } => {
+            let answer = scene.script_rez_place(*job, asset);
+            let _ = reply.send(answer);
+        }
         Request::DerezScript { id, reply } => {
             // The derez runs as a completion on the script thread, as the
             // script clock's does (Q432c): the command waits for a drive to
@@ -10987,6 +11110,19 @@ struct FrameRez<'a> {
     ray_end: [f32; 3],
     ray_target: Uuid,
     ray_end_is_intersection: u8,
+}
+
+/// The scene input a script rez's plan reads that the job does not carry: the
+/// parcel rule, with the region's own object bound folded in as a refusal the
+/// way the agent path's [`FrameRez`] does (Q450d).
+struct ScriptRezPlace<'a> {
+    scene: &'a Scene,
+}
+
+impl script_rez::ScriptRezScene for ScriptRezPlace<'_> {
+    fn can_rez(&mut self, count: usize, owner: Uuid, position: [f32; 3]) -> bool {
+        self.scene.can_rez_at(owner, position) && self.scene.objects.room_for_parts(count)
+    }
 }
 
 impl inventory_rez::RezScene for FrameRez<'_> {
@@ -17057,6 +17193,203 @@ impl Scene {
         RezInventoryAnswer {
             consumed: plan.consume,
             seeds,
+        }
+    }
+
+    /// One `llRezObject` or `llRezAtRoot` on the frame thread (Q450d): resolve
+    /// the calling part, run `RezChecked`'s asset-free checks, and queue the
+    /// job whose asset the region's script-rez worker must read. A refusal
+    /// answers at once; an admitted job carries the caller's reply, so the
+    /// answer rides back through [`ScriptRezAsset`] and no second table keys
+    /// it by an id.
+    fn script_rez_call(
+        &self,
+        request: script_rez::ScriptRezRequest,
+        reply: oneshot::Sender<script_rez::ScriptRezAnswer>,
+    ) {
+        let local_id = self.scene_owner_local(&request.caller);
+        let host = local_id.and_then(|id| self.objects.script_part(id));
+        let source = host.as_ref().map_or(Uuid::nil(), |part| part.uuid);
+        // `SceneObjectPart.RootPart.Rotation` (`SceneObjectPart.cs` 1367–1374),
+        // the rotation a child part's offset is turned by. A part alone carries
+        // no root, so the scene resolves it; a part the linkset does not place
+        // has no rotated offset to add and keeps its own group position, which
+        // is what a root part reads anyway.
+        let root = local_id.and_then(|id| {
+            self.objects
+                .script_part(self.objects.root_local(id).unwrap_or(id))
+        });
+        let root_rotation = root
+            .as_ref()
+            .map_or([0.0, 0.0, 0.0, 1.0], |part| part.rotation);
+        // 6493 quotes `m_host.ParentGroup.Name`, and `SceneObjectGroup.Name` is
+        // `RootPart.Name` (`SceneObjectGroup.cs` 590–598), so the failure text
+        // names the caller's root and not the part the script lives in. The two
+        // differ for a linkset child, which is why the root is resolved here
+        // rather than read off the host.
+        let group_name = root.as_ref().map_or("", |part| part.name.as_str());
+        let config = script_rez::RezConfig {
+            bypass: self.objects.bypass_permissions(),
+            propagate: self.objects.propagate_permissions(),
+            die_at_edge: self.script_rez_die_at_edge.load(Ordering::Relaxed),
+        };
+        match script_rez::checked(
+            &request,
+            host.as_ref(),
+            root_rotation,
+            group_name,
+            source,
+            config,
+        ) {
+            script_rez::Stage::Refused(answer) => {
+                let _ = reply.send(answer);
+            }
+            script_rez::Stage::Job(job) => match self.script_rez_tx.try_send((job, reply)) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full((_, reply))) => {
+                    refuse(
+                        REGION_SCRIPT_REZ_JOBS,
+                        Kind::Hard,
+                        SCRIPT_REZ_JOBS as u64,
+                        SCRIPT_REZ_JOBS as u64 + 1,
+                        "script rez",
+                    );
+                    let _ = reply.send(script_rez::ScriptRezAnswer::job_queue());
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed((_, reply))) => {
+                    log::warn!(
+                        "ferroan-scene: no script-rez worker; item {} was not rezzed",
+                        request.item
+                    );
+                    let _ = reply.send(script_rez::ScriptRezAnswer::job_queue());
+                }
+            },
+        }
+    }
+
+    /// The asset a script-rez job asked for, back from the region's worker:
+    /// [`script_rez::plan`], then the stored-scene writes and the viewer offer
+    /// its result names. A part that left the scene inside the queue's window
+    /// answers the pin's null, [`script_rez::Refusal::RezFailed`], because the
+    /// item it would read is gone; the pin has no such window, its rez runs to
+    /// completion on the calling thread.
+    fn script_rez_place(
+        &self,
+        job: script_rez::RezJob,
+        asset: inventory_rez::RezAsset,
+    ) -> script_rez::ScriptRezAnswer {
+        let refused = |refusal: script_rez::Refusal| {
+            script_rez::ScriptRezAnswer::refused(
+                refusal,
+                &job.item.name,
+                &job.group_name,
+                job.position,
+            )
+        };
+        let Some(local_id) = self.scene_owner_local(&job.caller) else {
+            return refused(script_rez::Refusal::RezFailed);
+        };
+        // The source prim must still be in the scene, and the item it named
+        // must still be the one the plan reads. The pin has no such window:
+        // `Scene.RezObject` takes `sourcePart` and reads its inventory on the
+        // calling thread (`SceneObjectPartInventory.cs` 1241), so a prim or an
+        // item that left inside the queue answers the pin's null here rather
+        // than rezding something the script never asked for.
+        let Some(host) = self.objects.script_part(local_id) else {
+            return refused(script_rez::Refusal::RezFailed);
+        };
+        if host.uuid != job.source_part
+            || !host.items.iter().any(|item| item.item_id == job.item.id)
+        {
+            return refused(script_rez::Refusal::RezFailed);
+        }
+        let mut place = ScriptRezPlace { scene: self };
+        let Some(placed) = script_rez::plan(&job, &asset, &mut place) else {
+            return refused(script_rez::Refusal::RezFailed);
+        };
+        // `Scene.RezObject` 3364–3368 took a no-copy item out of the prim's
+        // inventory before placing anything: `RemoveInventoryItem` on
+        // `sourcePart.Inventory`, the calling part's own inventory — the same
+        // part the pin's lookup reads (`FindInventoryItem`,
+        // `LSLSystemAPI.cs` 19520–19527) and the same part the guard above
+        // checked. The stored removal takes that part's local id and revises
+        // that part's block, so a no-copy item a linkset child holds leaves
+        // the child and the answer reports the consumption. The row's next
+        // call then finds nothing in the part's inventory and answers the
+        // lookup's miss, which is the pin's close on rezzing the same no-copy
+        // item twice. The miss below cannot fire on the frame thread — the
+        // guard read this same inventory moments ago — and stays so the
+        // answer never reports a removal that did not happen.
+        let mut consumed = placed.consumed;
+        let mut consumed_id = placed.consumed_id;
+        if let Some(id) = consumed_id {
+            let removed = self
+                .objects
+                .remove_task_items(local_id, std::slice::from_ref(&id));
+            if removed == 0 {
+                log::warn!(
+                    "ferroan-scene: the no-copy item {} was not in the source prim's inventory; nothing was consumed",
+                    id
+                );
+                consumed = false;
+                consumed_id = None;
+            }
+        }
+        let mut roots = Vec::with_capacity(placed.placed.len());
+        for rezzed in placed.placed {
+            let script_rez::Placed {
+                group,
+                position,
+                rotation: _,
+            } = rezzed;
+            let Some(mut part) = group.parts.into_iter().next() else {
+                continue;
+            };
+            let local_id = self.local_ids.allocate();
+            part.local_id = local_id;
+            part.parent_id = 0;
+            // `AddSceneObject` clamps every part when ClampPrimSize is set, as
+            // the agent path's does.
+            self.objects.clamp_new_part(&mut part);
+            let linkset = LinksetPermissions::from_parts(&part, &[]);
+            let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, false);
+            let flags = crate::stored_scene::rezzed_update_flags(&part);
+            let id = part.uuid;
+            roots.push(id);
+            self.objects.insert_runtime(part, update, flags, false);
+            self.offer_new_prim(id, local_id, position);
+        }
+        if roots.is_empty() {
+            return refused(script_rez::Refusal::RezFailed);
+        }
+        // Two of the three seams this row leaves are logged here and named in
+        // docs/found/Q450d.md. The third is Q450c's `object_rez`: the answer's
+        // `roots` carries the rezzed root keys the pin posts to the calling
+        // prim (`LSLSystemAPI.cs` 6413-6420), and no frame log marks it because
+        // the row that owns it has not merged.
+        if !placed.scripts.is_empty() {
+            log::debug!(
+                "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
+                placed.scripts.len(),
+                job.parameter
+            );
+        }
+        if job.velocity != [0.0; 3] {
+            // `SceneGraph.cs` 415–420 applies it as an impulse to a physical
+            // root actor, and this path has no actor.
+            log::debug!(
+                "ferroan-scene: a rezzed object's velocity is not applied; the scene holds no actor for a post-startup rez"
+            );
+        }
+        script_rez::ScriptRezAnswer {
+            roots,
+            refusal: None,
+            error: None,
+            sleep_ms: script_rez::SLEEP_MS,
+            consumed,
+            consumed_id,
+            scripts: placed.scripts,
+            start_parameter: job.parameter,
         }
     }
 
@@ -26274,6 +26607,7 @@ mod tests {
     mod remote_load_replay;
     mod scale_replay;
     mod script_accounting_replay;
+    mod script_rez_queue;
     mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;
@@ -26310,6 +26644,12 @@ mod tests {
         groups: Vec<crate::ObjectGroup>,
         interest: crate::culling::CullSettings,
     ) -> Scene {
+        // A scene built by hand has no region worker behind it: a script rez it
+        // admits waits on a queue nobody drains, and a test that wants the
+        // answer takes the receiver from [`script_rez_scene`] instead. The
+        // receiver is held for its drop, as the backup one is, so the channel
+        // stays open rather than closing under the sender.
+        let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let mut next = 1u32;
         let objects = Arc::new(crate::stored_scene::StoredScene::admit(
             Arc::new(groups),
@@ -26407,6 +26747,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
@@ -45872,6 +46214,7 @@ mod tests {
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
+        let (script_rez_tx, _script_rez_hold) = script_rez_channel();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -45963,6 +46306,8 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            script_rez_tx,
+            script_rez_die_at_edge: AtomicBool::new(false),
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
