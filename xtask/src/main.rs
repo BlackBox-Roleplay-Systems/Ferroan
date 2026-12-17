@@ -22,7 +22,12 @@
 //! it touches. `frame-split verify-move <commit>` and `frame-split
 //! verify-sort <commit>` re-prove Q795a's move is byte-faithful and its sort
 //! a permutation of the two central lists, every entry hashed before and
-//! after. None of them is part of `cargo xtask check`.
+//! after. Each is pinned to the one commit it proves —
+//! `83becf414210cffdb4c595c7585e70114d731774` for the move,
+//! `8c579463738415842f7831e7780cc3694b109c4d` for the sort — and refuses
+//! any other, because the run bounds and entry counts the checks hold a
+//! commit to are those commits' own images. None of them is part of
+//! `cargo xtask check`.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -370,8 +375,8 @@ fn usage() -> String {
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
-       cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte)
-       cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order)
+       cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
+       cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]

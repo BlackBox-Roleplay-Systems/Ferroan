@@ -22,14 +22,23 @@
 //! `verify-move <commit>` re-proves Q795a's move from the commit itself: the
 //! 547-line run is byte-identical between the two files, the post-move
 //! `frame.rs` is the pre-move file minus that run plus the declaration and
-//! minus the leftover blank, and no other line was rewritten.
+//! minus the leftover blank, and no other line was rewritten. It is pinned
+//! to the one commit that moved the run,
+//! `83becf414210cffdb4c595c7585e70114d731774`, and refuses any other: the
+//! run's bounds `RUN_START`/`RUN_END` are line numbers in that commit's
+//! parent, and no later image — the branch tip after the two merge rounds,
+//! where main's additions grew the run to 563 lines and moved it — has them.
 //!
 //! `verify-sort <commit>` re-proves the sort the same way: every
 //! `enum Request` variant and every `match request` arm is hashed — the hash
 //! covers the entry's whole text, attributes and doc lines above the name
 //! included, so an arm body paired with a same-typed wrong pattern cannot
 //! pass — before and after, the two hash multisets must be equal, and both
-//! lists must be in name order afterwards.
+//! lists must be in name order afterwards. It is pinned to the one commit
+//! that wrote the sort, `8c579463738415842f7831e7780cc3694b109c4d`, and
+//! refuses any other: `VARIANTS`, `ARMS` and `SORTED_LINES` are that
+//! commit's counts, and the merged images hold 144 variants and 143 arms,
+//! so a later commit would report failures that mean nothing.
 //!
 //! None of the three is part of `cargo xtask check`; the record names the
 //! commands and the window they were taken at.
@@ -63,6 +72,16 @@ const ANCHOR: &str = "pub use crate::sim_stats::StatsSnapshot;";
 
 const FRAME: &str = "crates/ferroan-scene/src/frame.rs";
 const MOVED_FILE: &str = "crates/ferroan-scene/src/frame/scene_open.rs";
+
+/// The one commit each verify command proves, which is the one it refuses
+/// any other of: `RUN_START`/`RUN_END` above and `VARIANTS`/`ARMS`/
+/// `SORTED_LINES` below are the images of these two commits, and a check run
+/// against any other commit — including the branch tip after the two merge
+/// rounds — would compare a later image against another commit's numbers and
+/// report failures that mean nothing, so `one_commit` refuses it before
+/// running.
+const MOVE_COMMIT: &str = "83becf414210cffdb4c595c7585e70114d731774";
+const SORT_COMMIT: &str = "8c579463738415842f7831e7780cc3694b109c4d";
 
 // --------------------------------------------------------------------------
 // the three commands
@@ -141,18 +160,23 @@ fn measure_usage(problem: &str) -> ExitCode {
 }
 
 pub(crate) fn verify_move(args: &[&str]) -> ExitCode {
-    one_commit("verify-move", args, |sha| {
+    one_commit("verify-move", MOVE_COMMIT, args, |sha| {
         run_verify_move(&repo_root(), sha)
     })
 }
 
 pub(crate) fn verify_sort(args: &[&str]) -> ExitCode {
-    one_commit("verify-sort", args, |sha| {
+    one_commit("verify-sort", SORT_COMMIT, args, |sha| {
         run_verify_sort(&repo_root(), sha)
     })
 }
 
-fn one_commit(what: &str, args: &[&str], run: impl FnOnce(&str) -> Result<(), String>) -> ExitCode {
+fn one_commit(
+    what: &str,
+    pinned: &str,
+    args: &[&str],
+    run: impl FnOnce(&str) -> Result<(), String>,
+) -> ExitCode {
     if args.len() != 1 {
         eprintln!(
             "frame-split {what}: needs exactly one commit; got {}",
@@ -161,12 +185,46 @@ fn one_commit(what: &str, args: &[&str], run: impl FnOnce(&str) -> Result<(), St
         eprintln!("usage: cargo xtask frame-split {what} <commit>");
         return ExitCode::from(2);
     }
-    match run(args[0]) {
+    // The commit argument is outside input, and the command's constants
+    // describe one commit's images: resolve the argument and refuse anything
+    // that is not the pinned commit, rather than checking a later image
+    // against another commit's numbers and printing failures that mean
+    // nothing.
+    let given = args[0];
+    let resolved = match git(
+        &repo_root(),
+        &["rev-parse", "--verify", &format!("{given}^{{commit}}")],
+    ) {
+        Ok(text) => text.trim().to_string(),
+        Err(error) => {
+            eprintln!("frame-split {what}: {given} does not resolve to a commit: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(problem) = pin_refusal(pinned, given, &resolved) {
+        eprintln!("frame-split {what}: {problem}");
+        return ExitCode::from(2);
+    }
+    match run(&resolved) {
         Ok(()) => ExitCode::SUCCESS,
         Err(text) => {
             eprintln!("frame-split {what}: {text}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// The refusal when `given` does not resolve to `pinned`, the one commit the
+/// command proves, and `None` when it does. Pure, so the comparison is
+/// tested without a repository.
+fn pin_refusal(pinned: &str, given: &str, resolved: &str) -> Option<String> {
+    if resolved == pinned {
+        None
+    } else {
+        Some(format!(
+            "pinned to the one commit {pinned}, whose images its constants \
+             describe, and refuses any other; {given} resolves to {resolved}"
+        ))
     }
 }
 
@@ -2027,5 +2085,29 @@ mod tests {
         assert_eq!(hunk_starts(" -1 +1 @@ ..."), Some((1, 1)));
         assert_eq!(hunk_starts(" junk"), None);
         assert_eq!(hunk_starts(" -x +y @@"), None);
+    }
+
+    #[test]
+    fn the_verify_commands_refuse_a_commit_that_is_not_theirs() {
+        // Both constants are full shas, and different ones, so a typo cannot
+        // pin a command to a commit that does not exist.
+        assert_ne!(MOVE_COMMIT, SORT_COMMIT);
+        for sha in [MOVE_COMMIT, SORT_COMMIT] {
+            assert_eq!(sha.len(), 40, "{sha}");
+            assert!(sha.chars().all(|c| c.is_ascii_hexdigit()), "{sha}");
+        }
+        // The pinned commit passes: no refusal text.
+        assert_eq!(pin_refusal(MOVE_COMMIT, MOVE_COMMIT, MOVE_COMMIT), None);
+        assert_eq!(pin_refusal(SORT_COMMIT, SORT_COMMIT, SORT_COMMIT), None);
+        // A resolved commit that is not the pinned one is refused, and the
+        // refusal names both the pinned commit and what was given.
+        let text = pin_refusal(MOVE_COMMIT, SORT_COMMIT, SORT_COMMIT)
+            .expect("verify-move refuses the sort commit");
+        assert!(text.contains(MOVE_COMMIT), "{text}");
+        assert!(text.contains(SORT_COMMIT), "{text}");
+        let text = pin_refusal(SORT_COMMIT, "origin/main", "90c872efe")
+            .expect("a branch tip that is not pinned is refused");
+        assert!(text.contains("origin/main"), "{text}");
+        assert!(text.contains("90c872efe"), "{text}");
     }
 }
