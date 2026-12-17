@@ -1226,6 +1226,68 @@ mod tests {
     }
 
     #[test]
+    fn set_face_colour_and_alpha_keep_the_faces_texture_id() {
+        // The pin's SetFaceColorAlpha reads the face's RGBA, changes only the
+        // colour components, and writes RGBA back; the face's texture_id and
+        // every other attribute survive. The first-pass review flagged that the
+        // recording and unit tests never exercised a face with a texture_id, so
+        // a port that cleared the face's other attributes would pass. This test
+        // proves the texture_id is preserved on both the single-face and
+        // ALL_SIDES paths, for both llSetColor and llSetAlpha.
+        let default_id = Uuid::from_u128(0xAAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA);
+        let face_id = Uuid::from_u128(0xBBBB_BBBB_BBBB_BBBB_BBBB_BBBB_BBBB_BBBB);
+
+        // Build an entry whose face 0 carries a texture_id distinct from the
+        // default, then write colour and alpha and check the id survives.
+        let mut entry = TextureEntry::new(default_id);
+        entry
+            .apply_face(
+                0,
+                &TextureFaceSet {
+                    texture_id: Some(face_id),
+                    rgba: Some(Color4::from_floats(1.0, 1.0, 1.0, 1.0)),
+                    ..TextureFaceSet::default()
+                },
+            )
+            .expect("face 0");
+
+        // llSetColor on face 0: the texture_id must not change.
+        set_face_colour(&mut entry, 6, 0, [0.0, 1.0, 0.0]);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetColor on face 0 cleared the texture_id"
+        );
+        assert_eq!(rgba_at(&entry, 0), [0.0, 1.0, 0.0, 1.0]);
+
+        // llSetAlpha on face 0: the texture_id must not change.
+        set_face_alpha(&mut entry, 6, 0, 0.25);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetAlpha on face 0 cleared the texture_id"
+        );
+        assert_eq!(rgba_at(&entry, 0), [0.0, 1.0, 0.0, 0.25]);
+
+        // ALL_SIDES: the pin's loop writes only RGBA on each face that exists,
+        // so the texture_id on face 0 must survive the ALL_SIDES write.
+        set_face_colour(&mut entry, 6, -1, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetColor ALL_SIDES cleared face 0's texture_id"
+        );
+
+        set_face_alpha(&mut entry, 6, -1, 0.5);
+        assert_eq!(
+            entry.face_view(0).map(|v| v.texture_id),
+            Some(face_id),
+            "llSetAlpha ALL_SIDES cleared face 0's texture_id"
+        );
+        assert_eq!(rgba_at(&entry, 0), [1.0, 0.0, 0.0, 0.5]);
+    }
+
+    #[test]
     fn wood_to_stone_rewrites_friction_and_an_unknown_material_does_not() {
         let stone = apply_material(3, 0.6, 0.5, 0).expect("stone");
         assert_eq!(stone.0, 0);
