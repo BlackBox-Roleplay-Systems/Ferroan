@@ -2047,6 +2047,11 @@ mod tests {
         let sound = Uuid::parse_str(assets["sound"].as_str().unwrap()).unwrap();
         let missing = Uuid::parse_str(assets["missing"].as_str().unwrap()).unwrap();
         let skipped = Uuid::parse_str(assets["skipped"].as_str().unwrap()).unwrap();
+        // The legacy materials the placed part's `DynAttrs` store carries, and
+        // the id in the decoy store beside it that the pin never opens.
+        let norm_map = Uuid::parse_str(assets["norm_map"].as_str().unwrap()).unwrap();
+        let spec_map = Uuid::parse_str(assets["spec_map"].as_str().unwrap()).unwrap();
+        let decoy = Uuid::parse_str(assets["decoy"].as_str().unwrap()).unwrap();
         let seeded = assets["seeded"].as_array().unwrap();
         assert_eq!(seeded.len(), 2, "the fixture's seeded prims");
         // The replay rebuilds the two seeded prims and nothing else, so the
@@ -2101,6 +2106,24 @@ mod tests {
             if !seeded_collision.is_nil() {
                 part.collision_sound = seeded_collision;
             }
+            // The part's own `DynAttrs` document, read through the parser the
+            // column and the OAR object reader use (`parse_dyn_attrs`,
+            // `payloads.rs` 310–326) rather than rebuilt here, so the gather
+            // sees the shape the pin's `DAMap.ToXml()` stored — the namespace
+            // map, the store map and the array — and the decoy store beside it.
+            // Null where the fixture records no document.
+            match prim["dyn_attrs_xml"].as_str() {
+                Some(text) => {
+                    part.dyn_attrs =
+                        Some(crate::payloads::parse_dyn_attrs(text).unwrap_or_else(|()| {
+                            panic!("the recorded DynAttrs did not parse: {text}")
+                        }));
+                }
+                None => assert!(
+                    prim["dyn_attrs_xml"].is_null(),
+                    "the fixture's DynAttrs document is neither text nor null"
+                ),
+            }
             groups.push(crate::objects::ObjectGroup {
                 from_item_id: Uuid::nil(),
                 rez_parameter: None,
@@ -2127,6 +2150,21 @@ mod tests {
                     type_code: crate::oar::save_assets::SOUND,
                     data: b"sound-bytes".to_vec(),
                 }),
+                // The scripted service seeds the two material maps as textures
+                // and the decoy's id as one too, so a gather that reached it
+                // would answer and the member list would carry it.
+                x if x == norm_map => Some(AssetData {
+                    type_code: crate::oar::save_assets::TEXTURE,
+                    data: b"norm-map-bytes".to_vec(),
+                }),
+                x if x == spec_map => Some(AssetData {
+                    type_code: crate::oar::save_assets::TEXTURE,
+                    data: b"spec-map-bytes".to_vec(),
+                }),
+                x if x == decoy => Some(AssetData {
+                    type_code: crate::oar::save_assets::TEXTURE,
+                    data: b"decoy-bytes".to_vec(),
+                }),
                 _ => None,
             }
         };
@@ -2150,9 +2188,62 @@ mod tests {
             !asked.contains(&skipped.to_string()),
             "the skip-listed texture was asked for: {asked:?}"
         );
-        assert_eq!(write.found, vec![texture, sound], "the found ids");
+        // The ids the recording's own `assets/` members name, in the order the
+        // pin's writer wrote them. The fetch answered exactly those and no
+        // others, and the `--noassets` case records none, so the list is the
+        // assets save's alone.
+        let recorded_assets: Vec<Uuid> = assets["saves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|case| case["members"].as_array().unwrap())
+            .filter_map(|member| asset_member_id(member["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(write.found, recorded_assets, "the found ids");
         assert_eq!(write.not_found, vec![missing], "the null asset");
-        assert_eq!(members.len(), 2, "the members the fetch answered");
+        assert_eq!(
+            members.len(),
+            recorded_assets.len(),
+            "the members the fetch answered"
+        );
+        // The two legacy materials the placed part's store carries are asked for
+        // and written as members, and the decoy store's id is in neither list:
+        // the pin opens the store by name (`TryGetStore("OpenSim", "Materials")`,
+        // UuidGatherer.cs 717), so a gather that took any `Materials` array it
+        // met would carry the decoy's ask and its member here.
+        for (field, id) in [("norm_map", norm_map), ("spec_map", spec_map)] {
+            assert!(
+                asked.contains(&id.to_string()),
+                "the {field} id was not asked for: {asked:?}"
+            );
+            assert!(
+                recorded_assets.contains(&id),
+                "the recording names no `assets/` member for the {field} id"
+            );
+        }
+        assert!(
+            !asked.contains(&decoy.to_string()),
+            "the decoy store was gathered: {asked:?}"
+        );
+        // The document the gather read is the part's own and carries both
+        // stores and all three ids, so the decoy's absence above is a fact about
+        // the walk and not about a document that never held it.
+        let document = seeded
+            .iter()
+            .find_map(|prim| prim["dyn_attrs_xml"].as_str())
+            .expect("the fixture records the placed prim's DynAttrs document");
+        for (what, needle) in [
+            ("the decoy store", assets["decoy_store"].as_str().unwrap()),
+            ("the decoy id", &decoy.to_string()),
+            ("the normal map id", &norm_map.to_string()),
+            ("the specular map id", &spec_map.to_string()),
+        ] {
+            assert!(
+                document.contains(needle),
+                "the recorded DynAttrs document does not carry {what} \
+                 ({needle}): {document}"
+            );
+        }
 
         // The bodies the writer is asked for: the fetched bytes for an
         // `assets/` member and the empty body the other recorded saves' replay

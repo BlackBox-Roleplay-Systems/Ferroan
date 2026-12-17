@@ -43,6 +43,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Framework.Serialization;
 using OpenSim.Region.CoreModules.Framework.UserManagement;
@@ -76,9 +77,12 @@ static class Program
     static readonly UUID ParcelB = new("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
 
     /// <summary>
-    /// The files the recorded values came from: the five the layout and the
-    /// console observations call, and the three Q677 adds for the object
-    /// writer's two options.
+    /// The files the recorded values came from: the eight the layout, the
+    /// console observations and the object writer's two options call, the three
+    /// Q679 adds for the gatherer and the two asset writers, and — since the
+    /// review round of 16 December — <c>DAMap.cs</c>, whose <c>ToXml</c> is the
+    /// document the placed part's <c>DynAttrs</c> carries and whose
+    /// <c>TryGetStore</c> is the store the gatherer's materials read opens.
     /// </summary>
     static readonly string[] Sources =
     {
@@ -93,6 +97,7 @@ static class Program
         "Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs",
         "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs",
         "Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs",
+        "Source/OpenSim.Framework/DAMap.cs",
     };
 
     static int Main(string[] args)
@@ -1846,10 +1851,22 @@ static class Program
     /// <c>AssetMissing</c> is seeded as a part's collision sound and the
     /// scripted service answers nothing for it, which is the pin's null asset
     /// (AssetsRequest.cs 146–150) recorded and not fatal.
+    /// <c>AssetNormMap</c> and <c>AssetSpecMap</c> are the legacy materials the
+    /// part's <c>DynAttrs</c> store carries and
+    /// <c>RecordMaterialsUuids</c> (UuidGatherer.cs 711–766) gathers as
+    /// textures. <c>AssetDecoyMaterials</c> sits in a second store of the same
+    /// namespace under the same <c>Materials</c> key: the pin's
+    /// <c>TryGetStore("OpenSim", "Materials")</c> (717) never opens it, so a
+    /// gather that read any <c>Materials</c> array it found rather than the one
+    /// named store would ask for this id too and the recording would carry an
+    /// ask and a member the pin never made.
     /// </summary>
     static readonly UUID AssetTexture = new("aaaaaaaa-0000-4000-8000-0000000000a1");
     static readonly UUID AssetSound = new("aaaaaaaa-0000-4000-8000-0000000000a2");
     static readonly UUID AssetMissing = new("aaaaaaaa-0000-4000-8000-0000000000a3");
+    static readonly UUID AssetNormMap = new("aaaaaaaa-0000-4000-8000-0000000000a4");
+    static readonly UUID AssetSpecMap = new("aaaaaaaa-0000-4000-8000-0000000000a5");
+    static readonly UUID AssetDecoyMaterials = new("aaaaaaaa-0000-4000-8000-0000000000a6");
     static readonly UUID AssetSkipped = new("11111111-1111-0000-0000-000100bba000");
 
     /// <summary>
@@ -1882,10 +1899,15 @@ static class Program
         AssetServiceField.SetValue(scene, assets);
         assets.Seed(AssetTexture, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("texture-bytes"));
         assets.Seed(AssetSound, (sbyte)AssetType.Sound, Encoding.UTF8.GetBytes("sound-bytes"));
+        assets.Seed(AssetNormMap, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("norm-map-bytes"));
+        assets.Seed(AssetSpecMap, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("spec-map-bytes"));
+        assets.Seed(
+            AssetDecoyMaterials, (sbyte)AssetType.Texture, Encoding.UTF8.GetBytes("decoy-bytes"));
 
         var seeded = new List<Dictionary<string, object>>();
         string seededError = null;
         SceneObjectGroup skip = null;
+        string dynAttrsXml = null;
         try
         {
             if (placed != null)
@@ -1894,7 +1916,8 @@ static class Program
                     new Primitive.TextureEntry(AssetTexture).GetBytes();
                 placed.RootPart.Sound = AssetSound;
                 placed.RootPart.CollisionSound = AssetMissing;
-                seeded.Add(Seeded(placed, AssetTexture, AssetSound, AssetMissing));
+                dynAttrsXml = SeedLegacyMaterials(placed);
+                seeded.Add(Seeded(placed, AssetTexture, AssetSound, AssetMissing, dynAttrsXml));
             }
             // A free tail: `filters` holds 0xc–0x10 and `perms` 0x11–0x19, and a
             // duplicate tail's group never joins the scene — `AddNewSceneObject`
@@ -1951,14 +1974,63 @@ static class Program
             ["texture"] = AssetTexture.ToString(),
             ["sound"] = AssetSound.ToString(),
             ["missing"] = AssetMissing.ToString(),
+            ["norm_map"] = AssetNormMap.ToString(),
+            ["spec_map"] = AssetSpecMap.ToString(),
+            ["decoy_store"] = "MaterialsDecoy",
+            ["decoy"] = AssetDecoyMaterials.ToString(),
             ["skipped"] = AssetSkipped.ToString(),
             ["asked"] = assets.Asked,
             ["saves"] = saves,
         };
     }
 
+    /// <summary>
+    /// The legacy materials store on the placed part's <c>DynAttrs</c>: the
+    /// namespace <c>OpenSim</c>, the store <c>Materials</c>, and that store's
+    /// own <c>Materials</c> key holding the array — the three levels
+    /// <c>RecordMaterialsUuids</c> (UuidGatherer.cs 711–727) reads through
+    /// <c>DAMap.TryGetStore</c> (DAMap.cs 275–294) and the one
+    /// <c>MaterialsModule.GetLegacyStoredMaterialsInPart</c> (MaterialsModule.cs
+    /// 280–286) uses. The second store, <c>MaterialsDecoy</c>, holds an array
+    /// under the same <c>Materials</c> key and an id the pin must not gather, so
+    /// a gather that took any <c>Materials</c> array it met rather than the named
+    /// store would show an ask and a member the pin never made. The recorded text
+    /// is the part's own <c>DAMap.ToXml()</c> — the LLSD the pin stores in the
+    /// <c>DynAttrs</c> column and writes into the archive's <c>objects/</c>
+    /// member (SceneObjectSerializer.cs 1742–1745) — so the replay reads the
+    /// pin's document through the parser the column and the OAR object reader
+    /// use, and not through a shape the test built.
+    /// </summary>
+    static string SeedLegacyMaterials(SceneObjectGroup group)
+    {
+        var material = new OSDMap
+        {
+            ["NormMap"] = AssetNormMap,
+            ["SpecMap"] = AssetSpecMap,
+        };
+        var store = new OSDMap
+        {
+            ["Materials"] = new OSDArray { new OSDMap { ["Material"] = material } },
+        };
+        var decoy = new OSDMap
+        {
+            ["Materials"] = new OSDArray
+            {
+                new OSDMap
+                {
+                    ["Material"] = new OSDMap { ["NormMap"] = AssetDecoyMaterials },
+                },
+            },
+        };
+        group.RootPart.DynAttrs ??= new DAMap();
+        group.RootPart.DynAttrs.SetStore("OpenSim", "Materials", store);
+        group.RootPart.DynAttrs.SetStore("OpenSim", "MaterialsDecoy", decoy);
+        return group.RootPart.DynAttrs.ToXml();
+    }
+
     static Dictionary<string, object> Seeded(
-        SceneObjectGroup group, UUID texture, UUID sound, UUID collisionSound) => new()
+        SceneObjectGroup group, UUID texture, UUID sound, UUID collisionSound,
+        string dynAttrsXml = null) => new()
     {
         ["name"] = group.Name,
         ["id"] = group.UUID.ToString(),
@@ -1973,6 +2045,10 @@ static class Program
         ["texture"] = texture.ToString(),
         ["sound"] = sound.ToString(),
         ["collision_sound"] = collisionSound.ToString(),
+        // The part's own DynAttrs document, or null where it carries none. The
+        // gatherer reads the legacy materials out of it, so the replay parses
+        // this text rather than rebuilding the shape.
+        ["dyn_attrs_xml"] = dynAttrsXml,
     };
 
     /// <summary>
