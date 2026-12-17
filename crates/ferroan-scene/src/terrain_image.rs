@@ -2172,7 +2172,7 @@ mod tests {
         assert_recorded_cells(&map, &cells_after(&loaded));
         // The eight cells the pin's `GetPixel` answered, so the palette and
         // the row flip are read off the recording and not inferred: red at
-        // (0,0), gray at (15,0), cyan at (5,8) and black at (7,4) are the
+        // (0,0), gray at (15,0), cyan at (5,8) and black at (0,12) are the
         // body's own `(3x + 5y) % 8` pattern read from the top left.
         let decoded = recorded(&cases, "decode GIF gif-body ");
         assert_eq!(decoded[3], "16x16");
