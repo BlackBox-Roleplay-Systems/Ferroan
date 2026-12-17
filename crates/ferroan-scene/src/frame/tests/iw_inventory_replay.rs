@@ -78,6 +78,15 @@ const LI_CREATOR_2: u128 = 0x432d_0302;
 /// that are not the script's must not carry 10.
 const LI_NOTECARD: i32 = 7;
 
+/// AssetType.LSLText: the type the script's own row carries, spelled as the
+/// pin's own recording states it — `fixtures/script-oracle/animation.txt`'s
+/// `atype lsltext 10` line under the `pin 7dbaf74dd6…` head the recording
+/// tool's harness wrote (the value Q476's probe read from the OpenMetaverse
+/// assembly the same way) — and not borrowed from `ASSET_TYPE_LSL_TEXT`, so
+/// a wrong constant in the frame reddens the `own` case instead of being
+/// copied into the fixture beside the check that should fail it.
+const LI_LSL_TEXT: i32 = 10;
+
 /// The debug channel `ShoutError` speaks on (SlConst.cs 77).
 const LI_DEBUG_CHANNEL: i32 = 2147483647;
 
@@ -363,14 +372,15 @@ fn li_row(
 
 /// The section's script row: the item the region start runs, carrying the
 /// inventory type the frame's script paths read and the asset type IsMyScript
-/// compares against (LSLSystemAPI.cs 5443-5445).
+/// compares against (LSLSystemAPI.cs 5443-5445) — the value the pin's
+/// recording states, not the frame's constant.
 fn li_script_row(
     item_id: u128,
     asset_id: Uuid,
     name: &str,
     perms: u32,
 ) -> crate::objects::InventoryItem {
-    let mut row = li_row(item_id, asset_id, ASSET_TYPE_LSL_TEXT, name, perms, None);
+    let mut row = li_row(item_id, asset_id, LI_LSL_TEXT, name, perms, None);
     row.inv_type = INV_TYPE_LSL;
     row
 }
