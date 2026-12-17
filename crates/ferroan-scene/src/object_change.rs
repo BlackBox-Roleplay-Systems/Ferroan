@@ -75,16 +75,21 @@
 //! (`SceneObjectGroup.cs` 931–957 at Pin10) starts a crossing instead, and
 //! [`Applied::cross`] names the position the crossing is for.
 
-/// `ObjectChangeType.Position`.
-const POSITION: u8 = 0x01;
-/// `ObjectChangeType.Rotation`.
-const ROTATION: u8 = 0x02;
+/// `ObjectChangeType.Position`. Crate-visible: the scene-call write path
+/// (Q497's `llSetPos` and `llSetRegionPos`) builds the position change
+/// directly, as `llSetScale` builds the scale change.
+pub(crate) const POSITION: u8 = 0x01;
+/// `ObjectChangeType.Rotation`. Crate-visible: Q497's `llSetRot` and
+/// `llSetLocalRot` build the rotation change directly.
+pub(crate) const ROTATION: u8 = 0x02;
 /// `ObjectChangeType.Scale`. Crate-visible: the scene-call write path
 /// (Q432c's `llSetScale`) builds the scale change directly, the one kind a
 /// script's own call can name.
 pub(crate) const SCALE: u8 = 0x04;
-/// `ObjectChangeType.Group`.
-const GROUP: u8 = 0x08;
+/// `ObjectChangeType.Group`. Crate-visible: Q497's root pose writes ride the
+/// group branch (`UpdateGroupPosition`, `UpdateGroupRotationR`), which the
+/// single-prim branch does not run.
+pub(crate) const GROUP: u8 = 0x08;
 
 /// One `MultipleObjectUpdate` `ObjectData` block.
 #[derive(Clone, Debug)]
