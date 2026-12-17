@@ -633,6 +633,8 @@ pub const PHYSICS_SENSOR_SWEEP_PAIRS: &str = "physics.sensor-sweep-pairs";
 pub const PHYSICS_SENSOR_QUERY_HITS: &str = "physics.sensor-query-hits";
 /// Avatars one `jolt avatarstatus` report may hold.
 pub const PHYSICS_AVATAR_STATUS_AVATARS: &str = "physics.avatar-status-avatars";
+/// Prims one `jolt vehiclestatus` report may hold.
+pub const PHYSICS_VEHICLE_STATUS_PRIMS: &str = "physics.vehicle-status-prims";
 pub const EMAIL_ADDRESS_CHARS: &str = "email.address-chars";
 pub const EMAIL_MESSAGE_CHARS: &str = "email.message-chars";
 pub const EMAIL_QUEUE: &str = "email.queue";
