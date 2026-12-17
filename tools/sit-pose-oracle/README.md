@@ -55,10 +55,15 @@ What it does, and where each piece comes from:
   targets record the `Rotation` setter's guard (965-992) keeping the
   presence's pre-sit rotation — both clauses of it, the `float.IsFinite`
   check and the 1e-6 squared-length bound; the fixture carries that
-  rotation as its last columns, and the non-finite rows carry the NaN seat
-  offset and world position the pin's lift arithmetic produced (the
-  0.05 divided by an infinite norm, the up axis's infinite-times-zero
-  products, the false NaN comparisons).
+  rotation as its `pres` columns and the setter's decision as its final
+  `landed` column — 1 when the presence's `Rotation` after the sit differs
+  from the one it carried before, which for a path that writes `Rotation`
+  exactly once (3911) is exactly whether the composed pose landed, so the
+  consuming tests key their branch on the recording and not on Ferroan's
+  own pose value — and the non-finite rows carry the NaN seat offset and
+  world position the pin's lift arithmetic produced (the 0.05 divided by
+  an infinite norm, the up axis's infinite-times-zero products, the false
+  NaN comparisons).
 - **The height.** `Appearance.AvatarHeight` is stored the production way —
   `SetSize` clamps it to 0.1..32 and keeps it (499-503) — and the recorded
   figure is the read-back, so the lift consumes the same bits both sides.
