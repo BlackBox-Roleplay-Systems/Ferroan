@@ -1505,12 +1505,52 @@ static class Program
     /// </summary>
     static JsonNode AgentCases(string revision)
     {
+        // The pinned scene loads its services by bare assembly name, and that
+        // name resolves against the process's current directory, not against the
+        // directory the executable is in. `SceneHelpers.StartPresenceService`
+        // (SceneHelpers.cs 311-329) hands
+        // `OpenSim.Services.PresenceService.dll:PresenceService` to
+        // `LocalPresenceServicesConnector.Initialise`, which reaches
+        // `ServerUtils.LoadPlugin` and so `Assembly.LoadFrom(dllName)`
+        // (ServerUtils.cs 240); a bare name the current directory does not hold
+        // answers null there and the connector throws its
+        // "Unable to proceed. Please make sure your ini files in config-include
+        // are updated according to .example's" (LocalPresenceServiceConnector.cs
+        // 78-83), which reads like a configuration fault and is not one. The
+        // xtask runs the oracle with the repository root as its current directory
+        // (xtask/src/http_oracle.rs 219), and the DLLs are beside the executable
+        // under `.scratch/remote-admin-oracle/artifacts/bin/RemoteAdminOracle/
+        // release`, so the directory is set here for the rest of the process.
+        // Every path this program writes is absolute — the fixture directory
+        // arrives as an argument and the checkout root comes from the
+        // environment — so nothing else reads the current directory, and it is
+        // left set rather than restored because a connector initialised later in
+        // a scene's life would load the same bare names again.
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
         TestHelpers.DisableLogging();
         FireAndForgetMethod previous = Util.FireAndForgetMethod;
         Util.FireAndForgetMethod = FireAndForgetMethod.RegressionTest;
         try
         {
-            var root = new JsonObject { ["revision"] = revision };
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                // The culture the grouped-number cases below were recorded under.
+                // `ParseFloat` 2420 is the one-argument `float.TryParse`, which
+                // carries `NumberStyles.Float | NumberStyles.AllowThousands` and
+                // reads the group and the decimal separator off the *current*
+                // culture, so `1,024` is 1024 under an invariant or an en-US
+                // culture and 1.024 under a German one. The reply's own position
+                // spellings and the teleport's recorded coordinates depend on the
+                // same culture, so a run on a machine whose culture parts company
+                // would produce a different fixture; recording the name here makes
+                // that a loud difference in the bytes rather than a silent one.
+                ["culture"] = CultureInfo.CurrentCulture.Name,
+                ["group_separator"] = CultureInfo.CurrentCulture.NumberFormat
+                    .NumberGroupSeparator,
+                ["decimal_separator"] = CultureInfo.CurrentCulture.NumberFormat
+                    .NumberDecimalSeparator,
+            };
             var region = FixtureRegion(
                 "Ferroan Agents", AgentRegion, "Admin", "Viewer", child: false);
             var second = FixtureRegion(
@@ -1560,6 +1600,19 @@ static class Program
     static readonly UUID Absent = UUID.Parse("00000693-0000-4000-8000-0000000000ff");
 
     /// <summary>
+    /// The parcel this recording fixes, in place of the one the pin randomises.
+    /// The root parcel's <c>LandData.GlobalID</c> is <c>UUID.Random()</c>
+    /// (`LandManagementModule.cs` 1275) and a presence reads its parcel off the
+    /// land object it overlaps (`ScenePresence.cs` 2431), so
+    /// <c>current_parcel_id</c> — one of the sixteen members 2179 adds — would
+    /// differ between two runs of this program and <c>agents.json</c> could
+    /// never verify. The row does not test the parcel: what it tests is that the
+    /// member carries the presence's current parcel as a uuid text. See
+    /// <c>Seat</c> for what the recording changes and what it leaves alone.
+    /// </summary>
+    static readonly UUID ParcelFixed = UUID.Parse("00000693-0000-4000-8000-000000000b00");
+
+    /// <summary>
     /// One pinned region with its presences seated, the way
     /// `tools/pin3-oracle` builds one: `SceneHelpers.SetupScene` for the scene
     /// and `SceneHelpers.AddScenePresence` for a root, which runs the login
@@ -1573,7 +1626,15 @@ static class Program
         var scene = new SceneHelpers().SetupScene(name, id, 1000, 1000);
         var transfers = DispatchProxy.Create<IEntityTransferModule, RecordingTransfer>();
         scene.RegisterModuleInterface(transfers);
-        scene.RegisterModuleInterface(DispatchProxy.Create<IGridService, NullGrid>());
+        // No double for the grid service. `Scene.GridService` is read once while
+        // the scene is built, exactly as `EntityTransferModule` is at Scene.cs
+        // 1704, so registering one here does not reach the property: the fixture
+        // records what the scene actually holds, `RegionGridServicesConnector`
+        // (`RegionGridServiceConnector.cs` 296-304), and that is the service the
+        // teleport's name resolution runs through. A stub would have replaced a
+        // measurement of the pin with a measurement of the stub, and the three
+        // cases that turn on it — a foreign name resolving, an absent and an
+        // empty name throwing — would then have proved nothing about the pin.
         // Scene.cs 1704 reads the interface once while the scene is built, so
         // the property still holds null by the time a test registers one; the
         // property has a private setter and the body under test reads the
@@ -1603,6 +1664,25 @@ static class Program
             // docs/found/Q693.md records the choice and what it leaves out.
             presence.IsChildAgent = true;
         }
+        // The parcel, fixed rather than randomised. The land object the presence
+        // overlaps takes the constant through the property the pin's own
+        // assignment uses (`LandManagementModule.cs` 1275 assigns
+        // `GlobalID`), and the presence's stored copy is set to the same
+        // constant the way 2431 sets it from that land object, so the two agree
+        // and the presence genuinely reports a parcel that exists in its scene.
+        // The field is set by reflection rather than through
+        // `currentParcelUUID`'s public setter because the setter moves the old
+        // value into `m_previusParcelUUID` and 226 then runs `ParcelCrossCheck`,
+        // which is a login-sequence leg this recording does not ask for.
+        // `docs/found/Q693.md` names this as the one value the recording fixes
+        // and why.
+        var land = scene.LandChannel.GetLandObject(
+            presence.AbsolutePosition.X, presence.AbsolutePosition.Y);
+        if (land?.LandData is not null)
+            land.LandData.GlobalID = ParcelFixed;
+        typeof(ScenePresence)
+            .GetField("m_currentParcelUUID", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?.SetValue(presence, ParcelFixed);
         return agent;
     }
 
@@ -1615,6 +1695,23 @@ static class Program
         ["root_agent"] = region.Agent.ToString(),
         ["root_name"] = $"{region.First} {region.Last}",
         ["child_agent"] = region.Child.ToString(),
+        // The parcel every presence in this region reports as
+        // `current_parcel_id`. Fixed, for the reason `ParcelFixed` carries.
+        ["parcel"] = ParcelFixed.ToString(),
+        // What the scene actually holds for the two services the teleport's
+        // destination leg reads, and for the client the presence controls. The
+        // reply cannot show these: `Scene.RequestTeleportLocation` answers a
+        // null transfer module at 5385-5389 without a trace, and a foreign
+        // region name reaching `Teleport` and answering `SendTeleportFailed`
+        // both leave the same `success` true at 2262. Naming the three here is
+        // what tells the two apart, and it says what the recording stands on —
+        // one double and one of the pin's own — rather than leaving a reader to
+        // assume both are doubles.
+        ["grid_service"] = region.Scene.GridService?.GetType().FullName ?? "<null>",
+        ["entity_transfer"] =
+            region.Scene.EntityTransferModule?.GetType().FullName ?? "<null>",
+        ["controlling_client"] = region.Scene.GetScenePresence(region.Agent)?.ControllingClient
+                ?.GetType().FullName ?? "<null>",
     };
 
     static JsonNode AgentCaseNode(AgentCall test)
@@ -2074,8 +2171,14 @@ sealed class FixtureApplication(SceneManager manager) : IOpenSimBase
 /// instance it wrapped, and the oracle records one case at a time on one thread,
 /// clearing the list before each.
 /// </para>
+///
+/// <para>
+/// Not sealed: <c>DispatchProxy.Create</c> derives from the proxy type it is
+/// given, and a sealed one is rejected before the scene is reached —
+/// "The base type 'RecordingTransfer' cannot be sealed".
+/// </para>
 /// </summary>
-sealed class RecordingTransfer : DispatchProxy
+class RecordingTransfer : DispatchProxy
 {
     public static readonly List<string> Calls = [];
 
@@ -2103,17 +2206,3 @@ sealed class RecordingTransfer : DispatchProxy
     static string Text(float value) => value.ToString(CultureInfo.InvariantCulture);
 }
 
-/// <summary>
-/// The grid service the recording scene holds. <c>Scene.GridService</c> 654-660
-/// answers the module the scene registered, and
-/// <c>RequestTeleportLocation</c> 5407 asks it for a region by name; a service
-/// whose table holds nothing answers null for every read and false for every
-/// write, which is what the pin's own local grid answers for a region it does
-/// not host. Every member returns the default, because a read the row does not
-/// reach must not answer a value the pin would not.
-/// </summary>
-sealed class NullGrid : DispatchProxy
-{
-    protected override object Invoke(MethodInfo targetMethod, object[] args) =>
-        targetMethod.ReturnType == typeof(bool) ? false : null;
-}

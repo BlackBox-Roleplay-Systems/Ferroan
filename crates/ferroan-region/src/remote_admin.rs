@@ -655,10 +655,7 @@ impl RemoteAdmin {
             // pin's `UUID.Zero` field initial (197) when the frame holds no
             // parcel for the presence.
             agents.push(Value::Struct(ordinal(vec![
-                (
-                    "name".to_owned(),
-                    Value::String(row.name.clone()),
-                ),
+                ("name".to_owned(), Value::String(row.name.clone())),
                 ("id".to_owned(), Value::String(row.uuid.to_string())),
                 (
                     "type".to_owned(),
@@ -668,9 +665,18 @@ impl RemoteAdmin {
                     "current_parcel_id".to_owned(),
                     Value::String(row.parcel.unwrap_or_else(Uuid::nil).to_string()),
                 ),
-                ("pos_x".to_owned(), Value::String(float_text(row.position[0]))),
-                ("pos_y".to_owned(), Value::String(float_text(row.position[1]))),
-                ("pos_z".to_owned(), Value::String(float_text(row.position[2]))),
+                (
+                    "pos_x".to_owned(),
+                    Value::String(float_text(row.position[0])),
+                ),
+                (
+                    "pos_y".to_owned(),
+                    Value::String(float_text(row.position[1])),
+                ),
+                (
+                    "pos_z".to_owned(),
+                    Value::String(float_text(row.position[2])),
+                ),
                 (
                     "lookat_x".to_owned(),
                     Value::String(float_text(row.look_at[0])),
@@ -683,9 +689,18 @@ impl RemoteAdmin {
                     "lookat_z".to_owned(),
                     Value::String(float_text(row.look_at[2])),
                 ),
-                ("vel_x".to_owned(), Value::String(float_text(row.velocity[0]))),
-                ("vel_y".to_owned(), Value::String(float_text(row.velocity[1]))),
-                ("vel_z".to_owned(), Value::String(float_text(row.velocity[2]))),
+                (
+                    "vel_x".to_owned(),
+                    Value::String(float_text(row.velocity[0])),
+                ),
+                (
+                    "vel_y".to_owned(),
+                    Value::String(float_text(row.velocity[1])),
+                ),
+                (
+                    "vel_z".to_owned(),
+                    Value::String(float_text(row.velocity[2])),
+                ),
                 (
                     "is_flying".to_owned(),
                     Value::String(dotnet_bool_text(row.flying).to_owned()),
@@ -707,10 +722,7 @@ impl RemoteAdmin {
             (
                 "regions".to_owned(),
                 Value::Array(vec![Value::Struct(ordinal(vec![
-                    (
-                        "name".to_owned(),
-                        Value::String(region.name.clone()),
-                    ),
+                    ("name".to_owned(), Value::String(region.name.clone())),
                     ("id".to_owned(), Value::String(region.id.to_string())),
                     ("agents".to_owned(), Value::Array(agents)),
                 ]))]),
@@ -743,10 +755,7 @@ impl RemoteAdmin {
             find(members, "agent_first_name"),
             find(members, "agent_last_name"),
         ) {
-            (Some(first), Some(last)) => Some((
-                dotnet_to_string(first)?,
-                dotnet_to_string(last)?,
-            )),
+            (Some(first), Some(last)) => Some((dotnet_to_string(first)?, dotnet_to_string(last)?)),
             _ => None,
         };
         // The scene both lookups walk. A listener with no region — a test, or a
@@ -1610,7 +1619,10 @@ fn request_members(request: &MethodCall) -> &[(String, Value)] {
 /// here: [`MethodCall::parse`] refuses the whole request first, as the pin's
 /// deserializer does.
 fn find<'a>(members: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
-    members.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+    members
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
 }
 
 /// `Unable to cast object of type '{0}' to type '{1}'.` (2440 and every
@@ -1639,10 +1651,7 @@ fn cast_string(value: &Value) -> Result<&str, String> {
 /// `Contains` and `IsNullOrEmpty` test around it: `None` for an absent key, a
 /// `<nil/>` member and an empty string alike, because every one of the three
 /// fails the pin's `!String.IsNullOrEmpty((string)…)`.
-fn optional_string(
-    members: &[(String, Value)],
-    key: &str,
-) -> Result<Option<String>, String> {
+fn optional_string(members: &[(String, Value)], key: &str) -> Result<Option<String>, String> {
     match find(members, key) {
         None => Ok(None),
         Some(value) => match cast_string(value)? {
@@ -1684,11 +1693,7 @@ fn dotnet_bool_parse(text: &str) -> bool {
 
 /// `bool.ToString()`, which is `True` or `False` with a capital first letter.
 fn dotnet_bool_text(value: bool) -> &'static str {
-    if value {
-        "True"
-    } else {
-        "False"
-    }
+    if value { "True" } else { "False" }
 }
 
 /// `UUID.TryParse` (2233), OpenMetaverse's: the hyphenated and the simple forms
@@ -1715,19 +1720,22 @@ fn parse_float(members: &[(String, Value)], key: &str, default: f32) -> Result<f
         return Ok(default);
     };
     let raw = cast_string(value)?;
-    // `NumberStyles.Float` carries no thousands separator, so a grouped text is
-    // refused here and not parsed: the region-info parser this row reuses was
-    // measured for a surface that skips a comma inside the integer part, and
-    // `float.TryParse` at 2421 does not. `fixtures/remote-admin/agents.json` is
-    // the recording that settles it, and docs/found/Q693.md names the gap until
-    // that recording exists.
-    if raw.contains(',') {
-        return Err(format!("{key} {raw} is not a valid float"));
-    }
+    // The one-argument `float.TryParse` at 2420 carries
+    // `NumberStyles.Float | NumberStyles.AllowThousands` and reads the group and
+    // the decimal separator off the current culture, so a grouped text parses:
+    // `fixtures/remote-admin/agents.json` records `lookat_y` `1,024` reaching
+    // `EntityTransferModule.Teleport` as 1024, under the culture its own
+    // `culture` member names. The region-info parser this row reuses skips a
+    // comma inside the integer part and only after a digit, which is the same
+    // reading for a well-formed group. The two differ where the group size is
+    // not three: the invariant `NumberFormatInfo` carries group sizes of three,
+    // so the pin refuses `1,00` and this parser reads it as 100. That case is
+    // not in the recording and docs/found/Q693.md names it as a reading of the
+    // styles rather than a measurement.
     match parse_double_en_us(raw) {
-        // `float.TryParse` parses under the same styles as the double the
-        // region-info writer was measured with, and narrows the result; the
-        // fixture records the faces where the two widths could part company.
+        // `float.TryParse` parses to a `Single` where the region-info writer
+        // parses to a `Double`; the cast is the only difference and the fixture
+        // records the faces where the two widths could part company.
         Some(parsed) => Ok(parsed as f32),
         None => Err(format!("{key} {raw} is not a valid float")),
     }
@@ -1983,12 +1991,19 @@ mod tests {
 
 /// The P5.76 bodies' own rules (Q693), checked without a scene.
 ///
-/// `fixtures/remote-admin/agents.json` is the recording that closes the row, and
-/// it is not here: the oracle's scene bootstrap refuses to run on this host, so
-/// the reply bytes are unrecorded. These tests carry what does not need that
-/// recording — the spellings the pin's `ToString()` calls decide, the throw
-/// texts the two bodies raise, and the region lookup's three answers — each read
-/// off the pinned C# and cited to its line.
+/// The recording is `fixtures/remote-admin/agents.json`, written by
+/// `tools/remote-admin-oracle` from two real pinned scenes and verified against
+/// the pin by `cargo xtask remote-admin verify`. **No test here replays it**:
+/// seating a root presence in a Ferroan test scene needs the login path
+/// (`crates/ferroan-region/src/simulation.rs`) and no test harness exposes it,
+/// so these tests carry what does not need a scene — the spellings the pin's
+/// `ToString()` calls decide, the throw texts the two bodies raise, and the
+/// region lookup's three answers — each read off the pinned C# and cited to its
+/// line. Four of the tests carry a request text and an answer a named case of
+/// the recording states: the grouped float ("lookat_y is a grouped double"), the
+/// region lookup's case rule ("the region name differs only in case"), and the
+/// teleport's two pre-scene throws ("no agent parameter at all" and "the agent
+/// id is not a uuid"). [docs/found/Q693.md] records what the row leaves open.
 #[cfg(test)]
 mod p576_rules {
     use super::*;
@@ -2087,13 +2102,12 @@ mod p576_rules {
             parse_float(&bad, "pos_x", 1.0),
             Err("pos_x abc is not a valid float".to_owned())
         );
-        // A grouped value carries no thousands separator under
-        // `NumberStyles.Float`, so the pin throws here too.
+        // A grouped value parses, because 2420's one-argument `TryParse` carries
+        // `AllowThousands`: `fixtures/remote-admin/agents.json` records the pin's
+        // own `lookat_y` `1,024` reaching `EntityTransferModule.Teleport` as
+        // 1024, in the culture its `culture` member names.
         let grouped = members(&[("lookat_y", Value::String("1,024".to_owned()))]);
-        assert_eq!(
-            parse_float(&grouped, "lookat_y", 1.0),
-            Err("lookat_y 1,024 is not a valid float".to_owned())
-        );
+        assert_eq!(parse_float(&grouped, "lookat_y", 1.0), Ok(1024.0));
         let nil = members(&[("pos_x", Value::Nil)]);
         assert_eq!(
             parse_float(&nil, "pos_x", 1.0),
@@ -2102,8 +2116,7 @@ mod p576_rules {
         let integer = members(&[("pos_x", Value::Integer(4))]);
         assert_eq!(
             parse_float(&integer, "pos_x", 1.0),
-            Err("Unable to cast object of type 'System.Int32' to type 'System.String'."
-                .to_owned())
+            Err("Unable to cast object of type 'System.Int32' to type 'System.String'.".to_owned())
         );
     }
 
@@ -2112,10 +2125,16 @@ mod p576_rules {
     #[test]
     fn the_uuid_rules_are_the_pinned_ones() {
         let text = "00000693-0000-4000-8000-0000000000a1";
-        assert_eq!(dotnet_uuid_parse(text).as_ref(), Some(&Uuid::parse_str(text).expect("a uuid")));
+        assert_eq!(
+            dotnet_uuid_parse(text).as_ref(),
+            Some(&Uuid::parse_str(text).expect("a uuid"))
+        );
         assert_eq!(dotnet_uuid_parse("not-a-uuid"), None);
         assert_eq!(dotnet_uuid_parse(""), None);
-        assert_eq!(dotnet_uuid_parse(&Uuid::nil().to_string()), Some(Uuid::nil()));
+        assert_eq!(
+            dotnet_uuid_parse(&Uuid::nil().to_string()),
+            Some(Uuid::nil())
+        );
     }
 
     /// `(string)` and the `Contains` plus `IsNullOrEmpty` test around it: an
@@ -2130,7 +2149,9 @@ mod p576_rules {
         ]);
         assert_eq!(optional_string(&table, "region_id").expect("a cast"), None);
         assert_eq!(
-            optional_string(&table, "region_name").expect("a cast").as_deref(),
+            optional_string(&table, "region_name")
+                .expect("a cast")
+                .as_deref(),
             Some("Ferroan Agents")
         );
         assert_eq!(optional_string(&table, "agent_id").expect("a cast"), None);
@@ -2147,9 +2168,15 @@ mod p576_rules {
     /// spelling and throws the null-reference text on a `<nil/>` member.
     #[test]
     fn to_string_renders_every_boxed_value() {
-        assert_eq!(dotnet_to_string(&Value::String("x".into())).expect("a text"), "x");
+        assert_eq!(
+            dotnet_to_string(&Value::String("x".into())).expect("a text"),
+            "x"
+        );
         assert_eq!(dotnet_to_string(&Value::Integer(5)).expect("a text"), "5");
-        assert_eq!(dotnet_to_string(&Value::Boolean(false)).expect("a text"), "False");
+        assert_eq!(
+            dotnet_to_string(&Value::Boolean(false)).expect("a text"),
+            "False"
+        );
         assert_eq!(
             dotnet_to_string(&Value::Nil).unwrap_err(),
             "Object reference not set to an instance of an object."
@@ -2169,17 +2196,17 @@ mod p576_rules {
             Some("no region_name or region_id given".to_owned())
         );
 
-        let own = members(&[("region_id", Value::String(
-            Uuid::parse_str("00000693-0000-4000-8000-000000000001")
-                .expect("an id")
-                .to_string(),
-        ))]);
+        let own = members(&[(
+            "region_id",
+            Value::String(
+                Uuid::parse_str("00000693-0000-4000-8000-000000000001")
+                    .expect("an id")
+                    .to_string(),
+            ),
+        )]);
         assert!(admin.region_for(&own).is_ok());
 
-        let far = members(&[(
-            "region_id",
-            Value::String(Uuid::max().to_string()),
-        )]);
+        let far = members(&[("region_id", Value::String(Uuid::max().to_string()))]);
         assert_eq!(
             admin.region_for(&far).err(),
             Some(format!("Region ID {} not found", Uuid::max()))
@@ -2258,7 +2285,9 @@ mod p576_rules {
         let bad = b"<methodCall><methodName>admin_teleport_agent</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>agent_id</name><value><string>not-a-uuid</string></value></member></struct></value></param></params></methodCall>";
         let text = call(&admin, bad).await;
         assert!(
-            text.contains("<string>agent_id not-a-uuid does not have the correct id format</string>"),
+            text.contains(
+                "<string>agent_id not-a-uuid does not have the correct id format</string>"
+            ),
             "{text}"
         );
     }

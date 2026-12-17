@@ -201,13 +201,6 @@ pub use executor::{
 };
 
 pub use error::Failure;
-/// The two .NET number spellings `number.rs` holds: `format_f32` is
-/// `System.Single.ToString()` under the invariant culture and `format_f64` is
-/// `System.Double.ToString()`. An LSL float is a `Single`, so the scripting
-/// crate owns both, and the region's remote-admin agent list (Q693, P5.76)
-/// reads them where the pin writes `pos.X.ToString()` on a `Vector3` field.
-/// Neither is the GridUser wire spelling, which writes U+221E for an infinity.
-pub use number::{format_f32, format_f64};
 pub use events::{
     DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, LinkMessagePost, ListenPost,
     OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES,
@@ -239,6 +232,13 @@ pub use listens::{
     DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
     ListenManager, ListenRouter, ListenSink,
 };
+/// The two .NET number spellings `number.rs` holds: `format_f32` is
+/// `System.Single.ToString()` under the invariant culture and `format_f64` is
+/// `System.Double.ToString()`. An LSL float is a `Single`, so the scripting
+/// crate owns both, and the region's remote-admin agent list (Q693, P5.76)
+/// reads them where the pin writes `pos.X.ToString()` on a `Vector3` field.
+/// Neither is the GridUser wire spelling, which writes U+221E for an infinity.
+pub use number::{format_f32, format_f64};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
