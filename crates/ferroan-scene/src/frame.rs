@@ -1855,6 +1855,16 @@ pub(crate) enum Request {
     SendRegionInfo {
         reply: oneshot::Sender<usize>,
     },
+    /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
+    /// (Q715): the estate floater's `estateupdateinfo` packet and the four
+    /// `setaccess` lists to **one** client — the one that opened the floater,
+    /// not every client the way `SendRegionInfoPacketToAll` reaches. The reply
+    /// carries how many packets were offered.
+    EstateFloater {
+        agent: Uuid,
+        invoice: Uuid,
+        reply: oneshot::Sender<usize>,
+    },
     /// One viewer write to the live model (Q616): `SetRegionInfobyCap`
     /// (`EstateManagementModule.cs` 571-631) and `EstateSetRegionInfoHandler`
     /// (540-568) mutate `Scene.RegionInfo.RegionSettings` before `Save()`,
@@ -5230,6 +5240,34 @@ impl TerrainFrame {
     pub fn send_region_info_to_all(&self) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::SendRegionInfo { reply })?;
+        Ok(answer)
+    }
+
+    /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
+    /// (Q715): the estate floater's `estateupdateinfo` packet and the four
+    /// `setaccess` lists to `agent`, the client that opened the floater.
+    ///
+    /// The gate is the caller's, as the pin's is: `LLClientView`'s `getinfo`
+    /// case asks `CanIssueEstateCommand` before it raises the event
+    /// (11024-11029), and the region asks its counterpart
+    /// (`crates/ferroan-region`'s `StaffGate`). This sends to one viewer and
+    /// checks nothing else.
+    ///
+    /// The answer counts the packets the reply offered. It is not a delivery
+    /// count: a viewer with no feed gets nothing, a full feed refuses a packet
+    /// and reports `region.avatar-packets` itself, and the region's routing
+    /// arm ignores the answer.
+    pub fn estate_floater(
+        &self,
+        agent: Uuid,
+        invoice: Uuid,
+    ) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateFloater {
+            agent,
+            invoice,
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -8627,6 +8665,13 @@ fn answer(
         }
         Request::SendRegionInfo { reply } => {
             let _ = reply.send(scene.send_region_info_to_all());
+        }
+        Request::EstateFloater {
+            agent,
+            invoice,
+            reply,
+        } => {
+            let _ = reply.send(scene.send_estate_floater(agent, invoice));
         }
         Request::WriteRegionInfo { write, reply } => {
             write.apply(&mut scene.region_info.settings);
@@ -14446,6 +14491,34 @@ impl Scene {
                 &agent,
                 AvatarPacket::RegionHandshake(Box::new(builder(agent, terrain))),
             );
+            sent = sent.saturating_add(1);
+        }
+        sent
+    }
+
+    /// `ClientSendDetailedEstateData`'s body (Q715): the estate floater's
+    /// reply to the one viewer that asked.
+    ///
+    /// `EstateManagementModule.ClientSendDetailedEstateData`
+    /// (`EstateManagementModule.cs` 495-499) is subscribed to the client's
+    /// `OnDetailedEstateDataRequest` by `EventManager_OnNewClient` (2335) and
+    /// runs on that client alone, so there is no fan-out and no `is_open`
+    /// check here: the viewer raised the (260) `getinfo` this answers, and
+    /// [`Self::send`] drops the packets when its circuit has gone, which is
+    /// the pin's packet going to a client that is no longer there.
+    ///
+    /// The answer counts the packets the reply offered, which is five for a
+    /// region whose four lists each fit one packet and more when a list passes
+    /// [`crate::estate_floater::LIST_IDS_PER_PACKET`]. It is not a delivery
+    /// count and the pin counts nothing: [`Self::send`] drops every packet
+    /// when the viewer has no feed, a full feed refuses one and reports
+    /// `region.avatar-packets` itself, and the region's routing arm ignores
+    /// the answer, so only the frame test reads it.
+    fn send_estate_floater(&self, agent: Uuid, invoice: Uuid) -> usize {
+        let packets = crate::estate_floater::estate_floater(&self.region_info, agent, invoice);
+        let mut sent = 0_usize;
+        for packet in packets {
+            self.send(&agent, AvatarPacket::EstateOwnerMessage(Box::new(packet)));
             sent = sent.saturating_add(1);
         }
         sent
@@ -44249,7 +44322,10 @@ mod tests {
                 | AvatarPacket::RegionHandshake(_)
                 // A parcel selection (Q705) forces ids on the viewer that
                 // asked for them, never on an arrival.
-                | AvatarPacket::ForceObjectSelect { .. } => None,
+                | AvatarPacket::ForceObjectSelect { .. }
+                // One viewer's estate floater reply (Q715) falls on the client
+                // that opened it, never on an arrival.
+                | AvatarPacket::EstateOwnerMessage(_) => None,
             })
             .collect()
     }
@@ -44335,6 +44411,197 @@ mod tests {
                 .all(|packet| !matches!(packet, AvatarPacket::RegionInfo(_))),
             "a circuit that has not opened gets nothing"
         );
+    }
+
+    /// `ClientSendDetailedEstateData` (Q715), through the real feed the
+    /// circuit drains: one `getinfo` from one viewer queues the
+    /// `estateupdateinfo` packet and the four `setaccess` lists onto **that**
+    /// viewer and onto no other, in the order
+    /// `EstateManagementModule.SendEstateLists` (518-538) writes them.
+    ///
+    /// The model is read when the send runs, as the `RegionInfo` test above
+    /// proves for the fan-out, and every parameter is read back out of the
+    /// queued packet, so a model installed but never read — or read before the
+    /// install landed — fails here.
+    #[test]
+    fn the_estate_floater_reaches_only_the_client_that_asked() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let asker = Uuid::from_u128(715);
+        let other = Uuid::from_u128(716);
+        let (_, asker_feed, _) = attach(&frame, asker);
+        let (_, other_feed, _) = attach(&frame, other);
+        let invoice = Uuid::from_u128(0x715);
+
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                estate_name: "Q715 Floater Estate".to_owned(),
+                owner: Uuid::from_u128(0xd1),
+                abuse_email: "abuse@example.test".to_owned(),
+                managers: vec![Uuid::from_u128(0xd3), Uuid::from_u128(0xd4)],
+                allowed: vec![Uuid::from_u128(0xd5)],
+                groups: vec![Uuid::from_u128(0xd8)],
+                bans: vec![
+                    ban(0xd9),
+                    // The zero row `SendBannedUserList` skips (6628-6629).
+                    ban(0x00),
+                    ban(0xda),
+                ],
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                covenant: Uuid::from_u128(0xd2),
+                covenant_changed: 1764720000,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let queued = frame
+            .estate_floater(asker, invoice)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // Five packets: the detail and the four lists, each list fitting one
+        // packet here.
+        assert_eq!(queued, 5, "the detail packet and the four lists");
+
+        let packets: Vec<ferroan_protocol::msgs::EstateOwnerMessage> = asker_feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::EstateOwnerMessage(message) => Some(*message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(packets.len(), 5, "the asker's own feed holds the reply");
+        assert!(
+            other_feed
+                .take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::EstateOwnerMessage(_))),
+            "the other viewer gets nothing"
+        );
+
+        // The detail packet first, then managers (8), allowed (1), groups (2)
+        // and bans (4) — `SendEstateLists`' order (520-537).
+        assert_eq!(
+            packets[0].method_data.method,
+            crate::estate_floater::METHOD_ESTATE_UPDATE_INFO
+        );
+        assert_eq!(
+            packets[0].method_data.invoice, invoice,
+            "the invoice comes back"
+        );
+        let codes: Vec<String> = packets[1..]
+            .iter()
+            .map(|packet| floater_text(&packet.param_list, 1))
+            .collect();
+        assert_eq!(codes, ["8", "1", "2", "4"]);
+        for packet in &packets[1..] {
+            assert_eq!(
+                packet.method_data.method,
+                crate::estate_floater::METHOD_SET_ACCESS
+            );
+            assert_eq!(packet.method_data.invoice, invoice);
+            assert_eq!(packet.agent_data.agent_id, asker, "the recipient's own id");
+            // The frame holds no viewer's session; the circuit stamps it.
+            assert_eq!(packet.agent_data.session_id, Uuid::nil());
+        }
+        // `SendDetailedEstateData` writes no agent id and no session
+        // (6698-6701), so this packet carries two nils where the others carry
+        // the asker's id.
+        assert_eq!(packets[0].agent_data.agent_id, Uuid::nil());
+        assert_eq!(packets[0].agent_data.session_id, Uuid::nil());
+
+        // The ten parameters, from the installed model.
+        let params = &packets[0].param_list;
+        assert_eq!(params.len(), 10);
+        assert_eq!(floater_text(params, 0), "Q715 Floater Estate");
+        assert_eq!(
+            floater_text(params, 1),
+            "00000000-0000-0000-0000-0000000000d1"
+        );
+        assert_eq!(floater_text(params, 2), "120");
+        // `GetEstateFlags` (2360-2405), not `GetRegionFlags`: the fixture's
+        // `estateflags fresh` row measures this word at 336756774 and the
+        // region word at 335544326, which
+        // `region_info::tests::the_estate_word_is_the_measured_one_and_not_the_region_word`
+        // pins by number. Recomputing the expected value with
+        // `model.estate_flags()` would compare the packet against the method
+        // that fills it and could not see a wrong word; the literal is the
+        // fixture's own, and the contrast below is the region's.
+        assert_eq!(floater_text(params, 3), "336756774");
+        assert_ne!(
+            floater_text(params, 3),
+            model.region_flags().to_string(),
+            "the two words differ on this model"
+        );
+        assert_eq!(
+            floater_text(params, 4),
+            "0",
+            "the literal sunPosition of 511"
+        );
+        assert_eq!(floater_text(params, 5), "1");
+        assert_eq!(
+            floater_text(params, 6),
+            "00000000-0000-0000-0000-0000000000d2"
+        );
+        assert_eq!(floater_text(params, 7), "1764720000");
+        assert_eq!(floater_text(params, 8), "1");
+        assert_eq!(floater_text(params, 9), "abuse@example.test");
+
+        // The four lists carry the model's own ids in the store's order, and
+        // the zero ban is gone.
+        assert_eq!(
+            floater_ids(&packets[1]),
+            vec![Uuid::from_u128(0xd3), Uuid::from_u128(0xd4)]
+        );
+        assert_eq!(floater_ids(&packets[2]), vec![Uuid::from_u128(0xd5)]);
+        assert_eq!(floater_ids(&packets[3]), vec![Uuid::from_u128(0xd8)]);
+        assert_eq!(
+            floater_ids(&packets[4]),
+            vec![Uuid::from_u128(0xd9), Uuid::from_u128(0xda)],
+            "the zero ban is skipped"
+        );
+        assert_eq!(
+            floater_text(&packets[4].param_list, 4),
+            "2",
+            "the count of the two"
+        );
+    }
+
+    /// One `estateban` row for the floater test.
+    fn ban(id: u128) -> crate::estate_store::EstateBan {
+        crate::estate_store::EstateBan {
+            banned: Uuid::from_u128(id),
+            banner: Uuid::nil(),
+            time: 0,
+        }
+    }
+
+    /// One parameter's text, the inverse of the cut's NUL.
+    fn floater_text(
+        params: &[ferroan_protocol::msgs::estate_owner_message::ParamList],
+        index: usize,
+    ) -> String {
+        let field = &params[index].parameter;
+        let field = field.strip_suffix(&[0]).unwrap_or(field);
+        String::from_utf8_lossy(field).into_owned()
+    }
+
+    /// The id blocks of a `setaccess` packet, from index 6 as
+    /// `SendEstateList` writes them (6553-6560).
+    fn floater_ids(packet: &ferroan_protocol::msgs::EstateOwnerMessage) -> Vec<Uuid> {
+        packet.param_list[6..]
+            .iter()
+            .map(|block| Uuid::from_slice(&block.parameter).unwrap_or(Uuid::nil()))
+            .collect()
     }
 
     /// The model is read when the send runs, not when it is installed: a

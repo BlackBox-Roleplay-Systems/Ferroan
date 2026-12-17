@@ -104,6 +104,7 @@ mod environment;
 mod environment_module;
 mod error;
 mod estate;
+pub mod estate_floater;
 mod estate_store;
 pub mod features;
 mod frame;
