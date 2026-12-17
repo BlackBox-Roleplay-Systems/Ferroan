@@ -612,8 +612,11 @@ pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
     flags
 }
 
-/// One rezzed prim for the parcel tally. Sitting is not tracked.
+/// One rezzed prim for the parcel tally. The sitting set and the attachment
+/// registry are keyed by [`Self::root`] (Q656).
 pub(crate) struct LiveCount {
+    /// The root's local id: the key the sitting and attachment sets use.
+    pub root: u32,
     /// The root's local id. The tally ignores it; the parcel selection (Q705)
     /// forces it onto a viewer.
     pub local_id: u32,
@@ -2809,9 +2812,10 @@ impl StoredScene {
     /// [`Self::admit`] is the map's only insert — so answering the part's own
     /// local id names a link member as its own group's root, and the reads that
     /// would miss every runtime link child are the autoreturn sitter set, the
-    /// three removal stand-up walks, the properties family's root and the
-    /// pay-price lookup (Q707). A runtime part with no `link_of` entry is a solo
-    /// and answers its own id, the reading [`Self::return_candidates`] takes.
+    /// three removal stand-up walks, the properties family's root, the
+    /// pay-price lookup (Q707) and the parcel tally's sitting roots (Q656). A
+    /// runtime part with no `link_of` entry is a solo and answers its own id,
+    /// the reading [`Self::return_candidates`] takes.
     ///
     /// The hidden mark stays out of the runtime branch, although [`Self::describe`]
     /// applies it at its head: the stand-up walks read a seat's part while its
@@ -7031,17 +7035,29 @@ impl StoredScene {
         }
     }
 
-    /// Posed root positions. Parcel counts use these instead of the startup
-    /// snapshot. A part the runtime set holds has left the admitted structure,
-    /// so its posed entry is stale and stays out (Q71).
-    pub(crate) fn posed_root_positions(&self) -> HashMap<u32, [f32; 3]> {
+    /// Posed roots for the parcel tally: position, owner and group an admitted
+    /// root carries in the runtime set, used instead of the startup snapshot.
+    /// `SceneObjectGroup.SetOwner` writes no taint, so the owner a buy leaves
+    /// here is the one the tally must count (Q656). A part the runtime set
+    /// holds has left the admitted structure, so its posed entry is stale and
+    /// stays out (Q71).
+    pub(crate) fn posed_roots(&self) -> HashMap<u32, crate::parcels::PosedRoot> {
         let runtime = self.runtime();
         runtime
             .posed
             .iter()
             .filter(|(id, _)| !runtime.parts.contains_key(id))
             .filter(|(_, posed)| posed.part.parent_id == 0)
-            .map(|(id, posed)| (*id, posed.part.group_position))
+            .map(|(id, posed)| {
+                (
+                    *id,
+                    crate::parcels::PosedRoot {
+                        position: posed.part.group_position,
+                        owner: posed.part.owner_id,
+                        group: posed.part.group_id,
+                    },
+                )
+            })
             .collect()
     }
 
@@ -7094,11 +7110,15 @@ impl StoredScene {
     }
 
     /// Selected stored parts, one record per rezzed prim and per runtime
-    /// linkset, and the admitted group roots the runtime set has shadowed,
-    /// for `PrimCountModule` (Q71). A runtime linkset counts once, at its
-    /// root and with its member count, as an admitted group counts; a member
-    /// has no record of its own.
-    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>, HashSet<u32>) {
+    /// linkset, the admitted group roots the runtime set has shadowed, and the
+    /// roots the attachment registry carries, for `PrimCountModule` (Q71,
+    /// Q656). A runtime linkset counts once, at its root and with its member
+    /// count, as an admitted group counts; a member has no record of its own.
+    /// The `attached` set is keyed by root local id, as the sitting set the
+    /// frame layer builds is (Q656).
+    pub(crate) fn count_inputs(
+        &self,
+    ) -> (HashSet<u32>, Vec<LiveCount>, HashSet<u32>, HashSet<u32>) {
         let runtime = self.runtime();
         let selected = runtime.selected.clone();
         let mut live = Vec::new();
@@ -7118,6 +7138,7 @@ impl StoredScene {
                 None => (1, prim.selected),
             };
             live.push(LiveCount {
+                root: *id,
                 local_id: prim.part.local_id,
                 position: prim.part.group_position,
                 owner: prim.part.owner_id,
@@ -7139,7 +7160,8 @@ impl StoredScene {
             .filter_map(|group| group.parts.first())
             .map(|root| root.local_id)
             .collect();
-        (selected, live, shadowed)
+        let attached = runtime.attachments.keys().copied().collect();
+        (selected, live, shadowed, attached)
     }
 
     /// The roots the return selection reads (Q657): the `SceneObjectGroup`

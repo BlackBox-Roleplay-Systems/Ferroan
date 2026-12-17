@@ -503,7 +503,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
+       cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
@@ -683,8 +685,12 @@ fn main() -> ExitCode {
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
         }
+        ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
+        ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["access-list", "generate"] => access_oracle::run("access-list", "AccessListOracle", true),
+        ["access-list", "verify"] => access_oracle::run("access-list", "AccessListOracle", false),
         ["parcel-select", "generate"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", true)
         }
