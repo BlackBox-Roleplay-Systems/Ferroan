@@ -16888,7 +16888,26 @@ impl Scene {
         let Some(msg) = call.args.texts.first() else {
             return SceneAnswer::Failed("whisper or shout arrived without its message".into());
         };
-        let message = String::from_utf8_lossy(msg);
+        // The pin's encoding, not the engine's. `CapUtf8Bytes` UTF-8-encodes
+        // the one .NET string the pin's VM holds (`Encoding.UTF8.GetBytes`,
+        // `LSLSystemAPI.cs` 1577 at Pin10) before `CapChatBytes` 1570 cuts it
+        // and `HostSimChat` 1558 speaks it, so a supplementary character
+        // travels as its four bytes and an unpaired UTF-16 unit as U+FFFD's
+        // three. The engine hands a lone unit over as its three-byte
+        // UTF-8-style encoding `ED [A0-BF] [80-BF]`, and a high surrogate
+        // followed by a low one as the two units' encodings side by side, so
+        // the lossy read below would expand each of those into three U+FFFDs:
+        // eighteen bytes for U+1F600 where the pin writes four and nine for a
+        // lone half where the pin writes three, with the 1024-byte cut then
+        // running on the expanded text. `llSay` converts in `ll_start_say`
+        // before the outbox; these two calls convert here, over these two
+        // arguments and no other scene string. The bindings hand the bytes over
+        // as the engine holds them because a block owned by the shim's frame
+        // would be alive at the closure push that heads `scene_invoke`, which
+        // that function documents as a longjmp crossing nothing its caller
+        // owns (`whisper.cpp`'s header records the same).
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
         if let Some(chat) = self.build_chat(source, kind, *channel, &message)
             && let Some(sink) = self.chat_sink.as_ref()
         {

@@ -3,7 +3,7 @@
 //
 // llShout (Q364, the P4.F3.1 whisper/say/shout row): an integer channel and
 // a string message, no answer. The pin's body is `LSLSystemAPI.cs`
-// 1550-1554 at Pin10 7dbaf74dd6: `CapChatBytes` cuts the text to 1024 UTF-8
+// 1549-1553 at Pin10 7dbaf74dd6: `CapChatBytes` cuts the text to 1024 UTF-8
 // bytes dropping a character the cut would split (1572-1581), `HostSimChat`
 // speaks it as `ChatTypeEnum.Shout` through `Scene.SimChat` with `fromAgent`
 // false (670-683), and `ChatSleep` adds the 15 ms chat throttle pause
@@ -14,6 +14,23 @@
 // on channel 0 and the script listens on every channel. The 15 ms
 // `ChatSleep` is the P4.19o recording and its implementation is P4.23
 // (Q275), so this call carries no pause here.
+//
+// The message crosses the boundary as the engine holds it, and the conversion
+// to the pin's encoding is the frame's. The pin's `CapUtf8Bytes` UTF-8-encodes
+// the one .NET string its VM holds (`Encoding.UTF8.GetBytes`,
+// `LSLSystemAPI.cs` 1577 at Pin10) before `CapChatBytes` 1570 cuts it and
+// `HostSimChat` speaks it, so a supplementary character travels as its four
+// bytes and an unpaired UTF-16 unit as U+FFFD's three; the engine hands an
+// unpaired unit over as its three-byte UTF-8-style encoding
+// `ED [A0-BF] [80-BF]`, and a high surrogate followed by a low one as the two
+// units' encodings side by side. `scene_chat` in
+// crates/ferroan-scene/src/frame.rs runs `ferroan_scripting::strict_utf8_text`
+// — the Rust form of the `strict_utf8_text` above the include site here — over
+// these two arguments and over no other scene string, before its lossy read.
+// The conversion is not run in this file because a block this frame owns would
+// be alive at the closure push at the head of `scene_invoke`, which that
+// function documents as a longjmp crossing nothing its caller owns; the hash
+// family ends every string scope before it pushes for the same reason.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

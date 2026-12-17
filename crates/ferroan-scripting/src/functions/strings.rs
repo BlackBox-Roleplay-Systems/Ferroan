@@ -100,6 +100,8 @@
 //! `src/functions/mod.rs`, which is the path the generated dispatch calls it
 //! by (`crate::functions::<rust>`).
 
+use std::borrow::Cow;
+
 use crate::executor::Outcome;
 use ferroan_diag::{Kind, SCRIPT_REPLACE_CHARS, refuse};
 
@@ -1853,6 +1855,85 @@ fn strict_utf8(src: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The bytes the pin's UTF-8 encoder writes for the string the engine holds:
+/// an unpaired UTF-16 unit leaves as U+FFFD's `EF BF BD`, and a high surrogate
+/// immediately followed by a low one leaves as the one code point's four UTF-8
+/// bytes, because the pin's VM holds the pair as one .NET string and
+/// concatenates with .NET's `+` (`Interpreter.Actions.cs` `Op_Concat`,
+/// 1747-1756) while the engine hands the two units' three-byte encodings over
+/// side by side.
+///
+/// This is the Rust form of `strict_utf8_text` in `executor.cpp` — the
+/// conversion `ll_start_say` applies to the say's message before the outbox,
+/// the hash family applies to every digest input, and Q364's chat path applies
+/// to `llWhisper` and `llShout` in `scene_chat` before the frame reads the text
+/// — and [`super::rsa`]'s `pin_data_bytes` is the same rule a third time.
+///
+/// [`strict_utf8`] above is deliberately not this. It replaces each three-byte
+/// surrogate encoding with one U+FFFD on its own, so a *joined* pair would
+/// leave as six replacement characters where the pin's encoder writes four
+/// bytes; that is the answer the boundaries it serves were probed for
+/// (docs/found/Q342.md, 2026-12-08) and not this one's. A caller that needs
+/// the pair joined takes this function.
+///
+/// The conversion never grows — three bytes to three for a lone unit, six to
+/// four for a joined pair, every other byte through unchanged — so a bound a
+/// caller holds on the input is still a bound on the output, and no limit row
+/// moves. Text with no `ED` byte holds no surrogate encoding at all (`ED` is a
+/// lead byte, never a continuation), and is borrowed back unchanged.
+pub fn strict_utf8_text(src: &[u8]) -> Cow<'_, [u8]> {
+    if !src.contains(&0xED) {
+        return Cow::Borrowed(src);
+    }
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        if src[i] == 0xED
+            && i + 2 < src.len()
+            && (0xA0..=0xBF).contains(&src[i + 1])
+            && (0x80..=0xBF).contains(&src[i + 2])
+        {
+            // `ED` fixes the top nibble at 0xD, so the second byte's range
+            // leaves the unit in D800-DFFF and the subtraction below cannot
+            // underflow.
+            let unit =
+                0xD000 | (((src[i + 1] & 0x3F) as u32) << 6) | ((src[i + 2] & 0x3F) as u32);
+            // A high surrogate whose next three bytes are a well-formed low
+            // one is the pair the pin's .NET string holds as one code point,
+            // and its encoder writes those four bytes.
+            let low = if unit < 0xDC00 && i + 5 < src.len() && src[i + 3] == 0xED {
+                let next =
+                    0xD000 | (((src[i + 4] & 0x3F) as u32) << 6) | ((src[i + 5] & 0x3F) as u32);
+                if (0xA0..=0xBF).contains(&src[i + 4])
+                    && (0x80..=0xBF).contains(&src[i + 5])
+                    && next >= 0xDC00
+                {
+                    Some(next)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(next) = low {
+                let value = 0x10000 + (unit - 0xD800) * 0x400 + (next - 0xDC00);
+                out.push(0xF0 | ((value >> 18) & 0x07) as u8);
+                out.push(0x80 | ((value >> 12) & 0x3F) as u8);
+                out.push(0x80 | ((value >> 6) & 0x3F) as u8);
+                out.push(0x80 | (value & 0x3F) as u8);
+                i += 6;
+                continue;
+            }
+            out.extend_from_slice(b"\xEF\xBF\xBD");
+            i += 3;
+            continue;
+        }
+        out.push(src[i]);
+        i += 1;
+    }
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2379,6 +2460,80 @@ mod tests {
         assert_eq!(units(&swapped), vec![0xDE00, 0xD83D]);
         // Invalid bytes decode with U+FFFD, as .NET's UTF-8 decoder does.
         assert_eq!(units(&[0xFF, b'a']), vec![0xFFFD, u16::from(b'a')]);
+    }
+
+    /// Q364's chat conversion: the Rust form of `strict_utf8_text` in
+    /// `executor.cpp`. The pair is the case that separates it from
+    /// [`strict_utf8`], which leaves a joined pair as six replacement
+    /// characters; the rest are the shapes the engine hands a chat message.
+    #[test]
+    fn strict_utf8_text_joins_a_pair_and_replaces_a_lone_unit() {
+        // The engine's three-byte form of U+1F600's two units, side by side.
+        let engine_pair = b"\xED\xA0\xBD\xED\xB8\x80";
+        assert_eq!(units(engine_pair), vec![0xD83D, 0xDE00]);
+        assert_eq!(strict_utf8_text(engine_pair), "\u{1F600}".as_bytes());
+        // The same pair as the pin's encoder writes it, native UTF-8: no `ED`
+        // byte, so it is borrowed back and not rewritten.
+        let native = "\u{1F600}".as_bytes();
+        assert!(matches!(strict_utf8_text(native), Cow::Borrowed(_)));
+        assert_eq!(strict_utf8_text(native), native);
+        // The two wrong answers for the same six bytes, which is why the chat
+        // path takes this function. The pair-blind conversion above replaces
+        // each triple on its own and leaves two replacement characters; the
+        // lossy read the frame would make with no conversion at all leaves
+        // three per byte of the encoding, six in all. The pin's encoder writes
+        // four bytes.
+        assert_eq!(strict_utf8(engine_pair).len(), 6);
+        assert_eq!(String::from_utf8_lossy(engine_pair).as_bytes().len(), 18);
+        // Each lone half on its own, high and low.
+        assert_eq!(strict_utf8_text(b"\xED\xA0\xBD"), b"\xEF\xBF\xBD".as_slice());
+        assert_eq!(strict_utf8_text(b"\xED\xB8\x80"), b"\xEF\xBF\xBD".as_slice());
+        // A lone half beside ASCII on both sides, mid-string as the chat cases
+        // put it.
+        assert_eq!(
+            strict_utf8_text(b"a\xED\xA0\xBDb"),
+            b"a\xEF\xBF\xBDb".as_slice()
+        );
+        // A high surrogate whose next three bytes are not a low one is a lone
+        // unit, and a low surrogate is never joined to what follows it.
+        assert_eq!(
+            strict_utf8_text(b"\xED\xA0\xBD\x61"),
+            b"\xEF\xBF\xBD\x61".as_slice()
+        );
+        assert_eq!(
+            strict_utf8_text(b"\xED\xB8\x80\xED\xA0\xBD"),
+            b"\xEF\xBF\xBD\xEF\xBF\xBD".as_slice()
+        );
+        // A `ED` triple cut short by the end of the text is not a surrogate
+        // encoding, and every byte of it passes through.
+        assert_eq!(strict_utf8_text(b"\xED\xA0"), b"\xED\xA0".as_slice());
+        assert_eq!(strict_utf8_text(b"\xED\xC0\x80"), b"\xED\xC0\x80".as_slice());
+        // A pair truncated at the end leaves its high half alone.
+        assert_eq!(
+            strict_utf8_text(b"\xED\xA0\xBD\xED\xB8"),
+            b"\xEF\xBF\xBD\xED\xB8".as_slice()
+        );
+        // Valid text is never rewritten, and a two-byte character passes.
+        let text = "a\u{E9}b\u{1F600}c";
+        assert!(matches!(strict_utf8_text(text.as_bytes()), Cow::Borrowed(_)));
+        assert_eq!(strict_utf8_text(text.as_bytes()), text.as_bytes());
+        // The conversion never grows: three bytes to three for a lone unit and
+        // six to four for a pair, so a caller's bound still bounds it.
+        let cases: [&[u8]; 5] = [
+            engine_pair,
+            b"\xED\xA0\xBD",
+            b"a\xED\xA0\xBDb",
+            text.as_bytes(),
+            b"",
+        ];
+        for case in cases {
+            assert!(
+                strict_utf8_text(case).len() <= case.len(),
+                "the conversion grew {} into {}",
+                case.len(),
+                strict_utf8_text(case).len()
+            );
+        }
     }
 
     #[test]

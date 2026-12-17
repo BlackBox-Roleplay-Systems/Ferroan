@@ -15,6 +15,23 @@
 // recording and its implementation is P4.23 (Q275), so this call carries no
 // pause here.
 //
+// The message crosses the boundary as the engine holds it, and the conversion
+// to the pin's encoding is the frame's. The pin's `CapUtf8Bytes` UTF-8-encodes
+// the one .NET string its VM holds (`Encoding.UTF8.GetBytes`,
+// `LSLSystemAPI.cs` 1577 at Pin10) before `CapChatBytes` 1570 cuts it and
+// `HostSimChat` speaks it, so a supplementary character travels as its four
+// bytes and an unpaired UTF-16 unit as U+FFFD's three; the engine hands an
+// unpaired unit over as its three-byte UTF-8-style encoding
+// `ED [A0-BF] [80-BF]`, and a high surrogate followed by a low one as the two
+// units' encodings side by side. `scene_chat` in
+// crates/ferroan-scene/src/frame.rs runs `ferroan_scripting::strict_utf8_text`
+// — the Rust form of the `strict_utf8_text` above the include site here — over
+// these two arguments and over no other scene string, before its lossy read.
+// The conversion is not run in this file because a block this frame owns would
+// be alive at the closure push at the head of `scene_invoke`, which that
+// function documents as a longjmp crossing nothing its caller owns; the hash
+// family ends every string scope before it pushes for the same reason.
+//
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, pure_int,
