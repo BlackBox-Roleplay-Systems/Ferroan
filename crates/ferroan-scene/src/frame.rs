@@ -2080,6 +2080,24 @@ pub(crate) enum Request {
         height: f32,
         reply: oneshot::Sender<crate::region_info::WaterApplied>,
     },
+    /// One estate console setter (Q727): `EstateManagementCommands.cs`
+    /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
+    /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
+    /// (189-243) assigns one or more `RegionSettings` properties, and the tail
+    /// (122-124, 160-162, 183-185, 238-240) is the region's worker's. Unlike
+    /// [`Request::WriteTerrain`] and [`Request::WriteWater`] there is no
+    /// refusal: the console switches have no `default:` case and the coordinate
+    /// filter has already run, so the answer is always a model.
+    WriteConsole {
+        write: crate::estate_console::ConsoleWrite,
+        reply: oneshot::Sender<crate::estate_console::ConsoleMoved>,
+    },
+    /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
+    /// region name, the two map-tile coordinates the four setters' filter
+    /// compares against, and the estate settings' three printed fields.
+    EstateConsole {
+        reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
+    },
     /// The estate debug request's stored half (Q741): `HandleEstateDebugRegionRequest`
     /// (`EstateManagementModule.cs` 1637-1639) assigns the three disable flags
     /// and 1644 moves `Scene.ScriptsEnabled`, in that order. The reply carries
@@ -5682,6 +5700,38 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One estate console setter (Q727): the in-place mutation of
+    /// `Scene.RegionInfo.RegionSettings` that `consoleSetTerrainTexture`
+    /// (`EstateManagementCommands.cs` 89-127), `consoleSetTerrainPBR` (128-165),
+    /// `consoleSetWaterHeight` (166-188) and `consoleSetTerrainHeights`
+    /// (189-243) make before `Save()`, the trigger and
+    /// `sendRegionHandshakeToAll()`.
+    ///
+    /// The answer is always a model, because the console switches have no
+    /// `default:` case and a corner they carry no case for leaves the settings
+    /// as they were and still runs the tail. The region's worker stores the row
+    /// and fans the handshake out; [`Self::send_region_handshake_to_all`] takes
+    /// the terrain half of the answer, which is what
+    /// `LLClientView.SendRegionHandshake` reads.
+    pub fn write_console(
+        &self,
+        write: crate::estate_console::ConsoleWrite,
+    ) -> Result<Pending<crate::estate_console::ConsoleMoved>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteConsole { write, reply })?;
+        Ok(answer)
+    }
+
+    /// What `estate show` (245-263) prints, read off the live model the way
+    /// 248-249 read `Scene.RegionInfo` and its `EstateSettings`.
+    pub fn estate_console(
+        &self,
+    ) -> Result<Pending<crate::estate_console::ConsoleRegion>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateConsole { reply })?;
+        Ok(answer)
+    }
+
     /// The estate debug request's stored half (Q741):
     /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
     /// 1637-1639) assigns `DisablePhysics`, `DisableScripts` and
@@ -9079,6 +9129,25 @@ fn answer(
                     terrain_lower_limit: lower as f32,
                 },
             ));
+        }
+        Request::WriteConsole { write, reply } => {
+            // `EstateManagementCommands.cs` 106-120, 144-158, 181 and 208-236:
+            // the assignment, the classic zero substitution and the property's
+            // own clamp. The water setter is the only one that reaches the
+            // water half, so `ConsoleMoved::water` is `None` for the other
+            // three and the worker stores no water row for them.
+            let _ = reply.send(write.apply(&mut scene.terrain, &mut scene.region_info.settings));
+        }
+        Request::EstateConsole { reply } => {
+            // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
+            // four setters' filter (96-99, 135-138, 173-176, 197-200) reads
+            // `RegionLocX` and `RegionLocY`, which the frame holds as the map
+            // tiles `set_region_location` installed.
+            let _ = reply.send(crate::estate_console::ConsoleRegion {
+                sim_name: scene.region_info.sim_name.clone(),
+                location: scene.script_clock.location,
+                estate: scene.region_info.estate.clone(),
+            });
         }
         Request::WriteRegionDebug {
             disable_scripts,
