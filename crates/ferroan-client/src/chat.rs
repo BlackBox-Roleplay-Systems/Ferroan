@@ -2639,11 +2639,14 @@ mod tests {
     /// hands the frame the text the pin already wrote, so a side that passed the
     /// engine's three-byte form of a UTF-16 unit through `llWhisper` and
     /// `llShout` would still match it. Here the script runs, the binding
-    /// converts, and the sink answers the pin's bytes or does not — eighteen
-    /// bytes for U+1F600 where the pin sends four, nine for a lone half where
-    /// the pin sends three — and the cap section counts the bytes the pin's
-    /// encoder wrote, so a side that cut the engine's form would drop a
-    /// different number of characters.
+    /// converts, and the sink answers the pin's bytes or does not. Measured by
+    /// the mutation battery: with the conversion removed this test answers nine
+    /// bytes for a lone half where the pin writes three, the compare beside it
+    /// stays green, and the four paired cases still match — the engine hands a
+    /// complete pair over as its four UTF-8 bytes, so what the conversion changes
+    /// end to end on these eight cases is the unpaired halves. The cap section
+    /// counts the bytes the pin's encoder wrote, so a side that cut the engine's
+    /// form would drop a different number of characters.
     #[test]
     fn the_unit_scripts_answer_the_pins_bytes_through_the_real_bindings() {
         let text = include_str!("../../../fixtures/script-oracle/whisper-say-shout.txt");

@@ -16906,6 +16906,16 @@ impl Scene {
         // would be alive at the closure push that heads `scene_invoke`, which
         // that function documents as a longjmp crossing nothing its caller
         // owns (`whisper.cpp`'s header records the same).
+        //
+        // Measured, not assumed. With this conversion removed the recording's
+        // four paired cases still match, because the engine hands a complete
+        // pair over as its four UTF-8 bytes: the two encodings side by side
+        // above are the form the shim's own `strict_utf8_text` is written for
+        // and these cases do not produce it. The four unpaired ones answer nine
+        // bytes where the pin writes three, and that is what the conversion
+        // changes on this path. The pair join is pinned by the conversion's own
+        // unit test on the raw bytes, and `docs/found/Q364.md` carries the
+        // battery that measured both.
         let encoded = ferroan_scripting::strict_utf8_text(msg);
         let message = String::from_utf8_lossy(&encoded);
         if let Some(chat) = self.build_chat(source, kind, *channel, &message)
