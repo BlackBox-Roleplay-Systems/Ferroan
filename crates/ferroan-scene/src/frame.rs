@@ -123,9 +123,10 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
     SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
     SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
     SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_WHISPER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -166,6 +167,7 @@ use crate::link;
 // The keyframed motion the Q470 replay reads back (Request::PartKeyframe).
 #[cfg(test)]
 use crate::KeyframeMotion;
+use crate::chat::{DEBUG_CHANNEL, DEBUG_CHAT_TYPE, ScriptChat, ScriptChatSink};
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
 use crate::notecard::{
@@ -833,6 +835,33 @@ fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
         out.push(0);
     }
     out
+}
+
+/// The viewer packet for one script chat line (Q364): the field the pin's
+/// `ChatModule.DeliverChatToAvatars` hands `LLClientView.SendChatMessage`
+/// (`ChatModule.cs` 197-301 at Pin10). The chat type is the spoken one, or
+/// `DebugChannel` (6) on `DEBUG_CHANNEL` as the chat module rewrites it
+/// (212); the source is the object, the owner the part's `OwnerID`, and the
+/// name and message the `osUTF8Getbytes`/`StringToBytes1024` fields the say
+/// path builds. The message is already the API cut (`build_chat`), so the
+/// field's own cut only trims for the terminator. The delivery's range and
+/// owner-only rules read this packet's `chat_type` and `owner_id`.
+pub fn object_chat_packet(chat: &ScriptChat) -> ChatFromSimulator {
+    let chat_type = if chat.channel == DEBUG_CHANNEL {
+        DEBUG_CHAT_TYPE
+    } else {
+        chat.kind
+    };
+    let mut packet = ChatFromSimulator::default();
+    packet.chat_data.from_name = name_field(&chat.name, OBJECT_SAY_NAME);
+    packet.chat_data.source_id = chat.speaker;
+    packet.chat_data.owner_id = chat.owner;
+    packet.chat_data.source_type = SOURCE_OBJECT;
+    packet.chat_data.chat_type = chat_type;
+    packet.chat_data.audible = AUDIBLE_FULLY;
+    packet.chat_data.position = Vec3::from_array(chat.position);
+    packet.chat_data.message = message_field(&chat.message, OBJECT_SAY_FIELD);
+    packet
 }
 
 /// Waiting child notices. Pin8's queue is unbounded. A full queue rolls a
@@ -1505,6 +1534,18 @@ pub(crate) enum Request {
         source: Uuid,
         reply: Sender<Option<([f32; 3], String, Uuid)>>,
     },
+    /// One typed object chat line (Q364): the caller blocks on `reply`, and
+    /// the frame thread resolves the part, applies the API cut and returns the
+    /// computed chat. A missing part is `None`, the pin's `HostSimChat`
+    /// returning on a null host. The say path's entry; the `llWhisper` and
+    /// `llShout` handlers compute the same chat inline and never queue it.
+    ObjectChat {
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: String,
+        reply: Sender<Option<ScriptChat>>,
+    },
     /// The stored media of one part, for the `ObjectMedia` capability get.
     ObjectMedia {
         prim: Uuid,
@@ -1731,6 +1772,11 @@ pub(crate) enum Request {
     /// Install the instant-message door (Q369), or remove it with `None`.
     InstantMessageDoor {
         door: Option<Arc<dyn InstantMessageDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the scene-chat sink (Q364), or remove it with `None`.
+    ScriptChatSink {
+        sink: Option<Arc<dyn ScriptChatSink>>,
         reply: oneshot::Sender<()>,
     },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
@@ -3322,6 +3368,12 @@ struct Scene {
     /// that puts its message on the wire (P4.30 leaves both pending, and
     /// `docs/found/Q369.md` records the deferral).
     instant_message: Option<Arc<dyn InstantMessageDoor>>,
+    /// The scene-chat sink the `llWhisper` and `llShout` handlers hand the
+    /// chat they computed to (Q364). `None` is the pin's null-delivery case:
+    /// the cut line is computed and dropped, as `HostSimChat` drops a chat the
+    /// scene never raises. The region installs one over the viewer audience
+    /// and the listen manager.
+    chat_sink: Option<Arc<dyn ScriptChatSink>>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -4235,6 +4287,7 @@ impl TerrainFrame {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -4864,6 +4917,19 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the scene-chat sink the `llWhisper` and `llShout` handlers hand
+    /// the chat they computed to (Q364). `None` removes it, and the scene then
+    /// runs the pin's null-delivery case — the cut line is computed and
+    /// dropped. The region installs one over the viewer audience and the
+    /// listen manager.
+    pub fn set_chat_sink(
+        &self,
+        sink: Option<Arc<dyn ScriptChatSink>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptChatSink { sink, reply })?;
+        Ok(answer)
+    }
     /// `ScenePresence.Invulnerable` (598–609) for one presence: the flag both
     /// damage guards read, and the one the pin's land module writes from the
     /// region and parcel `AllowDamage` bits. Setting it true heals a presence
@@ -6814,6 +6880,16 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The local id a stored part answers to by UUID, `None` when no live
+    /// part carries it (Q364's rez contract): the region's rez wiring names
+    /// the rezzed part in `ferroan_scripting::RezRouting`'s `object`, which
+    /// is this id — the same one a scene call's part owner answers as
+    /// `SceneOwner::Local`. A removed part is hidden and answers `None`, as
+    /// the scene call's own resolution does.
+    pub fn local_id_of_uuid(&self, uuid: Uuid) -> Option<u32> {
+        self.objects.local_id_of_uuid(uuid)
+    }
+
     /// Rez one default script on the region's script thread. Its
     /// `state_entry` runs there, and `ActiveScripts` counts `id` until
     /// [`Self::derez_script`]. The frame does not wait for the script. The
@@ -7087,6 +7163,45 @@ impl TerrainFrame {
         packet.chat_data.position = Vec3::from_array(position);
         packet.chat_data.message = message_field(text, OBJECT_SAY_FIELD);
         Ok(Some(packet))
+    }
+
+    /// One typed object chat line (Q364, the P4.F3.1 row). The caller blocks
+    /// until the frame resolves the part, applies the pin's `CapChatBytes` cut
+    /// and returns the computed chat. A missing part is `Ok(None)`, the pin's
+    /// `HostSimChat` returning on a null host (`LSLSystemAPI.cs` 670-672 at
+    /// Pin10). Any channel is answered — the viewer delivery and the listen
+    /// ranges are the delivery's, not this call's. A second call while one is
+    /// blocked is [`TerrainError::SayInFlight`], the object-say one-in-flight
+    /// rule. Do not call this from the frame thread: the reply would wait for
+    /// the thread that is blocked in the call. This is the say path's entry;
+    /// the `llWhisper` and `llShout` handlers compute the same chat inline and
+    /// never queue it.
+    pub fn object_chat(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: &str,
+    ) -> Result<Option<ScriptChat>, TerrainError> {
+        if self
+            .say_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(TerrainError::SayInFlight);
+        }
+        let _guard = SayFlight(&self.say_in_flight);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(Request::ObjectChat {
+                source,
+                kind,
+                channel,
+                message: message.to_owned(),
+                reply: reply_tx,
+            })
+            .map_err(|_| TerrainError::Stopped)?;
+        reply_rx.recv().map_err(|_| TerrainError::Stopped)
     }
 
     /// Positions for one forwarded `ChatFromViewer`. Missing agents are omitted.
@@ -8293,6 +8408,15 @@ fn answer(
         Request::ObjectSay { reply, .. } => {
             let _ = reply.send(said.flatten());
         }
+        Request::ObjectChat {
+            source,
+            kind,
+            channel,
+            message,
+            reply,
+        } => {
+            let _ = reply.send(scene.build_chat(source, kind, channel, &message));
+        }
         Request::ObjectMedia { reply, .. } => {
             let _ = reply.send(media);
         }
@@ -8787,6 +8911,10 @@ fn answer(
         }
         Request::InstantMessageDoor { door, reply } => {
             scene.instant_message = door;
+            let _ = reply.send(());
+        }
+        Request::ScriptChatSink { sink, reply } => {
+            scene.chat_sink = sink;
             let _ = reply.send(());
         }
         Request::Invulnerable {
@@ -16897,6 +17025,8 @@ impl Scene {
             SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
             SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
+            SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
+            SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -17080,6 +17210,105 @@ impl Scene {
             SCENE_DETECTED_TOUCH_ST => self.scene_detected_touch_st(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
+    }
+
+    /// The chat line one object chat computes (Q364): the pin's `CapChatBytes`
+    /// cut of `message`, spoken by the part `source` names
+    /// (`LSLSystemAPI.cs` 1572-1581 at Pin10). `None` when the part is gone or
+    /// hidden — the pin's `HostSimChat` returning on a null host (670-672),
+    /// where nothing is spoken and the call still answers. The cut reports the
+    /// `script.chat-bytes` readout as [`cap_object_say`] does for the say.
+    fn build_chat(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: &str,
+    ) -> Option<ScriptChat> {
+        let (position, name, owner) = self.objects.speaker(source)?;
+        let text = cap_object_say(message);
+        Some(ScriptChat {
+            kind,
+            channel,
+            message: text.to_owned(),
+            speaker: source,
+            name,
+            position,
+            owner,
+        })
+    }
+
+    /// The speaking part's UUID for a scene call's owner (Q364): a
+    /// region-start session's part by UUID, a rezzed script's part by its
+    /// local id resolved through the stored scene. `None` when neither
+    /// resolves — the pin's null host.
+    fn scene_chat_speaker(&self, owner: &SceneOwner) -> Option<Uuid> {
+        match owner {
+            SceneOwner::Part(uuid) => Some(*uuid),
+            SceneOwner::Local(id) => {
+                let local = u32::try_from(*id).ok()?;
+                self.objects.part_uuid(local)
+            }
+        }
+    }
+
+    /// The shared `llWhisper` and `llShout` body (Q364): resolve the speaking
+    /// part, apply the pin's `CapChatBytes` cut and hand the chat to the
+    /// installed scene-chat sink. The pin's body is `LSLSystemAPI.cs`
+    /// 1550-1561 at Pin10 — `CapChatBytes`, `HostSimChat` (the cut line spoken
+    /// as the chat type through `Scene.SimChat`, 670-683) and `ChatSleep` (the
+    /// 15 ms chat throttle, 257-260, whose implementation is P4.23). A gone
+    /// part, a missing sink or the null host are the pin's silence: nothing is
+    /// spoken and the call answers. The generated arm has already checked the
+    /// argument counts, so a call without its channel or message is the shape
+    /// that check cannot produce and is refused as the internal mismatch.
+    fn scene_chat(&mut self, call: &SceneCall, kind: u8) -> SceneAnswer {
+        let void = || SceneAnswer::Value(SceneValue::Void);
+        let Some(source) = self.scene_chat_speaker(&call.owner) else {
+            return void();
+        };
+        let Some(channel) = call.args.ints.first() else {
+            return SceneAnswer::Failed("whisper or shout arrived without its channel".into());
+        };
+        let Some(msg) = call.args.texts.first() else {
+            return SceneAnswer::Failed("whisper or shout arrived without its message".into());
+        };
+        // The pin's encoding, not the engine's. `CapUtf8Bytes` UTF-8-encodes
+        // the one .NET string the pin's VM holds (`Encoding.UTF8.GetBytes`,
+        // `LSLSystemAPI.cs` 1577 at Pin10) before `CapChatBytes` 1570 cuts it
+        // and `HostSimChat` 1558 speaks it, so a supplementary character
+        // travels as its four bytes and an unpaired UTF-16 unit as U+FFFD's
+        // three. The engine hands a lone unit over as its three-byte
+        // UTF-8-style encoding `ED [A0-BF] [80-BF]`, and a high surrogate
+        // followed by a low one as the two units' encodings side by side, so
+        // the lossy read below would expand each of those into three U+FFFDs:
+        // eighteen bytes for U+1F600 where the pin writes four and nine for a
+        // lone half where the pin writes three, with the 1024-byte cut then
+        // running on the expanded text. `llSay` converts in `ll_start_say`
+        // before the outbox; these two calls convert here, over these two
+        // arguments and no other scene string. The bindings hand the bytes over
+        // as the engine holds them because a block owned by the shim's frame
+        // would be alive at the closure push that heads `scene_invoke`, which
+        // that function documents as a longjmp crossing nothing its caller
+        // owns (`whisper.cpp`'s header records the same).
+        //
+        // Measured, not assumed. With this conversion removed the recording's
+        // four paired cases still match, because the engine hands a complete
+        // pair over as its four UTF-8 bytes: the two encodings side by side
+        // above are the form the shim's own `strict_utf8_text` is written for
+        // and these cases do not produce it. The four unpaired ones answer nine
+        // bytes where the pin writes three, and that is what the conversion
+        // changes on this path. The pair join is pinned by the conversion's own
+        // unit test on the raw bytes, and `docs/found/Q364.md` carries the
+        // battery that measured both.
+        let encoded = ferroan_scripting::strict_utf8_text(msg);
+        let message = String::from_utf8_lossy(&encoded);
+        if let Some(chat) = self.build_chat(source, kind, *channel, &message)
+            && let Some(sink) = self.chat_sink.as_ref()
+        {
+            sink.deliver(chat);
+        }
+        void()
     }
 
     /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
@@ -25370,6 +25599,7 @@ mod tests {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -26010,6 +26240,414 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(named_split.chat_data.from_name, name_split);
+    }
+
+    /// Q364: `object_chat` is the typed say path's entry — it answers any
+    /// channel with the chat line the frame computed (the pin's `CapChatBytes`
+    /// cut of the message, spoken by the part `source` names), and a missing
+    /// part is `Ok(None)`, the pin's `HostSimChat` returning on a null host.
+    /// The kind passes through untouched; the viewer packet's type rewrite is
+    /// `object_chat_packet`'s, tested beside this.
+    #[test]
+    fn object_chat_carries_the_typed_cut_line_and_the_speakers_identity() {
+        let source = Uuid::from_u128(0x4441);
+        let owner = Uuid::from_u128(0x4442);
+        let prim_at = [12.5, 40.0, 23.0];
+        let mut root = crate::xml::blank_part();
+        root.uuid = source;
+        root.name = "Speaker".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        // The kind and channel pass through; the message is the cut text and
+        // the identity is the part's.
+        let whisper = frame
+            .object_chat(source, ferroan_scripting::CHAT_WHISPER, 7, "hello")
+            .unwrap()
+            .unwrap();
+        assert_eq!(whisper.kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(whisper.channel, 7);
+        assert_eq!(whisper.message, "hello");
+        assert_eq!(whisper.speaker, source);
+        assert_eq!(whisper.name, "Speaker");
+        assert_eq!(whisper.position, prim_at);
+        assert_eq!(whisper.owner, owner);
+
+        // A shout on the debug channel is answered with the channel it was
+        // spoken on; the type-6 rewrite is the packet's, not this call's.
+        let shout = frame
+            .object_chat(source, ferroan_scripting::CHAT_SHOUT, DEBUG_CHANNEL, "hi")
+            .unwrap()
+            .unwrap();
+        assert_eq!(shout.kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(shout.channel, DEBUG_CHANNEL);
+        assert_eq!(shout.message, "hi");
+
+        // An empty message is delivered (the pin's `PhloxListenManager` empty
+        // case), not refused.
+        let empty = frame
+            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(empty.message, "");
+
+        // The cut: 1024 ASCII bytes pass, one more is dropped to the bound.
+        let exact = frame
+            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, &"a".repeat(1024))
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.message.len(), 1024);
+        let over = frame
+            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, &"a".repeat(1025))
+            .unwrap()
+            .unwrap();
+        assert_eq!(over.message, "a".repeat(1024));
+        // A multibyte character the cut would split is dropped whole.
+        let split = frame
+            .object_chat(
+                source,
+                ferroan_scripting::CHAT_SAY,
+                0,
+                &["a".repeat(1023), "é".to_string()].concat(),
+            )
+            .unwrap()
+            .unwrap();
+        // The equality is the pin: the cut walks back over the split
+        // character's lead byte, so the 1023 ASCII bytes survive and the
+        // character does not. (A `is_char_boundary(len)` assertion here could
+        // never fail — a Rust `String`'s length is by definition a boundary.)
+        assert_eq!(split.message, "a".repeat(1023));
+
+        // A missing part is the pin's null host: nothing spoken, `Ok(None)`.
+        assert!(
+            frame
+                .object_chat(Uuid::from_u128(9), ferroan_scripting::CHAT_SAY, 0, "x")
+                .unwrap()
+                .is_none()
+        );
+
+        // The one-in-flight rule the object say shares.
+        assert!(
+            frame
+                .say_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        );
+        let busy = frame.object_chat(source, ferroan_scripting::CHAT_SAY, 0, "x");
+        assert!(matches!(busy, Err(TerrainError::SayInFlight)));
+        frame.say_in_flight.store(false, Ordering::Release);
+    }
+
+    /// Q364: `object_chat_packet` builds the viewer's `ChatFromSimulator` for
+    /// one computed chat line. Object chat on `DEBUG_CHANNEL` is rewritten to
+    /// `ChatTypeEnum.DebugChannel` (6) before the owner test reads it
+    /// (`ChatModule.cs` 212), and every other channel carries the spoken kind.
+    /// The source is the object, the owner the part's `OwnerID`, and the name
+    /// and message the same fields the say path builds.
+    #[test]
+    fn object_chat_packet_rewrites_debug_and_carries_the_spoken_type() {
+        let speaker = Uuid::from_u128(0x4443);
+        let owner = Uuid::from_u128(0x4444);
+        let at = [12.5, 40.0, 23.0];
+        let chat = |kind: u8, channel: i32, message: &str| ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker,
+            name: "Speaker".to_owned(),
+            position: at,
+            owner,
+        };
+
+        // Channel 0 carries the spoken type: whisper 0, say 1, shout 2.
+        for (kind, expected) in [
+            (ferroan_scripting::CHAT_WHISPER, 0u8),
+            (ferroan_scripting::CHAT_SAY, 1),
+            (ferroan_scripting::CHAT_SHOUT, 2),
+        ] {
+            let packet = object_chat_packet(&chat(kind, 0, "line"));
+            assert_eq!(packet.chat_data.chat_type, expected);
+            assert_eq!(packet.chat_data.source_type, SOURCE_OBJECT);
+            assert_eq!(packet.chat_data.audible, AUDIBLE_FULLY);
+            assert_eq!(packet.chat_data.source_id, speaker);
+            assert_eq!(packet.chat_data.owner_id, owner);
+            assert_eq!(packet.chat_data.position, Vec3::from_array(at));
+            assert_eq!(
+                packet.chat_data.from_name,
+                name_field("Speaker", OBJECT_SAY_NAME)
+            );
+        }
+
+        // `DEBUG_CHANNEL` is rewritten to type 6 (DebugChannel), the owner
+        // test's input, whatever kind spoke it.
+        let debug = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, DEBUG_CHANNEL, "hush"));
+        assert_eq!(debug.chat_data.chat_type, DEBUG_CHAT_TYPE);
+        assert_eq!(debug.chat_data.chat_type, 6);
+        assert_eq!(debug.chat_data.owner_id, owner);
+        assert_eq!(debug.chat_data.source_id, speaker);
+
+        // The message is the API-cut text the field carries, NUL-terminated.
+        let packet = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, 0, "line"));
+        assert_eq!(
+            packet.chat_data.message,
+            message_field("line", OBJECT_SAY_FIELD)
+        );
+        let empty = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, 0, ""));
+        assert!(empty.chat_data.message.is_empty());
+    }
+
+    /// Q364 end to end through the real path: a region-start script's
+    /// `llWhisper` and `llShout` are scene calls, so the script thread hands
+    /// them to the frame's bridge, the frame computes each chat line and hands
+    /// it to the installed scene-chat sink — the wiring the region installs in
+    /// production. The `llSay` line is not here: it rides the start outbox and
+    /// comes back in the outcome's `says`, never touching the sink.
+    #[test]
+    fn a_region_start_whisper_and_shout_reach_the_scene_chat_sink() {
+        struct Collect(Arc<Mutex<Vec<ScriptChat>>>);
+        impl ScriptChatSink for Collect {
+            fn deliver(&self, chat: ScriptChat) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(chat);
+            }
+        }
+
+        let part_id = Uuid::from_u128(0x5551);
+        let owner = Uuid::from_u128(0x5552);
+        let item_id = Uuid::from_u128(0x5553);
+        let at = [12.5, 40.0, 23.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.name = "Speaker".to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        let mut item = crate::xml::blank_item(1);
+        item.item_id = item_id;
+        item.inv_type = INV_TYPE_LSL;
+        item.running = true;
+        part.items.push(item);
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let started = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id,
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+                Box::new(|_| {}),
+                shipped_layout(),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The say rode the outbox and came back in the outcome, not the sink.
+        match started {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert_eq!(says.len(), 1, "the say is the only outbox line");
+                assert_eq!(says[0].channel, 0);
+                assert_eq!(&says[0].message, b"say");
+            }
+            other => panic!("the item did not start: {other:?}"),
+        }
+
+        // The whisper and shout reached the sink, in call order, each with the
+        // kind, channel, cut message and the part's identity and pose.
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            chats.len(),
+            2,
+            "whisper and shout, the say is not a scene call"
+        );
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(chats[0].channel, 7);
+        assert_eq!(chats[0].message, "whisper");
+        assert_eq!(chats[1].kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "shout");
+        for chat in chats.iter() {
+            assert_eq!(chat.speaker, part_id);
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.owner, owner);
+            assert_eq!(chat.position, at);
+        }
+    }
+
+    /// Q364: the `Local` arm of `scene_chat_speaker` is the path every rezzed
+    /// prim's `llWhisper` and `llShout` take: the rez drive runs under
+    /// `SceneOwner::Local(the part's local id)` — the pin's `TriggerRezScript`
+    /// posts the `LocalId` (`SceneObjectPartInventory.cs` 557-558) — and the
+    /// arm resolves that id to the part through the stored scene's
+    /// `part_uuid`. The region-start test above covers the `Part` arm; this
+    /// one covers this arm end to end through `rez_script` and the bridge and
+    /// asserts the resolved identity, plus the two silences the arm owes: an
+    /// unknown local id, and an id too large for the stored scene's `u32` —
+    /// both answer void and touch no sink, the pin's null host
+    /// (`LSLSystemAPI.cs` 670-672).
+    #[test]
+    fn a_rezzed_scripts_whisper_and_shout_resolve_their_part_through_the_local_arm() {
+        struct Collect(Arc<Mutex<Vec<ScriptChat>>>);
+        impl ScriptChatSink for Collect {
+            fn deliver(&self, chat: ScriptChat) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(chat);
+            }
+        }
+
+        let part_id = Uuid::from_u128(0x6661);
+        let owner = Uuid::from_u128(0x6662);
+        let at = [30.0, 60.0, 25.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        part.name = "Speaker".to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let local = frame
+            .objects
+            .local_id_of_uuid(part_id)
+            .expect("the frame holds the part");
+
+        let collected = Arc::new(Mutex::new(Vec::new()));
+        frame
+            .set_chat_sink(Some(Arc::new(Collect(Arc::clone(&collected)))))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let routed = frame
+            .rez_script(
+                31,
+                source,
+                true,
+                RezRouting {
+                    object: u64::from(local),
+                    flags: 0,
+                    layout: shipped_layout(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // The rez's say is the drive's first `llSay`: the whisper and shout
+        // are scene calls and never touch the say record.
+        let say = match routed {
+            Ok(say) => say,
+            Err(error) => panic!("the rez did not run: {error:?}"),
+        };
+        assert_eq!(say.channel, 0);
+        assert_eq!(&say.message, b"say");
+
+        // The whisper and shout reached the sink with the identity the local
+        // arm resolved, in call order.
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            chats.len(),
+            2,
+            "whisper and shout, the say is not a scene call"
+        );
+        assert_eq!(chats[0].kind, ferroan_scripting::CHAT_WHISPER);
+        assert_eq!(chats[0].channel, 7);
+        assert_eq!(chats[0].message, "whisper");
+        assert_eq!(chats[1].kind, ferroan_scripting::CHAT_SHOUT);
+        assert_eq!(chats[1].channel, 0);
+        assert_eq!(chats[1].message, "shout");
+        for chat in chats.iter() {
+            assert_eq!(chat.speaker, part_id, "the part_uuid resolution");
+            assert_eq!(chat.name, "Speaker");
+            assert_eq!(chat.owner, owner);
+            assert_eq!(chat.position, at);
+        }
+        drop(chats);
+
+        // The arm's two silences through the bridge's own request shape: the
+        // unknown local id resolves to no part, and the id past `u32` does not
+        // even convert. Both answer void, and the sink keeps the two lines.
+        let void_call = |owner: ferroan_scripting::SceneOwner| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            frame
+                .request(Request::ScriptScene {
+                    call: ferroan_scripting::SceneCall {
+                        func: SCENE_WHISPER,
+                        // The nil form the sibling replays hold for a
+                        // handler that never reads the call's session (Q510).
+                        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                        owner,
+                        item: None,
+                        args: ferroan_scripting::SceneArgs {
+                            ints: vec![7],
+                            texts: vec![b"gone".to_vec()],
+                            ..Default::default()
+                        },
+                    },
+                    reply: tx,
+                })
+                .unwrap();
+            rx.recv_timeout(Duration::from_secs(20))
+                .expect("the frame answered")
+        };
+        assert_eq!(
+            void_call(ferroan_scripting::SceneOwner::Local(0x4242_4242)),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        assert_eq!(
+            void_call(ferroan_scripting::SceneOwner::Local(
+                u64::from(u32::MAX) + 1
+            )),
+            SceneAnswer::Value(SceneValue::Void)
+        );
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(chats.len(), 2, "the silence cases spoke nothing");
     }
 
     fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
@@ -44323,6 +44961,7 @@ mod tests {
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
+            chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
