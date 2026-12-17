@@ -35,8 +35,9 @@
 //     (SendRegionHandshake 930-1049)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The clamp the elevation properties make is measured, not read:
-// fixtures/region-write/cases.txt carries the pin's own `RegionSettings`
-// assignments, generated at that pin through tools/region-write-oracle.
+// fixtures/region-write/cases/terrain260.txt carries the pin's own
+// `RegionSettings` assignments, generated at that pin through
+// tools/region-write-oracle.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -246,7 +247,8 @@ fn corner_index(corner: i32) -> Option<usize> {
 ///
 /// A packet can hand the clamp a NaN or an infinity, and the clamp answers the
 /// maximum for both. `Convert.ToSingle` under `Float | AllowThousands` takes
-/// the culture's `nan` symbol word (`fixtures/region-write/cases.txt`, the
+/// the culture's `nan` symbol word
+/// (`fixtures/region-write/cases/terrain260.txt`, the
 /// `terrain260 single [nan]` and `[1e400]` rows) and saturates past the `float`
 /// range, so a field of `nan` or `1e400` reaches the property;
 /// `terrain260 heights low_nan` and `high_infinite` are the pin's own answers,
