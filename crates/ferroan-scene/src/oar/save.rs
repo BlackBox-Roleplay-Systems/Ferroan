@@ -117,8 +117,13 @@ const MAX_SAVE_MEMBERS: u64 = 262_144;
 /// writes a GNU long name for a path over 100 UTF-16 units and caps nothing.
 const MAX_SAVE_PATH_BYTES: u64 = 1024;
 /// 1,610,612,736 bytes in one member body. The same figure as `oar.member-bytes`
-/// and the widest body the writer's `int` size field holds.
-const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
+/// and the widest body the writer's `int` size field holds. Charged before the
+/// body is written (`check_body`), and — the same figure at the earlier point
+/// where a body is first read — bounded on one fetched asset body in
+/// `save_assets::get_asset_uuids` before it is scanned or decoded, so the
+/// bodies the gather fetches and discards are not read and decoded without a
+/// bound in front of them.
+pub(super) const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
 /// 8 MiB in the `archive.xml` control file of a saved OAR. The same figure as
 /// `oar.control-bytes`, the read side's cap on a kept `archive.xml`, so a control
 /// file Ferroan writes is one Ferroan's own reader accepts. The pin caps nothing:

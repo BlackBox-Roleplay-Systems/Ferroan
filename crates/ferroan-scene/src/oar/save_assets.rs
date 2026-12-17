@@ -75,13 +75,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use uuid::Uuid;
 
-use ferroan_diag::{Kind, OAR_SAVE_ASSET_BYTES, OAR_SAVE_ASSET_MEMBERS, refuse};
+use ferroan_diag::{
+    Kind, OAR_SAVE_ASSET_BYTES, OAR_SAVE_ASSET_MEMBERS, OAR_SAVE_MEMBER_BYTES, refuse,
+};
 
 use crate::objects::{ObjectGroup, ObjectPart};
 use crate::prim_appearance::{number_of_sides, parsed_entry};
 use crate::xml;
 
-use super::save::{MAX_SAVE_ASSET_BYTES, MAX_SAVE_ASSET_MEMBERS, OAR_ROUTE, SaveError};
+use super::save::{
+    MAX_SAVE_ASSET_BYTES, MAX_SAVE_ASSET_MEMBERS, MAX_SAVE_MEMBER_BYTES, OAR_ROUTE, SaveError,
+};
 
 /// `AssetType.Texture` (UuidGatherer.cs 400, and the extension table's
 /// `_texture.jp2`).
@@ -967,7 +971,7 @@ impl UuidGatherer {
             return false;
         };
         self.queued.remove(&next);
-        self.get_asset_uuids(next, source);
+        self.get_asset_uuids(next, source, MAX_SAVE_MEMBER_BYTES);
         !self.queue.is_empty()
     }
 
@@ -985,7 +989,14 @@ impl UuidGatherer {
     }
 
     /// `GetAssetUuids` (538–642): fetch one id and gather what its data names.
-    fn get_asset_uuids<F>(&mut self, id: Uuid, source: &mut F)
+    ///
+    /// `body_cap` is the `oar.save-member-bytes` figure one fetched body is
+    /// bounded against before it is scanned or decoded. [`gather_next`] passes
+    /// [`MAX_SAVE_MEMBER_BYTES`]; the figure is a parameter because it is
+    /// 1536 MiB and no test allocates one, the shape `save_oar_at_cap` and
+    /// `request_assets_at_cap` take, and the test that drives this path past a
+    /// reachable cap reddens on the production path.
+    fn get_asset_uuids<F>(&mut self, id: Uuid, source: &mut F, body_cap: u64)
     where
         F: FnMut(Uuid) -> Option<AssetData>,
     {
@@ -1019,6 +1030,32 @@ impl UuidGatherer {
         self.uncertain.remove(&id);
 
         if asset.data.is_empty() {
+            self.error_count += 1;
+            self.mark_failed(id);
+            return;
+        }
+
+        // `oar.save-member-bytes` at the gather, the one bound between the
+        // fetch and the scanners. The pin scans every body it fetches and caps
+        // nothing, but the gather fetches up to `oar.save-asset-members` bodies
+        // and only the ids that become members are ever charged: the bytes a
+        // fetched body carries are read and — for an object's base64 elements,
+        // through `NodeCursor::xml_binary` — decoded into a fresh `Vec` of up
+        // to three quarters of the body, with no bound in front of them. A body
+        // over the cap is refused here: the id is not gathered, counted as an
+        // error and failed the way the pin's empty data (586–592) is, the
+        // refusal reports, and the gather goes on with the rest. The write
+        // would refuse the same body anyway (`check_body`), so refusing it here
+        // saves the scan and the second fetch with it.
+        let body_len = asset.data.len() as u64;
+        if body_len > body_cap {
+            refuse(
+                OAR_SAVE_MEMBER_BYTES,
+                Kind::Hard,
+                body_cap,
+                body_len,
+                OAR_ROUTE,
+            );
             self.error_count += 1;
             self.mark_failed(id);
             return;
@@ -1507,6 +1544,27 @@ pub fn request_assets<F>(
 where
     F: FnMut(Uuid) -> Option<AssetData>,
 {
+    request_assets_at_cap(gathered, previous_errors, source, MAX_SAVE_ASSET_BYTES)
+}
+
+/// [`request_assets`]'s fetch loop, with the `oar.save-asset-bytes` cap as a
+/// parameter.
+///
+/// Production passes [`MAX_SAVE_ASSET_BYTES`] and nothing else reaches this.
+/// The figure is a parameter for the same reason [`super::save::save_oar_at_cap`]'s
+/// is: the cap is 4 GiB, no test allocates one, and the test that drives the
+/// real loop past the cap — the loop `request_assets` runs, and not a copy of
+/// it — needs a cap it can reach. A test that reddens in that loop reddens on
+/// the production path: `a_fetch_past_the_cap_is_refused_by_the_fetch`.
+fn request_assets_at_cap<F>(
+    gathered: &[(Uuid, i8)],
+    previous_errors: u64,
+    source: &mut F,
+    cap: u64,
+) -> Result<(Vec<SavedAsset>, AssetWrite), SaveError>
+where
+    F: FnMut(Uuid) -> Option<AssetData>,
+{
     let mut members = Vec::new();
     // One struct expression rather than a default-built value and a
     // reassignment: the count the pin's constructor takes (`AssetsRequest.cs`
@@ -1568,7 +1626,7 @@ where
         // than after: the writer takes each body from the caller, so a charge
         // at the write would land after the whole pass was already resident.
         let body_len = asset.data.len() as u64;
-        charge_asset_bytes(&mut retained, body_len, MAX_SAVE_ASSET_BYTES)?;
+        charge_asset_bytes(&mut retained, body_len, cap)?;
         members.push(SavedAsset {
             id: asset_id,
             type_code,
@@ -1618,11 +1676,17 @@ where
 /// the caller, so a charge only at the write would land after the whole pass
 /// was resident and could not refuse the memory it had already taken. The cap
 /// is a parameter so a test can trip the refusal without a 4 GiB allocation;
-/// the loop passes [`MAX_SAVE_ASSET_BYTES`].
+/// [`request_assets_at_cap`], the loop [`request_assets`] runs, takes it and
+/// [`request_assets`] passes [`MAX_SAVE_ASSET_BYTES`], and
+/// `a_fetch_past_the_cap_is_refused_by_the_fetch` drives that loop past it.
 ///
 /// What this does not bound is one `source` call: a source that answers a body
 /// larger than the cap has allocated it before the charge sees its length. One
-/// body is `oar.save-member-bytes`'s figure, charged at the write.
+/// body is `oar.save-member-bytes`'s figure, charged at the write and bounded
+/// at the gather's fetch too — `get_asset_uuids` refuses a fetched body over
+/// it before the body is scanned or decoded — so the gather's own reads and
+/// decodes are bounded as well; a source that answers one body larger than
+/// that figure has allocated it before either bound sees its length.
 fn charge_asset_bytes(total: &mut u64, added: u64, cap: u64) -> Result<(), SaveError> {
     let observed = total.saturating_add(added);
     *total = observed;
@@ -2794,12 +2858,11 @@ mod tests {
         assert_ne!(write.retained_bytes, 0);
     }
 
-    /// The refusal itself, at a cap a test can reach. The loop's cap is 4 GiB
-    /// and no test allocates one, which is why [`charge_asset_bytes`] takes the
-    /// figure as a parameter; what the loop passes is a mutation away rather
-    /// than an assertion here — turning `MAX_SAVE_ASSET_BYTES` to 10 reddens
-    /// every replay that fetches, and dropping the loop's charge reddens
-    /// `the_fetch_charges_every_body_it_retains`.
+    /// The refusal at its helper, at a cap a test can reach: the error variant,
+    /// its readout and the figure the total carries. The loop's own refusal is
+    /// `a_fetch_past_the_cap_is_refused_by_the_fetch`'s — the loop `request_assets`
+    /// runs, driven past a reachable cap — and what the loop charges is
+    /// `the_fetch_charges_every_body_it_retains`'s.
     #[test]
     fn a_fetch_over_the_byte_cap_is_refused_and_reports() {
         let mut total = 0u64;
@@ -2816,11 +2879,140 @@ mod tests {
         // charged at the write for the same bytes.
         assert!(error.to_string().contains(OAR_SAVE_ASSET_BYTES), "{error}");
         assert!(!error.to_string().contains("archive bytes"), "{error}");
-        // No other test reports this id, so the delta is exact.
+        // `a_fetch_past_the_cap_is_refused_by_the_fetch` drives the loop and
+        // reports this id twice, and either may run beside this one, so this is
+        // a floor and not the exact count. Both refusals flow through the one
+        // `refuse` call in `charge_asset_bytes`, so deleting that call reddens
+        // this floor and the loop test's presence check together.
         let reports = crate::parcels::limit_hits(OAR_SAVE_ASSET_BYTES, "refuse") - before;
-        assert_eq!(reports, 1, "{reports} reports for one refusal");
+        assert!(reports >= 1, "{reports} reports for one refusal");
         // The refused figure is the one the total carries, so a readout and a
         // later charge agree.
         assert_eq!(total, 11);
+    }
+
+    /// `oar.save-member-bytes` at the gather: one fetched body is bounded
+    /// before it is scanned or decoded, and the id is refused — not gathered,
+    /// counted as an error and failed — while the gather goes on with the rest.
+    /// The figure is 1536 MiB and no test allocates one, which is why
+    /// `get_asset_uuids` takes the cap as a parameter, the shape
+    /// `save_oar_at_cap` and `request_assets_at_cap` take; [`gather_next`]
+    /// passes [`MAX_SAVE_MEMBER_BYTES`].
+    ///
+    /// The over-cap body is an object's XML whose `<SculptTexture>` names a
+    /// nested texture id: had the bound not refused the body, the scan would
+    /// have gathered that id, so the assertions below tell a bound that ran
+    /// before the scan from one that ran after it or not at all. The under-cap
+    /// body is the same XML, which sits exactly at the cap and is not over it,
+    /// and is fetched, gathered and scanned.
+    #[test]
+    fn the_gather_refuses_a_fetched_body_over_the_member_cap() {
+        let over = id(0xd1);
+        let under = id(0xd2);
+        let nested = id(0xd3);
+        let mut gatherer = UuidGatherer::new();
+
+        let xml = format!(
+            "<SceneObjectGroup><SceneObjectPart>\
+             <SculptTexture><UUID>{nested}</UUID></SculptTexture>\
+             </SceneObjectPart></SceneObjectGroup>"
+        );
+        // The cap is the bare XML's own length, so the padded body is over it
+        // and the bare one is exactly at it.
+        let cap = xml.len() as u64;
+        let padded = format!("{xml}<Pad>{}</Pad>", "p".repeat(20));
+        let mut source = |queried: Uuid| match queried {
+            x if x == over => Some(AssetData {
+                type_code: OBJECT,
+                data: padded.as_bytes().to_vec(),
+            }),
+            x if x == under => Some(AssetData {
+                type_code: OBJECT,
+                data: xml.as_bytes().to_vec(),
+            }),
+            _ => None,
+        };
+
+        let before = crate::parcels::limit_hits(OAR_SAVE_MEMBER_BYTES, "refuse");
+        gatherer.get_asset_uuids(over, &mut source, cap);
+        // The id is refused: not gathered, failed, and counted as an error the
+        // way the pin's empty data (586–592) is. The fetch still counted — the
+        // source answered — and the scan never ran, so the nested id the body
+        // names is gathered nowhere.
+        assert!(!gatherer.contains_gathered(over));
+        assert!(gatherer.failed.contains(&over));
+        assert_eq!(gatherer.error_count(), 1);
+        assert_eq!(gatherer.asset_get_count(), 1);
+        assert!(gatherer.gathered().is_empty());
+        assert!(!gatherer.contains_gathered(nested));
+        // The state above is the witness that the bound refused the id. The
+        // write side's `check_body` refuses this same id in two tests of its own
+        // and may run beside this one, so the report count is a floor and not
+        // the exact count.
+        let reports = crate::parcels::limit_hits(OAR_SAVE_MEMBER_BYTES, "refuse") - before;
+        assert!(reports >= 1, "{reports} reports for one refusal");
+
+        // The gather goes on: the under-cap body is fetched, gathered and
+        // scanned, and the nested id it names is gathered as a texture.
+        gatherer.get_asset_uuids(under, &mut source, cap);
+        assert_eq!(
+            gatherer.gathered(),
+            &[(under, OBJECT), (nested, TEXTURE)][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert_eq!(gatherer.error_count(), 1, "the under-cap body is no error");
+        assert_eq!(gatherer.asset_get_count(), 2);
+    }
+
+    /// The refusal itself, from the fetch and not from the helper: at a cap a
+    /// test can reach, the real fetch loop — the one `request_assets` runs, and
+    /// not a copy of it — answers `SaveError::SaveAssetBytes`. It is driven
+    /// twice, once under the first body so its charge is the one that bites and
+    /// once at it so the second body's charge is, because the two are separate
+    /// iterations of the loop's one charge call and either one deleted would
+    /// otherwise leave the bound unenforced by the loop. The production cap is
+    /// 4 GiB and no test allocates one, which is why [`request_assets_at_cap`]
+    /// takes the figure as a parameter.
+    #[test]
+    fn a_fetch_past_the_cap_is_refused_by_the_fetch() {
+        let first = id(0xe4);
+        let second = id(0xe5);
+        let gathered = [(first, TEXTURE), (second, TEXTURE)];
+        // Two different lengths, so a charge that added one body twice, or
+        // only some of them, reads differently from one that added each.
+        let mut source = |queried: Uuid| match queried {
+            x if x == first => Some(AssetData {
+                type_code: TEXTURE,
+                data: vec![b'a'; 7],
+            }),
+            x if x == second => Some(AssetData {
+                type_code: TEXTURE,
+                data: vec![b'b'; 19],
+            }),
+            _ => None,
+        };
+
+        // Under the first body: its charge is the one that bites, and the
+        // observed figure is the first body's own length.
+        let error = request_assets_at_cap(&gathered, 0, &mut source, 6).unwrap_err();
+        assert!(
+            matches!(error, SaveError::SaveAssetBytes { observed } if observed == 7),
+            "{error}"
+        );
+        assert!(error.to_string().contains(OAR_SAVE_ASSET_BYTES), "{error}");
+
+        // At the first body: it passes, and the second body's charge bites, so
+        // the loop's accumulation across iterations is witnessed too.
+        let error = request_assets_at_cap(&gathered, 0, &mut source, 7).unwrap_err();
+        assert!(
+            matches!(error, SaveError::SaveAssetBytes { observed } if observed == 26),
+            "{error}"
+        );
+        assert!(error.to_string().contains(OAR_SAVE_ASSET_BYTES), "{error}");
+        // The refusals reached the readout and not only the error. Another test
+        // of the same id may run beside this one, so this is a presence check
+        // and the figures above are the exact ones.
+        assert!(ferroan_diag::metrics().contains(OAR_SAVE_ASSET_BYTES));
     }
 }
