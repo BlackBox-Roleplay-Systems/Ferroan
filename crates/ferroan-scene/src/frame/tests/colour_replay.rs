@@ -1017,8 +1017,13 @@ fn a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not() {
 /// The two orders are the review's: `[2, 3, 2]` in storage order fails the
 /// position check on the part carrying 3 and falls to the scan, which answers
 /// the root; `[2, 2, 1]` has the position check hit on the second part. A
-/// resolver that sorted first reaches the root in the first case and the root in
-/// the second, so neither answers `1` here.
+/// resolver that sorted first reaches neither case's named part: sorting
+/// `[2, 3, 2]` stably gives the first, third and second stored parts, so the
+/// position check at index 1 lands on the third — the later 2, a child — and
+/// sorting `[2, 2, 1]` stably gives the third, first and second, so the
+/// position check at index 1 lands on the first, the root. The render material
+/// sits on the part the pin names in each case, so the sorting resolver
+/// answers `0` in both and never `1` here.
 #[test]
 fn the_frame_resolver_reaches_the_part_the_stored_one_names() {
     const MATERIAL: u128 = 0x4990_0131;
