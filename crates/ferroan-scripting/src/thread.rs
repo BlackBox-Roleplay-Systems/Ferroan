@@ -10829,6 +10829,151 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// A link message posted behind a busy handler's sleep leaves with the
+    /// reset that wakes it as a dropped `LINK_MESSAGE` completion, under its
+    /// own ran code and never run (Q243's kind meeting Q245's queue clear).
+    /// The pin keeps one `EventQueue` per script and clears it whatever its
+    /// kind, signalling every queued `PostedEvent` on the way
+    /// (`RuntimeState.cs` 410-423 at Pin10), so a message still queued when
+    /// the script resets leaves without its handler running and the trace
+    /// carries the drop.
+    ///
+    /// This is the merge round's own proof. `clear_session_queues` enumerates
+    /// the kinds the posted queue held when Q245 wrote it, and this row added
+    /// the seventh to the enum without touching that match, so git merged the
+    /// two texts cleanly — the two-sided identity holds for this file — and
+    /// the combination was the one non-exhaustive pattern the compile gate
+    /// caught. The arm in that match is the re-applied half of the merge; a
+    /// wrong variant there names the wrong code in the dropped list and this
+    /// test goes red, which no other test in the workspace does.
+    ///
+    /// The shape is the one `a_reset_drops_the_posted_listen_queued_behind_the_sleep`
+    /// uses in `crates/ferroan-scripting/tests/reset_run.rs`, and the reason
+    /// for it is the head the drive delivers: a message posted while the
+    /// session waits in its start's sleep becomes that drive's head, and the
+    /// engine consumes it as delivered or dropped before Q245's clear runs, so
+    /// nothing is left for the clear to drop. A drive word that puts the
+    /// handler to sleep first leaves the message in the queue for the reset.
+    #[test]
+    fn a_reset_drops_the_posted_link_message_queued_behind_the_sleep() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            listen(integer channel, string name, key id, string message) {\
+                if (message == \"go\") { llSleep(0.3); llResetScript(); }\
+            }\
+            link_message(integer sender_num, integer num, string str, key id) {\
+                llSay(0, \"got \" + (string)num);\
+            }\
+        }";
+        let id = item(2431);
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                id,
+                asset(2431),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The drive word puts the handler to sleep, and the reset it wakes
+        // into is what clears the queues.
+        thread
+            .post_listen(id, 7, b"tester", [0x74; 16], b"go")
+            .unwrap();
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let state = thread
+                .session_state(id)
+                .unwrap()
+                .expect("the session is held");
+            if state.runstate == RunState::Sleeping {
+                break;
+            }
+            assert!(Instant::now() < until, "the handler never slept: {state:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        thread
+            .post_link_message(
+                id,
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: Arc::from(b"hello".to_vec()),
+                    key: [0x42; 16],
+                },
+            )
+            .unwrap();
+        let held = thread
+            .session_state(id)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(
+            held.queue,
+            vec!["LINK_MESSAGE"],
+            "the message did not queue behind the sleep"
+        );
+        // The sleep wakes into the reset, whose clear hands the drop over on
+        // its own note before the drive's, and the fresh state's entry then
+        // runs. Drain until the drop is seen and the channel goes quiet.
+        let mut ran: Vec<(RanEvent, bool)> = Vec::new();
+        let mut says: Vec<HostSay> = Vec::new();
+        let deadline = Instant::now() + NOTE_WAIT;
+        let mut idle = 0u32;
+        while !ran.contains(&(RanEvent::LinkMessage, false)) || idle < 10 {
+            assert!(
+                Instant::now() < deadline,
+                "the reset never handed over the drop: {ran:?}"
+            );
+            match notes.recv_timeout(Duration::from_millis(20)) {
+                Ok(RegionNote::Says(more)) => {
+                    says.extend(more);
+                    idle = 0;
+                }
+                Ok(RegionNote::Ran(entries)) => {
+                    ran.extend(entries);
+                    idle = 0;
+                }
+                Ok(RegionNote::Fault(text)) => panic!("the session faulted: {text}"),
+                Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+                Err(RecvTimeoutError::Timeout) => idle += 1,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        assert!(
+            ran.contains(&(RanEvent::LinkMessage, false)),
+            "the queued message did not leave with the reset's clear as a dropped LINK_MESSAGE completion: {ran:?}"
+        );
+        assert!(
+            !ran.contains(&(RanEvent::LinkMessage, true)),
+            "the queued message ran instead of leaving with the clear: {ran:?}"
+        );
+        assert!(
+            !says.iter().any(|line| line.message.starts_with(b"got")),
+            "the queued message reached its handler: {says:?}"
+        );
+        assert_eq!(
+            says,
+            vec![say(0, b"entered")],
+            "the reset's fresh state did not run its own entry alone"
+        );
+        let after = thread
+            .session_state(id)
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            after.queue.is_empty(),
+            "the posted queue still holds {:?} after the clear",
+            after.queue
+        );
+        thread.stop().unwrap();
+    }
+
     /// A posted `remote_data` event reaches the held session's handler with
     /// its arguments (Q443): the pin's pump posts the module's completed
     /// requests to the one script they are for (`XmlRequest.cs` 55-112 at
