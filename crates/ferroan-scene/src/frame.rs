@@ -15099,7 +15099,10 @@ impl Scene {
         let id = parcel.id;
         let hide = !parcel.see_avs;
         // `(int)avatar.AbsolutePosition.X` truncates toward zero, as the pin's
-        // cast does, and a non-finite component answers 0 there and here.
+        // cast does; a NaN component answers 0 there and here, and an infinite
+        // one saturates to the `int` limits in both — the probe recording's own
+        // three rows at `tools/parcel-divide-oracle/probe/round.txt` 2-4, which
+        // the rounding entry in `docs/found/Q649.md` records in full.
         let standing: Vec<Uuid> = self
             .viewer_order()
             .into_iter()
