@@ -33,8 +33,10 @@
 //   VehicleController.cs 1357-1520    the rest rule: IsIdle, HoldsAtRest, SteadySpeed,
 //                                     Rest and Hold
 //   VehicleController.cs 2032-2078    the boat ground drag and the sled's slope assist
-//   VehicleController.cs 2138-2317    hover: the spring, UpOnlyCrossing, HoverFromAbove
-//                                     and InWorldz's hover law
+//   VehicleController.cs 2122-2383    hover, the whole region: HoverTarget's choice of
+//                                     the height from the four flags (Q163 / P3.21a),
+//                                     the spring, UpOnlyCrossing, HoverFromAbove and
+//                                     InWorldz's hover law
 //   VehicleController.cs 2407-2543    the vertical attractor and the roll it owns
 //   VehicleController.cs 2659-2756    banking
 //   VehicleController.cs 2966-2977    the linear motor's offset turn
@@ -66,6 +68,20 @@
 //                                     the tilt angle, the hover law and the banking
 //                                     turn, and BoatLeadingEdgeOnGround
 //   VehicleSpring.cs 12-82            the damped spring the hover cases ride on
+//   Harness.cs 385-389 599-603         the course's own Course.Ground 25 m and
+//                                     Course.Water 20 m, the unequal water and land
+//                                     Q163's hover-flag cases inject, and the box
+//                                     centre AddBoxOnGround puts the named critically
+//                                     damped settle's 1 m body at, Ground + 0.5 + 0.02
+//
+// Q163 (P3.21a) adds the hover-flag cases 12a-12k. The row's own cited test,
+// VehicleHoverTests.cs, is byte-identical at both pins (212 lines at each): the flags
+// theory at 111-124, the global-height precedence at 130-141, the both-flags pair at
+// 143-158 and the named critically damped settle at 61-66, whose StartHeight 0.52 is
+// AddBoxOnGround's 599-603. This oracle builds the Jolt pin, Pin9 41f18f983b, and the
+// two pins' whole Hover region, VehicleController.cs 2122-2383 at Pin9 and
+// 2154-2415 at Pin10, is byte-identical, so the choice of height the cases record is
+// the pinned C#'s under either reading of the row.
 //
 // The body here is a mirror of BehaviourBody (the pin's test double), with the
 // access log added; Advance keeps the pin's System.Numerics axis-angle turn. The
@@ -112,7 +128,7 @@ static class VehicleStepOracle
 
         text.Append("format 1\n");
         text.Append("byte_order little-endian\n");
-        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 513-578 777-792 822-874 906-1010 1018-1249 1251-1343 1357-1520 1546-1635 1640-1670 1817-1875 2032-2078 2138-2317 2407-2543 2557-2626 2659-2756 2841-2869 2966-2977 3040-3115 3122-3413 3438-3540\n");
+        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 513-578 777-792 822-874 906-1010 1018-1249 1251-1343 1357-1520 1546-1635 1640-1670 1817-1875 2032-2078 2122-2383 2407-2543 2557-2626 2659-2756 2841-2869 2966-2977 3040-3115 3122-3413 3438-3540\n");
         text.Append("source HalcyonVehicleLaws.cs 79-102 141-196 342-369 504-616 623-647\n");
         text.Append("source VehicleProperties.cs 1-65 83-104\n");
         text.Append("source VehicleDynamicsState.cs 1-65 82-117\n");
@@ -123,6 +139,7 @@ static class VehicleStepOracle
         text.Append("source VehicleStepSplitTests.cs 24-156\n");
         text.Append("source VehicleBehaviourRig.cs 19-137\n");
         text.Append("source IVehicleBody.cs 42-100\n");
+        text.Append("source Harness.cs 385-389 599-603\n");
         text.Append("clock 2000-01-01T00:00:00Z\n");
         text.Append("ticks_per_second 10000000\n");
         text.Append("update ").Append(Fx(Update)).Append('\n');
@@ -482,6 +499,172 @@ static class VehicleStepOracle
                     "final_gravity_factor " + Fx(rig.Body.ViewGravityFactor),
                 });
         }
+
+        // ---- 12a-12k. Q163 (P3.21a): the four hover flags. The body carries the
+        // harness course's own unequal pair, `Course.Ground` 25 m and `Course.Water`
+        // 20 m (Harness.cs 385-389), so HOVER_WATER_ONLY, HOVER_TERRAIN_ONLY,
+        // HOVER_GLOBAL_HEIGHT and no flag at all land at four different heights, and
+        // the access log says which of the two heights the controller read: a
+        // water-only hover reads `GetWaterLevel` and never `GetTerrainHeight`, a
+        // terrain-only hover the other way round, the global height reads neither and
+        // the pair with no flag reads both. Each case puts the body above and below
+        // its target as the row asks, and records the target the pin's own
+        // `HoverTarget` computes (through reflection, as `FlagsOf` does) beside the
+        // run's final state, so the replay compares the height the pin chose rather
+        // than a number this file transcribed. ----
+
+        // One hover-flag case. The flags and the hover parameters are set the way a
+        // script sets them, through the controller's own processors, and the case's
+        // own operation string is built from the enum members it passes, so it cannot
+        // drift from what the run was given.
+        void HoverFlagCase(
+            string name,
+            string mode,
+            VehicleBehaviour behaviour,
+            int[] removeFlags,
+            int[] addFlags,
+            float buoyancy,
+            float timescale,
+            float efficiency,
+            float height,
+            float startZ,
+            int updates)
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = behaviour }, Vehicle.TYPE_CAR, gravity: true);
+            rig.Body.TerrainLevel = 25f;
+            rig.Body.WaterLevel = 20f;
+            var words = new List<string>();
+            foreach (int flag in removeFlags)
+            {
+                rig.Car.ProcessVehicleFlags(flag, true);
+                words.Add(((ExtendedVehicleFlags)flag).ToString() + " removed;");
+            }
+            foreach (int flag in addFlags)
+            {
+                rig.Car.ProcessVehicleFlags(flag, false);
+                words.Add(((ExtendedVehicleFlags)flag).ToString() + ";");
+            }
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BUOYANCY, buoyancy);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_TIMESCALE, timescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_EFFICIENCY, efficiency);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_HEIGHT, height);
+            rig.Body.Position = new Vector3(128f, 128f, startZ);
+            rig.Body.Log = true;
+            for (int i = 0; i < updates; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            (bool on, float target, bool upOnly) = HoverTargetOf(rig.Car);
+            string op = "rig car " + mode + " gravity=true; terrain 25, water 20; "
+                + string.Join(' ', words)
+                + " BUOYANCY=" + buoyancy.ToString(CultureInfo.InvariantCulture)
+                + "; HOVER_TIMESCALE=" + timescale.ToString(CultureInfo.InvariantCulture)
+                + "; HOVER_EFFICIENCY=" + efficiency.ToString(CultureInfo.InvariantCulture)
+                + "; HOVER_HEIGHT=" + height.ToString(CultureInfo.InvariantCulture)
+                + "; body z=" + startZ.ToString(CultureInfo.InvariantCulture)
+                + "; " + updates.ToString(CultureInfo.InvariantCulture) + "x StepUpdate(Update,1)";
+            Case(
+                name,
+                op,
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_z " + Fx(rig.Body.ViewPositionZ),
+                    "final_linear_z " + Fx(rig.Body.ViewLinearVelocity.Z),
+                    "final_gravity_factor " + Fx(rig.Body.ViewGravityFactor),
+                    "terrain " + Fx(rig.Body.TerrainLevel),
+                    "water " + Fx(rig.Body.WaterLevel),
+                    "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
+                    "hover_on " + (on ? "1" : "0"),
+                    "hover_target " + Fx(target),
+                    "hover_up_only " + (upOnly ? "1" : "0"),
+                });
+        }
+
+        const int WaterOnly = (int)ExtendedVehicleFlags.HoverWaterOnly;
+        const int TerrainOnly = (int)ExtendedVehicleFlags.HoverTerrainOnly;
+        const int GlobalHeight = (int)ExtendedVehicleFlags.HoverGlobalHeight;
+        const int UpOnly = (int)ExtendedVehicleFlags.HoverUpOnly;
+        const string SecondLifeMode = "documented secondlife";
+        const string InWorldzMode = "inworldz";
+
+        // Every case below keeps its body above the injected ground. The pin's
+        // BeginUpdate lifts a vehicle whose centre is more than
+        // VehicleLimits.MaxGroundPenetration (-0.5 m) under the terrain, at up to
+        // GroundLiftMax 10 m/s (VehicleController.cs 1062-1088), and that lift would
+        // answer for the hover: a first draft of the global-height cases put the body
+        // at 9 m under a 25 m ground and the run was that lift, not the spring.
+
+        // Water only, over the water at 20 m plus 8: the vehicle starts a metre above
+        // its height and the plain spring brings it down to it.
+        HoverFlagCase("hover-water-only", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new[] { WaterOnly }, 1f, 1f, 1f, 8f, 29f, 300);
+        // Terrain only, over the ground at 25 m plus 8: the same hover height where the
+        // water-only case settled 5 m lower, and the body starts a metre below.
+        HoverFlagCase("hover-terrain-only", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new[] { TerrainOnly }, 1f, 1f, 1f, 8f, 32f, 300);
+        // The global height: the hover height is the target itself and neither the
+        // ground nor the water is read, so the height is the pin's own 40 m
+        // (VehicleHoverTests.cs 115) and not the 60 m or 65 m the two flags alone
+        // would give over this course's 20 m water and 25 m ground. The body starts a
+        // metre above it and the critically damped spring brings it down.
+        HoverFlagCase("hover-global-height", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new[] { GlobalHeight }, 1f, 1f, 1f, 40f, 41f, 300);
+        // Both flags with the global height clear: the vehicle hovers over both, that
+        // is over the higher of the water and the ground, 25 m plus 8.
+        HoverFlagCase("hover-water-and-terrain-flags", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new[] { WaterOnly, TerrainOnly }, 1f, 1f, 1f, 8f, 32f, 300);
+        // Neither flag: the same higher of the two, and the run the pair above must
+        // agree with (VehicleHoverTests.cs 143-158 compares the two).
+        HoverFlagCase("hover-no-hover-flag", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new int[0], 1f, 1f, 1f, 8f, 32f, 300);
+        // The global height with another hover flag set with it: the global wins, as
+        // the flag's own page documents and InWorldz's hover does, at the pin's own 40 m
+        // (VehicleHoverTests.cs 130-141, whose comment at 128-129 is the reason: "a
+        // vehicle that wrongly used either would settle there plus the height, not at
+        // 40 m"). Over this course the wrong answers are 60 m over the water, 65 m over
+        // the ground and 65 m over both.
+        HoverFlagCase("hover-global-height-wins", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new[] { GlobalHeight, WaterOnly, TerrainOnly }, 1f, 1f, 1f, 40f, 41f, 300);
+        // HOVER_UP_ONLY over the water, the body above its height: hover does not push
+        // down, so nothing holds it and the gravity buoyancy no longer cancels above the
+        // height pulls it down. Over the ground the same start would be below the
+        // height and the spring would have pushed it up.
+        HoverFlagCase("hover-up-only-water-above", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new int[0], new[] { WaterOnly, UpOnly }, 1f, 2f, 1f, 8f, 29f, 6);
+        // HOVER_UP_ONLY at the global height, the body a metre below it: the spring
+        // lifts it toward the pin's own 40 m and never pushes down. The pin has no
+        // up-only-at-the-global-height row, so this is the course's own 40 m rather
+        // than a number of its own: over the ground or the water the same start would
+        // sit 26 or 21 m below a target of 65 or 60 m and the spring would lift it far
+        // harder, and the gravity share would still be zero.
+        HoverFlagCase("hover-up-only-global-below", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new int[0], new[] { GlobalHeight, UpOnly }, 1f, 2f, 1f, 40f, 39f, 60);
+        // The row's named critically damped case, `VehicleHoverTests.cs`
+        // `It_settles_on_its_hover_height` (61-66): the course's ground at 25 m with
+        // the harness's own box centre on it, `AddBoxOnGround` putting a 1 m box at
+        // Ground + 0.5 + 0.02 (Harness.cs 599-603, the test's `StartHeight` 0.52 at
+        // 24), hover 5 m, timescale 2 s and efficiency 1, the full 30 s the test runs
+        // and no flag, so the base is the higher of the two heights. The critically
+        // damped spring has no overshoot, so the peak is the height it ends on.
+        // The rig is this channel's car rather than the scenario's balloon: with
+        // HOVER_UP_ONLY removed the car's flags are 0x03 and the balloon's 0x00, and
+        // the two bits that differ, NoDeflectionUp and LimitRollOnly, are not ones
+        // the hover reads; BUOYANCY is the scenario's 1 and the height, the start and
+        // the 30 s are the test's, so HoverTarget and the spring see the same run.
+        HoverFlagCase("hover-critically-damped-settle", SecondLifeMode, VehicleBehaviour.SecondLife,
+            new[] { UpOnly }, new int[0], 1f, 2f, 1f, 5f, 25.52f, 1350);
+        // InWorldz's hover over the water: Halcyon's law, and no gravity while it acts,
+        // whatever the buoyancy. The water-only flag reaches that path the same way.
+        HoverFlagCase("hover-inworldz-water-only", InWorldzMode, VehicleBehaviour.InWorldz,
+            new[] { UpOnly }, new[] { WaterOnly }, 0f, 0.5f, 0.5f, 8f, 27f, 300);
+        // InWorldz with HOVER_UP_ONLY and positive buoyancy: the buoyant up-only hover
+        // is a plain hover (VehicleController.cs 2334-2340 at the Jolt pin; the whole
+        // Hover region, 2122-2383, is byte-identical at Pin10), so a body above its
+        // height is pushed down to it rather than left to the gravity that buoyancy no
+        // longer cancels above it.
+        HoverFlagCase("hover-inworldz-up-only-buoyant", InWorldzMode, VehicleBehaviour.InWorldz,
+            new int[0], new[] { WaterOnly, UpOnly }, 1f, 0.5f, 0.5f, 8f, 29f, 300);
 
         // ---- 13. The Second Life vertical attractor (the documented damped spring
         // on roll and pitch, LIMIT_ROLL_ONLY cleared) with banking on: the roll
@@ -1322,6 +1505,21 @@ static class VehicleStepOracle
         return (int)flags.GetValue(value)!;
     }
 
+    // The hover target the controller itself computes, read by reflection the same
+    // way (Q163 / P3.21a): `HoverTarget(out targetZ, out upOnly)` is private, and a
+    // recorded target the Rust replay compares against its own is the pin's choice of
+    // height, not a transcription of the rule that picks it. Called with the body's
+    // log off, so the read adds nothing to the access log.
+    static (bool On, float Target, bool UpOnly) HoverTargetOf(VehicleController car)
+    {
+        MethodInfo method = typeof(VehicleController).GetMethod(
+            "HoverTarget", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("missing HoverTarget");
+        object[] args = new object[] { 0f, false };
+        bool on = (bool)method.Invoke(car, args)!;
+        return (on, (float)args[0], (bool)args[1]);
+    }
+
     static Rig AfterOneUpdateRig(int steps)
     {
         var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
@@ -1447,6 +1645,7 @@ static class VehicleStepOracle
         float _gravityMultiplier = 1f;
         float _contactMu = float.NaN;
         double _slopeRad = 0.0;
+        float _terrainLevel = 0f;
         float _waterLevel = -100f;
         bool _holdOrientation = false;
         System.Func<Vector3, Vector3> _windAt;
@@ -1482,6 +1681,23 @@ static class VehicleStepOracle
         {
             get => _rayFloorZ;
             set => _rayFloorZ = value;
+        }
+
+        // The terrain and water heights the hover cases inject (Q163 / P3.21a): the
+        // harness course's own pair, `Course.Ground` 25 m and `Course.Water` 20 m
+        // (Harness.cs 385-389), the unequal water and land the row names, so a
+        // water-only hover and a terrain-only hover land at different heights. Both
+        // default to what every earlier case ran on, 0 m of ground and no water.
+        public float TerrainLevel
+        {
+            get => _terrainLevel;
+            set => _terrainLevel = value;
+        }
+
+        public float WaterLevel
+        {
+            get => _waterLevel;
+            set => _waterLevel = value;
         }
 
         public Vector3 Position
@@ -1533,7 +1749,7 @@ static class VehicleStepOracle
 
         public float GetTerrainHeight(Vector3 pos)
         {
-            float r = 0f;
+            float r = _terrainLevel;
             if (Log) Logs.Add("GetTerrainHeight", "r", Fx3(pos) + " " + Fx(r));
             return r;
         }

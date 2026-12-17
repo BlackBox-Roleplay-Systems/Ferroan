@@ -612,8 +612,11 @@ pub(crate) fn rezzed_update_flags(part: &ObjectPart) -> u32 {
     flags
 }
 
-/// One rezzed prim for the parcel tally. Sitting is not tracked.
+/// One rezzed prim for the parcel tally. The sitting set and the attachment
+/// registry are keyed by [`Self::root`] (Q656).
 pub(crate) struct LiveCount {
+    /// The root's local id: the key the sitting and attachment sets use.
+    pub root: u32,
     /// The root's local id. The tally ignores it; the parcel selection (Q705)
     /// forces it onto a viewer.
     pub local_id: u32,
@@ -1160,6 +1163,98 @@ pub(crate) struct PartFacts {
     /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`). The setter is the
     /// only writer, and a group restored from the store never calls it.
     pub attachment: bool,
+}
+
+/// The pose facts Q497's position and rotation scene calls read: the addressed
+/// part and its group's root, resolved through the same layers — runtime, then
+/// the posed overlay, then the admitted snapshot — as [`Self::part_scale`] and
+/// [`Self::script_part`], so a pose the part's own script wrote reads back. A
+/// hidden or unknown part is absent, and the null host answers for it (Q432c).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PartPose {
+    /// The addressed part's `AbsolutePosition` (`SceneObjectPart.cs` 1367): a
+    /// root's group position, a child's group position plus its offset turned
+    /// by the root's rotation.
+    pub world_position: [f32; 3],
+    /// The addressed part's `PartLocalPos` (`LSLSystemAPI.cs` 7606): a root's
+    /// region position — an attachment's, its `AttachedPos` — a child's
+    /// offset.
+    pub local_position: [f32; 3],
+    /// The addressed part's `GetWorldRotation` (`SceneObjectPart.cs` 2760): a
+    /// root's own rotation, a child's the root's times its own.
+    pub world_rotation: [f32; 4],
+    /// The addressed part's `RotationOffset` (`SceneObjectPart.cs` 997): its
+    /// local rotation, a child's relative to the root.
+    pub local_rotation: [f32; 4],
+    /// The group's region position, `ParentGroup.AbsolutePosition` — the root's
+    /// `GroupPosition`.
+    pub root_position: [f32; 3],
+    /// The root's `GetWorldRotation`, the root's own rotation.
+    pub root_rotation: [f32; 4],
+    /// Whether the addressed part is the group's root.
+    pub is_root: bool,
+    /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`).
+    pub attachment: bool,
+    /// The root's `AttachedPos` (`SceneObjectPart.cs` 302), an attachment's
+    /// offset from the attach point.
+    pub attached_pos: [f32; 3],
+    /// The group's owner id, which `CanRezObject` matches the parcel against.
+    pub owner_id: Uuid,
+}
+
+/// The [`PartPose`] one part and its root report. `part` is the addressed
+/// part, `root` its group's root, and the two are the same part for a root.
+fn part_pose_of(part: &ObjectPart, root: &ObjectPart, attachment: bool) -> PartPose {
+    let is_root = part.local_id == root.local_id;
+    // `AbsolutePosition` (1367): a root stands at its group position, a member
+    // at the root's group position plus its offset turned by the root's
+    // rotation. The turn is `OffsetPosition * RootPart.RotationOffset`
+    // (`Vector3.cs` 1557-1583, the matrix form `obb::rotate_vec` transcribes
+    // bit for bit), not the `v + 2w(q×v) + 2(q×(q×v))` rewrite `rotate_offset`
+    // makes: the two are equal in exact arithmetic and round differently in
+    // float, and `rotate_vec` is the one the pin's operator produces.
+    let world_position = if is_root {
+        root.group_position
+    } else {
+        let turned = crate::obb::rotate_vec(part.offset, root.rotation);
+        [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ]
+    };
+    // `GetWorldRotation` (2760): a root's own, a member's the root's times its
+    // own.
+    let world_rotation = if is_root {
+        part.rotation
+    } else {
+        crate::obb::quat_mul(root.rotation, part.rotation)
+    };
+    // `PartLocalPos` (7606): a root's region position — an attachment's, its
+    // `AttachedPos` — a member's offset.
+    let local_position = if is_root {
+        if attachment {
+            root.attached_pos
+        } else {
+            world_position
+        }
+    } else {
+        part.offset
+    };
+    PartPose {
+        world_position,
+        local_position,
+        world_rotation,
+        // `RotationOffset` (997): the part's own local rotation, a member's
+        // relative to the root.
+        local_rotation: part.rotation,
+        root_position: root.group_position,
+        root_rotation: root.rotation,
+        is_root,
+        attachment,
+        attached_pos: root.attached_pos,
+        owner_id: root.owner_id,
+    }
 }
 
 /// What the NPC sit paths read from the part a sit names (Q629): the columns
@@ -2717,9 +2812,10 @@ impl StoredScene {
     /// [`Self::admit`] is the map's only insert — so answering the part's own
     /// local id names a link member as its own group's root, and the reads that
     /// would miss every runtime link child are the autoreturn sitter set, the
-    /// three removal stand-up walks, the properties family's root and the
-    /// pay-price lookup (Q707). A runtime part with no `link_of` entry is a solo
-    /// and answers its own id, the reading [`Self::return_candidates`] takes.
+    /// three removal stand-up walks, the properties family's root, the
+    /// pay-price lookup (Q707) and the parcel tally's sitting roots (Q656). A
+    /// runtime part with no `link_of` entry is a solo and answers its own id,
+    /// the reading [`Self::return_candidates`] takes.
     ///
     /// The hidden mark stays out of the runtime branch, although [`Self::describe`]
     /// applies it at its head: the stand-up walks read a seat's part while its
@@ -3312,6 +3408,51 @@ impl StoredScene {
         // `group_parts` beside it do.
         let view = self.view(root.local_id)?;
         Some(view.part.flags & bit != 0)
+    }
+
+    /// The pose the addressed part and its group's root report to their own
+    /// scripts (Q497's position and rotation reads). The part resolves through
+    /// the same layers as [`Self::part_scale`] — runtime, then the posed
+    /// overlay, then the admitted snapshot — and the root through
+    /// [`Self::view`], the view the edit authority writes, so a pose the part's
+    /// own script wrote reads back. A hidden or unknown part is absent, and the
+    /// null host answers for it (Q432c).
+    pub(crate) fn part_pose(&self, local_id: u32) -> Option<PartPose> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                // A member reports its live part against its live root; a solo
+                // runtime prim is its own root (Q71). The attachment fact is
+                // read under the lock already held, as `describe` reads it —
+                // `is_attachment` takes this same mutex and is not reentrant.
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                let attachment = runtime.attachments.contains_key(&root_id);
+                return Some(part_pose_of(&prim.part, &root.part, attachment));
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        // The root resolves through the view the edit authority writes, as
+        // `root_uses_physics` reads it: a stored group's root edit lands in the
+        // posed overlay, not the admitted snapshot. The attachment fact is read
+        // after the view's lock is dropped, for the same reentrance reason.
+        let root = {
+            let group = self.groups.get(entry.group)?;
+            let root = group.parts.first()?;
+            self.view(root.local_id)?.part
+        };
+        let attachment = self.is_attachment(root.local_id);
+        Some(part_pose_of(&part, &root, attachment))
     }
 
     /// The local id a media read or write resolves its uuid to: the admitted
@@ -6894,17 +7035,29 @@ impl StoredScene {
         }
     }
 
-    /// Posed root positions. Parcel counts use these instead of the startup
-    /// snapshot. A part the runtime set holds has left the admitted structure,
-    /// so its posed entry is stale and stays out (Q71).
-    pub(crate) fn posed_root_positions(&self) -> HashMap<u32, [f32; 3]> {
+    /// Posed roots for the parcel tally: position, owner and group an admitted
+    /// root carries in the runtime set, used instead of the startup snapshot.
+    /// `SceneObjectGroup.SetOwner` writes no taint, so the owner a buy leaves
+    /// here is the one the tally must count (Q656). A part the runtime set
+    /// holds has left the admitted structure, so its posed entry is stale and
+    /// stays out (Q71).
+    pub(crate) fn posed_roots(&self) -> HashMap<u32, crate::parcels::PosedRoot> {
         let runtime = self.runtime();
         runtime
             .posed
             .iter()
             .filter(|(id, _)| !runtime.parts.contains_key(id))
             .filter(|(_, posed)| posed.part.parent_id == 0)
-            .map(|(id, posed)| (*id, posed.part.group_position))
+            .map(|(id, posed)| {
+                (
+                    *id,
+                    crate::parcels::PosedRoot {
+                        position: posed.part.group_position,
+                        owner: posed.part.owner_id,
+                        group: posed.part.group_id,
+                    },
+                )
+            })
             .collect()
     }
 
@@ -6957,11 +7110,15 @@ impl StoredScene {
     }
 
     /// Selected stored parts, one record per rezzed prim and per runtime
-    /// linkset, and the admitted group roots the runtime set has shadowed,
-    /// for `PrimCountModule` (Q71). A runtime linkset counts once, at its
-    /// root and with its member count, as an admitted group counts; a member
-    /// has no record of its own.
-    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>, HashSet<u32>) {
+    /// linkset, the admitted group roots the runtime set has shadowed, and the
+    /// roots the attachment registry carries, for `PrimCountModule` (Q71,
+    /// Q656). A runtime linkset counts once, at its root and with its member
+    /// count, as an admitted group counts; a member has no record of its own.
+    /// The `attached` set is keyed by root local id, as the sitting set the
+    /// frame layer builds is (Q656).
+    pub(crate) fn count_inputs(
+        &self,
+    ) -> (HashSet<u32>, Vec<LiveCount>, HashSet<u32>, HashSet<u32>) {
         let runtime = self.runtime();
         let selected = runtime.selected.clone();
         let mut live = Vec::new();
@@ -6981,6 +7138,7 @@ impl StoredScene {
                 None => (1, prim.selected),
             };
             live.push(LiveCount {
+                root: *id,
                 local_id: prim.part.local_id,
                 position: prim.part.group_position,
                 owner: prim.part.owner_id,
@@ -7002,7 +7160,8 @@ impl StoredScene {
             .filter_map(|group| group.parts.first())
             .map(|root| root.local_id)
             .collect();
-        (selected, live, shadowed)
+        let attached = runtime.attachments.keys().copied().collect();
+        (selected, live, shadowed, attached)
     }
 
     /// The roots the return selection reads (Q657): the `SceneObjectGroup`
