@@ -137,6 +137,22 @@ const METHODS: &[&str] = &[
     "GETASSETPERMISSIONS",
 ];
 
+/// The methods the service stores, moves or deletes. The fixture anchor's
+/// first-write scan and the random body's identity-field rule both read this
+/// one list.
+const WRITE_METHODS: &[&str] = &[
+    "CREATEUSERINVENTORY",
+    "ADDFOLDER",
+    "UPDATEFOLDER",
+    "MOVEFOLDER",
+    "DELETEFOLDERS",
+    "PURGEFOLDER",
+    "ADDITEM",
+    "UPDATEITEM",
+    "MOVEITEMS",
+    "DELETEITEMS",
+];
+
 // --------------------------------------------------------------------- RNG
 
 /// splitmix64: one state word, no allocation per draw, the same generator
@@ -778,18 +794,7 @@ async fn the_fuzz_harness_anchors_on_the_recorded_pin_reads() {
     let steps = fixture["steps"].as_array().expect("the fixture's steps");
     // The first write step: the first post whose METHOD is one the service
     // stores, moves or deletes. Everything before it is a seed or a read.
-    let writes = [
-        "CREATEUSERINVENTORY",
-        "ADDFOLDER",
-        "UPDATEFOLDER",
-        "MOVEFOLDER",
-        "DELETEFOLDERS",
-        "PURGEFOLDER",
-        "ADDITEM",
-        "UPDATEITEM",
-        "MOVEITEMS",
-        "DELETEITEMS",
-    ];
+    let writes = WRITE_METHODS;
     let first_write = steps
         .iter()
         .position(|step| {
@@ -1633,9 +1638,13 @@ fn seeded_read_values() -> Vec<String> {
 }
 
 /// One seeded random body: 80% the plausible shape over a known method, 20%
-/// junk over a known or unknown method. Write fields draw random ids and the
-/// junk corpus, never the seeded read ids, so the random phase cannot delete
-/// or move a row a canary judges.
+/// junk over a known or unknown method. A body over a write method draws its
+/// identity fields — the principal, every id key and the id lists — from the
+/// generator alone, or from junk text that cannot parse to a uuid at all:
+/// never from the seeded read values, and never from the uuid corpus, whose
+/// spellings resolve to the clean root. No random body can therefore name a
+/// row the canaries judge, whatever the seed draws. The canaries at the end
+/// of the test are the witness that the rule holds.
 fn random_body(rng: &mut Rng) -> (Vec<u8>, Meta) {
     let plausible = rng.below(5) != 0;
     let method = if plausible || rng.below(10) != 0 {
@@ -1643,13 +1652,29 @@ fn random_body(rng: &mut Rng) -> (Vec<u8>, Meta) {
     } else {
         None
     };
+    // The identity rule below hangs on whether the drawn method writes.
+    let is_write = method
+        .as_deref()
+        .is_some_and(|method| WRITE_METHODS.contains(&method));
     let mut terms: Vec<String> = Vec::new();
     if let Some(method) = &method {
         terms.push(format!("METHOD={method}"));
     }
     let seeded = seeded_read_values();
     let value = |rng: &mut Rng| -> String {
-        if plausible {
+        if is_write {
+            // A write method's identity fields never name a seeded row: the
+            // plausible draw is a fresh uuid, and the junk draw's texts
+            // cannot parse to one.
+            if plausible {
+                rng.uuid().to_string()
+            } else {
+                match rng.below(3) {
+                    0 => junk_text(rng),
+                    _ => rng.uuid().to_string(),
+                }
+            }
+        } else if plausible {
             match rng.below(3) {
                 0 => rng.pick(uuid_corpus()).to_string(),
                 1 => seeded[(rng.next() as usize) % seeded.len()].clone(),
@@ -1767,7 +1792,13 @@ fn random_body(rng: &mut Rng) -> (Vec<u8>, Meta) {
                 let parts = 1 + rng.below(4) as usize;
                 (0..parts)
                     .map(|_| {
-                        if plausible && rng.below(2) == 0 {
+                        if is_write {
+                            if plausible {
+                                rng.uuid().to_string()
+                            } else {
+                                value(rng)
+                            }
+                        } else if plausible && rng.below(2) == 0 {
                             seeded[(rng.next() as usize) % seeded.len()].clone()
                         } else if plausible {
                             rng.uuid().to_string()
