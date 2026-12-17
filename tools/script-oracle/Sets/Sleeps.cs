@@ -1,16 +1,20 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// sleeps.txt: P4.19o's nine function-sleep runs on the same frozen engine clock
-// the reset and touch runs move by hand, with the engine's shipped anti-abuse
-// defaults left on — every throttle on and NotecardPause at sl — so every sleep
-// is the throttle's own: the 15 ms after a throttled say and none with the chat
-// throttle off, the 200 ms of llSetPos, llSetRot and llSetLocalRot, email's 20 s,
-// an IM's 2 s, the 50 ms link back-pressure beside an empty receiver's control,
-// the notecard count and line pauses, the reset storm's 5 s, and the
-// llHTTPRequest sleeps — 80 ms on the core throttle's refusal and none with the
-// in-flight throttle off, and the queue-pressure sleep at 48, 1 and none ms.
-// sleeps.lsl holds the fourteen scripts behind the same "// == <name> ==" marker
+// sleeps.txt: P4.19o's nine function-sleep runs and Q372's llHTTPRequest
+// refusal pauses, on the same frozen engine clock the reset and touch runs move
+// by hand, with the engine's shipped anti-abuse defaults left on — every
+// throttle on and NotecardPause at sl — so every sleep is the throttle's own:
+// the 15 ms after a throttled say and none with the chat throttle off, the
+// 200 ms of llSetPos, llSetRot and llSetLocalRot, email's 20 s, an IM's 2 s,
+// the 50 ms link back-pressure beside an empty receiver's control, the notecard
+// count and line pauses, the reset storm's 5 s, and the llHTTPRequest sleeps —
+// 80 ms on the core throttle's refusal and none with the in-flight throttle
+// off, the queue-pressure sleep at 48, 1 and none ms, and the refusal pauses:
+// a second on the outbound-filter and media-type refusals with the chat
+// throttle either way, and 15 ms on the three parameter refusals with it on
+// and none with it off.
+// sleeps.lsl holds the nineteen scripts behind the same "// == <name> ==" marker
 // lines. Every observation is a sleep the engine read back: the wake the call
 // left on the frozen clock and the run state it left.
 // The Rust compare in
@@ -41,6 +45,12 @@ internal static partial class Program
     // would not do: the filter's default blacklist refuses it, and that refusal
     // sleeps a second of its own over the sleep the section means to read.
     private const string SleepHttpUrl = "http://oracle.invalid/sleeps";
+
+    // The URL the refusal-pause section's filter case requests: a private IPv4
+    // the filter's default blacklist refuses with no DNS lookup — the same URL
+    // the http-requests recording's r5 case proves refused (`HttpRequests.cs`
+    // 1138), and that refusal's second is what the section reads.
+    private const string SleepHttpRefusedUrl = "http://10.1.2.3/x";
 
     // The notecard the notecard section reads.
     private const string SleepNotecardText = "alpha\nbeta\ngamma\n";
@@ -117,6 +127,32 @@ internal static partial class Program
             + "            llHTTPRequest(\"" + SleepHttpUrl + "\", [], \"\");\n        }\n"
             + "    }\n"
             + "}\n"),
+        // The five refusal cases Q372's pause section reads, each the http-requests
+        // recording's own call shape: r5's filtered URL (1138), the mimetype
+        // section's invalid media type (1216), and r1, r2 and r3's odd options,
+        // invalid flag and valueless custom header (1124, 1128, 1131). The four
+        // option-loop cases request the reserved TLD, which the filter lets
+        // through so each reaches its own refusal and no other.
+        ("http-filter",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpRefusedUrl + "\", [], \"\");\n    }\n"
+            + "}\n"),
+        ("http-mime",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [HTTP_MIMETYPE, \"json\"], \"\");\n    }\n"
+            + "}\n"),
+        ("http-odd",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [1], \"\");\n    }\n"
+            + "}\n"),
+        ("http-flag",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [1.0, \"x\"], \"\");\n    }\n"
+            + "}\n"),
+        ("http-cheader",
+            "default {\n"
+            + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpUrl + "\", [5, \"X-A\"], \"\");\n    }\n"
+            + "}\n"),
     };
 
     /// <summary>
@@ -148,6 +184,7 @@ internal static partial class Program
                 RunStormSection(yengine, ref now),
                 RunHttpCappedSection(yengine),
                 RunHttpPressureSection(yengine, ref now),
+                RunHttpRefusalsSection(yengine),
             };
             string engine = sections[0].Engine;
             foreach (Section section in sections)
@@ -202,10 +239,16 @@ internal static partial class Program
     /// on the wall clock (Util.GetTimeStamp), which the frozen engine clock
     /// cannot stop, so PrimRequestsPerSec goes to 0; the burst stays the pin's
     /// default 3. The statics the module reads at its first Initialise per
-    /// process are the same for both HTTP sections, so the order cannot change
-    /// them. <paramref name="inFlightThrottle"/> false is the control's setting.
+    /// process are the same for every HTTP section, so the order cannot change
+    /// them. <paramref name="inFlightThrottle"/> false is the capped section's
+    /// control's setting and <paramref name="chatThrottle"/> false the refusal
+    /// section's, both through the engine's own key
+    /// (<c>PhloxEngine.cs</c> 304, 311).
     /// </summary>
-    private static SchedulerHarness HttpHarness(bool yengine, bool inFlightThrottle = true)
+    private static SchedulerHarness HttpHarness(
+        bool yengine,
+        bool inFlightThrottle = true,
+        bool chatThrottle = true)
     {
         var h = SleepHarness(yengine, cfg =>
         {
@@ -216,6 +259,8 @@ internal static partial class Program
             cfg.AddConfig("ScriptsHttpRequestModule").Set("PrimRequestsPerSec", "0");
             if (!inFlightThrottle)
                 cfg.Configs["InWorldz.Phlox"].Set("HttpInFlightThrottle", "false");
+            if (!chatThrottle)
+                cfg.Configs["InWorldz.Phlox"].Set("ChatThrottle", "false");
         });
         var module = new HttpRequestModule();
         module.Initialise(h.Config);
@@ -739,5 +784,127 @@ internal static partial class Program
         Line(sb, "queued 38 wake " + thirdWake + " state " + thirdState);
         Line(sb, "queue drained 0");
         return new Section(h.Engine.Name, sb.ToString());
+    }
+
+    /// <summary>
+    /// The llHTTPRequest refusal pauses the filter and the option loop leave
+    /// (Q372's first-pass review, check 4): the outbound filter's refusal
+    /// answers YEngine's result and sleeps a second unconditionally
+    /// (`OutboundAllowed` 15193-15201), the media type check does the same
+    /// (15154-15158), and the three parameter refusals go through
+    /// `ScriptShoutError`, whose `ChatSleep` reads the engine's `ChatThrottle`
+    /// (15084-15088, 15090-15095 and 15100-15103 over 258-261 and 269-273):
+    /// 15 ms with it on and none with it off. The two one-second refusals are
+    /// unconditional, so they sleep the same either way. The call shapes are
+    /// the http-requests recording's own (r1, r2, r3 and r5 at 1124-1138 and
+    /// the mimetype section's at 1216), on the same URLs: the reserved TLD the
+    /// filter lets through on the DNS error and the private IPv4 it refuses
+    /// without one. The harness's prim bucket is the pin's default three at a
+    /// stopped rate (`HttpRequestModule.cs` 287-320), so the five cases cannot
+    /// share one harness: the two one-second refusals run in the first harness
+    /// of each chat-throttle state and the three parameter refusals in the
+    /// second, the four scoped one after the other as the capped section scopes
+    /// its two.
+    /// </summary>
+    private static Section RunHttpRefusalsSection(bool yengine)
+    {
+        // The five cases in the recording's order: the name it spells, the
+        // script behind it, and the wake and state the pin leaves with the chat
+        // throttle on and off.
+        var cases =
+            new (string Name, int Script, string WakeOn, string StateOn, string WakeOff, string StateOff)[]
+        {
+            ("filter", 14, "1000", "Sleeping", "1000", "Sleeping"),
+            ("mime", 15, "1000", "Sleeping", "1000", "Sleeping"),
+            ("odd-options", 16, "15", "Sleeping", "none", "Waiting"),
+            ("invalid-flag", 17, "15", "Sleeping", "none", "Waiting"),
+            ("valueless-custom-header", 18, "15", "Sleeping", "none", "Waiting"),
+        };
+
+        string engine;
+        var on = new (string Wake, string State)[cases.Length];
+        var off = new (string Wake, string State)[cases.Length];
+        {
+            using var h = HttpHarness(yengine);
+            engine = h.Engine.Name;
+            on[0] = RunRefusal(h, cases[0].Script, cases[0].WakeOn, cases[0].StateOn);
+            on[1] = RunRefusal(h, cases[1].Script, cases[1].WakeOn, cases[1].StateOn);
+        }
+        {
+            using var h = HttpHarness(yengine);
+            on[2] = RunRefusal(h, cases[2].Script, cases[2].WakeOn, cases[2].StateOn);
+            on[3] = RunRefusal(h, cases[3].Script, cases[3].WakeOn, cases[3].StateOn);
+            on[4] = RunRefusal(h, cases[4].Script, cases[4].WakeOn, cases[4].StateOn);
+        }
+        {
+            using var h = HttpHarness(yengine, chatThrottle: false);
+            off[0] = RunRefusal(h, cases[0].Script, cases[0].WakeOff, cases[0].StateOff);
+            off[1] = RunRefusal(h, cases[1].Script, cases[1].WakeOff, cases[1].StateOff);
+        }
+        {
+            using var h = HttpHarness(yengine, chatThrottle: false);
+            off[2] = RunRefusal(h, cases[2].Script, cases[2].WakeOff, cases[2].StateOff);
+            off[3] = RunRefusal(h, cases[3].Script, cases[3].WakeOff, cases[3].StateOff);
+            off[4] = RunRefusal(h, cases[4].Script, cases[4].WakeOff, cases[4].StateOff);
+        }
+
+        var sb = new StringBuilder();
+        Line(sb, "section http-refusals");
+        Line(sb, "chat-throttle true");
+        for (int i = 0; i < cases.Length; i++)
+            Line(sb, cases[i].Name + " wake " + on[i].Wake + " state " + on[i].State);
+        Line(sb, "chat-throttle false");
+        for (int i = 0; i < cases.Length; i++)
+            Line(sb, cases[i].Name + "-off wake " + off[i].Wake + " state " + off[i].State);
+        return new Section(engine, sb.ToString());
+    }
+
+    /// <summary>
+    /// One refusal case on one harness: rez the script, drive its one touch and
+    /// read the wake and state the refusal leaves on the frozen clock. A handler
+    /// that ends in its sleep is suspended and its event never completes, so the
+    /// sleeping runs wait on the run state the sleep leaves; the parameter
+    /// refusals with the chat throttle off sleep nothing, so those wait on the
+    /// touch having run. The case's DEBUG_CHANNEL shout is counted across the
+    /// touch and asserted once: the count is what tells an off-state parameter
+    /// refusal — which reads none and Waiting exactly as a call that passed
+    /// would — apart from a call the engine refused.
+    /// </summary>
+    private static (string Wake, string State) RunRefusal(
+        SchedulerHarness h,
+        int script,
+        string expectedWake,
+        string expectedState)
+    {
+        UUID item = h.RezScript(SleepScripts[script].Source);
+        var tap = new EventTap(h, item);
+        var exe = ExeScheduler(h);
+        if (!tap.PumpUntil(() => h.RunStateOf(item) == "Waiting", Cap))
+            throw new InvalidOperationException(
+                "the refusal script never started: " + h.Diagnose(item));
+        int shouted = h.SaidOn.Count(s => s.Channel == DebugChannel);
+        PostTouch(exe, item);
+        if (expectedState == "Sleeping")
+        {
+            if (!tap.PumpUntil(() => h.RunStateOf(item) == "Sleeping", Cap))
+                throw new InvalidOperationException(
+                    "the refusal did not sleep: " + h.Diagnose(item));
+        }
+        else if (!tap.PumpUntil(
+                 () => Ran(tap, SupportedEventList.Events.TOUCH_START) >= 1
+                     && h.RunStateOf(item) == "Waiting",
+                 Cap))
+        {
+            throw new InvalidOperationException(
+                "the refusal did not run: " + h.Diagnose(item));
+        }
+        var (wake, state) = SleepRead(h, item);
+        Require(
+            wake == expectedWake && state == expectedState,
+            "the " + SleepScripts[script].Name + " refusal left wake " + wake + " state "
+                + state + ", not " + expectedWake + " " + expectedState);
+        int refusals = h.SaidOn.Count(s => s.Channel == DebugChannel) - shouted;
+        Require(refusals == 1, "the refusal was not shouted once on DEBUG_CHANNEL: " + refusals);
+        return (wake, state);
     }
 }

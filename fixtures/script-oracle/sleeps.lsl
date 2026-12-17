@@ -95,3 +95,33 @@ default {
         }
     }
 }
+// == http-filter ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://10.1.2.3/x", [], "");
+    }
+}
+// == http-mime ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [HTTP_MIMETYPE, "json"], "");
+    }
+}
+// == http-odd ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [1], "");
+    }
+}
+// == http-flag ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [1.0, "x"], "");
+    }
+}
+// == http-cheader ==
+default {
+    touch_start(integer n) {
+        llHTTPRequest("http://oracle.invalid/sleeps", [5, "X-A"], "");
+    }
+}
