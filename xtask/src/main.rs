@@ -15,6 +15,20 @@
 //! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
 //! and `testing`. Nothing is written: no generated index is committed.
 //!
+//! `frame-split measure <rev> --since <date>` re-runs the Q795 measurement
+//! behind `docs/found/Q795.md`: for every commit in the window that touched
+//! one of the two hot files, every changed line of every hunk is attributed
+//! to the innermost item that encloses it, and a hunk counts once per item
+//! it touches. `frame-split verify-move <commit>` and `frame-split
+//! verify-sort <commit>` re-prove Q795a's move is byte-faithful and its sort
+//! a permutation of the two central lists, every entry hashed before and
+//! after. Each is pinned to the one commit it proves —
+//! `83becf414210cffdb4c595c7585e70114d731774` for the move,
+//! `8c579463738415842f7831e7780cc3694b109c4d` for the sort — and refuses
+//! any other, because the run bounds and entry counts the checks hold a
+//! commit to are those commits' own images. None of them is part of
+//! `cargo xtask check`.
+//!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
 //!
@@ -298,6 +312,7 @@ mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
+mod frame_split;
 mod friends_oracle;
 mod fsasset_live;
 mod gate;
@@ -359,6 +374,9 @@ fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
+       cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
+       cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
+       cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -511,6 +529,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
+       cargo xtask dynamic-texture generate|verify
        cargo xtask dynamic-texture-reuse generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
@@ -591,6 +610,9 @@ fn main() -> ExitCode {
         ["check"] => check(false),
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
+        ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
+        ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
+        ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -662,6 +684,12 @@ fn main() -> ExitCode {
         }
         ["vector-render", "verify"] => {
             access_oracle::run("vector-render", "VectorRenderOracle", false)
+        }
+        ["dynamic-texture", "generate"] => {
+            access_oracle::run("dynamic-texture", "DynamicTextureOracle", true)
+        }
+        ["dynamic-texture", "verify"] => {
+            access_oracle::run("dynamic-texture", "DynamicTextureOracle", false)
         }
         // Q607's recording lives beside Q602's in the same fixture directory,
         // which is also where the committed font file both sides name.
