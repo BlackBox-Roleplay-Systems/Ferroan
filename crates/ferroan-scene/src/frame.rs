@@ -2027,15 +2027,6 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartLookAtState>>,
     },
-    /// The vehicle parameter store one part carries, for the Q472 scene-call
-    /// replay test. Test-only. The outer `None` is a part the scene does not
-    /// hold or hides; the inner one is a part that is not a vehicle, the pin's
-    /// null `m_vehicleParams`.
-    #[cfg(test)]
-    PartVehicle {
-        local_id: u32,
-        reply: oneshot::Sender<Option<Option<crate::Vehicle>>>,
-    },
     /// The stored render-material state of one part, for the scene-call
     /// replay test (Q505). Test-only.
     #[cfg(test)]
@@ -2063,6 +2054,15 @@ pub(crate) enum Request {
     PartState {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+    },
+    /// The vehicle parameter store one part carries, for the Q472 scene-call
+    /// replay test. Test-only. The outer `None` is a part the scene does not
+    /// hold or hides; the inner one is a part that is not a vehicle, the pin's
+    /// null `m_vehicleParams`.
+    #[cfg(test)]
+    PartVehicle {
+        local_id: u32,
+        reply: oneshot::Sender<Option<Option<crate::Vehicle>>>,
     },
     /// The rays still waiting. Tests only.
     #[cfg(test)]
@@ -2397,12 +2397,6 @@ pub(crate) enum Request {
         region_handle: u64,
         reply: oneshot::Sender<()>,
     },
-    /// Every vehicle call the Q472 handlers forwarded to the worker, so the
-    /// replay can tell the store's write from the actor's. Test-only.
-    #[cfg(test)]
-    VehicleForwarded {
-        reply: oneshot::Sender<Vec<(u32, VehicleForward)>>,
-    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -2468,6 +2462,12 @@ pub(crate) enum Request {
     UseTrashOnDelete {
         use_trash: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// Every vehicle call the Q472 handlers forwarded to the worker, so the
+    /// replay can tell the store's write from the actor's. Test-only.
+    #[cfg(test)]
+    VehicleForwarded {
+        reply: oneshot::Sender<Vec<(u32, VehicleForward)>>,
     },
     /// Seat a neighbour view child at the posted start. No physics actor and
     /// no `made_child`: the first `SendInitialData` still runs.
