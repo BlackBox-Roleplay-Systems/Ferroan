@@ -1,0 +1,257 @@
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// The source file carries both grants this notice lists: the Halcyon and
+// OpenSimulator contributor lines at LSLSystemAPI.cs 2-3 and the BSD-3-Clause
+// grant of 9-36, the Halcyon text in licenses/Halcyon.txt and the
+// OpenSimulator text in licenses/OpenSimulator-BSD-3-Clause.txt (NOTICE.md).
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (InvNameComparer 5385-5409 — the OrderLSL table 5388, CompareChars
+//      5390-5397 and Compare 5399-5408 — with the two that call it,
+//      SortedInventoryNames 5412-5425 and InventoryNameAt 5426-5430, and
+//      llGetInventoryName 5373-5377 the function they order for)
+//   at OpenSim-NGC/OpenSim-Tranquillity
+//    7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// This file was changed: the table and the comparer's three rules are the
+// pin's, reorganised into a place table built in a `const` from one byte
+// literal, compared over `char` rather than UTF-16 code units and sorted
+// stably; both changes are recorded below and in docs/found/Q447.md.
+// Ferroan changes:
+// Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The LSL inventory-name order (Q447, the G6.1 inventory-getters row).
+//!
+//! Halcyon's `InvNameComparer`, as the pin carries it at
+//! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 5385-5409 at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — the comparer
+//! `SortedInventoryNames` (5412-5425) sorts the task inventory's names with
+//! before `InventoryNameAt` (5426-5430) indexes them for
+//! `llGetInventoryName` (5373-5377). The order is the `OrderLSL` table below:
+//! space, then the punctuation and digits, then the letters, then the last
+//! punctuation; a character is compared by its place in that table after
+//! upper-casing, characters the table does not hold sort after those it does,
+//! two of them compare by the character itself, and a name sorts before a
+//! longer one it begins.
+//!
+//! Two divergences the port records rather than hides, both unreachable from
+//! a part's inventory in the recording and neither observable through the
+//! row's functions:
+//!
+//! - The pin's `List<string>.Sort` is .NET's unstable introsort, so two items
+//!   whose names compare equal (`InvNameComparer.Compare` returns 0 for them,
+//!   the pin's own comment noting Halcyon answered 1 and "a sort may not be
+//!   given" that) may come out in either order. This port sorts stably and
+//!   keeps the stored order of equal names. A part's inventory holds one item
+//!   per name in SL's own model, and the recording names every item
+//!   distinctly, so no recorded case reaches the difference; the by-name
+//!   reads (`llGetInventoryType`, `llGetInventoryKey`, `llGetInventoryDesc`,
+//!   `llGetInventoryCreator`, `llGetInventoryPermMask`) walk the inventory
+//!   unsorted and answer the first match, which a duplicate name would make
+//!   order-dependent on both sides the same way.
+//! - The pin compares UTF-16 code units (`string`'s `char`); this port
+//!   compares Unicode scalars. For every character but a lone surrogate they
+//!   order alike — a surrogate pair's units order as its code point does, and
+//!   no valid Rust `char` is a lone surrogate — and an upper-case mapping
+//!   never sends a non-ASCII character into the ASCII-only table, so the
+//!   table lookup is exact for both.
+
+use std::cmp::Ordering;
+
+/// `OrderLSL` (`LSLSystemAPI.cs` 5388) as bytes: the table's characters in
+/// order, each taking the next place — 69 of them, space and the punctuation
+/// through `/`, the digits, the punctuation through `@`, `[` through `` ` ``,
+/// the twenty-six letters, and `{|}~`. Spelled as a byte string so the table
+/// below can be built in a `const`; the letters sit at their upper-case
+/// place, so a lower-case character reads the same place through
+/// `to_ascii_uppercase`.
+const ORDER_LSL_BYTES: &[u8] =
+    b" !\"#$%&'()*+,-./0123456789:;<=>?@[\\]^_`ABCDEFGHIJKLMNOPQRSTUVWXYZ{|}~";
+
+/// The place of every ASCII character `OrderLSL` holds, after upper-casing,
+/// or `None` where the pin's `OrderLSL.IndexOf` answers -1. Built once in a
+/// `const` from [`ORDER_LSL_BYTES`], so it cannot drift from the literal.
+const ORDER_LSL: [Option<u8>; 128] = {
+    let mut table = [None; 128];
+    let mut place = 0usize;
+    while place < ORDER_LSL_BYTES.len() {
+        table[ORDER_LSL_BYTES[place] as usize] = Some(place as u8);
+        place += 1;
+    }
+    table
+};
+
+/// The place of one character in `OrderLSL` after upper-casing it, the pin's
+/// `OrderLSL.IndexOf(char.ToUpperInvariant(c))` — `None` where the pin's
+/// `IndexOf` answers -1. No upper-case mapping sends a non-ASCII character to
+/// an ASCII one, so a non-ASCII character's place is always `None`.
+fn order_place(c: char) -> Option<u8> {
+    if c.is_ascii() {
+        // An ASCII character upper-cases to an ASCII character, so the cast
+        // to the table's index is exact.
+        ORDER_LSL[c.to_ascii_uppercase() as usize]
+    } else {
+        None
+    }
+}
+
+/// `CompareChars` (5390-5397): two characters of the two names, compared by
+/// their place in `OrderLSL` when the table holds both, by the characters
+/// themselves when it holds neither, and with the character the table does
+/// not hold sorting after the one it does.
+fn compare_chars(c1: char, c2: char) -> Ordering {
+    let (v1, v2) = (order_place(c1), order_place(c2));
+    match (v1, v2) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (None, None) => u32::from(c1).cmp(&u32::from(c2)),
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+    }
+}
+
+/// `InvNameComparer.Compare` (5399-5408): two inventory names in the LSL
+/// order — character by character over the shorter name's length, then the
+/// shorter name's length against the longer's, so a name sorts before a
+/// longer one it begins. Equal names compare equal.
+#[must_use]
+pub(crate) fn lsl_name_order(name1: &str, name2: &str) -> Ordering {
+    let mut left = name1.chars();
+    let mut right = name2.chars();
+    loop {
+        match (left.next(), right.next()) {
+            (Some(c1), Some(c2)) => {
+                let cmp = compare_chars(c1, c2);
+                if cmp != Ordering::Equal {
+                    return cmp;
+                }
+            }
+            // One name ended: the shorter sorts before the longer (5407),
+            // and two that ended together are equal.
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table holds the pin's 69 characters, space at 0 and `~` at 68,
+    /// the letters at 39 through 64 and the digits at 16 through 25 — the
+    /// places the pin's literal spells, read off the built table.
+    #[test]
+    fn order_table_holds_the_pins_characters_in_place() {
+        assert_eq!(ORDER_LSL_BYTES.len(), 69, "the literal holds 69 bytes");
+        let held = ORDER_LSL.iter().filter(|place| place.is_some()).count();
+        assert_eq!(held, 69, "the table holds {} places", held);
+        assert_eq!(order_place(' '), Some(0), "space is first");
+        assert_eq!(order_place('!'), Some(1), "! is second");
+        assert_eq!(order_place('/'), Some(15), "/ ends the first run");
+        assert_eq!(order_place('0'), Some(16), "0 starts the digits");
+        assert_eq!(order_place('9'), Some(25), "9 ends the digits");
+        assert_eq!(order_place('@'), Some(32), "@ ends the punctuation");
+        assert_eq!(order_place('['), Some(33), "[ starts the bracket run");
+        assert_eq!(order_place('`'), Some(38), "` ends the bracket run");
+        assert_eq!(order_place('A'), Some(39), "A starts the letters");
+        assert_eq!(order_place('a'), Some(39), "a upper-cases to A's place");
+        assert_eq!(order_place('Z'), Some(64), "Z ends the letters");
+        assert_eq!(order_place('{'), Some(65), "the brace opens the last run");
+        assert_eq!(order_place('~'), Some(68), "~ is last");
+        // Characters the table does not hold: the non-ASCII and the controls
+        // outside the printable run.
+        assert_eq!(order_place('é'), None, "a non-ASCII character is out");
+        assert_eq!(order_place('ß'), None, "sharp s is out");
+        assert_eq!(order_place('\t'), None, "tab is out");
+        assert_eq!(order_place('\0'), None, "nul is out");
+    }
+
+    /// The letters fold case and the punctuation and digits order by their
+    /// place, before the letters: the order the row's "by type and index"
+    /// reads, and the one an ASCII-only fold or a plain byte order gets wrong.
+    #[test]
+    fn letters_fold_case_and_order_by_the_table() {
+        // Lower case folds to the letter's place, so "a" and "A" compare
+        // equal on the letter and fall to the length tie-break.
+        assert_eq!(lsl_name_order("a", "A"), Ordering::Equal);
+        // A digit sorts before a letter (16 < 39).
+        assert_eq!(lsl_name_order("1", "a"), Ordering::Less);
+        // A space sorts before a digit (0 < 16).
+        assert_eq!(lsl_name_order(" 1", "11"), Ordering::Less);
+        // Punctuation before digits: "-" is 13, "0" is 16.
+        assert_eq!(lsl_name_order("-a", "0a"), Ordering::Less);
+        // The last punctuation run {|}~ sorts after Z (65..68 > 64).
+        assert_eq!(lsl_name_order("~", "Z"), Ordering::Greater);
+        assert_eq!(lsl_name_order("{", "ZZZ"), Ordering::Greater);
+    }
+
+    /// A name sorts before a longer one it begins, and a character the table
+    /// does not hold sorts after one it does — the two rules the pin's
+    /// comment names and a length-first or ASCII-only sort loses.
+    #[test]
+    fn prefix_sorts_first_and_untabled_sorts_last() {
+        assert_eq!(lsl_name_order("ab", "abc"), Ordering::Less);
+        assert_eq!(lsl_name_order("abc", "ab"), Ordering::Greater);
+        assert_eq!(lsl_name_order("", "a"), Ordering::Less);
+        assert_eq!(lsl_name_order("a", ""), Ordering::Greater);
+        // "é" is out of the table, so it sorts after any in-table character
+        // at the same position — including after "z".
+        assert_eq!(lsl_name_order("é", "z"), Ordering::Greater);
+        // Two out-of-table characters compare by the character itself.
+        assert_eq!(lsl_name_order("é", "è"), Ordering::Greater);
+        // One out, one in at the same position: the out-of-table name sorts
+        // after, whatever the in-table name's later characters are.
+        assert_eq!(lsl_name_order("aé", "az"), Ordering::Greater);
+    }
+
+    /// A whole list sorts into one order, the way `SortedInventoryNames`
+    /// sorts the names it collected: the row's oracle names ride this.
+    #[test]
+    fn a_list_sorts_into_the_lsl_order() {
+        let mut names = vec!["zz", "Ab", "10", "a", "!", "~1", "é", "A2"];
+        names.sort_by(|a, b| lsl_name_order(a, b));
+        // "!" (1) first, then the digits "10" (16), then the letters: "a" is
+        // a prefix of neither but is shorter than "A2" and "Ab" at the tied
+        // letter place, "A2" beats "Ab" on the second character (16 < 40),
+        // "zz" (64) then "~1" (68) then "é", the one out-of-table name, last.
+        assert_eq!(
+            names,
+            vec!["!", "10", "a", "A2", "Ab", "zz", "~1", "é"],
+            "the sorted order is the pin's"
+        );
+    }
+}
