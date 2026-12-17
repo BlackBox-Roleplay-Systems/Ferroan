@@ -122,7 +122,7 @@
 //! and worker (Q724): [`HandleChangeEstateCovenantRequest` 787-796] assigns
 //! the same object's `Covenant` and `CovenantChangedDateTime` and runs `Save()`
 //! and `TriggerRegionInfoChange()` — no handshake — so a covenant write on a
-//! second worker would read-modify-write the one row against the other two
+//! second worker would read-modify-write the one row against the other three
 //! paths. [`COVENANT_BLOCKS_PER_PACKET`] bounds how many ids one packet may
 //! carry onto it. [`RegionWriteJob`] is what the queue carries; the module
 //! keeps its name because the worker, the bound and the row are the
