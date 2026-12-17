@@ -2090,13 +2090,10 @@ impl ContactLaw {
     /// A body's create-time carry of its contact record, as `AddBody` makes
     /// it (`JoltPhysicsBackend.cs` 2157, 2168, Pin9): no touch yet, no
     /// sleep yet, asleep until the first drain says otherwise, not a
-    /// marker. Every create path calls this beside its `set_wants` but one:
-    /// the delink (`delink_prim`), which creates the part's own body without
-    /// either. That one is main's behaviour and not this row's, and it is
-    /// unobservable for both records — a body with no record answers `false`
-    /// from [`Self::body_had_contact`] and from `wants`, which is the word a
-    /// fresh record answers too (no touch, no sleep, asleep) — so
-    /// docs/found/Q162.md records the gap rather than this row closing it.
+    /// marker. Every create path calls this beside its `set_wants`, the delink
+    /// (`delink_prim`) included, whose body the pin makes through
+    /// `CreateBodyInternal` (`JoltPrim.cs` 2019) and which therefore takes the
+    /// record like the rest.
     fn carry_stamp(&self, body: u32) {
         self.stamps_lock().insert(
             body,
@@ -7256,6 +7253,16 @@ impl RegionScene {
             },
         );
         self.register_handle(id);
+        // Q162 (P3.20c): the record the pin's `AddBody` makes for this body
+        // (`JoltPhysicsBackend.cs` 2157, 2168, Pin9), which this delink reaches
+        // the same way every other create here does — the pin's `delink()`
+        // restores the part's body through `CreateBodyInternal` (`JoltPrim.cs`
+        // 2019), and that carries the record. Without it `stamp_contacts`
+        // finds no record and takes nothing, so the body never answers a step
+        // counter and `BodyHadContact` (2975-2984) reads false forever on a
+        // part the pin reads true for. docs/found/Q162.md carries the gap, the
+        // measurement and the witness.
+        self.carry_wants(id);
         self.mark_dirty(root, Vec::new());
         self.note(format!(
             "Delink child={local:X} root={root:X} vel={} ang={}",
@@ -48893,6 +48900,76 @@ mod tests {
         assert!(
             !placed_is_marker,
             "a body at the marker's old slot reads as a marker"
+        );
+    }
+
+    /// Q162 (P3.20c): the delink's new body carries the record the pin's
+    /// `AddBody` makes, and so takes a contact's stamp. The review round's
+    /// own self-review found the gap and the measurement is of this crate:
+    /// `stamp_contacts` takes nothing for a body with no record, "as the C#
+    /// null check skips" (1618-1626, Pin9), so a body the delink made without
+    /// one never takes a step counter and `BodyHadContact` (2975-2984) reads
+    /// false forever, where the pin's `delink()` restores the part's body
+    /// through `CreateBodyInternal` (`JoltPrim.cs` 2019) and that carries the
+    /// record. The first note of the gap called it unobservable, on the
+    /// strength of a body with no record answering the same `false` as a fresh
+    /// one — which is true before the first contact and false after it, and
+    /// that difference is what the second half reads.
+    ///
+    /// One scene, a root and a child welded to it, the child delinked and then
+    /// left to rest on the terrain. Both halves are asserted: the record is in
+    /// the table before any step runs, and the resting part's ground check
+    /// answers true after it. Dropping the carry reddens the first assert, the
+    /// contact itself; the record's own assert sits behind it and is not
+    /// reached under that mutation, so the row claims the contact and not the
+    /// record (docs/found/Q162.md, the table's eighteenth row, M18).
+    #[test]
+    fn a_delinked_part_takes_the_record_and_reports_its_contact() {
+        let _hold = hold_jolt();
+        let (carried, had) = run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0)).expect("terrain");
+            let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+            // The warm-up step the harness runs before Setup.
+            scene.advance(1, heartbeat, 6).expect("the warm-up");
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        force_test_box(9501, 9501, [128.0, 128.0, 28.5], true),
+                        force_test_box(9502, 9501, [132.0, 128.0, 28.5], true),
+                    ],
+                ),
+                2
+            );
+            assert!(scene.link_prim(9502, 9501), "the link was refused");
+            // The drain welds the child into the root's compound, which is the
+            // state a delink reads.
+            scene.drain_dirty_links();
+            assert!(scene.delink_prim(9502), "the delink was refused");
+            let body = scene.prims[&9502].id;
+            // The record is carried before any step runs.
+            let carried = scene.sink.law().is_some_and(|law| {
+                law.stamps
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .contains_key(&body)
+            });
+            // The drain wakes the body the delink made, asleep as a created
+            // body is, and the part falls its half metre onto the terrain.
+            for _ in 0..150 {
+                scene.advance(1, heartbeat, 6).expect("step");
+            }
+            let had = scene.body_had_contact(body);
+            Ok((carried, had))
+        });
+        assert!(
+            had,
+            "a delinked part resting on the terrain reports no contact to its \
+             ground check, which the pin's record answers true for (2975-2984)"
+        );
+        assert!(
+            carried,
+            "the body the delink made carries no record, which `AddBody` does (2157, 2168)"
         );
     }
 
