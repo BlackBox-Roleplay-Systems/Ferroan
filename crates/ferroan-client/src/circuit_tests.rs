@@ -7284,8 +7284,10 @@ async fn estate_owner_message_estatechangecovenantid_posts_converted_ids() {
         )
         .await
         .unwrap();
-    // Another method name posts nothing.
-    message.method_data.method = b"getinfo".to_vec();
+    // Another method name posts nothing. `getinfo` is not one any more: Q715
+    // gave it the pin's case (11024-11029), so it posts `EstateInfoRequest`,
+    // which `estate_info_request_posts_the_invoice` below carries on its own.
+    message.method_data.method = b"unknownmethod".to_vec();
     let bytes = wire(&message, 9, &[]);
     state
         .handle(
