@@ -157,6 +157,7 @@ jobs:
           cargo xtask map-refresh verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
+          cargo xtask sit-pose verify
           cargo xtask remote-admin verify
       - name: Upload live logs and diagnostic dumps
         if: always()
