@@ -105,3 +105,5 @@ tools/scale-fold-oracle/bin/
 tools/scale-fold-oracle/obj/
 tools/lookat-oracle/bin/
 tools/lookat-oracle/obj/
+tools/casemap-oracle/bin/
+tools/casemap-oracle/obj/
