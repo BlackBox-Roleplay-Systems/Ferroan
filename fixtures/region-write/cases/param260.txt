@@ -1,0 +1,26 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+param260 bytes [] -> ""
+param260 bytes [\0] -> ""
+param260 bytes [a\0] -> "a"
+param260 bytes [a\0\0] -> "a\0"
+param260 bytes [a\0b] -> "a\0b"
+param260 bytes [éü] -> "éü"
+param260 bytes [\xff\xfeA] -> "��A"
+param260 bool [1] -> True
+param260 bool [Y] -> True
+param260 bool [y] -> True
+param260 bool [YES] -> True
+param260 bool [Yes] -> True
+param260 bool [T] -> True
+param260 bool [t] -> True
+param260 bool [TRUE] -> True
+param260 bool [True] -> True
+param260 bool [true] -> True
+param260 bool [0] -> False
+param260 bool [yes ] -> False
+param260 bool [] -> False
+param260 bool [  y] -> False
+param260 bool [2] -> False
+param260 bool [TRUE ] -> False
