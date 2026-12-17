@@ -362,8 +362,13 @@ async fn the_pins_create_region_is_the_answer() {
 }
 
 async fn run_case(case: &Value) {
-    let label = case["label"].as_str().expect("a label");
-    let root = std::env::temp_dir().join(format!("q689-create-{}", Uuid::new_v4()));
+    let label = case["label"].as_str().expect("a label").to_owned();
+    // The guard removes the folder on drop, so a failed assertion still
+    // leaves nothing behind; the body runs under `caught`, the estate pool
+    // closes with a real await and the removal is proven on both paths —
+    // the pattern `crates/ferroan-services/tests/accounts.rs` sets.
+    let dir = ferroan_testkit::TempDir::new("q689-create");
+    let root = dir.path().to_path_buf();
     let regions_dir = root.join("Regions");
     std::fs::create_dir_all(&regions_dir).unwrap_or_else(|error| panic!("{label}: {error}"));
     // The sibling directory the `{sibling_file}` token names sits beside the
@@ -467,125 +472,140 @@ async fn run_case(case: &Value) {
         optional_config(case, "create_region_public"),
         optional_config(case, "region_file_template"),
     ));
-    let store = context.estate.as_ref().expect("the store");
-    let link_works = case["estate_seed"]["link_result"].as_bool().unwrap_or(true);
-    for statement in SCHEMA {
-        if !link_works && statement.contains("estate_map") {
-            continue;
-        }
-        let sqlite = store.sqlite().expect("a SQLite pool");
-        sqlx::query(statement)
-            .execute(sqlite)
-            .await
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
-    }
-    // The ids the case's own call creates: seeding them would hand the call
-    // the next id instead of the recorded one.
-    let created_estates: Vec<u32> = case["estate_calls"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|line| line.as_str())
-        .filter_map(|line| line.strip_prefix("CreateNewEstate 0 -> "))
-        .filter_map(|tail| tail.split(' ').next().and_then(|id| id.parse().ok()))
-        .collect();
-    if let Some(seed) = case.get("estate_seed") {
-        for entry in seed["by_id"].as_array().expect("an array") {
-            let estate_id = entry["id"].as_u64().expect("an estate id") as u32;
-            if created_estates.contains(&estate_id) {
+    // The handle the cleanup closes the pool through while the body owns
+    // its own, and the case the body reads.
+    let outcome_context = Arc::clone(&context);
+    let case_owned = case.clone();
+    let outcome = ferroan_testkit::caught(async move {
+        let case = &case_owned;
+        let store = context.estate.as_ref().expect("the store");
+        let link_works = case["estate_seed"]["link_result"].as_bool().unwrap_or(true);
+        for statement in SCHEMA {
+            if !link_works && statement.contains("estate_map") {
                 continue;
             }
-            let owner = entry["owner"]
-                .as_str()
-                .expect("an owner")
-                .parse()
-                .expect("an owner uuid");
-            seed_estate(
-                store,
-                estate_id,
-                entry["name"].as_str().expect("a name"),
-                owner,
-            )
-            .await;
+            let sqlite = store.sqlite().expect("a SQLite pool");
+            sqlx::query(statement)
+                .execute(sqlite)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
         }
-        if link_works {
-            for entry in seed["by_region"].as_array().expect("an array") {
-                let region = entry["region"]
-                    .as_str()
-                    .expect("a region")
-                    .parse()
-                    .expect("a uuid");
+        // The ids the case's own call creates: seeding them would hand the call
+        // the next id instead of the recorded one.
+        let created_estates: Vec<u32> = case["estate_calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line.as_str())
+            .filter_map(|line| line.strip_prefix("CreateNewEstate 0 -> "))
+            .filter_map(|tail| tail.split(' ').next().and_then(|id| id.parse().ok()))
+            .collect();
+        if let Some(seed) = case.get("estate_seed") {
+            for entry in seed["by_id"].as_array().expect("an array") {
                 let estate_id = entry["id"].as_u64().expect("an estate id") as u32;
-                ferroan_scene::link_region(store, region, estate_id)
-                    .await
-                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+                if created_estates.contains(&estate_id) {
+                    continue;
+                }
+                let owner = entry["owner"]
+                    .as_str()
+                    .expect("an owner")
+                    .parse()
+                    .expect("an owner uuid");
+                seed_estate(
+                    store,
+                    estate_id,
+                    entry["name"].as_str().expect("a name"),
+                    owner,
+                )
+                .await;
+            }
+            if link_works {
+                for entry in seed["by_region"].as_array().expect("an array") {
+                    let region = entry["region"]
+                        .as_str()
+                        .expect("a region")
+                        .parse()
+                        .expect("a uuid");
+                    let estate_id = entry["id"].as_u64().expect("an estate id") as u32;
+                    ferroan_scene::link_region(store, region, estate_id)
+                        .await
+                        .unwrap_or_else(|error| panic!("{label}: {error}"));
+                }
             }
         }
-    }
 
-    let admin = RemoteAdmin::new(&settings_for(case))
-        .unwrap_or_else(|error| panic!("{label}: {error}"))
-        .with_create_context(Some(Arc::clone(&context)));
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap_or_else(|error| panic!("{label}: {error}"));
-    let url = format!("http://{}", socket.local_addr().expect("the address"));
-    tokio::spawn(async move {
-        axum::serve(
-            socket,
-            RemoteAdmin::router(Arc::new(admin))
-                .into_make_service_with_connect_info::<SocketAddr>(),
+        let admin = RemoteAdmin::new(&settings_for(case))
+            .unwrap_or_else(|error| panic!("{label}: {error}"))
+            .with_create_context(Some(Arc::clone(&context)));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let url = format!("http://{}", socket.local_addr().expect("the address"));
+        tokio::spawn(async move {
+            axum::serve(
+                socket,
+                RemoteAdmin::router(Arc::new(admin))
+                    .into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .expect("the listener serves");
+        });
+
+        let response = reqwest::Client::new()
+            .post(&url)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(request)
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_eq!(response.status().as_u16(), 200, "{label}: the status");
+        let reply = response.bytes().await.expect("the reply body").to_vec();
+
+        // The reply, byte for byte: the random branch's id is the only token a
+        // run can differ in, and the shape node settles it.
+        let generated = if case.get("random_uuid").is_some() {
+            let text = String::from_utf8_lossy(&reply).into_owned();
+            let id = region_id_of(&text);
+            if let Some(id) = &id {
+                assert_random_shape(&case["random_uuid"], id, &label);
+            }
+            id
+        } else {
+            None
+        };
+        let compared = match &generated {
+            Some(id) => String::from_utf8_lossy(&reply).replace(id.as_str(), "<uuid>"),
+            None => String::from_utf8_lossy(&reply).into_owned(),
+        };
+        let expected = unhex(case["reply_hex"].as_str().expect("hex bytes"));
+        assert_eq!(
+            compared.as_bytes(),
+            expected.as_slice(),
+            "{label}: the reply"
+        );
+
+        assert_side_effects(
+            case,
+            &label,
+            &context,
+            store,
+            &account_calls,
+            &regions_dir,
+            &sibling_dir,
+            generated.as_deref(),
         )
-        .await
-        .expect("the listener serves");
-    });
-
-    let response = reqwest::Client::new()
-        .post(&url)
-        .header(reqwest::header::CONTENT_TYPE, "text/xml")
-        .body(request)
-        .send()
-        .await
-        .unwrap_or_else(|error| panic!("{label}: {error}"));
-    assert_eq!(response.status().as_u16(), 200, "{label}: the status");
-    let reply = response.bytes().await.expect("the reply body").to_vec();
-
-    // The reply, byte for byte: the random branch's id is the only token a
-    // run can differ in, and the shape node settles it.
-    let generated = if case.get("random_uuid").is_some() {
-        let text = String::from_utf8_lossy(&reply).into_owned();
-        let id = region_id_of(&text);
-        if let Some(id) = &id {
-            assert_random_shape(&case["random_uuid"], id, label);
-        }
-        id
-    } else {
-        None
-    };
-    let compared = match &generated {
-        Some(id) => String::from_utf8_lossy(&reply).replace(id.as_str(), "<uuid>"),
-        None => String::from_utf8_lossy(&reply).into_owned(),
-    };
-    let expected = unhex(case["reply_hex"].as_str().expect("hex bytes"));
-    assert_eq!(
-        compared.as_bytes(),
-        expected.as_slice(),
-        "{label}: the reply"
-    );
-
-    assert_side_effects(
-        case,
-        label,
-        &context,
-        store,
-        &account_calls,
-        &regions_dir,
-        &sibling_dir,
-        generated.as_deref(),
-    )
+        .await;
+    })
     .await;
-
-    std::fs::remove_dir_all(&root).unwrap_or_else(|error| panic!("{label}: {error}"));
+    // Close the owning pool before the cleanup, on success and on the
+    // unwind path alike: the runtime is still the test's own and drives
+    // sqlx's connection tasks, and the guard's bounded removal then runs
+    // with no handle open. `finish` proves the folder is gone, or re-raises
+    // the body's own failure once it is.
+    if let Some(estate) = outcome_context.estate.as_ref() {
+        estate.closer().close().await;
+    }
+    dir.finish(outcome);
 }
 
 /// The recording's side effects: the registry entry, the files, the estate
