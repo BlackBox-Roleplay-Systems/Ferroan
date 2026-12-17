@@ -2090,7 +2090,13 @@ impl ContactLaw {
     /// A body's create-time carry of its contact record, as `AddBody` makes
     /// it (`JoltPhysicsBackend.cs` 2157, 2168, Pin9): no touch yet, no
     /// sleep yet, asleep until the first drain says otherwise, not a
-    /// marker. Every create path calls this beside its `set_wants`.
+    /// marker. Every create path calls this beside its `set_wants` but one:
+    /// the delink (`delink_prim`), which creates the part's own body without
+    /// either. That one is main's behaviour and not this row's, and it is
+    /// unobservable for both records — a body with no record answers `false`
+    /// from [`Self::body_had_contact`] and from `wants`, which is the word a
+    /// fresh record answers too (no touch, no sleep, asleep) — so
+    /// docs/found/Q162.md records the gap rather than this row closing it.
     fn carry_stamp(&self, body: u32) {
         self.stamps_lock().insert(
             body,
@@ -48779,6 +48785,114 @@ mod tests {
             !marked_car,
             "the car a query marker sits inside reports no contact to its \
              ground check, while the control beside it stamps"
+        );
+    }
+
+    /// Q162 (P3.20c): the marker's record dies with the marker's body, as
+    /// `RemoveBody` removes one (`JoltPhysicsBackend.cs` 2241, Pin9) and as
+    /// every other destroy here retires a body id (`retire_wants`, the weld
+    /// sync and the compound rebuild). The second self-review round asked for a
+    /// witness of this call on the ground that it is "the only guard that
+    /// stops a recycled body id inheriting `marker: true` and being skipped by
+    /// the contact stamp".
+    ///
+    /// The premise does not hold, and docs/found/Q162.md carries the
+    /// measurement: Jolt 5.6.0's `BodyManager` does recycle the slot **index**
+    /// a destroy frees (`BodyManager.cpp` 240-247, the source
+    /// `oxijolt-sys` 1.6.0 vendors), but every body that takes an index is
+    /// given the next per-index sequence number (`GetNextSequenceNumber`,
+    /// `BodyManager.h` 320) and the id this table is keyed by is the pair
+    /// (`mID = BodyID(idx, seq_no)`, `BodyManager.cpp` 270-271), so a reused
+    /// slot answers a different id. Measured across six destroys and eight
+    /// creates in this crate as well: no id came back, and the two bodies that
+    /// did take a recycled index carried it at a bumped sequence
+    /// (`0x01000001` and `0x01000002` against the marker's `0x02800000`).
+    ///
+    /// What the test therefore witnesses is the lifecycle the pin keeps and
+    /// the destroy's own comment claims, read through the same law the contact
+    /// callback reads: the record is a marker's while the character stands and
+    /// is gone once it does not, so dropping the call reddens the second
+    /// assert (docs/found/Q162.md, the table's seventeenth row, M17). The
+    /// third read is the case the round proposed — an ordinary body placed
+    /// after the marker died — and it answers both words the round's premise
+    /// needs: a different id, and not a marker's.
+    #[test]
+    fn the_character_marker_record_dies_with_its_body() {
+        let _hold = hold_jolt();
+        let (marker, placed, placed_is_marker, gone) = run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [128.0, 128.0, 34.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.87,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 7,
+            };
+            let handle = scene.add_character(&desc).expect("the character");
+            let marker = scene
+                .character_states()
+                .expect("the states")
+                .first()
+                .map(|state| state.marker_body)
+                .unwrap_or(0);
+            assert_ne!(marker, 0, "the character carries its marker");
+            let is_marker = |scene: &mut RegionScene, id: u32| {
+                scene.sink.law().is_some_and(|law| law.is_marker(id))
+            };
+            // The control: the create carried a marker's record (3116).
+            assert!(
+                is_marker(scene, marker),
+                "the character's marker body holds no marker record"
+            );
+            scene.remove_character(handle).expect("the removal");
+            let gone = !is_marker(scene, marker);
+            // An ordinary body placed where the marker stood.
+            let prim = ScenePrim {
+                local: 9401,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5, 0.25, 0.1],
+                }),
+                position: [128.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 9401,
+                friction: 0.6,
+                restitution: 0.5,
+                rotation_axis_locks: 0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim]), 1);
+            let placed = scene.prims[&9401].id;
+            let placed_is_marker = is_marker(scene, placed);
+            Ok((marker, placed, placed_is_marker, gone))
+        });
+        assert!(
+            gone,
+            "the removal left the marker's record in the table, which `RemoveBody` \
+             does not (2241)"
+        );
+        assert_ne!(
+            placed, marker,
+            "the body placed after the marker died took the marker's id, which \
+             Jolt's per-index sequence number does not allow"
+        );
+        assert!(
+            !placed_is_marker,
+            "a body at the marker's old slot reads as a marker"
         );
     }
 
