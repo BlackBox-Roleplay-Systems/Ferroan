@@ -678,6 +678,14 @@ pub enum SceneCall {
         position: [f32; 3],
         handle: u64,
     },
+    /// `EstateOwnerMessage` with the method `getinfo` (Q715,
+    /// LLClientView.cs 11024–11029): the viewer opened the region's estate
+    /// floater and asks for its detail. `invoice` is the packet's
+    /// `MethodData.Invoice`, which the reply carries back unchanged. One post,
+    /// no answer: the region gates it on `CanIssueEstateCommand` and the frame
+    /// queues the `estateupdateinfo` packet and the four `setaccess` lists onto
+    /// this viewer's own feed, so a refused post waits on nothing.
+    EstateInfoRequest { invoice: Uuid },
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -1612,6 +1620,25 @@ impl State {
                 // circuit does not model; the task outbox carries it as it
                 // carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
                 AvatarPacket::RegionHandshake(packet) => encode_payload(packet.as_ref())?,
+                // `ClientSendDetailedEstateData` (Q715): the estate floater's
+                // reply, one packet at a time, reliable and zero-coded as the
+                // template marks 260 and as both builders' `OutPacket` on the
+                // task category writes it (`LLClientView.cs` 6563 and 6724).
+                // `SendEstateList` sets `AgentData.SessionID = SessionId`
+                // (6519) and `SendDetailedEstateData` sets no agent id and no
+                // session (6698-6701), so the two are told apart by the method
+                // name the pin's own builders write, and only the `setaccess`
+                // packets take this circuit's session. The frame holds no
+                // viewer's session, as it holds none for `RegionInfo`.
+                AvatarPacket::EstateOwnerMessage(packet) => {
+                    let mut stamped = (**packet).clone();
+                    if stamped.method_data.method.as_slice()
+                        == ferroan_scene::estate_floater::METHOD_SET_ACCESS
+                    {
+                        stamped.agent_data.session_id = self.viewer_session;
+                    }
+                    encode_payload(&stamped)?
+                }
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -3465,12 +3492,25 @@ impl State {
             // job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
+            // Ferroan reproduces the answer and not the log: the crate
+            // carries no logging facade, and a method the switch does not
+            // act on posts nothing here with nothing written. The divergence
+            // `docs/found/Q715.md` records, and it has no wire effect on a
+            // viewer either way.
             // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
             // blocks; `texturecommit` (11092–11094, Q623) posts
-            // the parameterless commit call below, and `getinfo` and
-            // the access cases are later rows. `setregiondebug` (11202–11214,
-            // Q741) is the same shape with three parameter blocks and the same
-            // gate, and posts nothing on fewer than three.
+            // the parameterless commit call below, and the access cases are
+            // later rows. `setregiondebug` (11202–11214, Q741) is the same
+            // shape with three parameter blocks and the same gate, and posts
+            // nothing on fewer than three.
+            //
+            // `getinfo` (Q715) is the pin's next case in the same switch
+            // (11024–11029): it reads only `MethodData.Invoice`, gates on
+            // `CanIssueEstateCommand` and raises `OnDetailedEstateDataRequest`.
+            // The cases are told apart by the method name and each returns,
+            // so a message carries one and never another; the
+            // `setregioninfo` conversion is tried first because it is the
+            // narrower test, and a message that is none posts nothing.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
                 // The method names are mutually exclusive, so each conversion
                 // runs only when the previous one did not match.
@@ -3516,6 +3556,10 @@ impl State {
                     // the parcel and object forwards above do. `post_scene`
                     // would drop the answer's future before it ran.
                     self.forward_region_debug(expect, debug).await?;
+                } else if let Some(invoice) =
+                    crate::estate_owner_message::estate_info_invoice(&message)
+                {
+                    self.post_scene(expect.agent_id, SceneCall::EstateInfoRequest { invoice });
                 }
             }
         } else if packet.id == RequestRegionInfo::ID {
@@ -6789,7 +6833,8 @@ mod tests {
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
-                | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
+                | SceneCall::SoundTrigger { .. }
+                | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
