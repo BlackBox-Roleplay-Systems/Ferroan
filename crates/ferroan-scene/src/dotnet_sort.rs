@@ -41,7 +41,9 @@
 //! pivot, so the right scan stops at slot 0 at the latest. The C# scans carry
 //! no bounds check either; a comparator that is not a total preorder walks one
 //! of them off the end there, and this port would panic on it instead of
-//! answering the `ArgumentException` .NET rethrows.
+//! answering the `ArgumentException` .NET rethrows. Carrying the two ports
+//! rather than sharing one engine, and what would revisit it, is
+//! [D-Q731](../../../docs/decisions/D-Q731-scene-carries-its-own-introsort.md).
 //!
 //! # The shape it keeps
 //!
