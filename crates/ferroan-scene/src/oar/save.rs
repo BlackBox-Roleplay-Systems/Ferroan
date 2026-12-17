@@ -3347,6 +3347,13 @@ mod tests {
     /// nothing would leave the field at 0, and one that charged only some of
     /// the members would leave it short by exactly those. This is the write
     /// side's `the_fetch_charges_every_body_it_retains`.
+    ///
+    /// The figure is then taken a second time out of the archive rather than
+    /// out of the report: the member bodies read back through the gzip and tar
+    /// decoders have to add up to the same total, and the `archive.xml` member
+    /// has to be the control text the report carries. So the control half of
+    /// the expected total is checked against bytes the writer put in the
+    /// stream, not only against the field it reports beside them.
     #[test]
     fn the_write_charges_every_body_it_writes() {
         let mut scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
@@ -3393,6 +3400,35 @@ mod tests {
         // Not zero by default: a writer that never charged would leave the
         // field at 0 and the assertion above is the one that reddens.
         assert_ne!(report.bytes, 0);
+
+        // The same figure taken out of the archive instead of out of the
+        // report: inflate the stream the writer produced, walk the tar, and
+        // add up the member bodies actually in it. This is the half of the
+        // expected total the writer does not hand back — the report's own
+        // control text — so a charge that counted one control file and wrote
+        // another, or counted a body it did not write, reddens here and not
+        // only in the assertion above.
+        let mut raw = Vec::new();
+        flate2::read::MultiGzDecoder::new(out.as_slice())
+            .read_to_end(&mut raw)
+            .unwrap();
+        let members = tar_members(&raw);
+        let in_archive: u64 = members.iter().map(|(_, body)| body.len() as u64).sum();
+        assert_eq!(
+            report.bytes, in_archive,
+            "the archive holds {in_archive} member bytes and the writer charged {}",
+            report.bytes
+        );
+        let written_control = members
+            .iter()
+            .find(|(name, _)| name == CONTROL_FILE_PATH)
+            .map(|(_, body)| body.len())
+            .expect("the archive holds the control file first");
+        assert_eq!(
+            written_control,
+            report.control_file.len(),
+            "the control member the archive holds is not the text the report carries"
+        );
     }
 
     /// The refusal itself, from the writer and not from the helper: at a cap a
