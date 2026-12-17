@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>SitPoseOracle</AssemblyName>
+    <RootNamespace>Ferroan.SitPoseOracle</RootNamespace>
+    <Description>The explicit-target seat pose from the pin's own ScenePresence.HandleAgentSit (Q198, P3.78).</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <!-- Static graph restore drops ProjectReference items on this external tree. -->
+    <RestoreUseStaticGraphEvaluation>false</RestoreUseStaticGraphEvaluation>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs')"
+           Text="Set FerroanRef (or FERROAN_REF) to the reference checkouts root. Missing Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs." />
+  </Target>
+
+  <!-- The pin's own test scene infrastructure, compiled from the pin and not
+       copied: SceneHelpers builds the TestScene, the presence and the test
+       object the pose run drives, exactly as the pin's ScenePresenceSitTests
+       does. It flows in OpenSim.Region.Framework (ScenePresence,
+       SceneObjectPart), BasicPhysics (the physics scene, no native loads) and
+       the services SceneHelpers starts. -->
+  <ItemGroup>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+</Project>
