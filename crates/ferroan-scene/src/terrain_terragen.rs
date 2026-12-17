@@ -69,7 +69,7 @@
 //!   two garbage-tag iterations that land exactly on ALTW, because every
 //!   iteration eats eight bytes and SCAL is sixteen with its tag. A hand-built
 //!   body carries the same block (`fixtures/terrain-terragen/ter-body.bin`),
-//!   and the recording's channel settles the alignment.
+//!     and the recording's channel settles the alignment.
 //! * **ALTW builds the channel, then reads it.** (190-203) builds
 //!   `TerrainChannel(w, h)` — the edges the chunks have set, the default 256
 //!   when no size chunk came — takes `heightScale = ReadInt16() / 65536.0f`
@@ -774,11 +774,11 @@ mod tests {
         let pattern = [
             32767i16, -32768, 32766, -32767, 16384, -16383, 1, -1, 0, 12345, -12346, 30000,
         ];
-        for (i, short) in body[72..].chunks_exact(2).enumerate() {
+        for (i, short) in body[72..].as_chunks::<2>().0.iter().enumerate() {
             let x = i % 16;
             let y = i / 16;
             assert_eq!(
-                i16::from_le_bytes(short.try_into().unwrap()),
+                i16::from_le_bytes(*short),
                 pattern[(x + 3 * y) % pattern.len()],
                 "cell ({x},{y})"
             );
@@ -929,11 +929,11 @@ mod tests {
                 );
             }
         }
-        for (i, short) in rounding[40..].chunks_exact(2).enumerate() {
+        for (i, short) in rounding[40..].as_chunks::<2>().0.iter().enumerate() {
             let x = i % 16;
             let y = i / 16;
             assert_eq!(
-                i16::from_le_bytes(short.try_into().unwrap()),
+                i16::from_le_bytes(*short),
                 tiles[(x + 3 * y) % tiles.len()],
                 "cell ({x},{y})"
             );
@@ -1138,8 +1138,10 @@ mod tests {
         assert_eq!(flat[62..64], 100i16.to_le_bytes(), "the base is 100");
         assert!(
             flat[64..flat.len() - 4]
-                .chunks_exact(2)
-                .all(|s| s == [0, 0]),
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|s| *s == [0u8, 0u8]),
             "every cell is 0"
         );
         assert_save_matches("flat:100", "ter-save-flat.bin", &flat_map(100.0));
@@ -1151,8 +1153,10 @@ mod tests {
         );
         assert!(
             fractional[64..fractional.len() - 4]
-                .chunks_exact(2)
-                .all(|s| s == i16::MAX.to_le_bytes()),
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|s| *s == i16::MAX.to_le_bytes()),
             "every elevation clamps to Int16.MaxValue"
         );
         assert_save_matches(
@@ -1198,13 +1202,15 @@ mod tests {
         // exactly -32768, which the clamp does not touch. Both are in the
         // pin's bytes.
         let ladder_saved = input("ter-save-ladder.bin");
-        let top_at = 64 + 2 * (1 * 16 + 15);
+        // (15,1) sits at 64 + 2 * (1 * 16 + 15), row 1 under the tiling.
+        let top_at = 64 + 2 * (16 + 15);
         assert_eq!(
             i16::from_le_bytes(ladder_saved[top_at..top_at + 2].try_into().unwrap()),
             i16::MAX,
             "the ladder's maximum cell clamps"
         );
-        let bottom_at = 64 + 2 * (1 * 16 + 0);
+        // (0,1) sits at 64 + 2 * (1 * 16 + 0), the same row at column 0.
+        let bottom_at = 64 + 2 * 16;
         assert_eq!(
             i16::from_le_bytes(ladder_saved[bottom_at..bottom_at + 2].try_into().unwrap()),
             i16::MIN,
@@ -1245,11 +1251,11 @@ mod tests {
         // is the map's, all at full round-trip precision.
         let entries = &line[4..];
         assert!(
-            entries.len() % 4 == 0,
+            entries.len().is_multiple_of(4),
             "the elevations line carries whole entries"
         );
         assert_eq!(entries.len() / 4, 10, "the tie map carries ten values");
-        for chunk in entries.chunks_exact(4) {
+        for chunk in entries.as_chunks::<4>().0 {
             let (id, cell) = chunk[0].split_once('=').unwrap();
             assert!(id.starts_with('v'), "{} is not a tie entry", chunk[0]);
             let value = chunk[1].split_once('=').unwrap().1;
