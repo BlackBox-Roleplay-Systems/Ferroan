@@ -141,8 +141,8 @@ internal static partial class Program
         // does not pause, 658-663), the proxy- prefix name (15129-15134) and the
         // 253-unit cut (15137-15140), both YEngine's error (15212-15219) and both
         // `string.Empty` — which are the section's negative controls: a handler
-        // that added the 15 ms where the pin adds none reads a wake here and not
-        // nowhere.
+        // that added the 15 ms where the pin adds none reads a wake here where
+        // the recording reads none.
         ("http-filter",
             "default {\n"
             + "    touch_start(integer n) {\n        llHTTPRequest(\"" + SleepHttpRefusedUrl + "\", [], \"\");\n    }\n"
@@ -832,9 +832,9 @@ internal static partial class Program
     /// `ShoutError` (15114-15118), the proxy- prefix name (15129-15134) and the
     /// 253-unit cut (15137-15140), the last two YEngine's error and both
     /// `string.Empty` — recorded with the throttle either way, so a handler
-    /// that added the 15 ms where the pin adds none reads a wake here and not
-    /// nowhere. The harness's request throttle is the pin's default — the
-    /// per-prim rate stopped at 0 and the burst left at three
+    /// that added the 15 ms where the pin adds none reads a wake here where the
+    /// recording reads none. The harness's request throttle is the pin's default
+    /// — the per-prim rate stopped at 0 and the burst left at three
     /// (`HttpRequestModule.cs` 287-352) — which is why the eight cases cannot
     /// share one harness and run as three harnesses of three, three and two per
     /// chat-throttle state, the six scopes one after the other as the capped
