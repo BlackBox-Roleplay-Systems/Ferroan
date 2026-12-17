@@ -1881,6 +1881,91 @@ mod tests {
         );
     }
 
+    /// Q665 self-review: the road where the session id names neither an item nor
+    /// a folder. Every other worker test that reaches [`move_copy`] serves
+    /// `GETITEM` or `GETFOLDER`, so the folder branch's silent return — the
+    /// pin's own, where `GetItem` answers null at 362 and the `else` at 374 takes
+    /// `GetFolder` at 376, whose null the test at 377 declines to act on: no
+    /// alert, no move, no create-update and no bulk walk, while a user decline
+    /// still forwards at 388 — was unobserved. Measured: turning that return
+    /// into the 358 alert left all twenty-four worker tests green. This drives
+    /// the recording's own `decline-item-missing` case through the worker over a
+    /// trash that is there and a copy that is neither, and compares the call
+    /// order with the recording's, which ends at `recipientMessage` — the
+    /// frame's forward, not the worker's — so a worker that alerted, moved or
+    /// walked, or one that stopped before the folder read, fails here.
+    #[tokio::test]
+    async fn the_recorded_decline_of_a_copy_that_is_neither_item_nor_folder_moves_nothing() {
+        let case = recorded_response_case("decline-item-missing");
+        // The case is the pin's own: nothing answered but the three reads and
+        // the forward. Asserted here so a recording that gained an alert, a
+        // move, a create-update or a bulk folder fails this test instead of
+        // quietly changing what it means.
+        for field in ["agentAlerts", "moved", "createUpdates"] {
+            assert!(
+                case["expected"][field]
+                    .as_array()
+                    .is_some_and(|rows| rows.is_empty()),
+                "the recording's {field} is not empty, so this case is no longer the missing copy"
+            );
+        }
+        assert!(
+            case["expected"]["bulkFolder"].is_null(),
+            "the recording carries no bulk folder for this case"
+        );
+        let actor = fixture_uuid(RECIPIENT_ID);
+        let copy = fixture_uuid(COPY_ID);
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(owned_folder_reply(
+            fixture_uuid(TRASH_ID),
+            Uuid::nil(),
+            14,
+            actor,
+        ));
+        // Neither the item nor the folder is served: both reads answer RESULT
+        // False, the null the connector folds into (536-561 and 630-650).
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&fixture_job(DIALOG_INVENTORY_DECLINED, copy, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            recorded_response_calls(&case),
+            "the pin's decline order for a copy that is neither an item nor a folder"
+        );
+        assert_eq!(
+            mock.methods(),
+            [
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER"
+            ],
+            "and the three reads the recording names, spelled out"
+        );
+        let read = mock.body("GETFOLDERFORTYPE");
+        for code in recorded_folder_type_codes(&case) {
+            assert!(
+                read.split('&').any(|field| field == format!("TYPE={code}")),
+                "the trash read asks for the pin's folder type {code}: {read}"
+            );
+        }
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!(
+                "the pin's missing copy answers no alert, so the worker answers no alert either: {outcome:?}"
+            );
+        };
+        assert!(
+            create_update.is_none(),
+            "no create-update: the recording carries none"
+        );
+        assert!(
+            bulk.is_empty(),
+            "no bulk walk: the recording carries no bulk folder"
+        );
+    }
+
     /// Q665 self-review: the routing itself. [`response_job`] is the only place
     /// that decides which arm a dialog code takes — the pin's 387 test sends
     /// dialog 11 down the decline's trash path, the task decline sharing the
