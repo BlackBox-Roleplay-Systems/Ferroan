@@ -923,9 +923,12 @@ fn the_three_misses_shout_and_the_other_fifty_six_do_not() {
 
 /// The pin's null host, which the harness cannot reach: a part the scene no
 /// longer resolves answers each body's own value before any read — 0, the
-/// empty string, -1, NULL_KEY, the empty string, the empty string and -1 —
-/// with no shout. Every one of the eight has that branch
-/// (`LSLSystemAPI.cs` 5366, 5375, 5433, 5448, 5463, 5474, 5483 and 5497).
+/// empty string, -1, NULL_KEY, NULL_KEY, the empty string, the empty string
+/// and -1, in the order the eight bindings carry. Every one of the eight has
+/// that branch (`LSLSystemAPI.cs` 5366, 5375, 5433, 5448, 5463, 5474, 5484
+/// and 5497), and the two UUID answers are the key's at 5448 and the
+/// creator's at 5463: the desc's and the acquire-time's null host is
+/// `string.Empty` (5474 and 5484), and none of the eight shouts.
 #[test]
 fn the_gone_part_answers_the_pins_null_host() {
     let gone = Uuid::from_u128(0x4470_0fff);
