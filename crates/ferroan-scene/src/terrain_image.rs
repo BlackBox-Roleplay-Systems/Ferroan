@@ -375,18 +375,26 @@ pub fn save_terrain_png(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
 ///
 /// Unlike the GIF and PNG savers this one writes its own format —
 /// `SKEncodedImageFormat.Bmp` at quality 100 (BMP.cs 74) — and a BMP body is
-/// raw pixels behind a header, so what is compared with the pin here is the
-/// bytes themselves where the other two formats can only carry the bitmap
-/// (D263). [`a_bmp_save_writes_the_bytes_the_pins_saver_wrote`] holds this
-/// function's output byte for byte against the body the pin's saver wrote for
-/// the same map, header fields included.
+/// raw pixels behind a header, so the bytes are what gets committed and what
+/// gets held. The pin cannot write them: its Skia carries no BMP encoder,
+/// `Encode` answers null and `data.SaveTo` throws `NullReferenceException`
+/// for every map (TB393), so no pin-written body exists and there are no pin
+/// bytes for a byte comparison to differ from. Ferroan writes the BMP instead
+/// (D267):
+/// `a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them`
+/// holds this function's output byte for byte against the body committed once
+/// as `fixtures/terrain-image/bmp-ferroan-save.bmp`, and the comparison with
+/// the pin is that the pin's own BMP decoder — which exists although its
+/// encoder does not — reads those bytes back to the recorded channel and the
+/// pixel digest the pin's loaders make from its PNG save.
 pub fn save_terrain_bmp(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
     let (width, height, rgba) = grayscale_rgba(map)?;
     // The bitmap every cell of which is opaque (`CreateGrayscaleBitmapFromMap`
     // writes `grays[colorindex]`, and the palette at 277–283 is built with an
     // alpha of 255), so the body carries the three colour channels and the
-    // alpha channel has nothing to say. The recording's `save BMP ladder
-    // decoded` line is what shows what the pin's body decoded to.
+    // alpha channel has nothing to say. The pin's body decoded to nothing,
+    // its save writing no body at all (TB393); the `decode BMP ferroan-save`
+    // line is what shows what the pin's decoder reads from these bytes.
     let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
     // A decoded or built RGBA buffer is always a whole number of pixels, so
     // `as_chunks` leaves no remainder.
