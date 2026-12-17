@@ -1,0 +1,19 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+debug module absent -> True
+debug module present -> True
+debug all-off commands-absent -> disable_physics=False disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug all-off commands-present -> disable_physics=False disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug scripts-only commands-absent -> disable_physics=False disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug scripts-only commands-present -> disable_physics=False disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug collisions-only commands-absent -> disable_physics=False disable_scripts=False disable_collisions=True scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug collisions-only commands-present -> disable_physics=False disable_scripts=False disable_collisions=True scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug physics-only commands-absent -> disable_physics=True disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=True
+debug physics-only commands-present -> disable_physics=True disable_scripts=False disable_collisions=False scripts_before=True scripts_after=True physics_before=True physics_after=False
+debug scripts-and-physics commands-absent -> disable_physics=True disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug scripts-and-physics commands-present -> disable_physics=True disable_scripts=True disable_collisions=False scripts_before=True scripts_after=False physics_before=True physics_after=False
+debug all-on commands-absent -> disable_physics=True disable_scripts=True disable_collisions=True scripts_before=True scripts_after=False physics_before=True physics_after=True
+debug all-on commands-present -> disable_physics=True disable_scripts=True disable_collisions=True scripts_before=True scripts_after=False physics_before=True physics_after=False
+debug options scripts-and-physics -> scripting=False,collisions=True,physics=False
+debug options all-off -> scripting=True,collisions=True,physics=True
