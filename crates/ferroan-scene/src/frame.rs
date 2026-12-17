@@ -214,6 +214,12 @@ use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 // The figures the region's status layer publishes (Q700).
 pub use crate::sim_stats::StatsSnapshot;
 
+// Q795a: the areas that moved out of this file, one child module per area.
+// Each holds its own `impl` block for the type it serves, with its tests
+// beside it. The measurement behind the split and the rest of the map are in
+// docs/found/Q795.md.
+mod scene_open;
+
 // The face and link selectors the Q505 render-material bindings answer with
 // (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
 // the pin). The handlers cite them where the pin's bodies do.
@@ -1442,188 +1448,63 @@ pub(crate) struct InertiaObservation {
 }
 
 pub(crate) enum Request {
-    CameraReply {
+    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
+    /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
+    /// The answer is `None` when the NPC module is off, which is the
+    /// registration gate of `AddRegion` (`NPCModule.cs` 78–82): a region with
+    /// no `[NPC]` section has no `INPCModule`, so no create path exists and
+    /// nothing is seated.
+    AddNpc {
         agent: Uuid,
-        viewer: u32,
-        ray: ferroan_physics::CameraReply,
-    },
-    Height {
-        x: f32,
-        y: f32,
-        reply: oneshot::Sender<f32>,
-    },
-    Layers {
-        reply: oneshot::Sender<Vec<TerrainLayer>>,
-    },
-    Read {
-        agent: Uuid,
+        pose: Presence,
         reply: oneshot::Sender<Option<Presence>>,
     },
-    ViewerGod {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<bool>>,
-    },
-    Motion {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<Motion>>,
-    },
-    Frames {
-        reply: oneshot::Sender<u64>,
-    },
-    /// The pose from the latest physics heartbeat. Empty until the first tick.
+    /// Rewind the region-start stamp so the autoreturn sweep sees a region
+    /// that started `seconds` ago (Q707). Test-only: a box the region
+    /// admitted at startup carries no `Rezzed` entry, and the sweep measures
+    /// its age against this stamp.
     #[cfg(test)]
-    PhysicsPose {
-        reply: oneshot::Sender<Pose>,
+    AgeRegionStart {
+        seconds: i64,
+        reply: oneshot::Sender<()>,
     },
-    /// The console `physics` key. `bool.TryParse` on `token` sets the flag.
-    SetPhysics {
-        token: String,
+    /// One presence's animation state, for the scene-call replay test
+    /// (Q476). Test-only.
+    #[cfg(test)]
+    AgentAnimations {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<AgentAnimationState>>,
+    },
+    /// One presence's stored speed modifier, in its float bits, for the
+    /// osSetSpeed and osSetOwnerSpeed replay test (Q533). Test-only. The bits
+    /// and not the float: the recording carries the value's own text and the
+    /// compare must tell a NaN the call stored from a NaN no call touched,
+    /// which `f32` equality cannot.
+    #[cfg(test)]
+    AgentSpeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<u32>>,
+    },
+    /// `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152),
+    /// the region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287,
+    /// 20164 and 21741; `OSSL_Api.cs` 3840). `None` reads the stored value back.
+    AllowDamage {
+        allow_damage: Option<bool>,
         reply: oneshot::Sender<bool>,
     },
-    /// The flag without changing it. The estate path reads this when the
-    /// commands module is absent.
-    PhysicsFlag {
+    /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
+    /// AllowGodFunctions` (D222, Q496), checked by the region's config.
+    /// `llSetObjectPermMask` reads it before the administrator rule.
+    AllowGodFunctions {
+        allow: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
+    /// A missing row leaves the pin's initializer, true. `Some` installs the
+    /// value and `None` reads the stored one back, as `AllowDamage` does.
+    AllowLandResell {
+        allow: Option<bool>,
         reply: oneshot::Sender<bool>,
-    },
-    /// One script ray for the next simulate. The answer waits for that step.
-    QueueRay {
-        reply: oneshot::Sender<Result<RayReply, Refusal>>,
-    },
-    /// One body inserted before the next simulate. The answer is the view
-    /// after that step.
-    QueueBody {
-        placed: PlacedBody,
-        reply: oneshot::Sender<Result<StepView, Refusal>>,
-    },
-    /// Count one ray that simulate has not taken. Tests only.
-    #[cfg(test)]
-    NotePendingRay {
-        reply: oneshot::Sender<u32>,
-    },
-    /// The rays still waiting. Tests only.
-    #[cfg(test)]
-    PendingRays {
-        reply: oneshot::Sender<u32>,
-    },
-    /// The pose of the last heartbeat that answered held work. Tests only.
-    #[cfg(test)]
-    HeldAnsweredPose {
-        reply: oneshot::Sender<Option<Pose>>,
-    },
-    /// `Physics::sample` on the worker. Tests only. Skipping the heartbeat
-    /// must not stop this reply.
-    #[cfg(test)]
-    SamplePhysics {
-        reply: oneshot::Sender<Result<Pose, Refusal>>,
-    },
-    /// The water plane the worker's scene stores. Tests only: the region
-    /// entry reads back what `SetWaterLevel` pushes (`JoltScene.cs` 3691-3695).
-    #[cfg(test)]
-    SceneWaterHeight {
-        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
-    },
-    /// The height the worker's retained field reads at region XY. Tests only:
-    /// the startup map is checked through the scene-owned field, as
-    /// `TerrainHeightAt` reads it (`JoltScene.cs` 195-210). The frame runs
-    /// the terrain tick (Q382), and it stores the row only: the tick's
-    /// `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949-960) has no
-    /// Ferroan counterpart (Q217).
-    #[cfg(test)]
-    SceneTerrainHeight {
-        x: f32,
-        y: f32,
-        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
-    },
-    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571)
-    /// over the worker's readouts for the group's parts. Tests only: Q530's
-    /// OSSL bodies are what call it in a region, as `SceneWaterHeight` waits
-    /// for the region's read-back. `None` is an unknown or hidden part.
-    #[cfg(test)]
-    GetInertiaData {
-        local_id: u32,
-        reply: oneshot::Sender<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
-    },
-    /// Tests only: the stored override at one root and the forwards the
-    /// hand-offs have made, so a `SetInertiaData` post's store and forward
-    /// are observed rather than inferred from the get's answer. The run loop
-    /// answers it after it has drained every post made before the call and
-    /// handed the queue to the worker.
-    #[cfg(test)]
-    InertiaState {
-        root: u32,
-        reply: oneshot::Sender<InertiaObservation>,
-    },
-    /// Tests only: write one cell of the frame's own heightmap through the
-    /// frame thread, the way a terrain edit will when P5.18k (Q624) lands —
-    /// no production path taints the running map yet, and the terrain check
-    /// and tick wiring (Q382) is observed through it. The cell taints its
-    /// 16 m patch as `TerrainData`'s indexer does.
-    #[cfg(test)]
-    TaintTerrain {
-        x: i32,
-        y: i32,
-        value: f32,
-        reply: oneshot::Sender<()>,
-    },
-    /// The serve ended. `owner` removes only that generation's presence.
-    /// `None` removes whatever is seated.
-    Remove {
-        agent: Uuid,
-        owner: Option<Uuid>,
-        reply: oneshot::Sender<Option<Leaving>>,
-    },
-    /// A viewer's feed. The answer is the avatar's local id.
-    Attach {
-        agent: Uuid,
-        link: ViewerLink,
-        reply: oneshot::Sender<u32>,
-    },
-    /// Seat a login pose for chat. The actor waits for the arrival.
-    /// An existing child agent keeps its pose. `owner` is the circuit generation.
-    Pose {
-        agent: Uuid,
-        pose: Presence,
-        owner: Uuid,
-        reply: oneshot::Sender<Presence>,
-    },
-    /// Seat a neighbour view child at the posted start. No physics actor and
-    /// no `made_child`: the first `SendInitialData` still runs.
-    ViewChild {
-        agent: Uuid,
-        pose: Presence,
-        owner: Uuid,
-        reply: oneshot::Sender<Presence>,
-    },
-    /// `IncomingUpdateChildAgent(AgentPosition)` for a seated agent.
-    /// `None` is a missing presence or a non-finite child position.
-    ChildPosition {
-        agent: Uuid,
-        update: ChildViewUpdate,
-        reply: oneshot::Sender<Option<ChildViewStored>>,
-    },
-    /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
-    /// attached. The position stays where it is.
-    MakeChild {
-        agent: Uuid,
-        reply: oneshot::Sender<()>,
-    },
-    /// The stored pose and the child and actor flags.
-    Seat {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<Seat>>,
-    },
-    /// An arrival: the record with an actor at rest, or this pose when
-    /// there is no record yet, turned to the look the arrival packet sends.
-    Arrive {
-        agent: Uuid,
-        pose: Presence,
-        look_at: [f32; 3],
-        reply: oneshot::Sender<Presence>,
-    },
-    /// The parcel element after `AgentMovementComplete`.
-    InitialLand {
-        agent: Uuid,
-        reply: oneshot::Sender<()>,
     },
     /// `sendClientInitialLandInfo`'s overlay for an arrival, built from the
     /// map the frame holds now (Q647): the pin's `SendParcelOverlay` reads the
@@ -1636,13 +1517,383 @@ pub(crate) enum Request {
         members: std::collections::BTreeSet<Uuid>,
         reply: oneshot::Sender<Vec<crate::parcels::OverlayPacket>>,
     },
-    /// Whether the live parcel map still holds this local id, for the
-    /// `ParcelPropertiesUpdate` cap's land-list lookup (Q660): the pin reads
-    /// `m_landList` on the HTTP thread (LandManagementModule.cs 2125-2136),
-    /// and the id set is what a subdivide or a join moves, so the answer
-    /// comes from the map the frame holds now, not the load-time copy.
-    ParcelKnown {
-        local_id: i32,
+    /// An arrival: the record with an actor at rest, or this pose when
+    /// there is no record yet, turned to the look the arrival packet sends.
+    Arrive {
+        agent: Uuid,
+        pose: Presence,
+        look_at: [f32; 3],
+        reply: oneshot::Sender<Presence>,
+    },
+    /// A viewer's feed. The answer is the avatar's local id.
+    Attach {
+        agent: Uuid,
+        link: ViewerLink,
+        reply: oneshot::Sender<u32>,
+    },
+    /// The baked terrain row read back (Q624): what the install above left in
+    /// `scene.baked` — the store's `bakedterrain` row when it had one, the
+    /// startup map's copy otherwise. A read-back so the region-side install in
+    /// `load_terrain` is observable, the way `Layers` reads the terrain.
+    BakedTerrain {
+        reply: oneshot::Sender<Option<Heightmap>>,
+    },
+    /// The outfit names saved under one owner from the session's reverse map
+    /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
+    BotOutfits {
+        owner: Uuid,
+        reply: oneshot::Sender<Vec<String>>,
+    },
+    /// The session's record for one bot (Q631): `BotManager.IsBot` (576–580)
+    /// and `GetBotOwner` (590–594) read it, and so does the pin's
+    /// `GetBotWithPermission` (276–282). The answer is `None` for an id the
+    /// session does not hold.
+    BotState {
+        bot: Uuid,
+        reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
+    },
+    /// The buy worker's prim-side removal (Q711): the task items the contents
+    /// move created in the buyer's folder leave the root prim, as
+    /// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028–2047)
+    /// leaves them, and the root's full update is offered once for the
+    /// removals. No answer: the removal is the move's tail and the worker's
+    /// follow-up packets do not wait on it.
+    BuyRemoveItems {
+        root: u32,
+        item_ids: Vec<Uuid>,
+    },
+    /// The buy worker's delivery post (Q711): the alerts and the
+    /// `SendInventoryUpdate` packets one copy or contents buy owes the buyer,
+    /// in the pin's order — the move's per-item transfer alerts, then the
+    /// folder updates. The frame delivers both to the buyer's viewer; a
+    /// viewer that is gone drops them, as `OutPacket` to a closed client
+    /// does. No answer: the worker does not wait on the delivery.
+    BuyResults {
+        buyer: Uuid,
+        alerts: Vec<String>,
+        packets: Vec<ferroan_protocol::msgs::InventoryDescendents>,
+    },
+    CameraReply {
+        agent: Uuid,
+        viewer: u32,
+        ray: ferroan_physics::CameraReply,
+    },
+    /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
+    /// the frame reads the region's two stored terraforming limits and runs the
+    /// same write. The reply is the same as [`Request::WriteWater`]'s.
+    ChangeWaterHeight {
+        height: f32,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
+    /// The last enable saw at least one neighbour other than this region.
+    ChildKnown {
+        agent: Uuid,
+        others: bool,
+    },
+    /// `IncomingUpdateChildAgent(AgentPosition)` for a seated agent.
+    /// `None` is a missing presence or a non-finite child position.
+    ChildPosition {
+        agent: Uuid,
+        update: ChildViewUpdate,
+        reply: oneshot::Sender<Option<ChildViewStored>>,
+    },
+    /// The region finished one settle-bearing child pass.
+    ChildSettled {
+        agent: Uuid,
+        epoch: u64,
+        committed: bool,
+    },
+    Complete {
+        agent: Uuid,
+        hop: HopReturn,
+        reply: oneshot::Sender<Presence>,
+    },
+    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
+    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
+    /// The answer is the bot's id, or `None` on a refusal — the NPC module off,
+    /// an outfit name past the bound the door charges, or a `CreateNPC`
+    /// refusal, which is the pin's one failure reason (535–539).
+    CreateBot {
+        input: crate::bot::BotCreate,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// `NPCModule.CreateNPC` (`NPCModule.cs` 151–244), the whole create (Q628):
+    /// the cap gate, the agent-id collision refusal, the seat `AddNewAgent`
+    /// makes, the arrival `CompleteMovement` gives it, the attachments door the
+    /// arrival rez's through, and the module's in-memory record. The answer is
+    /// the agent id, or `None` on a refusal — the pin's `return UUID.Zero`
+    /// (165, 175, 193).
+    CreateNpc {
+        input: crate::npc::NpcCreate,
+        reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// The crossing worker's answer for one crossing. `crossed` is a
+    /// successful `CreateObject`.
+    CrossDone {
+        root: u32,
+        crossed: bool,
+    },
+    /// `ScenePresence.ApplyDamage` for one presence (5818–5855), run on the frame
+    /// thread beside the state it writes. The answer is what the viewer was told,
+    /// or `None` when the guard, an empty batch or the bound took it.
+    Damage {
+        agent: Uuid,
+        batch: DamageBatch,
+        announce: bool,
+        /// The thread that raised the damage, captured where the request is built
+        /// and not on the frame thread that answers it (`PhloxEngine.cs` 1877's
+        /// script-thread skip).
+        caller: ThreadId,
+        reply: oneshot::Sender<Option<DamageOutcome>>,
+    },
+    /// The delivery the two script events go through (`EventManager.cs` 2513 and
+    /// 2527, subscribed by `PhloxEngine.cs` 456–457). `None` removes it, which
+    /// leaves the door with the pin's null-handler case.
+    DamageListener {
+        listener: Option<Arc<dyn DamageListener>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628):
+    /// `CloseAgent`, then the record's removal. The answer is whether the NPC
+    /// was there to close.
+    DeleteNpc {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    Departure {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Departure>>,
+    },
+    /// Stop counting a rezzed script. The reply is whether it was counted.
+    DerezScript {
+        id: u64,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The resolved `[Dwell]` section, installed before logins (Q654):
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
+    /// before the first client.
+    DwellModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// One dynamic-texture request (Q604): the frame's manager runs the
+    /// pin's `DynamicTextureModule` over the scene the frame owns and
+    /// answers the id the call returned. The `os*` bodies that call it are
+    /// P4.S16's (Q524, Q525); this is the module they enter.
+    DynamicTexture {
+        req: crate::dynamic_texture::DynamicTextureRequest,
+        reply: oneshot::Sender<crate::dynamic_texture::DynamicTextureAnswer>,
+    },
+    /// The permissions module's mode the parcel edit gate reads (Q647), which
+    /// the region folds from `StaffPermissions`. `Some` installs the mode and
+    /// `None` reads the stored one back, as `AllowLandResell` does.
+    EditPermissions {
+        mode: Option<PermissionMode>,
+        reply: oneshot::Sender<PermissionMode>,
+    },
+    /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
+    /// region name, the two map-tile coordinates the four setters' filter
+    /// compares against, and the estate settings' three printed fields.
+    EstateConsole {
+        reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
+    },
+    /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
+    /// (Q715): the estate floater's `estateupdateinfo` packet and the four
+    /// `setaccess` lists to **one** client — the one that opened the floater,
+    /// not every client the way `SendRegionInfoPacketToAll` reaches. The reply
+    /// carries how many packets were offered.
+    EstateFloater {
+        agent: Uuid,
+        invoice: Uuid,
+        reply: oneshot::Sender<usize>,
+    },
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
+    /// forwarded to the worker, in call order. Test-only: the seam stores the
+    /// flag nowhere (P3.88, Q575), so this record is the observation that the
+    /// handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    FloatOnWaterForwarded {
+        reply: oneshot::Sender<Vec<(u32, bool)>>,
+    },
+    /// `RegionSettings.ObjectBonus`, `RegionInfo.ObjectCapacity`, the region
+    /// flags and `EstateSettings.TaxFree` for every later element.
+    /// `[Startup] enableflyslow`, checked by the region's config.
+    FlySlow {
+        fly_slow: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `Backup(true)`. The batch is collected here. The region task writes it.
+    ForcedBackup {
+        reply: oneshot::Sender<crate::persist::BackupBatch>,
+    },
+    Frames {
+        reply: oneshot::Sender<u64>,
+    },
+    /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571)
+    /// over the worker's readouts for the group's parts. Tests only: Q530's
+    /// OSSL bodies are what call it in a region, as `SceneWaterHeight` waits
+    /// for the region's read-back. `None` is an unknown or hidden part.
+    #[cfg(test)]
+    GetInertiaData {
+        local_id: u32,
+        reply: oneshot::Sender<Result<Option<crate::PhysicsInertia>, ferroan_physics::NativeError>>,
+    },
+    /// The module's own refusal of an offered bucket, and a refused give's
+    /// text: `SendAgentAlertMessage(text, false)` to the sender
+    /// (`InventoryTransferModule.cs` 174, 221 and 234).
+    GiveAlert {
+        agent: Uuid,
+        text: String,
+    },
+    /// One admitted offer's answer, posted by the region's give worker with the
+    /// job it took. No answer: the worker does not wait on the delivery, as
+    /// [`Self::inventory_create_update`] does not.
+    GiveDone {
+        job: inventory_transfer::GiveJob,
+        outcome: inventory_transfer::GiveOutcome,
+    },
+    /// Install the sink a given copy's bulk-update element is queued through,
+    /// beside [`Request::ParcelOut`].
+    GiveOut {
+        send: GiveSender,
+        reply: oneshot::Sender<()>,
+    },
+    /// The folder give's presence gate for one agent (Q626): the module reads
+    /// `Scene.GetScenePresence(recipientID)` once at 167 and the copy worker
+    /// asks the same at 211 before it sends the folder's bulk update. Unlike
+    /// [`Self::IarPresent`] this gate has no child-agent check — 167 is a bare
+    /// `GetScenePresence`, and a child agent is a presence there.
+    GivePresent {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    Height {
+        x: f32,
+        y: f32,
+        reply: oneshot::Sender<f32>,
+    },
+    /// The pose of the last heartbeat that answered held work. Tests only.
+    #[cfg(test)]
+    HeldAnsweredPose {
+        reply: oneshot::Sender<Option<Pose>>,
+    },
+    /// Tests hold the rez follow-up so a drain can see the first block alone.
+    #[cfg(test)]
+    HoldRezFollow {
+        hold: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// The walk's bulk-update packets for one loaded owner (Q683), posted
+    /// by the region's IAR drive. No answer: the drive does not wait on
+    /// the delivery, as the copy worker does not on its create-update. The
+    /// frame re-checks the pin's presence gate at delivery.
+    IarBulkUpdate {
+        agent: Uuid,
+        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
+    },
+    /// The IAR drive's presence gate for one agent (Q683): the pin's
+    /// `UpdateClientWithLoadedNodes` asks `GetScenePresence` and checks
+    /// `!IsChildAgent` before it pushes, so the drive asks the same before
+    /// it reads folder contents.
+    IarPresent {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `RegionInfo.RegionSettings.RegionUUID` for an outgoing instant message,
+    /// installed beside [`Request::ParcelRegion`].
+    ImRegion {
+        region_id: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests only: the stored override at one root and the forwards the
+    /// hand-offs have made, so a `SetInertiaData` post's store and forward
+    /// are observed rather than inferred from the get's answer. The run loop
+    /// answers it after it has drained every post made before the call and
+    /// handed the queue to the worker.
+    #[cfg(test)]
+    InertiaState {
+        root: u32,
+        reply: oneshot::Sender<InertiaObservation>,
+    },
+    /// The parcel element after `AgentMovementComplete`.
+    InitialLand {
+        agent: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// `[Startup] UseSceneBackup` and the persistence window.
+    InstallBackup {
+        policy: crate::persist::BackupPolicy,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the instant-message door (Q369), or remove it with `None`.
+    InstantMessageDoor {
+        door: Option<Arc<dyn InstantMessageDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Parsed interest settings. Culling is on only when the ini asks for it
+    /// and the viewer object cache is off.
+    Interest {
+        settings: CullSettings,
+        reply: oneshot::Sender<()>,
+    },
+    /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
+    /// region's copy worker after the item was added
+    /// (`InventoryAccessModule.cs` 623–640). The frame resolves the recipient
+    /// — the deleter when it owns the item, the item owner's presence
+    /// otherwise — and seats the packet. No answer: the worker does not wait
+    /// on the delivery.
+    InventoryCreateUpdate {
+        deleter: Uuid,
+        item: crate::create_update::CreateUpdateItem,
+    },
+    /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
+    /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
+    /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
+    /// writes the flag through this and the parcel half is a gap
+    /// (`docs/found/Q572.md`).
+    Invulnerable {
+        agent: Uuid,
+        invulnerable: bool,
+        reply: oneshot::Sender<()>,
+    },
+    Layers {
+        reply: oneshot::Sender<Vec<TerrainLayer>>,
+    },
+    /// `Scene.LegacySitOffsets` (`Scene.cs` 236, `[Startup] LegacySitOffsets`,
+    /// checked by the region's config): the seated pose lifts the seat by the
+    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
+    LegacySitOffsets {
+        legacy_sit_offsets: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
+    /// attached. The position stays where it is.
+    MakeChild {
+        agent: Uuid,
+        reply: oneshot::Sender<()>,
+    },
+    /// The resolved `[Economy]` section, installed before logins (Q614).
+    MoneyConfig {
+        config: crate::money::MoneyModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
+    Motion {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Motion>>,
+    },
+    /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
+    /// the record check, the presence lookup, the seated and ground-sitting
+    /// refusals, and `ScenePresence.MoveToTarget` (3229–3306) — the extent
+    /// clamp, the terrain lift, the fly rule, the speed and the one synchronous
+    /// `HandleMoveToTargetUpdate` (3077–3210) / `AddNewMovement` (3997–4060)
+    /// pair. The answer is whether the module moved the NPC. The terrain the
+    /// lift reads is this frame's map, as the teleport landing rule reads it.
+    MoveToTarget {
+        agent: Uuid,
+        pos: [f32; 3],
+        no_fly: bool,
+        land_at_target: bool,
+        running: bool,
         reply: oneshot::Sender<bool>,
     },
     /// A hop away reached its destination.
@@ -1651,14 +1902,44 @@ pub(crate) enum Request {
         away: MovedAway,
         reply: oneshot::Sender<()>,
     },
-    Places {
-        agents: Vec<Uuid>,
-        reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
+    /// Count one ray that simulate has not taken. Tests only.
+    #[cfg(test)]
+    NotePendingRay {
+        reply: oneshot::Sender<u32>,
     },
-    /// The stored prim for one object say. The caller blocks on `reply`.
-    ObjectSay {
-        source: Uuid,
-        reply: Sender<Option<([f32; 3], String, Uuid)>>,
+    /// One notecard fetch job's answer, posted by the region's notecard
+    /// worker with the job it took (Q375). The frame caches the card and
+    /// fans the answer out to the asker's prim's scripts, or shouts the
+    /// fetch's failure. No answer: the worker does not wait on the delivery,
+    /// as [`Self::give_done`] does not.
+    NotecardFetched {
+        job: NotecardJob,
+        fetch: NotecardFetch,
+    },
+    /// The resolved `[NPC]` section, installed before logins (Q627).
+    NpcConfig {
+        config: crate::npc::NpcModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
+    /// `NPCModule.Sit` (`NPCModule.cs` 329–340) for one NPC (Q629): the record
+    /// check, the presence lookup, and the server-side sit the module calls —
+    /// `HandleAgentRequestSit` (3569–3605), `SendSitResponse` (3483–3567) and
+    /// `HandleAgentSit` (3795–3941) — with the module's zero offset and the
+    /// identity orientation. The answer is whether the module ran the sit, not
+    /// whether the NPC seated: the pin answers true once the call returns
+    /// (340), whatever it decided.
+    NpcSit {
+        agent: Uuid,
+        part: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `NPCModule.Stand` (`NPCModule.cs` 364–375) for one NPC (Q629): the
+    /// record check, the presence lookup and `ScenePresence.StandUp`
+    /// (3334–3436), which clears the seat and sends the stand block. The answer
+    /// is whether the module ran the stand.
+    NpcStand {
+        agent: Uuid,
+        reply: oneshot::Sender<bool>,
     },
     /// One typed object chat line (Q364): the caller blocks on `reply`, and
     /// the frame thread resolves the part, applies the API cut and returns the
@@ -1687,592 +1968,15 @@ pub(crate) enum Request {
         op: crate::media_write::MediaWrite,
         reply: oneshot::Sender<Result<(), crate::media_write::MediaError>>,
     },
-    Teleport {
+    /// The stored prim for one object say. The caller blocks on `reply`.
+    ObjectSay {
+        source: Uuid,
+        reply: Sender<Option<([f32; 3], String, Uuid)>>,
+    },
+    /// `RequestMultipleObjects`. The answer follows the queued full updates.
+    Objects {
         agent: Uuid,
-        request: LocalTeleport,
-        reply: oneshot::Sender<TeleportStored>,
-    },
-    Complete {
-        agent: Uuid,
-        hop: HopReturn,
-        reply: oneshot::Sender<Presence>,
-    },
-    Departure {
-        agent: Uuid,
-        reply: oneshot::Sender<Option<Departure>>,
-    },
-    /// The crossing worker's answer for one crossing. `crossed` is a
-    /// successful `CreateObject`.
-    CrossDone {
-        root: u32,
-        crossed: bool,
-    },
-    /// The region finished one settle-bearing child pass.
-    ChildSettled {
-        agent: Uuid,
-        epoch: u64,
-        committed: bool,
-    },
-    /// The last enable saw at least one neighbour other than this region.
-    ChildKnown {
-        agent: Uuid,
-        others: bool,
-    },
-    /// Install the sink that queues `ParcelProperties`.
-    ParcelOut {
-        send: ParcelSender,
-        reply: oneshot::Sender<()>,
-    },
-    /// `RegionSettings.ObjectBonus`, `RegionInfo.ObjectCapacity`, the region
-    /// flags and `EstateSettings.TaxFree` for every later element.
-    /// `[Startup] enableflyslow`, checked by the region's config.
-    FlySlow {
-        fly_slow: bool,
-        reply: oneshot::Sender<()>,
-    },
-    /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
-    /// AllowGodFunctions` (D222, Q496), checked by the region's config.
-    /// `llSetObjectPermMask` reads it before the administrator rule.
-    AllowGodFunctions {
-        allow: bool,
-        reply: oneshot::Sender<()>,
-    },
-    /// `Scene.LegacySitOffsets` (`Scene.cs` 236, `[Startup] LegacySitOffsets`,
-    /// checked by the region's config): the seated pose lifts the seat by the
-    /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
-    LegacySitOffsets {
-        legacy_sit_offsets: bool,
-        reply: oneshot::Sender<()>,
-    },
-    /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
-    UseTrashOnDelete {
-        use_trash: bool,
-        reply: oneshot::Sender<()>,
-    },
-    /// One copied item's `UpdateCreateInventoryItem` reply, posted by the
-    /// region's copy worker after the item was added
-    /// (`InventoryAccessModule.cs` 623–640). The frame resolves the recipient
-    /// — the deleter when it owns the item, the item owner's presence
-    /// otherwise — and seats the packet. No answer: the worker does not wait
-    /// on the delivery.
-    InventoryCreateUpdate {
-        deleter: Uuid,
-        item: crate::create_update::CreateUpdateItem,
-    },
-    /// The IAR drive's presence gate for one agent (Q683): the pin's
-    /// `UpdateClientWithLoadedNodes` asks `GetScenePresence` and checks
-    /// `!IsChildAgent` before it pushes, so the drive asks the same before
-    /// it reads folder contents.
-    IarPresent {
-        agent: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// The walk's bulk-update packets for one loaded owner (Q683), posted
-    /// by the region's IAR drive. No answer: the drive does not wait on
-    /// the delivery, as the copy worker does not on its create-update. The
-    /// frame re-checks the pin's presence gate at delivery.
-    IarBulkUpdate {
-        agent: Uuid,
-        packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
-    },
-    /// The module's own refusal of an offered bucket, and a refused give's
-    /// text: `SendAgentAlertMessage(text, false)` to the sender
-    /// (`InventoryTransferModule.cs` 174, 221 and 234).
-    GiveAlert {
-        agent: Uuid,
-        text: String,
-    },
-    /// The folder give's presence gate for one agent (Q626): the module reads
-    /// `Scene.GetScenePresence(recipientID)` once at 167 and the copy worker
-    /// asks the same at 211 before it sends the folder's bulk update. Unlike
-    /// [`Self::IarPresent`] this gate has no child-agent check — 167 is a bare
-    /// `GetScenePresence`, and a child agent is a presence there.
-    GivePresent {
-        agent: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// One admitted offer's answer, posted by the region's give worker with the
-    /// job it took. No answer: the worker does not wait on the delivery, as
-    /// [`Self::inventory_create_update`] does not.
-    GiveDone {
-        job: inventory_transfer::GiveJob,
-        outcome: inventory_transfer::GiveOutcome,
-    },
-    /// One notecard fetch job's answer, posted by the region's notecard
-    /// worker with the job it took (Q375). The frame caches the card and
-    /// fans the answer out to the asker's prim's scripts, or shouts the
-    /// fetch's failure. No answer: the worker does not wait on the delivery,
-    /// as [`Self::give_done`] does not.
-    NotecardFetched {
-        job: NotecardJob,
-        fetch: NotecardFetch,
-    },
-    /// Install the sink a given copy's bulk-update element is queued through,
-    /// beside [`Request::ParcelOut`].
-    GiveOut {
-        send: GiveSender,
-        reply: oneshot::Sender<()>,
-    },
-    /// Install the sink a server-initiated teleport is queued through, beside
-    /// [`Request::ParcelOut`] (Q482c).
-    ServerTeleportOut {
-        send: ServerTeleportSender,
-        reply: oneshot::Sender<()>,
-    },
-    /// One server-initiated teleport (Q482c): the region starts it, as the
-    /// pin's `EntityTransferModule` does for a script's
-    /// `RequestTeleportLocation` / `TeleportClientHome`. The frame checks the
-    /// presence and queues the spec through the installed sink; the circuit
-    /// owns the checks' packets and the sends.
-    ServerTeleport {
-        agent: Uuid,
-        spec: ServerTeleport,
-        reply: oneshot::Sender<Result<(), ServerTeleportRefusal>>,
-    },
-    /// `RegionInfo.RegionSettings.RegionUUID` for an outgoing instant message,
-    /// installed beside [`Request::ParcelRegion`].
-    ImRegion {
-        region_id: Uuid,
-        reply: oneshot::Sender<()>,
-    },
-    /// The buy worker's delivery post (Q711): the alerts and the
-    /// `SendInventoryUpdate` packets one copy or contents buy owes the buyer,
-    /// in the pin's order — the move's per-item transfer alerts, then the
-    /// folder updates. The frame delivers both to the buyer's viewer; a
-    /// viewer that is gone drops them, as `OutPacket` to a closed client
-    /// does. No answer: the worker does not wait on the delivery.
-    BuyResults {
-        buyer: Uuid,
-        alerts: Vec<String>,
-        packets: Vec<ferroan_protocol::msgs::InventoryDescendents>,
-    },
-    /// The buy worker's prim-side removal (Q711): the task items the contents
-    /// move created in the buyer's folder leave the root prim, as
-    /// `RemoveNonCopyTaskItemFromPrim` (`Scene.Inventory.cs` 2028–2047)
-    /// leaves them, and the root's full update is offered once for the
-    /// removals. No answer: the removal is the move's tail and the worker's
-    /// follow-up packets do not wait on it.
-    BuyRemoveItems {
-        root: u32,
-        item_ids: Vec<Uuid>,
-    },
-    /// Parsed interest settings. Culling is on only when the ini asks for it
-    /// and the viewer object cache is off.
-    Interest {
-        settings: CullSettings,
-        reply: oneshot::Sender<()>,
-    },
-    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    /// `SoundModule` values the frame does not own. [`crate::sound::DEFAULT_MAX_DISTANCE`]
-    /// and 0 until the region installs them.
-    Sound {
-        max_distance: f32,
-        region_handle: u64,
-        reply: oneshot::Sender<()>,
-    },
-    /// `RegionSettings.WaterHeight` for later rez placement. A missing row
-    /// leaves [`rez::DEFAULT_WATER_HEIGHT`].
-    WaterHeight {
-        height: f32,
-        reply: oneshot::Sender<()>,
-    },
-    /// `RegionInfo.RegionSettings.AllowDamage` (`RegionSettings.cs` 148–152),
-    /// the region flag the script rows gate damage on (`LSLSystemAPI.cs` 13287,
-    /// 20164 and 21741; `OSSL_Api.cs` 3840). `None` reads the stored value back.
-    AllowDamage {
-        allow_damage: Option<bool>,
-        reply: oneshot::Sender<bool>,
-    },
-    /// The delivery the two script events go through (`EventManager.cs` 2513 and
-    /// 2527, subscribed by `PhloxEngine.cs` 456–457). `None` removes it, which
-    /// leaves the door with the pin's null-handler case.
-    DamageListener {
-        listener: Option<Arc<dyn DamageListener>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// Install the remote-data door (Q443), or remove it with `None`.
-    RemoteDataDoor {
-        door: Option<Arc<dyn RemoteDataDoor>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// Install the instant-message door (Q369), or remove it with `None`.
-    InstantMessageDoor {
-        door: Option<Arc<dyn InstantMessageDoor>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// Install the scene-chat sink (Q364), or remove it with `None`.
-    ScriptChatSink {
-        sink: Option<Arc<dyn ScriptChatSink>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
-    /// is `LandObject.cs` 492–495 and 1018–1045, which reads the region flag and
-    /// the parcel's `AllowDamage`; Ferroan has no land module, so the region
-    /// writes the flag through this and the parcel half is a gap
-    /// (`docs/found/Q572.md`).
-    Invulnerable {
-        agent: Uuid,
-        invulnerable: bool,
-        reply: oneshot::Sender<()>,
-    },
-    /// `ScenePresence.ApplyDamage` for one presence (5818–5855), run on the frame
-    /// thread beside the state it writes. The answer is what the viewer was told,
-    /// or `None` when the guard, an empty batch or the bound took it.
-    Damage {
-        agent: Uuid,
-        batch: DamageBatch,
-        announce: bool,
-        /// The thread that raised the damage, captured where the request is built
-        /// and not on the frame thread that answers it (`PhloxEngine.cs` 1877's
-        /// script-thread skip).
-        caller: ThreadId,
-        reply: oneshot::Sender<Option<DamageOutcome>>,
-    },
-    /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
-    /// A missing row leaves the pin's initializer, true. `Some` installs the
-    /// value and `None` reads the stored one back, as `AllowDamage` does.
-    AllowLandResell {
-        allow: Option<bool>,
-        reply: oneshot::Sender<bool>,
-    },
-    /// The permissions module's mode the parcel edit gate reads (Q647), which
-    /// the region folds from `StaffPermissions`. `Some` installs the mode and
-    /// `None` reads the stored one back, as `AllowLandResell` does.
-    EditPermissions {
-        mode: Option<PermissionMode>,
-        reply: oneshot::Sender<PermissionMode>,
-    },
-    ParcelRegion {
-        region: crate::parcels::ParcelRegion,
-        reply: oneshot::Sender<()>,
-    },
-    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
-    /// writes at offset 18. Installed from the loaded region and estate
-    /// settings before logins, beside the parcel region values. `None` reads
-    /// the stored word back.
-    StatsRegionFlags {
-        flags: Option<u32>,
-        reply: oneshot::Sender<u32>,
-    },
-    /// The resolved `[Economy]` section, installed before logins (Q614).
-    MoneyConfig {
-        config: crate::money::MoneyModuleConfig,
-        reply: oneshot::Sender<()>,
-    },
-    /// The region's resolved grid identity (Q544): the four values the
-    /// `osGet*` grid getters read, which the region crate resolves from the
-    /// region's config and its own server URI and installs before logins.
-    /// The pin builds `SceneGridInfo` in the `Scene` constructor (`Scene.cs`
-    /// 948); this is the install-side counterpart.
-    SetGridInfo {
-        info: crate::grid_info::GridInfo,
-        reply: oneshot::Sender<()>,
-    },
-    /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
-    RegionInfoModel {
-        model: crate::region_info::RegionInfoModel,
-        reply: oneshot::Sender<()>,
-    },
-    /// `SendRegionInfoPacketToAll` (Q616a): the `RegionInfo` packet to every
-    /// open client. The reply carries how many clients were queued.
-    SendRegionInfo {
-        reply: oneshot::Sender<usize>,
-    },
-    /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
-    /// (Q715): the estate floater's `estateupdateinfo` packet and the four
-    /// `setaccess` lists to **one** client — the one that opened the floater,
-    /// not every client the way `SendRegionInfoPacketToAll` reaches. The reply
-    /// carries how many packets were offered.
-    EstateFloater {
-        agent: Uuid,
-        invoice: Uuid,
-        reply: oneshot::Sender<usize>,
-    },
-    /// One viewer write to the live model (Q616): `SetRegionInfobyCap`
-    /// (`EstateManagementModule.cs` 571-631) and `EstateSetRegionInfoHandler`
-    /// (540-568) mutate `Scene.RegionInfo.RegionSettings` before `Save()`,
-    /// the trigger and the fan-out. The frame holds the model, so the write
-    /// lands here; the region's worker persists the stored row and runs the
-    /// fan-out after the store answers. The reply carries the post-write
-    /// model: the pin's `Save()` (565, 628) persists the whole in-memory
-    /// `RegionSettings`, so the row takes the model's values — including the
-    /// keys an earlier throwing write left in memory and this write never
-    /// named — and not the job's own.
-    WriteRegionInfo {
-        write: crate::region_info::RegionInfoWrite,
-        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
-    },
-    /// One covenant write to the live model (Q724):
-    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
-    /// 787-796) assigns `RegionSettings.Covenant` and
-    /// `CovenantChangedDateTime` before `Save()` and `TriggerRegionInfoChange`
-    /// — and no fan-out, so viewers in the region are not pushed. The frame
-    /// holds the model, so the write lands here; the region's worker persists
-    /// the stored row after it answers. `at` is the Unix seconds the pin's
-    /// `Util.UnixTimeSinceEpoch()` (Util.cs 1143-1147) would have stamped,
-    /// taken once when the pin's `foreach` ran. The reply carries the
-    /// post-write model, as `WriteRegionInfo`'s does.
-    WriteCovenant {
-        covenant: Uuid,
-        at: i32,
-        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
-    },
-    /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621), installed
-    /// from the loaded row before logins.
-    SetTerrainSettings {
-        settings: crate::terrain_handshake::TerrainSettings,
-        reply: oneshot::Sender<()>,
-    },
-    /// The baked terrain row (Q624): `TerrainModule.m_baked`, installed from
-    /// the store's `bakedterrain` before logins. Until it lands the frame
-    /// thread holds the startup map's copy, the pin's `AddRegion` fallback
-    /// (`UpdateBakedMap`, `TerrainModule.cs` 752-758).
-    SetBakedTerrain {
-        baked: Heightmap,
-        reply: oneshot::Sender<()>,
-    },
-    /// The baked terrain row read back (Q624): what the install above left in
-    /// `scene.baked` — the store's `bakedterrain` row when it had one, the
-    /// startup map's copy otherwise. A read-back so the region-side install in
-    /// `load_terrain` is observable, the way `Layers` reads the terrain.
-    BakedTerrain {
-        reply: oneshot::Sender<Option<Heightmap>>,
-    },
-    /// `LLClientView.SendRegionHandshake`'s packet builder (Q621), installed by
-    /// the region once at startup.
-    SetHandshakeBuilder {
-        builder: crate::terrain_handshake::HandshakeBuilder,
-        reply: oneshot::Sender<()>,
-    },
-    /// One viewer terrain write (Q621): `SetEstateTerrainBaseTexture`
-    /// (`EstateManagementModule.cs` 635-683) or
-    /// `SetEstateTerrainTextureHeights` (686-712) assigns one corner of
-    /// `RegionSettings` before `Save()`, the trigger and
-    /// `sendRegionHandshakeToAll()`. The reply is the post-write terrain when
-    /// the assignment happened, and `Ignored` on the pin's `return` before it
-    /// (a zero UUID at 637-638, a corner outside 0 to 3 at 656-657, 676-677
-    /// and 706-707), where nothing is stored and no handshake goes out.
-    WriteTerrain {
-        write: crate::terrain_handshake::TerrainWrite,
-        reply: oneshot::Sender<crate::terrain_handshake::TerrainApplied>,
-    },
-    /// `sendRegionHandshakeToAll` (205-208), the terrain write's fan-out:
-    /// `SendRegionHandshake` to every open client. The reply counts the clients
-    /// the packet was offered to.
-    SendRegionHandshake {
-        terrain: crate::terrain_handshake::TerrainSettings,
-        reply: oneshot::Sender<usize>,
-    },
-    /// One viewer water write (Q622): `SetRegionTerrainSettings`
-    /// (`EstateManagementModule.cs` 720-756) assigns the water height and the
-    /// two terraforming limits of `RegionSettings`, runs `SetWaterLevel` when
-    /// physics is on and the height changed (747-748), and then hands the tail
-    /// to the region's worker. The reply is `Refused` on the non-finite return
-    /// at 728-729, where nothing was assigned and no tail step runs.
-    WriteWater {
-        write: crate::region_info::WaterWrite,
-        reply: oneshot::Sender<crate::region_info::WaterApplied>,
-    },
-    /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
-    /// the frame reads the region's two stored terraforming limits and runs the
-    /// same write. The reply is the same as [`Request::WriteWater`]'s.
-    ChangeWaterHeight {
-        height: f32,
-        reply: oneshot::Sender<crate::region_info::WaterApplied>,
-    },
-    /// One estate console setter (Q727): `EstateManagementCommands.cs`
-    /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
-    /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
-    /// (189-243) assigns one or more `RegionSettings` properties, and the tail
-    /// (122-124, 160-162, 183-185, 238-240) is the region's worker's. Unlike
-    /// [`Request::WriteTerrain`] and [`Request::WriteWater`] there is no
-    /// refusal: the console switches have no `default:` case and the coordinate
-    /// filter has already run, so the answer is always a model.
-    WriteConsole {
-        write: crate::estate_console::ConsoleWrite,
-        reply: oneshot::Sender<crate::estate_console::ConsoleMoved>,
-    },
-    /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
-    /// region name, the two map-tile coordinates the four setters' filter
-    /// compares against, and the estate settings' three printed fields.
-    EstateConsole {
-        reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
-    },
-    /// The estate debug request's stored half (Q741): `HandleEstateDebugRegionRequest`
-    /// (`EstateManagementModule.cs` 1637-1639) assigns the three disable flags
-    /// and 1644 moves `Scene.ScriptsEnabled`, in that order. The reply carries
-    /// the four values after both ran. `Save()`, the trigger and the physics
-    /// key are the caller's: the row leaves the stored-row swap to the
-    /// settings writer and reaches the worker through
-    /// [`TerrainFrame::estate_debug`].
-    WriteRegionDebug {
-        disable_scripts: bool,
-        disable_collisions: bool,
-        disable_physics: bool,
-        reply: oneshot::Sender<crate::region_info::RegionDebugState>,
-    },
-    /// The installed model and the live `Scene.ScriptsEnabled` value, read
-    /// together (Q741). The pair is `(model, scripts_enabled)`.
-    RegionInfoState {
-        reply: oneshot::Sender<(crate::region_info::RegionInfoModel, bool)>,
-    },
-    /// The resolved `[NPC]` section, installed before logins (Q627).
-    NpcConfig {
-        config: crate::npc::NpcModuleConfig,
-        reply: oneshot::Sender<()>,
-    },
-    /// The resolved `[Dwell]` section, installed before logins (Q654):
-    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
-    /// before the first client.
-    DwellModule {
-        enabled: bool,
-        reply: oneshot::Sender<()>,
-    },
-    /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
-    /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
-    /// (WorldMapModule.cs 138-181) run before the first client, and the
-    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
-    /// (LLClientView.cs 11293) reads the registration they make.
-    WorldMapModule {
-        module: crate::map_refresh::WorldMapModule,
-        reply: oneshot::Sender<()>,
-    },
-    /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
-    /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
-    /// The answer is `None` when the NPC module is off, which is the
-    /// registration gate of `AddRegion` (`NPCModule.cs` 78–82): a region with
-    /// no `[NPC]` section has no `INPCModule`, so no create path exists and
-    /// nothing is seated.
-    AddNpc {
-        agent: Uuid,
-        pose: Presence,
-        reply: oneshot::Sender<Option<Presence>>,
-    },
-    /// `NPCModule.CreateNPC` (`NPCModule.cs` 151–244), the whole create (Q628):
-    /// the cap gate, the agent-id collision refusal, the seat `AddNewAgent`
-    /// makes, the arrival `CompleteMovement` gives it, the attachments door the
-    /// arrival rez's through, and the module's in-memory record. The answer is
-    /// the agent id, or `None` on a refusal — the pin's `return UUID.Zero`
-    /// (165, 175, 193).
-    CreateNpc {
-        input: crate::npc::NpcCreate,
-        reply: oneshot::Sender<Option<Uuid>>,
-    },
-    /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
-    /// (Q628): the attachments door, the replaced look, the door's rez and
-    /// `SendAppearance`. The answer is whether the appearance changed.
-    SetNpcAppearance {
-        agent: Uuid,
-        appearance: crate::npc::NpcAppearance,
-        reply: oneshot::Sender<bool>,
-    },
-    /// `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) for one NPC (Q628):
-    /// `CloseAgent`, then the record's removal. The answer is whether the NPC
-    /// was there to close.
-    DeleteNpc {
-        agent: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// Install the attachments door the NPC paths reach through (Q628). `None`
-    /// removes it: the pin's null-module case, `NPCModule.cs` 132–133 and
-    /// 142–143 and `ScenePresence.cs` 2531–2546.
-    SetNpcAttachments {
-        attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
-    /// the record check, the presence lookup, the seated and ground-sitting
-    /// refusals, and `ScenePresence.MoveToTarget` (3229–3306) — the extent
-    /// clamp, the terrain lift, the fly rule, the speed and the one synchronous
-    /// `HandleMoveToTargetUpdate` (3077–3210) / `AddNewMovement` (3997–4060)
-    /// pair. The answer is whether the module moved the NPC. The terrain the
-    /// lift reads is this frame's map, as the teleport landing rule reads it.
-    MoveToTarget {
-        agent: Uuid,
-        pos: [f32; 3],
-        no_fly: bool,
-        land_at_target: bool,
-        running: bool,
-        reply: oneshot::Sender<bool>,
-    },
-    /// `NPCModule.Sit` (`NPCModule.cs` 329–340) for one NPC (Q629): the record
-    /// check, the presence lookup, and the server-side sit the module calls —
-    /// `HandleAgentRequestSit` (3569–3605), `SendSitResponse` (3483–3567) and
-    /// `HandleAgentSit` (3795–3941) — with the module's zero offset and the
-    /// identity orientation. The answer is whether the module ran the sit, not
-    /// whether the NPC seated: the pin answers true once the call returns
-    /// (340), whatever it decided.
-    NpcSit {
-        agent: Uuid,
-        part: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// `NPCModule.Stand` (`NPCModule.cs` 364–375) for one NPC (Q629): the
-    /// record check, the presence lookup and `ScenePresence.StandUp`
-    /// (3334–3436), which clears the seat and sends the stand block. The answer
-    /// is whether the module ran the stand.
-    NpcStand {
-        agent: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// `BotManager.CreateBot` (`BotManager.cs` 423–431 and 434–446) with the
-    /// shared body `CreateBotIn` (486–556): the bot session's create (Q631).
-    /// The answer is the bot's id, or `None` on a refusal — the NPC module off,
-    /// an outfit name past the bound the door charges, or a `CreateNPC`
-    /// refusal, which is the pin's one failure reason (535–539).
-    CreateBot {
-        input: crate::bot::BotCreate,
-        reply: oneshot::Sender<Option<Uuid>>,
-    },
-    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
-    /// door (Q631). The answer is whether the remove ran — the session held the
-    /// bot and the caller passed its gate — the pin's method answering void.
-    RemoveBot {
-        bot: Uuid,
-        caller: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// The session's record for one bot (Q631): `BotManager.IsBot` (576–580)
-    /// and `GetBotOwner` (590–594) read it, and so does the pin's
-    /// `GetBotWithPermission` (276–282). The answer is `None` for an id the
-    /// session does not hold.
-    BotState {
-        bot: Uuid,
-        reply: oneshot::Sender<Option<crate::bot::BotRecord>>,
-    },
-    /// The outfit names saved under one owner from the session's reverse map
-    /// (`BotManager.cs` 149–151, read at 1693–1702), sorted (Q631).
-    BotOutfits {
-        owner: Uuid,
-        reply: oneshot::Sender<Vec<String>>,
-    },
-    /// `BotManager.SetBotNavigationPoints` (`BotManager.cs` 620–647, Q634):
-    /// the gate, `StopAllMovement` (329–343), the waypoint store, the option
-    /// read (633–643) and the first `MoveToNextNavPoint` (645–646, 672–741).
-    /// The answer is whether the set ran — the pin's method answering void —
-    /// which is false for a bot the gate refuses (623–624) and for a list past
-    /// the bound Ferroan charges that the pin does not read.
-    SetBotNavigationPoints {
-        bot: Uuid,
-        input: crate::bot::BotNavigation,
-        owner: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// `BotManager.StartFollowingAvatar` (`BotManager.cs` 1082–1105, Q634):
-    /// the gate, the target's seat, `StopAllMovement`, the follow option read
-    /// (1116–1142) and the first `FollowStep` (1156–1242). The answer is the
-    /// pin's `BotMovementResult`.
-    StartFollowingAvatar {
-        bot: Uuid,
-        target: Uuid,
-        options: crate::bot::BotOptions,
-        owner: Uuid,
-        reply: oneshot::Sender<crate::bot::BotMovementResult>,
-    },
-    /// `ParcelPropertiesRequest`. The answer follows the queued elements.
-    ParcelProperties {
-        agent: Uuid,
-        query: crate::parcels::PropertiesRequest,
+        ids: Vec<u32>,
         reply: oneshot::Sender<()>,
     },
     /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
@@ -2282,189 +1986,36 @@ pub(crate) enum Request {
         local_id: i32,
         reply: oneshot::Sender<()>,
     },
-    /// `[Startup] UseSceneBackup` and the persistence window.
-    InstallBackup {
-        policy: crate::persist::BackupPolicy,
-        reply: oneshot::Sender<()>,
-    },
-    /// `Backup(true)`. The batch is collected here. The region task writes it.
-    ForcedBackup {
-        reply: oneshot::Sender<crate::persist::BackupBatch>,
-    },
-    /// `RequestMultipleObjects`. The answer follows the queued full updates.
-    Objects {
-        agent: Uuid,
-        ids: Vec<u32>,
-        reply: oneshot::Sender<()>,
-    },
-    /// `RegionInfo.RegionLocX` and `RegionLocY` for the stats report.
-    RegionLocation {
-        location: [u32; 2],
-        reply: oneshot::Sender<()>,
-    },
-    /// `RegionInfo.RegionHandle`, installed at startup (Q701b).
-    RegionHandle {
-        handle: u64,
-        reply: oneshot::Sender<()>,
-    },
-    /// The `RegionInfo.RegionHandle` the scene holds, read back through the
-    /// frame's own request (Q701b).
-    RegionHandleRead {
-        reply: oneshot::Sender<u64>,
-    },
-    /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
-    /// Installed by the region from its `ExternalHostName` config key before
-    /// logins.
-    SimulatorHostname {
-        hostname: String,
-        reply: oneshot::Sender<()>,
-    },
-    /// The pair the last frame posted to the script thread.
-    ScriptClock {
-        reply: oneshot::Sender<RegionClock>,
-    },
-    /// Rez a default script on the script thread. The reply is its say.
-    /// The ticket holds one `script.rez-requests` slot until the frame
-    /// hands the rez on.
-    RezScript {
-        id: u64,
-        source: Vec<u8>,
-        lsl: bool,
-        routing: RezRouting,
-        /// The start parameter the rezzed script keeps for
-        /// `ScriptThread::rez_start_param` (Q452): a remote load's copied
-        /// item carries the parameter its `llRemoteLoadScriptPin` had, and a
-        /// plain default-script rez carries 0, as the pin's region start and
-        /// crossing carry none (`PhloxExecutionScheduler.cs` 365-368).
-        start_param: i32,
-        reply: oneshot::Sender<Result<HostSay, RezError>>,
-        _ticket: RezTicket,
-    },
-    /// Rez from the agent's inventory once the worker has the item and the
-    /// asset. The reply is whether the item is consumed, and the `on_rez`
-    /// seeds the rezzed object carries (Q450b).
-    RezInventory {
-        agent: Uuid,
-        rez: Box<inventory_rez::RezFromInventory>,
-        reply: oneshot::Sender<RezInventoryAnswer>,
-    },
-    /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
-    /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
-    /// that reaches the asset is queued to the region's script-rez worker with
-    /// its reply inside the job, so the answer rides back through
-    /// [`Request::ScriptRezAsset`] instead of a second table.
-    ScriptRez {
-        request: Box<crate::script_rez::ScriptRezRequest>,
-        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
-    },
-    /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
-    /// worker. The frame thread runs the plan and answers the reply the job
-    /// carried, which the worker holds alongside it in its queue.
-    ScriptRezAsset {
-        job: Box<crate::script_rez::RezJob>,
-        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
-        asset: crate::inventory_rez::RezAsset,
-    },
-    /// Stop counting a rezzed script. The reply is whether it was counted.
-    DerezScript {
-        id: u64,
+    /// Whether the live parcel map still holds this local id, for the
+    /// `ParcelPropertiesUpdate` cap's land-list lookup (Q660): the pin reads
+    /// `m_landList` on the HTTP thread (LandManagementModule.cs 2125-2136),
+    /// and the id set is what a subdivide or a join moves, so the answer
+    /// comes from the map the frame holds now, not the load-time copy.
+    ParcelKnown {
+        local_id: i32,
         reply: oneshot::Sender<bool>,
     },
-    /// One loaded prim's LSL item at this fresh region start, or one
-    /// rezzed object's LSL item at its rez (Q450b). `source` is the item's
-    /// asset bytes, already fetched. `arrival` is what the load posts: the
-    /// region start's [`crate::region_start::REGION_START_ARRIVAL`]-shaped
-    /// facts, or the rez's post-on-rez shape
-    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel_allows` is the
-    /// parcel's answer: false pauses the script with its events queued, as
-    /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
-    /// The reply is the outcome.
-    StartRegionScript {
-        item: RegionScriptItem,
-        source: Vec<u8>,
-        arrival: StartArrival,
-        parcel_allows: bool,
-        sink: RegionSink,
-        layout: EngineLayout,
-        reply: oneshot::Sender<RegionScriptOutcome>,
-    },
-    /// Post one `link_message` to every LSL item of the stored prim `part`
-    /// (Q243, P4.9): the walk `DrainPrimLane` makes over the targeted prim's
-    /// task inventory, each item offered the event on the script thread. The
-    /// reply is the number of items the walk offered.
-    PostLinkMessage {
-        part: Uuid,
-        post: LinkMessagePost,
-        reply: oneshot::Sender<usize>,
-    },
-    /// A scene call a script makes inline (Q432c): the frame reads or writes
-    /// the part the script belongs to and answers on the script thread's own
-    /// wait, the `ObjectSay` shape — a plain channel, because the script
-    /// thread blocks for the answer while the frame keeps answering its own
-    /// request loop (D39: the frame owns the scene state, and the writes the
-    /// calls make run here, in frame order).
-    ScriptScene {
-        call: SceneCall,
-        reply: Sender<SceneAnswer>,
-    },
-    /// One dynamic-texture request (Q604): the frame's manager runs the
-    /// pin's `DynamicTextureModule` over the scene the frame owns and
-    /// answers the id the call returned. The `os*` bodies that call it are
-    /// P4.S16's (Q524, Q525); this is the module they enter.
-    DynamicTexture {
-        req: crate::dynamic_texture::DynamicTextureRequest,
-        reply: oneshot::Sender<crate::dynamic_texture::DynamicTextureAnswer>,
-    },
-    /// The live region facts the `llRequestSimulatorData` lane body reads
-    /// (Q460): the body runs on a lane worker and must not hold the scene,
-    /// so the facts cross the frame's own request channel as owned data —
-    /// the pin's body reads `World.RegionInfo` on the service thread, and
-    /// this is the same read with the ownership the lane's body rule needs.
-    /// The answer is `None` only where the frame stopped mid-call; a live
-    /// frame always answers `Some`.
-    SimulatorFacts {
-        reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
-    },
-    /// The region's simulator geometry (Q460), installed by the region
-    /// before its scripts start.
-    SimulatorGeo {
-        geo: crate::simulator_data::SimulatorGeo,
+    /// Install the sink that queues `ParcelProperties`.
+    ParcelOut {
+        send: ParcelSender,
         reply: oneshot::Sender<()>,
     },
-    /// The region's neighbour grid (Q460), installed beside the geometry.
-    SimulatorGrid {
-        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+    /// `ParcelPropertiesRequest`. The answer follows the queued elements.
+    ParcelProperties {
+        agent: Uuid,
+        query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
     },
-    /// The stored scale of one part, for the scene-call replay test
-    /// (Q432c). Test-only.
-    #[cfg(test)]
-    PartScale {
-        local_id: u32,
-        reply: oneshot::Sender<Option<[f32; 3]>>,
-    },
-    /// The stored `OffsetPosition` of one part, for Q498's replay of the
-    /// linkset's scaled child offset. Test-only.
-    #[cfg(test)]
-    PartOffset {
-        local_id: u32,
-        reply: oneshot::Sender<Option<[f32; 3]>>,
-    },
-    /// The array the region's stats reporter last published, for the
-    /// scene-call replay test (Q459). Test-only: the publish closure writes
-    /// the real one, and a replay installs the recording's own array instead
-    /// of waiting for a beat the harness's inactive scene never publishes.
-    #[cfg(test)]
-    ReportedStats {
-        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+    ParcelRegion {
+        region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
     },
-    /// The stored fields of one part Q506's recording compares, for the
-    /// scene-call replay test. Test-only.
+    /// The stored flag state of one part, for the osVolumeDetect replay
+    /// test (Q531). Test-only.
     #[cfg(test)]
-    PartState {
+    PartFlagRead {
         local_id: u32,
-        reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+        reply: oneshot::Sender<Option<PartFlagState>>,
     },
     /// The keyframed motion one part carries, for the scene-call replay test
     /// (Q470). Test-only.
@@ -2487,12 +2038,220 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<PartMaterialsState>>,
     },
-    /// One presence's animation state, for the scene-call replay test
-    /// (Q476). Test-only.
+    /// The stored `OffsetPosition` of one part, for Q498's replay of the
+    /// linkset's scaled child offset. Test-only.
     #[cfg(test)]
-    AgentAnimations {
+    PartOffset {
+        local_id: u32,
+        reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
+    /// The stored scale of one part, for the scene-call replay test
+    /// (Q432c). Test-only.
+    #[cfg(test)]
+    PartScale {
+        local_id: u32,
+        reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
+    /// The stored fields of one part Q506's recording compares, for the
+    /// scene-call replay test. Test-only.
+    #[cfg(test)]
+    PartState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+    },
+    /// The rays still waiting. Tests only.
+    #[cfg(test)]
+    PendingRays {
+        reply: oneshot::Sender<u32>,
+    },
+    /// The flag without changing it. The estate path reads this when the
+    /// commands module is absent.
+    PhysicsFlag {
+        reply: oneshot::Sender<bool>,
+    },
+    /// The pose from the latest physics heartbeat. Empty until the first tick.
+    #[cfg(test)]
+    PhysicsPose {
+        reply: oneshot::Sender<Pose>,
+    },
+    Places {
+        agents: Vec<Uuid>,
+        reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
+    },
+    /// Seat a login pose for chat. The actor waits for the arrival.
+    /// An existing child agent keeps its pose. `owner` is the circuit generation.
+    Pose {
         agent: Uuid,
-        reply: oneshot::Sender<Option<AgentAnimationState>>,
+        pose: Presence,
+        owner: Uuid,
+        reply: oneshot::Sender<Presence>,
+    },
+    /// Post one `link_message` to every LSL item of the stored prim `part`
+    /// (Q243, P4.9): the walk `DrainPrimLane` makes over the targeted prim's
+    /// task inventory, each item offered the event on the script thread. The
+    /// reply is the number of items the walk offered.
+    PostLinkMessage {
+        part: Uuid,
+        post: LinkMessagePost,
+        reply: oneshot::Sender<usize>,
+    },
+    /// One body inserted before the next simulate. The answer is the view
+    /// after that step.
+    QueueBody {
+        placed: PlacedBody,
+        reply: oneshot::Sender<Result<StepView, Refusal>>,
+    },
+    /// One script ray for the next simulate. The answer waits for that step.
+    QueueRay {
+        reply: oneshot::Sender<Result<RayReply, Refusal>>,
+    },
+    Read {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<Presence>>,
+    },
+    /// `RegionInfo.RegionHandle`, installed at startup (Q701b).
+    RegionHandle {
+        handle: u64,
+        reply: oneshot::Sender<()>,
+    },
+    /// The `RegionInfo.RegionHandle` the scene holds, read back through the
+    /// frame's own request (Q701b).
+    RegionHandleRead {
+        reply: oneshot::Sender<u64>,
+    },
+    /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
+    RegionInfoModel {
+        model: crate::region_info::RegionInfoModel,
+        reply: oneshot::Sender<()>,
+    },
+    /// The installed model and the live `Scene.ScriptsEnabled` value, read
+    /// together (Q741). The pair is `(model, scripts_enabled)`.
+    RegionInfoState {
+        reply: oneshot::Sender<(crate::region_info::RegionInfoModel, bool)>,
+    },
+    /// `RegionInfo.RegionLocX` and `RegionLocY` for the stats report.
+    RegionLocation {
+        location: [u32; 2],
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the remote-data door (Q443), or remove it with `None`.
+    RemoteDataDoor {
+        door: Option<Arc<dyn RemoteDataDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// The serve ended. `owner` removes only that generation's presence.
+    /// `None` removes whatever is seated.
+    Remove {
+        agent: Uuid,
+        owner: Option<Uuid>,
+        reply: oneshot::Sender<Option<Leaving>>,
+    },
+    /// `BotManager.RemoveBot` (`BotManager.cs` 558–574): the session's remove
+    /// door (Q631). The answer is whether the remove ran — the session held the
+    /// bot and the caller passed its gate — the pin's method answering void.
+    RemoveBot {
+        bot: Uuid,
+        caller: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The array the region's stats reporter last published, for the
+    /// scene-call replay test (Q459). Test-only: the publish closure writes
+    /// the real one, and a replay installs the recording's own array instead
+    /// of waiting for a beat the harness's inactive scene never publishes.
+    #[cfg(test)]
+    ReportedStats {
+        values: Option<[f32; ferroan_scripting::VIEWER_STAT_IDS.len()]>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Rez from the agent's inventory once the worker has the item and the
+    /// asset. The reply is whether the item is consumed, and the `on_rez`
+    /// seeds the rezzed object carries (Q450b).
+    RezInventory {
+        agent: Uuid,
+        rez: Box<inventory_rez::RezFromInventory>,
+        reply: oneshot::Sender<RezInventoryAnswer>,
+    },
+    /// Rez a default script on the script thread. The reply is its say.
+    /// The ticket holds one `script.rez-requests` slot until the frame
+    /// hands the rez on.
+    RezScript {
+        id: u64,
+        source: Vec<u8>,
+        lsl: bool,
+        routing: RezRouting,
+        /// The start parameter the rezzed script keeps for
+        /// `ScriptThread::rez_start_param` (Q452): a remote load's copied
+        /// item carries the parameter its `llRemoteLoadScriptPin` had, and a
+        /// plain default-script rez carries 0, as the pin's region start and
+        /// crossing carry none (`PhloxExecutionScheduler.cs` 365-368).
+        start_param: i32,
+        reply: oneshot::Sender<Result<HostSay, RezError>>,
+        _ticket: RezTicket,
+    },
+    /// `Physics::sample` on the worker. Tests only. Skipping the heartbeat
+    /// must not stop this reply.
+    #[cfg(test)]
+    SamplePhysics {
+        reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
+    /// The height the worker's retained field reads at region XY. Tests only:
+    /// the startup map is checked through the scene-owned field, as
+    /// `TerrainHeightAt` reads it (`JoltScene.cs` 195-210). The frame runs
+    /// the terrain tick (Q382), and it stores the row only: the tick's
+    /// `PhysicsScene.SetTerrain` step (`TerrainModule.cs` 949-960) has no
+    /// Ferroan counterpart (Q217).
+    #[cfg(test)]
+    SceneTerrainHeight {
+        x: f32,
+        y: f32,
+        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
+    },
+    /// The water plane the worker's scene stores. Tests only: the region
+    /// entry reads back what `SetWaterLevel` pushes (`JoltScene.cs` 3691-3695).
+    #[cfg(test)]
+    SceneWaterHeight {
+        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
+    },
+    /// Tests schedule every owed rez follow-up now, and release the hold.
+    #[cfg(test)]
+    ScheduleRezFollow {
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the scene-chat sink (Q364), or remove it with `None`.
+    ScriptChatSink {
+        sink: Option<Arc<dyn ScriptChatSink>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// The pair the last frame posted to the script thread.
+    ScriptClock {
+        reply: oneshot::Sender<RegionClock>,
+    },
+    /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
+    /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
+    /// that reaches the asset is queued to the region's script-rez worker with
+    /// its reply inside the job, so the answer rides back through
+    /// [`Request::ScriptRezAsset`] instead of a second table.
+    ScriptRez {
+        request: Box<crate::script_rez::ScriptRezRequest>,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+    },
+    /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
+    /// worker. The frame thread runs the plan and answers the reply the job
+    /// carried, which the worker holds alongside it in its queue.
+    ScriptRezAsset {
+        job: Box<crate::script_rez::RezJob>,
+        reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
+        asset: crate::inventory_rez::RezAsset,
+    },
+    /// A scene call a script makes inline (Q432c): the frame reads or writes
+    /// the part the script belongs to and answers on the script thread's own
+    /// wait, the `ObjectSay` shape — a plain channel, because the script
+    /// thread blocks for the answer while the frame keeps answering its own
+    /// request loop (D39: the frame owns the scene state, and the writes the
+    /// calls make run here, in frame order).
+    ScriptScene {
+        call: SceneCall,
+        reply: Sender<SceneAnswer>,
     },
     /// The script thread's handle, for the Time row's replay test (Q510):
     /// the frozen-clock seam (`set_region_clock`) and the posted listen
@@ -2503,30 +2262,135 @@ pub(crate) enum Request {
     ScriptThreadHandle {
         reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
     },
-    /// The stored flag state of one part, for the osVolumeDetect replay
-    /// test (Q531). Test-only.
-    #[cfg(test)]
-    PartFlagRead {
-        local_id: u32,
-        reply: oneshot::Sender<Option<PartFlagState>>,
-    },
-    /// One presence's stored speed modifier, in its float bits, for the
-    /// osSetSpeed and osSetOwnerSpeed replay test (Q533). Test-only. The bits
-    /// and not the float: the recording carries the value's own text and the
-    /// compare must tell a NaN the call stored from a NaN no call touched,
-    /// which `f32` equality cannot.
-    #[cfg(test)]
-    AgentSpeed {
+    /// The stored pose and the child and actor flags.
+    Seat {
         agent: Uuid,
-        reply: oneshot::Sender<Option<u32>>,
+        reply: oneshot::Sender<Option<Seat>>,
     },
-    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
-    /// forwarded to the worker, in call order. Test-only: the seam stores the
-    /// flag nowhere (P3.88, Q575), so this record is the observation that the
-    /// handler ran the forward the pin's body runs.
-    #[cfg(test)]
-    FloatOnWaterForwarded {
-        reply: oneshot::Sender<Vec<(u32, bool)>>,
+    /// `sendRegionHandshakeToAll` (205-208), the terrain write's fan-out:
+    /// `SendRegionHandshake` to every open client. The reply counts the clients
+    /// the packet was offered to.
+    SendRegionHandshake {
+        terrain: crate::terrain_handshake::TerrainSettings,
+        reply: oneshot::Sender<usize>,
+    },
+    /// `SendRegionInfoPacketToAll` (Q616a): the `RegionInfo` packet to every
+    /// open client. The reply carries how many clients were queued.
+    SendRegionInfo {
+        reply: oneshot::Sender<usize>,
+    },
+    /// One server-initiated teleport (Q482c): the region starts it, as the
+    /// pin's `EntityTransferModule` does for a script's
+    /// `RequestTeleportLocation` / `TeleportClientHome`. The frame checks the
+    /// presence and queues the spec through the installed sink; the circuit
+    /// owns the checks' packets and the sends.
+    ServerTeleport {
+        agent: Uuid,
+        spec: ServerTeleport,
+        reply: oneshot::Sender<Result<(), ServerTeleportRefusal>>,
+    },
+    /// Install the sink a server-initiated teleport is queued through, beside
+    /// [`Request::ParcelOut`] (Q482c).
+    ServerTeleportOut {
+        send: ServerTeleportSender,
+        reply: oneshot::Sender<()>,
+    },
+    /// The baked terrain row (Q624): `TerrainModule.m_baked`, installed from
+    /// the store's `bakedterrain` before logins. Until it lands the frame
+    /// thread holds the startup map's copy, the pin's `AddRegion` fallback
+    /// (`UpdateBakedMap`, `TerrainModule.cs` 752-758).
+    SetBakedTerrain {
+        baked: Heightmap,
+        reply: oneshot::Sender<()>,
+    },
+    /// `BotManager.SetBotNavigationPoints` (`BotManager.cs` 620–647, Q634):
+    /// the gate, `StopAllMovement` (329–343), the waypoint store, the option
+    /// read (633–643) and the first `MoveToNextNavPoint` (645–646, 672–741).
+    /// The answer is whether the set ran — the pin's method answering void —
+    /// which is false for a bot the gate refuses (623–624) and for a list past
+    /// the bound Ferroan charges that the pin does not read.
+    SetBotNavigationPoints {
+        bot: Uuid,
+        input: crate::bot::BotNavigation,
+        owner: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The region's resolved grid identity (Q544): the four values the
+    /// `osGet*` grid getters read, which the region crate resolves from the
+    /// region's config and its own server URI and installs before logins.
+    /// The pin builds `SceneGridInfo` in the `Scene` constructor (`Scene.cs`
+    /// 948); this is the install-side counterpart.
+    SetGridInfo {
+        info: crate::grid_info::GridInfo,
+        reply: oneshot::Sender<()>,
+    },
+    /// `LLClientView.SendRegionHandshake`'s packet builder (Q621), installed by
+    /// the region once at startup.
+    SetHandshakeBuilder {
+        builder: crate::terrain_handshake::HandshakeBuilder,
+        reply: oneshot::Sender<()>,
+    },
+    /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
+    /// (Q628): the attachments door, the replaced look, the door's rez and
+    /// `SendAppearance`. The answer is whether the appearance changed.
+    SetNpcAppearance {
+        agent: Uuid,
+        appearance: crate::npc::NpcAppearance,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Install the attachments door the NPC paths reach through (Q628). `None`
+    /// removes it: the pin's null-module case, `NPCModule.cs` 132–133 and
+    /// 142–143 and `ScenePresence.cs` 2531–2546.
+    SetNpcAttachments {
+        attachments: Option<Arc<dyn crate::npc::NpcAttachments>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// The console `physics` key. `bool.TryParse` on `token` sets the flag.
+    SetPhysics {
+        token: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621), installed
+    /// from the loaded row before logins.
+    SetTerrainSettings {
+        settings: crate::terrain_handshake::TerrainSettings,
+        reply: oneshot::Sender<()>,
+    },
+    /// The live region facts the `llRequestSimulatorData` lane body reads
+    /// (Q460): the body runs on a lane worker and must not hold the scene,
+    /// so the facts cross the frame's own request channel as owned data —
+    /// the pin's body reads `World.RegionInfo` on the service thread, and
+    /// this is the same read with the ownership the lane's body rule needs.
+    /// The answer is `None` only where the frame stopped mid-call; a live
+    /// frame always answers `Some`.
+    SimulatorFacts {
+        reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
+    },
+    /// The region's simulator geometry (Q460), installed by the region
+    /// before its scripts start.
+    SimulatorGeo {
+        geo: crate::simulator_data::SimulatorGeo,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's neighbour grid (Q460), installed beside the geometry.
+    SimulatorGrid {
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+        reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
+    /// Installed by the region from its `ExternalHostName` config key before
+    /// logins.
+    SimulatorHostname {
+        hostname: String,
+        reply: oneshot::Sender<()>,
+    },
+    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
+    /// `SoundModule` values the frame does not own. [`crate::sound::DEFAULT_MAX_DISTANCE`]
+    /// and 0 until the region installs them.
+    Sound {
+        max_distance: f32,
+        region_handle: u64,
+        reply: oneshot::Sender<()>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -2534,27 +2398,169 @@ pub(crate) enum Request {
         duration: Duration,
         reply: oneshot::Sender<()>,
     },
-    Wake,
+    /// `BotManager.StartFollowingAvatar` (`BotManager.cs` 1082–1105, Q634):
+    /// the gate, the target's seat, `StopAllMovement`, the follow option read
+    /// (1116–1142) and the first `FollowStep` (1156–1242). The answer is the
+    /// pin's `BotMovementResult`.
+    StartFollowingAvatar {
+        bot: Uuid,
+        target: Uuid,
+        options: crate::bot::BotOptions,
+        owner: Uuid,
+        reply: oneshot::Sender<crate::bot::BotMovementResult>,
+    },
+    /// One loaded prim's LSL item at this fresh region start, or one
+    /// rezzed object's LSL item at its rez (Q450b). `source` is the item's
+    /// asset bytes, already fetched. `arrival` is what the load posts: the
+    /// region start's [`crate::region_start::REGION_START_ARRIVAL`]-shaped
+    /// facts, or the rez's post-on-rez shape
+    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel_allows` is the
+    /// parcel's answer: false pauses the script with its events queued, as
+    /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
+    /// The reply is the outcome.
+    StartRegionScript {
+        item: RegionScriptItem,
+        source: Vec<u8>,
+        arrival: StartArrival,
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+        reply: oneshot::Sender<RegionScriptOutcome>,
+    },
+    /// `EstateManagementModule.GetRegionFlags`, the word the `SimStats` report
+    /// writes at offset 18. Installed from the loaded region and estate
+    /// settings before logins, beside the parcel region values. `None` reads
+    /// the stored word back.
+    StatsRegionFlags {
+        flags: Option<u32>,
+        reply: oneshot::Sender<u32>,
+    },
     Stop,
-    /// Tests hold the rez follow-up so a drain can see the first block alone.
+    /// Tests only: write one cell of the frame's own heightmap through the
+    /// frame thread, the way a terrain edit will when P5.18k (Q624) lands —
+    /// no production path taints the running map yet, and the terrain check
+    /// and tick wiring (Q382) is observed through it. The cell taints its
+    /// 16 m patch as `TerrainData`'s indexer does.
     #[cfg(test)]
-    HoldRezFollow {
-        hold: bool,
+    TaintTerrain {
+        x: i32,
+        y: i32,
+        value: f32,
         reply: oneshot::Sender<()>,
     },
-    /// Tests schedule every owed rez follow-up now, and release the hold.
-    #[cfg(test)]
-    ScheduleRezFollow {
+    Teleport {
+        agent: Uuid,
+        request: LocalTeleport,
+        reply: oneshot::Sender<TeleportStored>,
+    },
+    /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
+    UseTrashOnDelete {
+        use_trash: bool,
         reply: oneshot::Sender<()>,
     },
-    /// Rewind the region-start stamp so the autoreturn sweep sees a region
-    /// that started `seconds` ago (Q707). Test-only: a box the region
-    /// admitted at startup carries no `Rezzed` entry, and the sweep measures
-    /// its age against this stamp.
-    #[cfg(test)]
-    AgeRegionStart {
-        seconds: i64,
+    /// Seat a neighbour view child at the posted start. No physics actor and
+    /// no `made_child`: the first `SendInitialData` still runs.
+    ViewChild {
+        agent: Uuid,
+        pose: Presence,
+        owner: Uuid,
+        reply: oneshot::Sender<Presence>,
+    },
+    ViewerGod {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<bool>>,
+    },
+    Wake,
+    /// `RegionSettings.WaterHeight` for later rez placement. A missing row
+    /// leaves [`rez::DEFAULT_WATER_HEIGHT`].
+    WaterHeight {
+        height: f32,
         reply: oneshot::Sender<()>,
+    },
+    /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
+    /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
+    /// (WorldMapModule.cs 138-181) run before the first client, and the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// (LLClientView.cs 11293) reads the registration they make.
+    WorldMapModule {
+        module: crate::map_refresh::WorldMapModule,
+        reply: oneshot::Sender<()>,
+    },
+    /// One estate console setter (Q727): `EstateManagementCommands.cs`
+    /// `consoleSetTerrainTexture` (89-127), `consoleSetTerrainPBR` (128-165),
+    /// `consoleSetWaterHeight` (166-188) or `consoleSetTerrainHeights`
+    /// (189-243) assigns one or more `RegionSettings` properties, and the tail
+    /// (122-124, 160-162, 183-185, 238-240) is the region's worker's. Unlike
+    /// [`Request::WriteTerrain`] and [`Request::WriteWater`] there is no
+    /// refusal: the console switches have no `default:` case and the coordinate
+    /// filter has already run, so the answer is always a model.
+    WriteConsole {
+        write: crate::estate_console::ConsoleWrite,
+        reply: oneshot::Sender<crate::estate_console::ConsoleMoved>,
+    },
+    /// One covenant write to the live model (Q724):
+    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
+    /// 787-796) assigns `RegionSettings.Covenant` and
+    /// `CovenantChangedDateTime` before `Save()` and `TriggerRegionInfoChange`
+    /// — and no fan-out, so viewers in the region are not pushed. The frame
+    /// holds the model, so the write lands here; the region's worker persists
+    /// the stored row after it answers. `at` is the Unix seconds the pin's
+    /// `Util.UnixTimeSinceEpoch()` (Util.cs 1143-1147) would have stamped,
+    /// taken once when the pin's `foreach` ran. The reply carries the
+    /// post-write model, as `WriteRegionInfo`'s does.
+    WriteCovenant {
+        covenant: Uuid,
+        at: i32,
+        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
+    },
+    /// The estate debug request's stored half (Q741): `HandleEstateDebugRegionRequest`
+    /// (`EstateManagementModule.cs` 1637-1639) assigns the three disable flags
+    /// and 1644 moves `Scene.ScriptsEnabled`, in that order. The reply carries
+    /// the four values after both ran. `Save()`, the trigger and the physics
+    /// key are the caller's: the row leaves the stored-row swap to the
+    /// settings writer and reaches the worker through
+    /// [`TerrainFrame::estate_debug`].
+    WriteRegionDebug {
+        disable_scripts: bool,
+        disable_collisions: bool,
+        disable_physics: bool,
+        reply: oneshot::Sender<crate::region_info::RegionDebugState>,
+    },
+    /// One viewer write to the live model (Q616): `SetRegionInfobyCap`
+    /// (`EstateManagementModule.cs` 571-631) and `EstateSetRegionInfoHandler`
+    /// (540-568) mutate `Scene.RegionInfo.RegionSettings` before `Save()`,
+    /// the trigger and the fan-out. The frame holds the model, so the write
+    /// lands here; the region's worker persists the stored row and runs the
+    /// fan-out after the store answers. The reply carries the post-write
+    /// model: the pin's `Save()` (565, 628) persists the whole in-memory
+    /// `RegionSettings`, so the row takes the model's values — including the
+    /// keys an earlier throwing write left in memory and this write never
+    /// named — and not the job's own.
+    WriteRegionInfo {
+        write: crate::region_info::RegionInfoWrite,
+        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
+    },
+    /// One viewer terrain write (Q621): `SetEstateTerrainBaseTexture`
+    /// (`EstateManagementModule.cs` 635-683) or
+    /// `SetEstateTerrainTextureHeights` (686-712) assigns one corner of
+    /// `RegionSettings` before `Save()`, the trigger and
+    /// `sendRegionHandshakeToAll()`. The reply is the post-write terrain when
+    /// the assignment happened, and `Ignored` on the pin's `return` before it
+    /// (a zero UUID at 637-638, a corner outside 0 to 3 at 656-657, 676-677
+    /// and 706-707), where nothing is stored and no handshake goes out.
+    WriteTerrain {
+        write: crate::terrain_handshake::TerrainWrite,
+        reply: oneshot::Sender<crate::terrain_handshake::TerrainApplied>,
+    },
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756) assigns the water height and the
+    /// two terraforming limits of `RegionSettings`, runs `SetWaterLevel` when
+    /// physics is on and the height changed (747-748), and then hands the tail
+    /// to the region's worker. The reply is `Refused` on the non-finite return
+    /// at 728-729, where nothing was assigned and no tail step runs.
+    WriteWater {
+        write: crate::region_info::WaterWrite,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
     },
 }
 
@@ -4241,591 +4247,6 @@ pub struct TerrainFrame {
 }
 
 impl TerrainFrame {
-    /// Precomputes land packets on the frame thread, then returns.
-    pub fn start(map: Heightmap) -> Result<Self, TerrainError> {
-        Self::start_region(Some(map), None)
-    }
-
-    /// Tick and store login poses when the region has no heightmap.
-    pub fn start_without_map() -> Result<Self, TerrainError> {
-        Self::start_region(None, None)
-    }
-
-    /// Start the frame with its immutable startup parcel map.
-    pub fn start_region(
-        map: Option<Heightmap>,
-        parcels: Option<crate::parcels::ParcelMap>,
-    ) -> Result<Self, TerrainError> {
-        Self::with_object_settings(
-            map,
-            parcels,
-            Arc::default(),
-            None,
-            PhysicsScaleLimits::default(),
-            true,
-            true,
-            String::new(),
-            default_jolt_config()?,
-        )
-    }
-
-    /// Admit this region's restored groups before the first avatar can attach.
-    pub fn with_objects(
-        map: Option<Heightmap>,
-        groups: Arc<Vec<ObjectGroup>>,
-        limits: Option<PrimScaleLimits>,
-    ) -> Result<Self, TerrainError> {
-        Self::with_object_settings(
-            map,
-            None,
-            groups,
-            limits,
-            PhysicsScaleLimits::default(),
-            true,
-            true,
-            String::new(),
-            default_jolt_config()?,
-        )
-    }
-
-    /// Use the region's configured scale limits, CollidablePrims setting,
-    /// viewer-object cache and ini. `region_name` is the region's name for the
-    /// wind module's console text and logs (`m_scene.Name`). `config` is
-    /// passed to `Physics::start`, so `[Jolt]` keys and the warning for a
-    /// `[Startup] physics` other than `Jolt` apply here.
-    /// `viewer_objects_cache` is the region's already parsed
-    /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent means on.
-    /// Ordinary startup does not place the stock drop box.
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_object_settings(
-        map: Option<Heightmap>,
-        parcels: Option<crate::parcels::ParcelMap>,
-        groups: Arc<Vec<ObjectGroup>>,
-        limits: Option<PrimScaleLimits>,
-        physics: PhysicsScaleLimits,
-        collidable_prims: bool,
-        viewer_objects_cache: bool,
-        region_name: String,
-        config: Config,
-    ) -> Result<Self, TerrainError> {
-        Self::open_scene(
-            map,
-            parcels,
-            groups,
-            limits,
-            physics,
-            collidable_prims,
-            viewer_objects_cache,
-            region_name,
-            FramePhysics {
-                config,
-                stock_heartbeat: None,
-            },
-        )
-    }
-
-    /// The stock drop scenario. The frame's reply carries that box. Ordinary
-    /// [`Self::start`] does not call this.
-    #[cfg(test)]
-    pub(crate) fn start_stock_drop(heartbeat_seconds: f32) -> Result<Self, TerrainError> {
-        Self::open_scene(
-            None,
-            None,
-            Arc::default(),
-            None,
-            PhysicsScaleLimits::default(),
-            true,
-            true,
-            String::new(),
-            FramePhysics {
-                config: default_jolt_config()?,
-                stock_heartbeat: Some(heartbeat_seconds),
-            },
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open_scene(
-        map: Option<Heightmap>,
-        mut parcels: Option<crate::parcels::ParcelMap>,
-        groups: Arc<Vec<ObjectGroup>>,
-        limits: Option<PrimScaleLimits>,
-        physics: PhysicsScaleLimits,
-        collidable_prims: bool,
-        viewer_objects_cache: bool,
-        region_name: String,
-        frame_physics: FramePhysics,
-    ) -> Result<Self, TerrainError> {
-        // `ForceUpdateLandInfo` stores the bounding box before the first encode.
-        if let Some(parcels) = parcels.as_mut() {
-            parcels.update_geometry(map.as_ref());
-        }
-        // The wind module reads the region ini while the scene opens, as
-        // `WindModule.Initialise` and `AddRegion` run there: the gates, the
-        // plugin discovery and the volume store come up before the first tick,
-        // and the region name is the console and log text (`m_scene.Name`).
-        let wind = crate::wind::WindModule::new(&frame_physics.config, region_name, None);
-        let parcels = parcels.map(Arc::new);
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251) reads the gate
-        // from the region's config before anything runs; a value the gate
-        // refuses throws out of the module's `Initialise`, and the region
-        // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
-        let ossl = Arc::new(OsslGate::new(&frame_physics.config)?);
-        // `Scene.cs` 948: `SceneGridInfo = new GridInfo(config,
-        // RegionInfo.ServerURI)`. The frame resolves the config side here,
-        // with an empty server URI: the region's own resolution — the pin's
-        // `RegionInfo.ServerURI` — arrives through `Request::SetGridInfo`
-        // before logins (`crates/ferroan-region/src/main.rs`), and this one
-        // is what a frame nobody installed answers from. The DNS step the
-        // pin's constructor runs is not ported, as `grid_info.rs` records.
-        let grid = crate::grid_info::GridInfo::from_config(&frame_physics.config, "");
-        // The `[GridInfoService]` snapshot the two config-reading grid
-        // getters answer from (Q544).
-        let grid_service = frame_physics
-            .config
-            .keys("GridInfoService")
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect();
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
-        // the engine's two anti-abuse switches beside the gate, in the same
-        // throw-on-a-bad-boolean shape (Q348).
-        let throttles = EngineThrottles::from_config(&frame_physics.config)?;
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
-        // `[Chat]` distances beside the gate and the throttles, and a
-        // `GetInt` throw there fails region startup the same way (Q460).
-        // The read resolves the environment strings `llGetEnv` answers; the
-        // grid name and the `[GridInfoService]` texts come with it.
-        let sim_env = crate::simulator_data::SimulatorEnv::from_config(&frame_physics.config)?;
-        // `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
-        // period, read from the region's config before the first frame, as
-        // the scene constructor reads it. A value the frame test cannot divide
-        // by stops the open, as the backup interval does (Q382).
-        let update_terrain = terrain_interval(&frame_physics.config)?;
-        // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
-        // `NotecardCache` beside the gate's, and the line cap the pin reads
-        // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
-        // Ferroan resolves it here, once per scene open, as it resolves
-        // `GetWallclockTimeZone` below. A value the pin's Nini reads throw
-        // on stops the open instead of the first call.
-        let notecard_cfg = NotecardConfig::from_config(&frame_physics.config)?;
-        // The miss shouts' `ChatSleep` gate, the engine throttles' own
-        // reading of the same key the pin's `ChatSleep` checks.
-        let notecard_chat_throttle = throttles.chat_throttle;
-        // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
-        // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
-        // from `[YEngine]`, else UTC — the pin reads it once per script API
-        // life and caches it, and Ferroan resolves it here, once per scene
-        // open. An unknown id is UTC with the pin's warning
-        // (`WallclockZone.cs` 38-40): the pin warns once per id for the
-        // life of the process, Ferroan once per open — the warning is
-        // server-log text either way, and docs/found/Q510.md records the
-        // difference.
-        let zone_id = frame_physics
-            .config
-            .get("InWorldz.Phlox", "GetWallclockTimeZone")
-            .or_else(|| frame_physics.config.get("YEngine", "GetWallclockTimeZone"))
-            .unwrap_or("")
-            .to_owned();
-        let wallclock_zone = match lookup_zone(&zone_id) {
-            ZoneLookup::Known(zone) => Some(zone),
-            ZoneLookup::Unknown => {
-                log::warn!(
-                    "ferroan-scene: GetWallclockTimeZone '{zone_id}' is not a known time zone; llGetWallclock uses UTC"
-                );
-                None
-            }
-            ZoneLookup::Empty => None,
-        };
-        // The wall-clock verification cell (Q510), shared with the frame's
-        // handle so a test injects the pin's `WallclockUtcNow` instant.
-        let wall_override = Arc::new(Mutex::new(None));
-        // The attached-sound seam's record sink (Q612's first-pass review,
-        // check 4), shared with the frame's handle so a test reads back the
-        // six arguments the attached call site passed while the body is
-        // Q613's. Tests only: the production build has no field to fill.
-        #[cfg(test)]
-        let attached_seam = Arc::new(Mutex::new(Vec::new()));
-        let has_map = map.is_some();
-        let (tx, rx) = mpsc::channel();
-        let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let wake = Arc::new(AtomicBool::new(false));
-        let frame_wake = Arc::clone(&wake);
-        let board = AvatarBoard::default();
-        let local_ids = Arc::new(LocalIds::default());
-        let objects = Arc::new(StoredScene::admit(
-            groups,
-            limits,
-            physics,
-            collidable_prims,
-            viewer_objects_cache,
-            || local_ids.allocate(),
-        ));
-        // The region's local dynamic-texture assets (Q604), shared with the
-        // handle so the region's `GetTexture` binding reads what the scene
-        // caches.
-        let dynamic_assets = Arc::new(crate::dynamic_texture::DynamicTextureAssets::new());
-        let watch = Arc::new(ChildWatch::new());
-        // Culling stays off until `set_interest`. The cache flag is the same
-        // value admission already used, so a disabled region cache sends full
-        // updates before the region replaces both settings.
-        let interest = crate::culling::settings(
-            false,
-            viewer_objects_cache,
-            crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
-            crate::culling::MIN_REPRIORITIZATION_DISTANCE,
-        );
-        let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
-        let (backup_tx, backup_rx) = backup_channel();
-        let (take_tx, take_rx) = take_channel();
-        let (buy_tx, buy_rx) = buy_channel();
-        let (notecard_asset_tx, notecard_asset_rx) =
-            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
-        let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
-        let (script_rez_tx, script_rez_rx) = script_rez_channel();
-        let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
-        let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
-        let (save_tx, save_rx) = appearance_channel();
-        let (terrain_tx, terrain_rx) = terrain_channel();
-        let take_waiting = Arc::new(AtomicUsize::new(0));
-        let buy_waiting = Arc::new(AtomicUsize::new(0));
-        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
-        let notecard_waiting = Arc::new(AtomicUsize::new(0));
-        let (cross_tx, cross_rx) = cross_channel();
-        let scene = Scene {
-            presences: HashMap::new(),
-            viewers: HashMap::new(),
-            board: board.clone(),
-            local_ids: Arc::clone(&local_ids),
-            watch: Arc::clone(&watch),
-            parcels: parcels.clone(),
-            parcel_out: None,
-            parcel_region: crate::parcels::ParcelRegion::default(),
-            give_out: None,
-            server_teleport_out: None,
-            im_region_id: Uuid::nil(),
-            im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
-            stats_region_flags: 0,
-            external_hostname: String::new(),
-            money: crate::money::MoneyModule::default(),
-            land_buy_listeners: Vec::new(),
-            dwell_module: false,
-            region_handle: 0,
-            world_map: crate::map_refresh::WorldMapModule::default(),
-            map_regen: crate::map_refresh::MapRegenCooldown::default(),
-            maptile_regenerations: 0,
-            region_info: crate::region_info::RegionInfoModel::default(),
-            terrain: crate::terrain_handshake::TerrainSettings::default(),
-            handshake_builder: None,
-            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
-            sim_env,
-            sim_geo: crate::simulator_data::SimulatorGeo::default(),
-            sim_grid: None,
-            frame_count: 0,
-            unix_start: 0,
-            scripts_enabled: true,
-            ossl: Arc::clone(&ossl),
-            grid,
-            grid_service,
-            npc: crate::npc::NpcModule::default(),
-            npcs: HashMap::new(),
-            npc_attachments: None,
-            bots: crate::bot::BotSession::new(),
-            nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
-            default_landing: DEFAULT_NPC_LANDING,
-            groups: Arc::clone(&objects.groups),
-            parcel_seq: HashMap::new(),
-            access_transactions: HashMap::new(),
-            objects: Arc::clone(&objects),
-            dynamic_assets: Arc::clone(&dynamic_assets),
-            dynamic_updaters: HashMap::new(),
-            dynamic_seq: 0,
-            fly_slow: false,
-            allow_god_functions: false,
-            legacy_sit_offsets: true,
-            sit_claims: HashMap::new(),
-            use_trash_on_delete: true,
-            interest,
-            water_height: rez::DEFAULT_WATER_HEIGHT,
-            water_pending: None,
-            inertia_pending: Vec::new(),
-            #[cfg(test)]
-            inertia_forwarded: Vec::new(),
-            #[cfg(test)]
-            float_on_water_forwarded: Vec::new(),
-            allow_damage: false,
-            damage_listener: None,
-            allow_land_resell: true,
-            permission_mode: PermissionMode::Enforce,
-            remote_data: None,
-            instant_message: None,
-            chat_sink: None,
-            rez_follow: Mutex::new(Vec::new()),
-            #[cfg(test)]
-            rez_follow_hold: false,
-            physics_enabled: true,
-            held_rays: Vec::new(),
-            camera_supported: false,
-            camera_out: Vec::new(),
-            camera_waiting: Vec::new(),
-            physics_placed: HashMap::new(),
-            held_bodies: Vec::new(),
-            #[cfg(test)]
-            pending_rays: 0,
-            #[cfg(test)]
-            held_answered_pose: None,
-            time_dilation: Arc::clone(&time_dilation),
-            script_rez_tx,
-            script_rez_die_at_edge: AtomicBool::new(false),
-            backup: crate::persist::BackupPolicy {
-                use_backup: false,
-                periodic: false,
-                ..crate::persist::BackupPolicy::default()
-            },
-            backup_tx: backup_tx.clone(),
-            _backup_hold: None,
-            backup_stopped: false,
-            terrain_modify: Arc::new(Mutex::new(())),
-            next_modify_terrain: None,
-            baked: None,
-            update_terrain_every_n_frames: update_terrain,
-            terrain_tx,
-            _terrain_hold: None,
-            take_tx: take_tx.clone(),
-            _take_hold: None,
-            take_waiting: Arc::clone(&take_waiting),
-            buy_tx,
-            _buy_hold: None,
-            buy_waiting: Arc::clone(&buy_waiting),
-            notecard_tx: notecard_tx.clone(),
-            _notecard_hold: None,
-            notecard_waiting: Arc::clone(&notecard_waiting),
-            notecard_cfg,
-            notecard_chat_throttle,
-            notecard_cache: NotecardCache::new(),
-            notecard_asset_tx,
-            _notecard_asset_hold: None,
-            appearance: HashMap::new(),
-            save_tx: Some(save_tx.clone()),
-            cross_tx,
-            _cross_hold: None,
-            crossings: HashMap::new(),
-            sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
-            script_clock: FrameScriptClock::idle(),
-            remote_load_tx,
-            next_remote_load_id: 1,
-            script_runtime: None,
-            wallclock_zone,
-            wall_override: Arc::clone(&wall_override),
-            #[cfg(test)]
-            attached_seam: Arc::clone(&attached_seam),
-            wind,
-        };
-        // Start the packet clock before the first AgentUpdate can be stamped.
-        clock_ms(Instant::now());
-        // The frame's own handle on its request channel, for the scene-call
-        // bridge the script thread installs (Q432c): a script's inline scene
-        // call rides the channel the frame already answers.
-        let bridge_tx = tx.clone();
-        // The status layer's handle on the reporter's sums (Q700), taken here
-        // before the scene moves to the frame thread so both hold one `Arc`.
-        let stats = Arc::clone(&scene.script_clock.stats);
-        let thread = std::thread::Builder::new()
-            .name("ferroan-scene".to_owned())
-            .spawn(move || {
-                run(
-                    map,
-                    scene,
-                    rx,
-                    inbound_rx,
-                    frame_wake,
-                    ready_tx,
-                    frame_physics,
-                    ossl,
-                    throttles,
-                    bridge_tx,
-                )
-            })
-            .map_err(|_| TerrainError::Thread)?;
-        ready_rx.recv().map_err(|_| TerrainError::Thread)?;
-        Ok(Self {
-            tx,
-            inbound,
-            wake,
-            say_in_flight: AtomicBool::new(false),
-            thread: Some(thread),
-            has_map,
-            parcels,
-            objects,
-            dynamic_assets,
-            local_ids,
-            board,
-            watch,
-            time_dilation,
-            backup_tx,
-            backup_rx: Mutex::new(Some(backup_rx)),
-            take_rx: Mutex::new(Some(take_rx)),
-            buy_rx: Mutex::new(Some(buy_rx)),
-            notecard_rx: Mutex::new(Some(notecard_rx)),
-            notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
-            appearance_rx: Mutex::new(Some(save_rx)),
-            cross_rx: Mutex::new(Some(cross_rx)),
-            terrain_rx: Mutex::new(Some(terrain_rx)),
-            inventory_rez_tx,
-            inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
-            script_rez_rx: Mutex::new(Some(script_rez_rx)),
-            give_tx,
-            give_rx: Mutex::new(Some(give_rx)),
-            remote_load_rx: Mutex::new(Some(remote_load_rx)),
-            take_waiting,
-            buy_waiting,
-            notecard_waiting,
-            rez_waiting: Arc::new(AtomicUsize::new(0)),
-            #[cfg(test)]
-            wall_override,
-            #[cfg(test)]
-            attached_seam,
-            stats,
-        })
-    }
-
-    /// The region's local dynamic-texture asset store (Q604): the handle
-    /// side of the `Arc` the frame thread's scene caches into. The region
-    /// binds it to its `GetTexture` cap, so a viewer reads the asset the
-    /// pin's `FlotsamAssetCache` would have kept region-local
-    /// (DynamicTextureModule.cs 534).
-    pub fn dynamic_assets(&self) -> Arc<crate::dynamic_texture::DynamicTextureAssets> {
-        Arc::clone(&self.dynamic_assets)
-    }
-
-    /// The region task takes this once and writes each queued batch.
-    pub fn take_backup_inbox(
-        &self,
-    ) -> Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>> {
-        self.backup_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-    }
-
-    /// A clone the region uses for the shutdown batch. The frame keeps its own.
-    pub fn backup_sender(&self) -> tokio::sync::mpsc::Sender<crate::persist::QueuedBackup> {
-        self.backup_tx.clone()
-    }
-
-    /// The region's copy worker takes this once and copies each admitted job.
-    /// Every job the inbox takes back its `region.take-jobs` slot, so the
-    /// frame's reservation keeps counting the jobs accepted and untaken.
-    pub fn take_inbox(&self) -> Option<crate::take::TakeInbox> {
-        self.take_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-            .map(|rx| crate::take::TakeInbox::new(rx, Arc::clone(&self.take_waiting)))
-    }
-
-    /// The region's buy worker takes this once and copies each admitted job.
-    /// Every job the inbox takes back its `region.buy-jobs` slot, so the
-    /// frame's reservation keeps counting the jobs accepted and untaken.
-    pub fn buy_inbox(&self) -> Option<crate::buy::BuyInbox> {
-        self.buy_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-            .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
-    }
-
-    /// The region's notecard worker takes this once and fetches each admitted
-    /// job (Q375). Every job the inbox takes back its `region.notecard-fetch-jobs`
-    /// slot, so the frame's reservation keeps counting the jobs accepted and
-    /// untaken.
-    pub fn notecard_inbox(&self) -> Option<NotecardInbox> {
-        self.notecard_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-            .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
-    }
-
-    /// The region's asset worker takes this once and stores each admitted
-    /// `osMakeNotecard` asset the way the pin's deferred call does
-    /// (`World.AssetService.Store`, `OSSL_Api.cs` 2286 at Pin10). `None` when
-    /// it was already taken.
-    pub fn notecard_asset_inbox(
-        &self,
-    ) -> Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>> {
-        self.notecard_asset_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-    }
-
-    /// The region's save worker takes this once and drains the deferred
-    /// `AgentSetAppearance` row writes. `None` when it was already taken.
-    pub fn appearance_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<AppearanceSave>> {
-        self.appearance_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-    }
-
-    /// The region's store worker takes this once and drains the tainted
-    /// heightmaps the terrain tick hands off, writing each one's `terrain`
-    /// row (`EventManager_OnTerrainTick`, `TerrainModule.cs` 949–971 at
-    /// Pin10). `None` when it was already taken.
-    pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<Heightmap>> {
-        self.terrain_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-    }
-    /// The region's crossing worker takes this once and runs each crossing.
-    pub fn cross_inbox(&self) -> Option<crate::crossing::CrossInbox> {
-        self.cross_rx
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .take()
-            .map(crate::crossing::CrossInbox::new)
-    }
-
-    /// The crossing worker's answer. `crossed` is a successful `CreateObject`:
-    /// the group is deleted, silently and from the store. Anything else keeps
-    /// it, put back inside the border with a full update.
-    pub fn finish_crossing(&self, root: u32, crossed: bool) -> Result<(), TerrainError> {
-        self.request(Request::CrossDone { root, crossed })
-    }
-
-    /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
-    pub fn install_backup(
-        &self,
-        policy: crate::persist::BackupPolicy,
-    ) -> Result<Pending<()>, TerrainError> {
-        let (reply, answer) = pending();
-        self.request(Request::InstallBackup { policy, reply })?;
-        Ok(answer)
-    }
-
-    /// Test-only (Q707): rewinds the region-start stamp the run loop wrote at
-    /// its top — `Scene.m_unixStartTime`, the instant a startup-admitted
-    /// box's autoreturn age is measured against — to `seconds` ago. The
-    /// sweep's own "now" reads the host clock, so a test that injects a
-    /// wall-clock instant here would skew the two apart and must not.
-    #[cfg(test)]
-    pub fn age_region_start(&self, seconds: i64) -> Result<Pending<()>, TerrainError> {
-        let (reply, answer) = pending();
-        self.request(Request::AgeRegionStart { seconds, reply })?;
-        Ok(answer)
-    }
-
-    /// `Backup(true)` after circuits have drained. The returned batch is what
-    /// the region task writes. Dirty groups are cleared as C# clears
-    /// `HasGroupChanged` before `StoreObject`.
-    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
-        let (reply, answer) = pending();
-        self.request(Request::ForcedBackup { reply })?;
-        Ok(answer)
-    }
-
     /// Where child notices go. The scene thread never waits on this sender.
     pub fn watch_children(&self, tx: tokio::sync::mpsc::Sender<ChildNotice>) {
         let mut slot = self
@@ -8547,49 +7968,817 @@ fn answer(
     };
     let presences = &mut scene.presences;
     match request {
-        Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
-        Request::Height { x, y, reply } => {
-            let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
-            let _ = reply.send(height);
+        Request::AddNpc { agent, pose, reply } => {
+            // `AddRegion` registers `INPCModule` only while `Enabled`
+            // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
+            // missing or false has no create path and nothing to seat. The
+            // refusal is not a bound, so it reports no limit id: the module is
+            // simply not there, as a disabled money module registers no
+            // handler (Q614).
+            if scene.npc.enabled() {
+                // `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`
+                // (`NPCModule.cs` 228): a presence with no viewer circuit.
+                // There is no `viewers` entry, so the presence has no UDP
+                // session and no caps, and neither grid detector reports it —
+                // both return on `sp.IsNPC` before they report
+                // (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
+                // The cap is the module's gate on the create that drives this
+                // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
+                // no owner, group, appearance or attachments until then.
+                let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
+                avatar.presence = crate::npc::PresenceType::Npc;
+                // `AddNewAgent` creates the presence through
+                // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
+                // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
+                // in-memory circuit — is what makes it root. So the seat holds
+                // the actor exactly as a login pose does (`Request::Pose`), and
+                // an NPC walk is the Phase 3 character's (P5.42).
+                avatar.body.set_actor(false);
+                let stored = avatar.pose;
+                scene.presences.insert(agent, avatar);
+                let _ = reply.send(Some(stored));
+            } else {
+                let _ = reply.send(None);
+            }
         }
-        Request::Layers { reply } => {
-            let _ = reply.send(layers.to_vec());
+        #[cfg(test)]
+        Request::AgeRegionStart { seconds, reply } => {
+            // The run loop's top stamps this before the first frame (the
+            // `Scene.Start` `m_unixStartTime` write); the rewind reads the
+            // same clock and moves the stamp back. No wall-clock override
+            // belongs in an autoreturn test: the sweep's "now" is the host
+            // clock the `Rezzed` stamps read, not the injected instant.
+            scene.unix_start = scene.wall_now().secs.saturating_sub(seconds);
+            let _ = reply.send(());
         }
-        Request::Read { agent, reply } => {
-            let _ = reply.send(presences.get(&agent).map(|avatar| avatar.pose));
+        #[cfg(test)]
+        Request::AgentAnimations { agent, reply } => {
+            let state = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| AgentAnimationState {
+                    animations: avatar
+                        .body
+                        .animator()
+                        .animations()
+                        .arrays()
+                        .iter()
+                        .map(|anim| (anim.animation, anim.object_id))
+                        .collect(),
+                    overrides: avatar.overrides.sorted_pairs(),
+                });
+            let _ = reply.send(state);
         }
-        Request::ViewerGod { agent, reply } => {
-            let _ = reply.send(
-                scene
-                    .viewers
-                    .get(&agent)
-                    .map(|viewer| viewer.link.viewer_god),
+        #[cfg(test)]
+        Request::AgentSpeed { agent, reply } => {
+            // `ScenePresence.SpeedModifier` (ScenePresence.cs 1149-1153), in
+            // the float's own bits: the recording's speed line carries the
+            // value's text and the replay compares bits, so a NaN the call
+            // stored cannot match a NaN no call touched (Q533).
+            let bits = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.body.view().speed_modifier.to_bits());
+            let _ = reply.send(bits);
+        }
+        Request::AllowDamage {
+            allow_damage,
+            reply,
+        } => {
+            if let Some(value) = allow_damage {
+                scene.allow_damage = value;
+            }
+            let _ = reply.send(scene.allow_damage);
+        }
+        Request::AllowGodFunctions { allow, reply } => {
+            scene.allow_god_functions = allow;
+            let _ = reply.send(());
+        }
+        Request::AllowLandResell { allow, reply } => {
+            if let Some(allow) = allow {
+                scene.allow_land_resell = allow;
+            }
+            let _ = reply.send(scene.allow_land_resell);
+        }
+        Request::ArrivalOverlay {
+            agent,
+            position,
+            child,
+            members,
+            reply,
+        } => {
+            // The map the frame holds now, after every edit drained before
+            // this request (the loop drains the inbound channel first).
+            let packets = match scene.parcels.as_ref() {
+                Some(map) => {
+                    map.arrival_overlay(agent, position, child, |group| members.contains(&group))
+                }
+                None => Vec::new(),
+            };
+            let _ = reply.send(packets);
+        }
+        Request::Arrive {
+            agent,
+            pose,
+            look_at,
+            reply,
+        } => {
+            let avatar = presences
+                .entry(agent)
+                .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
+            arrive_at_rest(avatar);
+            // `CompleteMovement` turns a non-crossing arrival to the look it
+            // sends in `AgentMovementComplete` (`RotateToLookAt`).
+            avatar
+                .body
+                .turn_to(look_rotation(look_at), &mut avatar.pose);
+            let pose = avatar.pose;
+            // The fields, not the property: no parcel-cross check. The sends
+            // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
+            scene.stamp_arrival_parcel(agent);
+            scene.announce(agent);
+            // The parcel element follows `AgentMovementComplete`. The circuit
+            // posts `InitialLand` after that datagram (`ScenePresence.cs` 2441,
+            // then 2475).
+            let _ = reply.send(pose);
+        }
+        Request::Attach { agent, link, reply } => {
+            let local_id = match scene.viewers.get(&agent) {
+                Some(viewer) => viewer.local_id,
+                None => scene.local_ids.allocate(),
+            };
+            link.feed.configure_culling(scene.interest);
+            link.feed.set_viewer(agent);
+            scene.viewers.insert(
+                agent,
+                Viewer {
+                    camera: Default::default(),
+                    local_id,
+                    link,
+                    initial: InitialData::default(),
+                    last: LastSent::default(),
+                    coarse: CoarseState::default(),
+                    // Set before any reply. Pin8's flags start at 0; see `Viewer`.
+                    cache_empty: true,
+                },
             );
+            let _ = reply.send(local_id);
         }
-        Request::Motion { agent, reply } => {
-            let _ = reply.send(presences.get(&agent).map(|avatar| avatar.body.view()));
+        Request::BakedTerrain { reply } => {
+            let _ = reply.send(scene.baked.clone());
+        }
+        Request::BotOutfits { owner, reply } => {
+            // The reverse map's names for one owner (Q631), sorted.
+            let answer = scene.bot_outfit_names(owner);
+            let _ = reply.send(answer);
+        }
+        Request::BotState { bot, reply } => {
+            // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
+            let answer = scene.bot_state(bot);
+            let _ = reply.send(answer);
+        }
+        Request::BuyRemoveItems { root, item_ids } => {
+            let removed = scene.objects.remove_task_items(root, &item_ids);
+            if removed > 0 {
+                // Each removal's `ScheduleFullUpdate` (1494) lands on the
+                // root; one offer carries them, as the pin's entity updates
+                // coalesce the schedules made before a send.
+                scene.offer_edit(&[Offer::Full(root)]);
+            }
+        }
+        Request::BuyResults {
+            buyer,
+            alerts,
+            packets,
+        } => {
+            for text in alerts {
+                scene.send(&buyer, AvatarPacket::AgentAlert(text));
+            }
+            for packet in packets {
+                scene.send(&buyer, AvatarPacket::Descendents(Box::new(packet)));
+            }
+        }
+        Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
+        Request::ChangeWaterHeight { height, reply } => {
+            // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
+            // and `…TerrainLowerLimit`, read off the live model the same way
+            // 734 reads the water height. The sun arguments 2318, 2319, 2320
+            // and 2325 pass are the settings' and the estate's own; 743-745
+            // leave the settings' three assignments commented out and the
+            // method never assigns the estate's, so the frame does not read
+            // them.
+            let (raise, lower) = (
+                scene.region_info.settings.terrain_raise_limit,
+                scene.region_info.settings.terrain_lower_limit,
+            );
+            let _ = reply.send(apply_water(
+                scene,
+                crate::region_info::WaterWrite {
+                    water_height: height,
+                    terrain_raise_limit: raise as f32,
+                    terrain_lower_limit: lower as f32,
+                },
+            ));
+        }
+        Request::ChildKnown { agent, others } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.gate.known_other = others;
+            }
+        }
+        Request::ChildPosition {
+            agent,
+            update,
+            reply,
+        } => {
+            let (interval_ms, distance) = scene.watch.reprioritize();
+            let settings = scene.interest;
+            let stored = place_child_position(
+                presences,
+                &scene.viewers,
+                agent,
+                update,
+                InterestGate {
+                    interval_ms,
+                    distance,
+                    culling: settings.enabled,
+                    region_x: settings.region_x,
+                    region_y: settings.region_y,
+                },
+            );
+            let _ = reply.send(stored);
+        }
+        Request::ChildSettled {
+            agent,
+            epoch,
+            committed,
+        } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                settle_gate(&mut avatar.gate, epoch, committed, scene_now_ms());
+            }
+        }
+        Request::Complete { agent, hop, reply } => {
+            let landed = hop.position;
+            let avatar = presences
+                .entry(agent)
+                .or_insert_with(|| Avatar::new(agent, fresh(landed, culling_on), fly_slow));
+            avatar.pose.position = hop.position;
+            // `CopyFrom` sets `DrawDistance = cAgent.Far` through the setter,
+            // which floors at 32 (`ScenePresence.cs` 5323 and 721).
+            // `apply_return` is that setter. The constructor's 16 m default
+            // does not replace it.
+            avatar.body.apply_return(&hop.data, &mut avatar.pose);
+            // CompleteMovement's RotateToLookAt replaces the copied body rotation.
+            avatar
+                .body
+                .turn_to(look_rotation(hop.look_at), &mut avatar.pose);
+            hold_for_arrival(avatar);
+            // A teleport sets CrossingFlags to 0, so this is not the
+            // border-crossing child pass (ScenePresence.cs 2573–2584).
+            let _ = reply.send(avatar.pose);
+        }
+        Request::CreateBot { input, reply } => {
+            // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
+            // `CreateBotIn` (486–556) (Q631). The refusals answer `None`, the
+            // pin's `return UUID.Zero` (438, 442, 534); the admitted create
+            // answers the bot's id (555).
+            let answer = scene.create_bot(&input);
+            let _ = reply.send(answer);
+        }
+        Request::CreateNpc { input, reply } => {
+            // `NPCModule.CreateNPC` (`NPCModule.cs` 151–244), the whole create
+            // (Q628). The refusals answer `None`, the pin's `return
+            // UUID.Zero` (165, 175, 193); the admitted create answers the
+            // agent id (243).
+            let answer = scene.create_npc(&input);
+            let _ = reply.send(answer);
+        }
+        Request::CrossDone { root, crossed } => scene.finish_crossing(root, crossed),
+        Request::Damage {
+            agent,
+            batch,
+            announce,
+            caller,
+            reply,
+        } => {
+            let outcome = scene.apply_damage(agent, batch, announce, caller);
+            let _ = reply.send(outcome);
+        }
+        Request::DamageListener { listener, reply } => {
+            scene.damage_listener = listener;
+            let _ = reply.send(());
+        }
+        Request::DeleteNpc { agent, reply } => {
+            // `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) (Q628).
+            let answer = scene.delete_npc(agent);
+            let _ = reply.send(answer);
+        }
+        Request::Departure { agent, reply } => {
+            let departure = presences.get(&agent).map(|avatar| {
+                let view = avatar.body.view();
+                Departure {
+                    always_run: view.always_run,
+                    flying: avatar.body.flying(),
+                    animations: avatar.body.animator().transfer(),
+                    camera_center: view.camera_center,
+                    head_rotation: view.head_rotation,
+                    body_rotation: view.body_rotation,
+                }
+            });
+            let _ = reply.send(departure);
+        }
+        Request::DerezScript { id, reply } => {
+            // The derez runs as a completion on the script thread, as the
+            // script clock's does (Q432c): the command waits for a drive to
+            // end, and a drive that makes a scene call must be answerable
+            // while it does. A refused admission answers the false the
+            // absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.derez_async(
+                        id,
+                        Box::new(move |removed| {
+                            if let Some(reply) = take_reply(&done) {
+                                let _ = reply.send(removed);
+                            }
+                        }),
+                    );
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: derez script {id}: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(false);
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(false);
+                    }
+                }
+            }
+        }
+        Request::DwellModule { enabled, reply } => {
+            scene.dwell_module = enabled;
+            let _ = reply.send(());
+        }
+        Request::DynamicTexture { req, reply } => {
+            // Q604: the pin's `AddDynamicTextureData` / `AddDynamicTextureURL`
+            // over the scene the frame owns (D39: the frame owns the scene
+            // state). The vector render runs here — the pin's `AsyncConvertData`
+            // is not asynchronous (VectorRenderModule.cs 152) — so the
+            // answer the call returns rides the reply, and the face write
+            // and the viewers' texture update run before it.
+            let _ = reply.send(scene.dynamic_texture_add(&req));
+        }
+        Request::EditPermissions { mode, reply } => {
+            if let Some(mode) = mode {
+                scene.permission_mode = mode;
+            }
+            let _ = reply.send(scene.permission_mode);
+        }
+        Request::EstateConsole { reply } => {
+            // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
+            // four setters' filter (96-99, 135-138, 173-176, 197-200) reads
+            // `RegionLocX` and `RegionLocY`, which the frame holds as the map
+            // tiles `set_region_location` installed.
+            let _ = reply.send(crate::estate_console::ConsoleRegion {
+                sim_name: scene.region_info.sim_name.clone(),
+                location: scene.script_clock.location,
+                estate: scene.region_info.estate.clone(),
+            });
+        }
+        Request::EstateFloater {
+            agent,
+            invoice,
+            reply,
+        } => {
+            let _ = reply.send(scene.send_estate_floater(agent, invoice));
+        }
+        #[cfg(test)]
+        Request::FloatOnWaterForwarded { reply } => {
+            let _ = reply.send(scene.float_on_water_forwarded.clone());
+        }
+        Request::FlySlow { fly_slow, reply } => {
+            scene.fly_slow = fly_slow;
+            for avatar in scene.presences.values_mut() {
+                avatar.body.set_fly_slow(fly_slow);
+            }
+            let _ = reply.send(());
+        }
+        Request::ForcedBackup { reply } => {
+            scene.backup_stopped = true;
+            scene.note_occupancy();
+            let mut clock = crate::viewer_cache::utc_ticks;
+            let prepared = scene.objects.collect_backup(
+                crate::viewer_cache::utc_ticks(),
+                &scene.backup,
+                true,
+                true,
+                &mut clock,
+            );
+            for id in &prepared.full {
+                scene.offer_edit(&[Offer::Full(*id)]);
+            }
+            scene.objects.commit_backup(&prepared.roots);
+            let _ = reply.send(prepared.batch);
         }
         Request::Frames { reply } => {
             let _ = reply.send(frames);
         }
         #[cfg(test)]
-        Request::PhysicsPose { reply } => {
-            let _ = reply.send(physics_pose);
+        Request::GetInertiaData { reply, .. } => {
+            // The frame loop answers this with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
         }
-        Request::SetPhysics { token, reply } => {
-            scene.physics_enabled = console_physics(scene.physics_enabled, &token);
-            let _ = reply.send(scene.physics_enabled);
+        Request::GiveAlert { agent, text } => {
+            scene.send(&agent, AvatarPacket::AgentAlert(text));
+        }
+        Request::GiveDone { job, outcome } => {
+            scene.deliver_give(job, outcome);
+        }
+        Request::GiveOut { send, reply } => {
+            scene.give_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::GivePresent { agent, reply } => {
+            let _ = reply.send(scene.presences.contains_key(&agent));
+        }
+        Request::Height { x, y, reply } => {
+            let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
+            let _ = reply.send(height);
+        }
+        #[cfg(test)]
+        Request::HeldAnsweredPose { reply } => {
+            let _ = reply.send(scene.held_answered_pose);
+        }
+        #[cfg(test)]
+        Request::HoldRezFollow { hold, reply } => {
+            scene.rez_follow_hold = hold;
+            let _ = reply.send(());
+        }
+        Request::IarBulkUpdate { agent, packets } => {
+            scene.deliver_iar_bulk(&agent, packets);
+        }
+        Request::IarPresent { agent, reply } => {
+            let _ = reply.send(scene.iar_present_gate(agent));
+        }
+        Request::ImRegion { region_id, reply } => {
+            scene.im_region_id = region_id;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::InertiaState { root, reply } => {
+            // The frame loop answers this after the drain and the hand-off.
+            // A direct call answers with what the scene holds then.
+            let _ = reply.send(inertia_observation_for_test(scene, root));
+        }
+        Request::InitialLand { agent, reply } => {
+            scene.send_parcel_at(agent);
+            let _ = reply.send(());
+        }
+        Request::InstallBackup { policy, reply } => {
+            scene
+                .objects
+                .set_persist_window(policy.min_ticks, policy.max_ticks);
+            scene.backup = policy;
+            let _ = reply.send(());
+        }
+        Request::InstantMessageDoor { door, reply } => {
+            scene.instant_message = door;
+            let _ = reply.send(());
+        }
+        Request::Interest { settings, reply } => {
+            scene.interest = settings;
+            let _ = reply.send(());
+        }
+        Request::InventoryCreateUpdate { deleter, item } => {
+            scene.deliver_create_update(deleter, &item);
+        }
+        Request::Invulnerable {
+            agent,
+            invulnerable,
+            reply,
+        } => {
+            if let Some(avatar) = scene.presences.get_mut(&agent) {
+                avatar.health.set_invulnerable(invulnerable);
+            }
+            let _ = reply.send(());
+        }
+        Request::Layers { reply } => {
+            let _ = reply.send(layers.to_vec());
+        }
+        Request::LegacySitOffsets {
+            legacy_sit_offsets,
+            reply,
+        } => {
+            // No per-presence copy to update: the region installs this before
+            // logins and `seat_avatar` reads the scene's value at the seat,
+            // which is the pin's per-presence copy taken at login (1205).
+            scene.legacy_sit_offsets = legacy_sit_offsets;
+            let _ = reply.send(());
+        }
+        Request::MakeChild { agent, reply } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.body.set_child(true);
+                avatar.body.set_actor(false);
+                // `MakeChildAgent` zeroes the parcel id and the hide
+                // (`ScenePresence.cs` 1787–1790).
+                avatar.parcel = None;
+                avatar.parcel_hide = false;
+            }
+            if let Some(viewer) = scene.viewers.get_mut(&agent) {
+                viewer.initial.made_child();
+            }
+            let _ = reply.send(());
+        }
+        Request::MoneyConfig { config, reply } => {
+            scene.money = crate::money::MoneyModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::Motion { agent, reply } => {
+            let _ = reply.send(presences.get(&agent).map(|avatar| avatar.body.view()));
+        }
+        Request::MoveToTarget {
+            agent,
+            pos,
+            no_fly,
+            land_at_target,
+            running,
+            reply,
+        } => {
+            // `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) (Q629). The
+            // terrain the lift reads is this frame's map, as the teleport
+            // landing rule reads it (`place_teleport`, 4736–4757).
+            let answer = scene.move_to_target(agent, pos, no_fly, land_at_target, running, map);
+            let _ = reply.send(answer);
+        }
+        Request::MovedAway { agent, away, reply } => {
+            // `MakeChildAgent` resets the animations.
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.body.reset_animations();
+            }
+            scene.moved_away(agent, &away);
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::NotePendingRay { reply } => {
+            scene.pending_rays = scene.pending_rays.saturating_add(1);
+            let _ = reply.send(scene.pending_rays);
+        }
+        Request::NotecardFetched { job, fetch } => {
+            scene.notecard_fetched(job, fetch);
+        }
+        Request::NpcConfig { config, reply } => {
+            scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::NpcSit { agent, part, reply } => {
+            // `NPCModule.Sit` (`NPCModule.cs` 329–340) (Q629).
+            let answer = scene.npc_sit(agent, part);
+            let _ = reply.send(answer);
+        }
+        Request::NpcStand { agent, reply } => {
+            // `NPCModule.Stand` (`NPCModule.cs` 364–375) (Q629).
+            let answer = scene.npc_stand(agent);
+            let _ = reply.send(answer);
+        }
+        Request::ObjectChat {
+            source,
+            kind,
+            channel,
+            message,
+            reply,
+        } => {
+            let _ = reply.send(scene.build_chat(source, kind, channel, &message));
+        }
+        Request::ObjectMedia { reply, .. } => {
+            let _ = reply.send(media);
+        }
+        Request::ObjectMediaWrite {
+            agent,
+            prim,
+            op,
+            reply,
+        } => {
+            let outcome = scene.object_media_write(agent, prim, op);
+            let _ = reply.send(outcome);
+        }
+        Request::ObjectSay { reply, .. } => {
+            let _ = reply.send(said.flatten());
+        }
+        Request::Objects { agent, ids, reply } => {
+            scene.request_objects(agent, &ids);
+            let _ = reply.send(());
+        }
+        Request::ParcelAccessList {
+            agent,
+            local_id,
+            reply,
+        } => {
+            scene.answer_access_list(agent, local_id);
+            let _ = reply.send(());
+        }
+        Request::ParcelKnown { local_id, reply } => {
+            // The live map's id set, as the cap's `m_landList` lookup reads
+            // it (Q660): an edit replaces a parcel's contents, and the id
+            // set only a subdivide, a join or a restore moves.
+            let known = scene
+                .parcels
+                .as_ref()
+                .is_some_and(|map| map.by_local_id(local_id).is_some());
+            let _ = reply.send(known);
+        }
+        Request::ParcelOut { send, reply } => {
+            scene.parcel_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::ParcelProperties {
+            agent,
+            query,
+            reply,
+        } => {
+            scene.answer_parcel(agent, query);
+            let _ = reply.send(());
+        }
+        Request::ParcelRegion { region, reply } => {
+            scene.parcel_region = region;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::PartFlagRead { local_id, reply } => {
+            // The readback answers the bit the pin's getter masks
+            // (SceneObjectPart.cs 310-317: `primFlagVolumeDetect =
+            // (uint)PrimFlags.JointLP2P`, and the read is the mask alone),
+            // not the loose `volume_on` predicate beside it: production's
+            // `set_volume_detect` writes the field and the bit together, so
+            // every reachable state answers the same under both, and a write
+            // that set one and not the other reads wrong here instead of
+            // hiding behind the predicate (the self-review's finding).
+            let flags = scene
+                .objects
+                .script_part(local_id)
+                .map(|part| PartFlagState {
+                    physics: part.flags & crate::prim_flags::PHYSICS != 0,
+                    phantom: part.flags & crate::prim_flags::PHANTOM != 0,
+                    volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
+                });
+            let _ = reply.send(flags);
+        }
+        #[cfg(test)]
+        Request::PartKeyframe { local_id, reply } => {
+            let motion = scene.objects.part_keyframe(local_id);
+            let _ = reply.send(motion);
+        }
+        #[cfg(test)]
+        Request::PartLookAtState { local_id, reply } => {
+            let state = scene.objects.part_look_at_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::PartMaterials { local_id, reply } => {
+            let materials = scene
+                .objects
+                .script_part(local_id)
+                .map(|part| PartMaterialsState {
+                    materials: part.shape.materials.is_some(),
+                    entries: crate::xml::material_entries(&part.shape.extra_params),
+                    overrides: part
+                        .shape
+                        .materials
+                        .as_ref()
+                        .and_then(|materials| materials.overrides.as_ref())
+                        .map(|overrides| {
+                            overrides
+                                .iter()
+                                .map(|entry| (entry.te_index, entry.data.clone()))
+                                .collect()
+                        }),
+                    mat_ovrd: part.raw.mat_ovrd.clone(),
+                });
+            let _ = reply.send(materials);
+        }
+        #[cfg(test)]
+        Request::PartOffset { local_id, reply } => {
+            let offset = scene.objects.part_offset(local_id);
+            let _ = reply.send(offset);
+        }
+        #[cfg(test)]
+        Request::PartScale { local_id, reply } => {
+            let scale = scene.objects.part_scale(local_id);
+            let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartState { local_id, reply } => {
+            let state = scene.objects.part_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::PendingRays { reply } => {
+            let _ = reply.send(scene.pending_rays);
         }
         Request::PhysicsFlag { reply } => {
             let _ = reply.send(scene.physics_enabled);
         }
-        Request::QueueRay { reply } => {
-            if held_len(scene) >= REQUEST_QUEUE {
-                refuse_held(scene);
-                let _ = reply.send(Err(Refusal::Full));
-            } else {
-                scene.held_rays.push(reply);
+        #[cfg(test)]
+        Request::PhysicsPose { reply } => {
+            let _ = reply.send(physics_pose);
+        }
+        Request::Places { agents, reply } => {
+            let mut found = HashMap::new();
+            for agent in agents {
+                if let Some(avatar) = presences.get(&agent) {
+                    found.insert(agent, avatar.pose.position);
+                }
             }
+            let _ = reply.send(found);
+        }
+        Request::Pose {
+            agent,
+            pose,
+            owner,
+            reply,
+        } => {
+            if let Some(avatar) = presences.get(&agent)
+                && avatar.body.child_agent()
+                && avatar.owner == owner
+            {
+                // A view child this generation seated stays. Chat must not
+                // replace it with a login hold, or the neighbour enable
+                // treats it as a root. Another generation's pose replaces it.
+                let _ = reply.send(avatar.pose);
+            } else {
+                let mut pose = pose;
+                // `ScenePresence` constructor: a login `StartFar` is not above 32,
+                // so culling stores `DefaultDrawDistance` (16) instead of 255.
+                if culling_on {
+                    pose.draw_distance = crate::culling::DEFAULT_CULLING_DRAW_DISTANCE;
+                }
+                let mut avatar = Avatar::new(agent, pose, fly_slow);
+                // Chat can read this pose immediately. The actor waits until
+                // the arrival packet samples it, or a tick would change the
+                // position that packet and GridUser still report.
+                avatar.body.set_actor(false);
+                avatar.owner = owner;
+                let pose = avatar.pose;
+                presences.insert(agent, avatar);
+                let _ = reply.send(pose);
+            }
+        }
+        Request::PostLinkMessage { part, post, reply } => {
+            // The pin's `DrainPrimLane` clones the targeted prim's task
+            // inventory and posts to every item whose `Type` — the asset-type
+            // column, not the inventory-type column beside it — is
+            // `AssetType.LSLText` or `10` (`PhloxEngine.cs` 2022-2059, the
+            // check at 2042; `TaskInventoryItem.Type` is filled from the
+            // `assetType` column at `SQLiteSimulationData.cs` 1979), in the
+            // clone's own order and not sorted by name. The stored group's
+            // part is that inventory here, and the stored order is the order.
+            // A part the scene does not hold posts nothing, as
+            // `PostObjectEvent` answers false for a part the world has not
+            // (`PhloxEngine.cs` 1970-1971).
+            let items: Vec<Uuid> = scene
+                .objects
+                .groups
+                .iter()
+                .flat_map(|group| group.parts.iter())
+                .find(|candidate| candidate.uuid == part)
+                .map(|candidate| {
+                    candidate
+                        .items
+                        .iter()
+                        .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+                        .map(|item| item.item_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let offered = items.len();
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    // Each offer is its own post, as the lane's walk makes
+                    // each item its own `PostScriptEvent`. A refusal is
+                    // logged and the message goes no further to that item, as
+                    // the pin's pump ignores `PostScriptEvent`'s answer
+                    // (`XmlRequest.cs` 121-126).
+                    for item in &items {
+                        if let Err(error) = thread.post_link_message(*item, post.clone()) {
+                            log::warn!(
+                                "ferroan-scene: the link message did not reach {item}: {error}"
+                            );
+                        }
+                    }
+                }
+                None => {
+                    if offered > 0 {
+                        log::warn!(
+                            "ferroan-scene: the region's script thread is not open, so the link \
+                             message reached none of the {offered} scripts of {part}"
+                        );
+                    }
+                }
+            }
+            let _ = reply.send(offered);
         }
         Request::QueueBody { placed, reply } => {
             if held_len(scene) >= REQUEST_QUEUE {
@@ -8599,49 +8788,44 @@ fn answer(
                 scene.held_bodies.push((placed, reply));
             }
         }
-        #[cfg(test)]
-        Request::NotePendingRay { reply } => {
-            scene.pending_rays = scene.pending_rays.saturating_add(1);
-            let _ = reply.send(scene.pending_rays);
+        Request::QueueRay { reply } => {
+            if held_len(scene) >= REQUEST_QUEUE {
+                refuse_held(scene);
+                let _ = reply.send(Err(Refusal::Full));
+            } else {
+                scene.held_rays.push(reply);
+            }
         }
-        #[cfg(test)]
-        Request::PendingRays { reply } => {
-            let _ = reply.send(scene.pending_rays);
+        Request::Read { agent, reply } => {
+            let _ = reply.send(presences.get(&agent).map(|avatar| avatar.pose));
         }
-        #[cfg(test)]
-        Request::HeldAnsweredPose { reply } => {
-            let _ = reply.send(scene.held_answered_pose);
-        }
-        #[cfg(test)]
-        Request::SamplePhysics { reply } => {
-            // The frame loop answers this with the worker. A direct call has
-            // no worker to ask.
-            let _ = reply.send(Err(Refusal::Stopped));
-        }
-        #[cfg(test)]
-        Request::TaintTerrain { reply, .. } => {
-            // The frame loop answers this with the map it owns, before this
-            // match. A direct call holds the map by reference and has nothing
-            // to write.
+        Request::RegionHandle { handle, reply } => {
+            scene.region_handle = handle;
             let _ = reply.send(());
         }
-        #[cfg(test)]
-        Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
-            // The frame loop answers these with the worker. A direct call has
-            // no worker to ask.
-            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        Request::RegionHandleRead { reply } => {
+            let _ = reply.send(scene.region_handle);
         }
-        #[cfg(test)]
-        Request::GetInertiaData { reply, .. } => {
-            // The frame loop answers this with the worker. A direct call has
-            // no worker to ask.
-            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        Request::RegionInfoModel { model, reply } => {
+            // `Scene.cs` 960 writes `m_scripts_enabled` from the stored
+            // `DisableScripts` in the constructor, and installing the model is
+            // Ferroan's equivalent moment (Q741): the live value starts at the
+            // stored flag's negation, so a debug request that re-asserts it is
+            // the no-op the pin's setter guard makes it.
+            scene.scripts_enabled = !model.settings.disable_scripts;
+            scene.region_info = model;
+            let _ = reply.send(());
         }
-        #[cfg(test)]
-        Request::InertiaState { root, reply } => {
-            // The frame loop answers this after the drain and the hand-off.
-            // A direct call answers with what the scene holds then.
-            let _ = reply.send(inertia_observation_for_test(scene, root));
+        Request::RegionInfoState { reply } => {
+            let _ = reply.send((scene.region_info.clone(), scene.scripts_enabled));
+        }
+        Request::RegionLocation { location, reply } => {
+            scene.script_clock.location = location;
+            let _ = reply.send(());
+        }
+        Request::RemoteDataDoor { door, reply } => {
+            scene.remote_data = door;
+            let _ = reply.send(());
         }
         Request::Remove {
             agent,
@@ -8687,1053 +8871,19 @@ fn answer(
             });
             let _ = reply.send(leaving);
         }
-        Request::Attach { agent, link, reply } => {
-            let local_id = match scene.viewers.get(&agent) {
-                Some(viewer) => viewer.local_id,
-                None => scene.local_ids.allocate(),
-            };
-            link.feed.configure_culling(scene.interest);
-            link.feed.set_viewer(agent);
-            scene.viewers.insert(
-                agent,
-                Viewer {
-                    camera: Default::default(),
-                    local_id,
-                    link,
-                    initial: InitialData::default(),
-                    last: LastSent::default(),
-                    coarse: CoarseState::default(),
-                    // Set before any reply. Pin8's flags start at 0; see `Viewer`.
-                    cache_empty: true,
-                },
-            );
-            let _ = reply.send(local_id);
-        }
-        Request::Pose {
-            agent,
-            pose,
-            owner,
-            reply,
-        } => {
-            if let Some(avatar) = presences.get(&agent)
-                && avatar.body.child_agent()
-                && avatar.owner == owner
-            {
-                // A view child this generation seated stays. Chat must not
-                // replace it with a login hold, or the neighbour enable
-                // treats it as a root. Another generation's pose replaces it.
-                let _ = reply.send(avatar.pose);
-            } else {
-                let mut pose = pose;
-                // `ScenePresence` constructor: a login `StartFar` is not above 32,
-                // so culling stores `DefaultDrawDistance` (16) instead of 255.
-                if culling_on {
-                    pose.draw_distance = crate::culling::DEFAULT_CULLING_DRAW_DISTANCE;
-                }
-                let mut avatar = Avatar::new(agent, pose, fly_slow);
-                // Chat can read this pose immediately. The actor waits until
-                // the arrival packet samples it, or a tick would change the
-                // position that packet and GridUser still report.
-                avatar.body.set_actor(false);
-                avatar.owner = owner;
-                let pose = avatar.pose;
-                presences.insert(agent, avatar);
-                let _ = reply.send(pose);
-            }
-        }
-        Request::ViewChild {
-            agent,
-            mut pose,
-            owner,
-            reply,
-        } => {
-            // `RemoveClient` kills only a root (`Scene.cs` 3983–3993).
-            // Replacing another generation's child drops the board entry
-            // and does not send `KillObject`. The viewer entry stays so
-            // the new attach keeps the local id. A same generation re-seat
-            // of a view child does not kill.
-            let existing = scene.presences.get(&agent);
-            let kill_root = existing.is_some_and(|existing| !existing.body.is_child());
-            if existing.is_some()
-                && let Some(local_id) = scene.viewers.get(&agent).map(|viewer| viewer.local_id)
-            {
-                scene.board.remove(local_id);
-                if kill_root {
-                    for (other, _) in scene.viewer_order() {
-                        if other != agent && scene.is_open(&other) {
-                            scene.send(&other, AvatarPacket::Kill(vec![local_id]));
-                        }
-                    }
-                }
-            }
-            // `ScenePresence` constructor (`ScenePresence.cs` 1190–1197) while
-            // culling is on. A `far` above 32 is kept. Anything else, including
-            // a missing CreateAgent key stored as −1, is the 16 m default.
-            // A hop uses the setter in `Complete`, not this rule.
-            if culling_on {
-                pose.draw_distance = crate::culling::kept_far(pose.draw_distance);
-            }
-            let mut avatar = Avatar::new(agent, pose, fly_slow);
-            avatar.body.set_draw_distance(pose.draw_distance);
-            avatar.body.set_child(true);
-            avatar.body.set_actor(false);
-            avatar.owner = owner;
-            let stored = avatar.pose;
-            scene.presences.insert(agent, avatar);
-            let _ = reply.send(stored);
-        }
-        Request::ChildPosition {
-            agent,
-            update,
-            reply,
-        } => {
-            let (interval_ms, distance) = scene.watch.reprioritize();
-            let settings = scene.interest;
-            let stored = place_child_position(
-                presences,
-                &scene.viewers,
-                agent,
-                update,
-                InterestGate {
-                    interval_ms,
-                    distance,
-                    culling: settings.enabled,
-                    region_x: settings.region_x,
-                    region_y: settings.region_y,
-                },
-            );
-            let _ = reply.send(stored);
-        }
-        Request::MakeChild { agent, reply } => {
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.body.set_child(true);
-                avatar.body.set_actor(false);
-                // `MakeChildAgent` zeroes the parcel id and the hide
-                // (`ScenePresence.cs` 1787–1790).
-                avatar.parcel = None;
-                avatar.parcel_hide = false;
-            }
-            if let Some(viewer) = scene.viewers.get_mut(&agent) {
-                viewer.initial.made_child();
-            }
-            let _ = reply.send(());
-        }
-        Request::Seat { agent, reply } => {
-            let seat = presences.get(&agent).map(|avatar| Seat {
-                pose: avatar.pose,
-                child: avatar.body.child_agent(),
-                actor: avatar.body.has_actor(),
-                camera: avatar.body.view().camera_center,
-            });
-            let _ = reply.send(seat);
-        }
-        Request::Arrive {
-            agent,
-            pose,
-            look_at,
-            reply,
-        } => {
-            let avatar = presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
-            arrive_at_rest(avatar);
-            // `CompleteMovement` turns a non-crossing arrival to the look it
-            // sends in `AgentMovementComplete` (`RotateToLookAt`).
-            avatar
-                .body
-                .turn_to(look_rotation(look_at), &mut avatar.pose);
-            let pose = avatar.pose;
-            // The fields, not the property: no parcel-cross check. The sends
-            // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
-            scene.stamp_arrival_parcel(agent);
-            scene.announce(agent);
-            // The parcel element follows `AgentMovementComplete`. The circuit
-            // posts `InitialLand` after that datagram (`ScenePresence.cs` 2441,
-            // then 2475).
-            let _ = reply.send(pose);
-        }
-        Request::InitialLand { agent, reply } => {
-            scene.send_parcel_at(agent);
-            let _ = reply.send(());
-        }
-        Request::ArrivalOverlay {
-            agent,
-            position,
-            child,
-            members,
-            reply,
-        } => {
-            // The map the frame holds now, after every edit drained before
-            // this request (the loop drains the inbound channel first).
-            let packets = match scene.parcels.as_ref() {
-                Some(map) => {
-                    map.arrival_overlay(agent, position, child, |group| members.contains(&group))
-                }
-                None => Vec::new(),
-            };
-            let _ = reply.send(packets);
-        }
-        Request::ParcelKnown { local_id, reply } => {
-            // The live map's id set, as the cap's `m_landList` lookup reads
-            // it (Q660): an edit replaces a parcel's contents, and the id
-            // set only a subdivide, a join or a restore moves.
-            let known = scene
-                .parcels
-                .as_ref()
-                .is_some_and(|map| map.by_local_id(local_id).is_some());
-            let _ = reply.send(known);
-        }
-        Request::MovedAway { agent, away, reply } => {
-            // `MakeChildAgent` resets the animations.
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.body.reset_animations();
-            }
-            scene.moved_away(agent, &away);
-            let _ = reply.send(());
-        }
-        Request::Places { agents, reply } => {
-            let mut found = HashMap::new();
-            for agent in agents {
-                if let Some(avatar) = presences.get(&agent) {
-                    found.insert(agent, avatar.pose.position);
-                }
-            }
-            let _ = reply.send(found);
-        }
-        Request::ObjectSay { reply, .. } => {
-            let _ = reply.send(said.flatten());
-        }
-        Request::ObjectChat {
-            source,
-            kind,
-            channel,
-            message,
-            reply,
-        } => {
-            let _ = reply.send(scene.build_chat(source, kind, channel, &message));
-        }
-        Request::ObjectMedia { reply, .. } => {
-            let _ = reply.send(media);
-        }
-        Request::ObjectMediaWrite {
-            agent,
-            prim,
-            op,
-            reply,
-        } => {
-            let outcome = scene.object_media_write(agent, prim, op);
-            let _ = reply.send(outcome);
-        }
-        Request::Teleport {
-            agent,
-            request,
-            reply,
-        } => {
-            let position = place_teleport(map, &request);
-            let look_at = flatten_look(request.look_at);
-            let mut flags = request.flags;
-            if let Some(avatar) = scene.presences.get(&agent)
-                && avatar.body.flying()
-            {
-                flags |= TELEPORT_IS_FLYING;
-            }
-            // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`,
-            // `ScenePresence.cs` 1877-1878), and the pin's `StandUp` releases
-            // the object seat and its claim and broadcasts the corrected block
-            // (3420-3426). A bare `Body::stand_up` clears only the body's
-            // flags, leaving `full_of` the dead parent and the group-relative
-            // offset while the claim still bound the part, so the teleport
-            // rides the same helper the re-sit path uses. The broadcast lands
-            // before the landing position, as the pin's does.
-            if scene
-                .presences
-                .get(&agent)
-                .is_some_and(|avatar| avatar.body.is_sitting())
-            {
-                scene.clear_seat(agent);
-            }
-            let avatar = scene
-                .presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
-            avatar.pose.position = position;
-            avatar
-                .body
-                .turn_to(look_rotation(look_at), &mut avatar.pose);
-            avatar.pose.velocity = [0.0, 0.0, 0.0];
-            avatar.body.halt_command();
-            avatar.body.clear_contact();
-            // C# sends a terse update here without the thresholds
-            // (`ScenePresence.cs` line 1880). Ferroan leaves it to the next
-            // frame's test, so a landing under 0.05 m away sends nothing.
-            let _ = reply.send(TeleportStored {
-                pose: avatar.pose,
-                look_at,
-                flags,
-            });
-        }
-        Request::Complete { agent, hop, reply } => {
-            let landed = hop.position;
-            let avatar = presences
-                .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(landed, culling_on), fly_slow));
-            avatar.pose.position = hop.position;
-            // `CopyFrom` sets `DrawDistance = cAgent.Far` through the setter,
-            // which floors at 32 (`ScenePresence.cs` 5323 and 721).
-            // `apply_return` is that setter. The constructor's 16 m default
-            // does not replace it.
-            avatar.body.apply_return(&hop.data, &mut avatar.pose);
-            // CompleteMovement's RotateToLookAt replaces the copied body rotation.
-            avatar
-                .body
-                .turn_to(look_rotation(hop.look_at), &mut avatar.pose);
-            hold_for_arrival(avatar);
-            // A teleport sets CrossingFlags to 0, so this is not the
-            // border-crossing child pass (ScenePresence.cs 2573–2584).
-            let _ = reply.send(avatar.pose);
-        }
-        Request::CrossDone { root, crossed } => scene.finish_crossing(root, crossed),
-        Request::ChildSettled {
-            agent,
-            epoch,
-            committed,
-        } => {
-            if let Some(avatar) = presences.get_mut(&agent) {
-                settle_gate(&mut avatar.gate, epoch, committed, scene_now_ms());
-            }
-        }
-        Request::ChildKnown { agent, others } => {
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.gate.known_other = others;
-            }
-        }
-        Request::Departure { agent, reply } => {
-            let departure = presences.get(&agent).map(|avatar| {
-                let view = avatar.body.view();
-                Departure {
-                    always_run: view.always_run,
-                    flying: avatar.body.flying(),
-                    animations: avatar.body.animator().transfer(),
-                    camera_center: view.camera_center,
-                    head_rotation: view.head_rotation,
-                    body_rotation: view.body_rotation,
-                }
-            });
-            let _ = reply.send(departure);
-        }
-        Request::ParcelOut { send, reply } => {
-            scene.parcel_out = Some(send);
-            let _ = reply.send(());
-        }
-        Request::ParcelRegion { region, reply } => {
-            scene.parcel_region = region;
-            let _ = reply.send(());
-        }
-        Request::StatsRegionFlags { flags, reply } => {
-            if let Some(value) = flags {
-                scene.stats_region_flags = value;
-            }
-            let _ = reply.send(scene.stats_region_flags);
-        }
-        Request::MoneyConfig { config, reply } => {
-            scene.money = crate::money::MoneyModule::new(config);
-            let _ = reply.send(());
-        }
-        Request::SetGridInfo { info, reply } => {
-            scene.grid = info;
-            let _ = reply.send(());
-        }
-        Request::RegionInfoModel { model, reply } => {
-            // `Scene.cs` 960 writes `m_scripts_enabled` from the stored
-            // `DisableScripts` in the constructor, and installing the model is
-            // Ferroan's equivalent moment (Q741): the live value starts at the
-            // stored flag's negation, so a debug request that re-asserts it is
-            // the no-op the pin's setter guard makes it.
-            scene.scripts_enabled = !model.settings.disable_scripts;
-            scene.region_info = model;
-            let _ = reply.send(());
-        }
-        Request::SendRegionInfo { reply } => {
-            let _ = reply.send(scene.send_region_info_to_all());
-        }
-        Request::EstateFloater {
-            agent,
-            invoice,
-            reply,
-        } => {
-            let _ = reply.send(scene.send_estate_floater(agent, invoice));
-        }
-        Request::WriteRegionInfo { write, reply } => {
-            write.apply(&mut scene.region_info.settings);
-            // The post-write model, which the worker persists: the pin's
-            // `Save()` writes the whole object, keys an earlier throwing
-            // write left in memory included.
-            let _ = reply.send(scene.region_info.settings.clone());
-        }
-        Request::WriteCovenant {
-            covenant,
-            at,
-            reply,
-        } => {
-            // `HandleChangeEstateCovenantRequest` (EstateManagementModule.cs
-            // 793-794): the two assignments, in the source's order.
-            scene.region_info.settings.covenant = covenant;
-            scene.region_info.settings.covenant_changed = at;
-            // The post-write model, which the worker persists, as
-            // `WriteRegionInfo`'s is.
-            let _ = reply.send(scene.region_info.settings.clone());
-        }
-        Request::SetTerrainSettings { settings, reply } => {
-            scene.terrain = settings;
-            let _ = reply.send(());
-        }
-        Request::SetBakedTerrain { baked, reply } => {
-            scene.baked = Some(baked);
-            let _ = reply.send(());
-        }
-        Request::BakedTerrain { reply } => {
-            let _ = reply.send(scene.baked.clone());
-        }
-        Request::SetHandshakeBuilder { builder, reply } => {
-            scene.handshake_builder = Some(builder);
-            let _ = reply.send(());
-        }
-        Request::WriteTerrain { write, reply } => {
-            // 635-683 and 686-712: the assignment, the zero-UUID return and
-            // the corner switch, with the elevation property's clamp.
-            let _ = reply.send(write.apply(&mut scene.terrain));
-        }
-        Request::SendRegionHandshake { terrain, reply } => {
-            let _ = reply.send(scene.send_region_handshake_to_all(&terrain));
-        }
-        Request::WriteWater { write, reply } => {
-            let _ = reply.send(apply_water(scene, write));
-        }
-        Request::ChangeWaterHeight { height, reply } => {
-            // 2316 and 2317: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
-            // and `…TerrainLowerLimit`, read off the live model the same way
-            // 734 reads the water height. The sun arguments 2318, 2319, 2320
-            // and 2325 pass are the settings' and the estate's own; 743-745
-            // leave the settings' three assignments commented out and the
-            // method never assigns the estate's, so the frame does not read
-            // them.
-            let (raise, lower) = (
-                scene.region_info.settings.terrain_raise_limit,
-                scene.region_info.settings.terrain_lower_limit,
-            );
-            let _ = reply.send(apply_water(
-                scene,
-                crate::region_info::WaterWrite {
-                    water_height: height,
-                    terrain_raise_limit: raise as f32,
-                    terrain_lower_limit: lower as f32,
-                },
-            ));
-        }
-        Request::WriteConsole { write, reply } => {
-            // `EstateManagementCommands.cs` 106-120, 144-158, 181 and 208-236:
-            // the assignment, the classic zero substitution and the property's
-            // own clamp. The water setter is the only one that reaches the
-            // water half, so `ConsoleMoved::water` is `None` for the other
-            // three and the worker stores no water row for them.
-            let _ = reply.send(write.apply(&mut scene.terrain, &mut scene.region_info.settings));
-        }
-        Request::EstateConsole { reply } => {
-            // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
-            // four setters' filter (96-99, 135-138, 173-176, 197-200) reads
-            // `RegionLocX` and `RegionLocY`, which the frame holds as the map
-            // tiles `set_region_location` installed.
-            let _ = reply.send(crate::estate_console::ConsoleRegion {
-                sim_name: scene.region_info.sim_name.clone(),
-                location: scene.script_clock.location,
-                estate: scene.region_info.estate.clone(),
-            });
-        }
-        Request::WriteRegionDebug {
-            disable_scripts,
-            disable_collisions,
-            disable_physics,
-            reply,
-        } => {
-            // `EstateManagementModule.cs` 1637-1639, in the source's order:
-            // physics first, then scripts, then collisions.
-            scene.region_info.settings.disable_physics = disable_physics;
-            scene.region_info.settings.disable_scripts = disable_scripts;
-            scene.region_info.settings.disable_collisions = disable_collisions;
-            // 1644, after the three assignments. The pin's setter keeps the
-            // value when it already matches and pauses or resumes every
-            // engine's scripts when it moves; Ferroan holds no suspension, so
-            // the move is the value alone.
-            scene.scripts_enabled = !disable_scripts;
-            // The answer reads the model back, not the request: a write that
-            // never landed answers with the flags the model still holds.
-            let settings = &scene.region_info.settings;
-            let _ = reply.send(crate::region_info::RegionDebugState {
-                disable_scripts: settings.disable_scripts,
-                disable_collisions: settings.disable_collisions,
-                disable_physics: settings.disable_physics,
-                scripts_enabled: scene.scripts_enabled,
-            });
-        }
-        Request::RegionInfoState { reply } => {
-            let _ = reply.send((scene.region_info.clone(), scene.scripts_enabled));
-        }
-        Request::NpcConfig { config, reply } => {
-            scene.npc = crate::npc::NpcModule::new(config);
-            let _ = reply.send(());
-        }
-        Request::DwellModule { enabled, reply } => {
-            scene.dwell_module = enabled;
-            let _ = reply.send(());
-        }
-        Request::WorldMapModule { module, reply } => {
-            scene.world_map = module;
-            let _ = reply.send(());
-        }
-        Request::AddNpc { agent, pose, reply } => {
-            // `AddRegion` registers `INPCModule` only while `Enabled`
-            // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
-            // missing or false has no create path and nothing to seat. The
-            // refusal is not a bound, so it reports no limit id: the module is
-            // simply not there, as a disabled money module registers no
-            // handler (Q614).
-            if scene.npc.enabled() {
-                // `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`
-                // (`NPCModule.cs` 228): a presence with no viewer circuit.
-                // There is no `viewers` entry, so the presence has no UDP
-                // session and no caps, and neither grid detector reports it —
-                // both return on `sp.IsNPC` before they report
-                // (`PresenceDetector.cs` 66–67, `ActivityDetector.cs` 69–70).
-                // The cap is the module's gate on the create that drives this
-                // (`NPCModule.cs` 162–166), P5.41; the presence itself carries
-                // no owner, group, appearance or attachments until then.
-                let mut avatar = Avatar::new(agent, pose, scene.fly_slow);
-                avatar.presence = crate::npc::PresenceType::Npc;
-                // `AddNewAgent` creates the presence through
-                // `CreateAndAddChildScenePresence` (`Scene.cs` 3436) and
-                // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
-                // in-memory circuit — is what makes it root. So the seat holds
-                // the actor exactly as a login pose does (`Request::Pose`), and
-                // an NPC walk is the Phase 3 character's (P5.42).
-                avatar.body.set_actor(false);
-                let stored = avatar.pose;
-                scene.presences.insert(agent, avatar);
-                let _ = reply.send(Some(stored));
-            } else {
-                let _ = reply.send(None);
-            }
-        }
-        Request::CreateNpc { input, reply } => {
-            // `NPCModule.CreateNPC` (`NPCModule.cs` 151–244), the whole create
-            // (Q628). The refusals answer `None`, the pin's `return
-            // UUID.Zero` (165, 175, 193); the admitted create answers the
-            // agent id (243).
-            let answer = scene.create_npc(&input);
-            let _ = reply.send(answer);
-        }
-        Request::SetNpcAppearance {
-            agent,
-            appearance,
-            reply,
-        } => {
-            // `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) (Q628).
-            let answer = scene.set_npc_appearance(agent, &appearance);
-            let _ = reply.send(answer);
-        }
-        Request::DeleteNpc { agent, reply } => {
-            // `NPCModule.DeleteNPC` (`NPCModule.cs` 417–449) (Q628).
-            let answer = scene.delete_npc(agent);
-            let _ = reply.send(answer);
-        }
-        Request::SetNpcAttachments { attachments, reply } => {
-            scene.npc_attachments = attachments;
-            let _ = reply.send(());
-        }
-        Request::MoveToTarget {
-            agent,
-            pos,
-            no_fly,
-            land_at_target,
-            running,
-            reply,
-        } => {
-            // `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) (Q629). The
-            // terrain the lift reads is this frame's map, as the teleport
-            // landing rule reads it (`place_teleport`, 4736–4757).
-            let answer = scene.move_to_target(agent, pos, no_fly, land_at_target, running, map);
-            let _ = reply.send(answer);
-        }
-        Request::NpcSit { agent, part, reply } => {
-            // `NPCModule.Sit` (`NPCModule.cs` 329–340) (Q629).
-            let answer = scene.npc_sit(agent, part);
-            let _ = reply.send(answer);
-        }
-        Request::NpcStand { agent, reply } => {
-            // `NPCModule.Stand` (`NPCModule.cs` 364–375) (Q629).
-            let answer = scene.npc_stand(agent);
-            let _ = reply.send(answer);
-        }
-        Request::CreateBot { input, reply } => {
-            // `BotManager.CreateBot` (`BotManager.cs` 423–431, 434–446) with
-            // `CreateBotIn` (486–556) (Q631). The refusals answer `None`, the
-            // pin's `return UUID.Zero` (438, 442, 534); the admitted create
-            // answers the bot's id (555).
-            let answer = scene.create_bot(&input);
-            let _ = reply.send(answer);
-        }
         Request::RemoveBot { bot, caller, reply } => {
             // `BotManager.RemoveBot` (`BotManager.cs` 558–574) (Q631).
             let answer = scene.remove_bot(bot, caller);
             let _ = reply.send(answer);
-        }
-        Request::BotState { bot, reply } => {
-            // The session's record (Q631), read by `IsBot` and `GetBotOwner`.
-            let answer = scene.bot_state(bot);
-            let _ = reply.send(answer);
-        }
-        Request::BotOutfits { owner, reply } => {
-            // The reverse map's names for one owner (Q631), sorted.
-            let answer = scene.bot_outfit_names(owner);
-            let _ = reply.send(answer);
-        }
-        Request::SetBotNavigationPoints {
-            bot,
-            input,
-            owner,
-            reply,
-        } => {
-            // `BotManager.SetBotNavigationPoints` (`BotManager.cs` 620–647)
-            // (Q634). The terrain the first move's lift reads is this frame's
-            // map, as Q629's move door reads it.
-            let answer = scene.set_bot_navigation_points(bot, &input, owner, map);
-            let _ = reply.send(answer);
-        }
-        Request::StartFollowingAvatar {
-            bot,
-            target,
-            options,
-            owner,
-            reply,
-        } => {
-            // `BotManager.StartFollowingAvatar` (`BotManager.cs` 1082–1105)
-            // (Q634), whose first `FollowStep` sends the bot with this frame's
-            // map for the same lift the move door reads.
-            let answer = scene.start_following_avatar(bot, target, &options, owner, map);
-            let _ = reply.send(answer);
-        }
-        Request::FlySlow { fly_slow, reply } => {
-            scene.fly_slow = fly_slow;
-            for avatar in scene.presences.values_mut() {
-                avatar.body.set_fly_slow(fly_slow);
-            }
-            let _ = reply.send(());
-        }
-        Request::AllowGodFunctions { allow, reply } => {
-            scene.allow_god_functions = allow;
-            let _ = reply.send(());
-        }
-        Request::LegacySitOffsets {
-            legacy_sit_offsets,
-            reply,
-        } => {
-            // No per-presence copy to update: the region installs this before
-            // logins and `seat_avatar` reads the scene's value at the seat,
-            // which is the pin's per-presence copy taken at login (1205).
-            scene.legacy_sit_offsets = legacy_sit_offsets;
-            let _ = reply.send(());
-        }
-        Request::UseTrashOnDelete { use_trash, reply } => {
-            scene.use_trash_on_delete = use_trash;
-            let _ = reply.send(());
-        }
-        Request::InventoryCreateUpdate { deleter, item } => {
-            scene.deliver_create_update(deleter, &item);
-        }
-        Request::IarPresent { agent, reply } => {
-            let _ = reply.send(scene.iar_present_gate(agent));
-        }
-        Request::IarBulkUpdate { agent, packets } => {
-            scene.deliver_iar_bulk(&agent, packets);
-        }
-        Request::GiveAlert { agent, text } => {
-            scene.send(&agent, AvatarPacket::AgentAlert(text));
-        }
-        Request::GivePresent { agent, reply } => {
-            let _ = reply.send(scene.presences.contains_key(&agent));
-        }
-        Request::GiveDone { job, outcome } => {
-            scene.deliver_give(job, outcome);
-        }
-        Request::NotecardFetched { job, fetch } => {
-            scene.notecard_fetched(job, fetch);
-        }
-        Request::GiveOut { send, reply } => {
-            scene.give_out = Some(send);
-            let _ = reply.send(());
-        }
-        Request::ServerTeleportOut { send, reply } => {
-            scene.server_teleport_out = Some(send);
-            let _ = reply.send(());
-        }
-        Request::ServerTeleport { agent, spec, reply } => {
-            let _ = reply.send(scene.server_teleport(agent, spec));
-        }
-        Request::ImRegion { region_id, reply } => {
-            scene.im_region_id = region_id;
-            let _ = reply.send(());
-        }
-        Request::BuyResults {
-            buyer,
-            alerts,
-            packets,
-        } => {
-            for text in alerts {
-                scene.send(&buyer, AvatarPacket::AgentAlert(text));
-            }
-            for packet in packets {
-                scene.send(&buyer, AvatarPacket::Descendents(Box::new(packet)));
-            }
-        }
-        Request::BuyRemoveItems { root, item_ids } => {
-            let removed = scene.objects.remove_task_items(root, &item_ids);
-            if removed > 0 {
-                // Each removal's `ScheduleFullUpdate` (1494) lands on the
-                // root; one offer carries them, as the pin's entity updates
-                // coalesce the schedules made before a send.
-                scene.offer_edit(&[Offer::Full(root)]);
-            }
-        }
-        Request::Interest { settings, reply } => {
-            scene.interest = settings;
-            let _ = reply.send(());
-        }
-        Request::Sound {
-            max_distance,
-            region_handle,
-            reply,
-        } => {
-            scene.sound_max_distance = max_distance;
-            scene.region_handle = region_handle;
-            let _ = reply.send(());
-        }
-        Request::WaterHeight { height, reply } => {
-            scene.water_height = height;
-            // `JoltScene.SetWaterLevel` (`JoltScene.cs` 3691-3695) stores the
-            // scene copy and pushes the backend. The push to the worker goes
-            // out with the next hand-off; the answer does not wait on it, as
-            // the C# scene-level store is unconditional and a backend refusal
-            // is counted there, not answered here.
-            scene.water_pending = Some(height);
-            let _ = reply.send(());
-        }
-        Request::AllowDamage {
-            allow_damage,
-            reply,
-        } => {
-            if let Some(value) = allow_damage {
-                scene.allow_damage = value;
-            }
-            let _ = reply.send(scene.allow_damage);
-        }
-        Request::DamageListener { listener, reply } => {
-            scene.damage_listener = listener;
-            let _ = reply.send(());
-        }
-        Request::RemoteDataDoor { door, reply } => {
-            scene.remote_data = door;
-            let _ = reply.send(());
-        }
-        Request::InstantMessageDoor { door, reply } => {
-            scene.instant_message = door;
-            let _ = reply.send(());
-        }
-        Request::ScriptChatSink { sink, reply } => {
-            scene.chat_sink = sink;
-            let _ = reply.send(());
-        }
-        Request::Invulnerable {
-            agent,
-            invulnerable,
-            reply,
-        } => {
-            if let Some(avatar) = scene.presences.get_mut(&agent) {
-                avatar.health.set_invulnerable(invulnerable);
-            }
-            let _ = reply.send(());
-        }
-        Request::Damage {
-            agent,
-            batch,
-            announce,
-            caller,
-            reply,
-        } => {
-            let outcome = scene.apply_damage(agent, batch, announce, caller);
-            let _ = reply.send(outcome);
-        }
-        Request::AllowLandResell { allow, reply } => {
-            if let Some(allow) = allow {
-                scene.allow_land_resell = allow;
-            }
-            let _ = reply.send(scene.allow_land_resell);
-        }
-        Request::EditPermissions { mode, reply } => {
-            if let Some(mode) = mode {
-                scene.permission_mode = mode;
-            }
-            let _ = reply.send(scene.permission_mode);
-        }
-        Request::ParcelProperties {
-            agent,
-            query,
-            reply,
-        } => {
-            scene.answer_parcel(agent, query);
-            let _ = reply.send(());
-        }
-        Request::ParcelAccessList {
-            agent,
-            local_id,
-            reply,
-        } => {
-            scene.answer_access_list(agent, local_id);
-            let _ = reply.send(());
-        }
-        Request::InstallBackup { policy, reply } => {
-            scene
-                .objects
-                .set_persist_window(policy.min_ticks, policy.max_ticks);
-            scene.backup = policy;
-            let _ = reply.send(());
-        }
-        Request::ForcedBackup { reply } => {
-            scene.backup_stopped = true;
-            scene.note_occupancy();
-            let mut clock = crate::viewer_cache::utc_ticks;
-            let prepared = scene.objects.collect_backup(
-                crate::viewer_cache::utc_ticks(),
-                &scene.backup,
-                true,
-                true,
-                &mut clock,
-            );
-            for id in &prepared.full {
-                scene.offer_edit(&[Offer::Full(*id)]);
-            }
-            scene.objects.commit_backup(&prepared.roots);
-            let _ = reply.send(prepared.batch);
-        }
-        Request::Objects { agent, ids, reply } => {
-            scene.request_objects(agent, &ids);
-            let _ = reply.send(());
-        }
-        Request::RegionLocation { location, reply } => {
-            scene.script_clock.location = location;
-            let _ = reply.send(());
-        }
-        Request::RegionHandle { handle, reply } => {
-            scene.region_handle = handle;
-            let _ = reply.send(());
-        }
-        Request::RegionHandleRead { reply } => {
-            let _ = reply.send(scene.region_handle);
-        }
-        Request::SimulatorHostname { hostname, reply } => {
-            scene.external_hostname = hostname;
-            let _ = reply.send(());
-        }
-        Request::ScriptClock { reply } => {
-            // The read runs as a completion on the script thread, not a wait
-            // here (Q432c): the command waits for a drive to end, and a
-            // drive that makes a scene call must be answerable while it
-            // does — the answer to that call is this frame. A refused
-            // admission answers the zeros the absent thread answered.
-            let held = Arc::new(Mutex::new(Some(reply)));
-            match scene.script_clock.thread.as_ref() {
-                Some(thread) => {
-                    let done = Arc::clone(&held);
-                    let sent = thread.region_clock_async(Box::new(move |clock| {
-                        if let Some(reply) = take_reply(&done) {
-                            let _ = reply.send(clock);
-                        }
-                    }));
-                    if let Err(error) = sent {
-                        log::warn!("ferroan-scene: script clock: {error}");
-                        if let Some(reply) = take_reply(&held) {
-                            let _ = reply.send(RegionClock {
-                                sim_fps: 0.0,
-                                time_dilation: 0.0,
-                            });
-                        }
-                    }
-                }
-                None => {
-                    if let Some(reply) = take_reply(&held) {
-                        let _ = reply.send(RegionClock {
-                            sim_fps: 0.0,
-                            time_dilation: 0.0,
-                        });
-                    }
-                }
-            }
-        }
-        Request::ScriptScene { call, reply } => {
-            // The frame's own scene-call handler (Q432c): the read or the
-            // write the marker names, answered per the pin's bodies, and the
-            // write applied to the stored scene here — the frame owns scene
-            // state (D39), and the viewers see the change with the frame's
-            // next offer, in frame order. The script thread blocks for the
-            // answer on its own wait; this loop is what answers it. The
-            // heightmap rides along for the calls that sample it (Q457): the
-            // terrain the frame owns, as every other reader of it takes it.
-            // The worker rides along for the calls that read the actors
-            // (Q530's `osGetInertiaData`); the direct-call path's `None`
-            // answers that read the way the worker-less requests above do.
-            let answer = scene.scene_call(&call, map, physics);
-            let _ = reply.send(answer);
-        }
-        Request::DynamicTexture { req, reply } => {
-            // Q604: the pin's `AddDynamicTextureData` / `AddDynamicTextureURL`
-            // over the scene the frame owns (D39: the frame owns the scene
-            // state). The vector render runs here — the pin's `AsyncConvertData`
-            // is not asynchronous (VectorRenderModule.cs 152) — so the
-            // answer the call returns rides the reply, and the face write
-            // and the viewers' texture update run before it.
-            let _ = reply.send(scene.dynamic_texture_add(&req));
-        }
-        Request::SimulatorFacts { reply } => {
-            // Q460: the live region facts the `llRequestSimulatorData` lane
-            // body reads — the pin's `World.RegionInfo` reads on the service
-            // thread (LSLSystemAPI.cs 16861-16878), answered here where the
-            // frame owns the scene state (D39). A live frame always answers
-            // `Some`; the body reads a dropped reply or a failed send as the
-            // pin's null-region guard.
-            let _ = reply.send(Some(crate::simulator_data::SimulatorFacts {
-                region_name: scene.region_info.sim_name.clone(),
-                maturity: scene.region_info.settings.maturity,
-                world_loc: scene.sim_geo.world_loc,
-                scope_id: scene.sim_geo.scope_id,
-                grid: scene.sim_grid.clone(),
-            }));
-        }
-        Request::SimulatorGeo { geo, reply } => {
-            scene.sim_geo = geo;
-            let _ = reply.send(());
-        }
-        Request::SimulatorGrid { grid, reply } => {
-            scene.sim_grid = Some(grid);
-            let _ = reply.send(());
-        }
-        #[cfg(test)]
-        Request::PartScale { local_id, reply } => {
-            let scale = scene.objects.part_scale(local_id);
-            let _ = reply.send(scale);
-        }
-        #[cfg(test)]
-        Request::PartOffset { local_id, reply } => {
-            let offset = scene.objects.part_offset(local_id);
-            let _ = reply.send(offset);
         }
         #[cfg(test)]
         Request::ReportedStats { values, reply } => {
             crate::sim_stats::lock(&scene.script_clock.stats).set_last_reported(values);
             let _ = reply.send(());
         }
-        #[cfg(test)]
-        Request::PartState { local_id, reply } => {
-            let state = scene.objects.part_state(local_id);
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::PartKeyframe { local_id, reply } => {
-            let motion = scene.objects.part_keyframe(local_id);
-            let _ = reply.send(motion);
-        }
-        #[cfg(test)]
-        Request::PartLookAtState { local_id, reply } => {
-            let state = scene.objects.part_look_at_state(local_id);
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::PartMaterials { local_id, reply } => {
-            let materials = scene
-                .objects
-                .script_part(local_id)
-                .map(|part| PartMaterialsState {
-                    materials: part.shape.materials.is_some(),
-                    entries: crate::xml::material_entries(&part.shape.extra_params),
-                    overrides: part
-                        .shape
-                        .materials
-                        .as_ref()
-                        .and_then(|materials| materials.overrides.as_ref())
-                        .map(|overrides| {
-                            overrides
-                                .iter()
-                                .map(|entry| (entry.te_index, entry.data.clone()))
-                                .collect()
-                        }),
-                    mat_ovrd: part.raw.mat_ovrd.clone(),
-                });
-            let _ = reply.send(materials);
-        }
-        #[cfg(test)]
-        Request::AgentAnimations { agent, reply } => {
-            let state = scene
-                .presences
-                .get(&agent)
-                .map(|avatar| AgentAnimationState {
-                    animations: avatar
-                        .body
-                        .animator()
-                        .animations()
-                        .arrays()
-                        .iter()
-                        .map(|anim| (anim.animation, anim.object_id))
-                        .collect(),
-                    overrides: avatar.overrides.sorted_pairs(),
-                });
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::ScriptThreadHandle { reply } => {
-            let _ = reply.send(scene.script_clock.thread.clone());
-        }
-        #[cfg(test)]
-        Request::PartFlagRead { local_id, reply } => {
-            // The readback answers the bit the pin's getter masks
-            // (SceneObjectPart.cs 310-317: `primFlagVolumeDetect =
-            // (uint)PrimFlags.JointLP2P`, and the read is the mask alone),
-            // not the loose `volume_on` predicate beside it: production's
-            // `set_volume_detect` writes the field and the bit together, so
-            // every reachable state answers the same under both, and a write
-            // that set one and not the other reads wrong here instead of
-            // hiding behind the predicate (the self-review's finding).
-            let flags = scene
-                .objects
-                .script_part(local_id)
-                .map(|part| PartFlagState {
-                    physics: part.flags & crate::prim_flags::PHYSICS != 0,
-                    phantom: part.flags & crate::prim_flags::PHANTOM != 0,
-                    volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
-                });
-            let _ = reply.send(flags);
-        }
-        #[cfg(test)]
-        Request::AgentSpeed { agent, reply } => {
-            // `ScenePresence.SpeedModifier` (ScenePresence.cs 1149-1153), in
-            // the float's own bits: the recording's speed line carries the
-            // value's text and the replay compares bits, so a NaN the call
-            // stored cannot match a NaN no call touched (Q533).
-            let bits = scene
-                .presences
-                .get(&agent)
-                .map(|avatar| avatar.body.view().speed_modifier.to_bits());
-            let _ = reply.send(bits);
-        }
-        #[cfg(test)]
-        Request::FloatOnWaterForwarded { reply } => {
-            let _ = reply.send(scene.float_on_water_forwarded.clone());
+        Request::RezInventory { agent, rez, reply } => {
+            let answer = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(answer);
         }
         Request::RezScript {
             id,
@@ -9775,9 +8925,62 @@ fn answer(
                 let _ = reply.send(Err(RezError::Exec(ExecError::Open)));
             }
         },
-        Request::RezInventory { agent, rez, reply } => {
-            let answer = scene.rez_inventory(agent, *rez);
-            let _ = reply.send(answer);
+        #[cfg(test)]
+        Request::SamplePhysics { reply } => {
+            // The frame loop answers this with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(Refusal::Stopped));
+        }
+        #[cfg(test)]
+        Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
+            // The frame loop answers these with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
+        }
+        #[cfg(test)]
+        Request::ScheduleRezFollow { reply } => {
+            scene.rez_follow_hold = false;
+            scene.schedule_rez_follow_ups(true);
+            let _ = reply.send(());
+        }
+        Request::ScriptChatSink { sink, reply } => {
+            scene.chat_sink = sink;
+            let _ = reply.send(());
+        }
+        Request::ScriptClock { reply } => {
+            // The read runs as a completion on the script thread, not a wait
+            // here (Q432c): the command waits for a drive to end, and a
+            // drive that makes a scene call must be answerable while it
+            // does — the answer to that call is this frame. A refused
+            // admission answers the zeros the absent thread answered.
+            let held = Arc::new(Mutex::new(Some(reply)));
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    let done = Arc::clone(&held);
+                    let sent = thread.region_clock_async(Box::new(move |clock| {
+                        if let Some(reply) = take_reply(&done) {
+                            let _ = reply.send(clock);
+                        }
+                    }));
+                    if let Err(error) = sent {
+                        log::warn!("ferroan-scene: script clock: {error}");
+                        if let Some(reply) = take_reply(&held) {
+                            let _ = reply.send(RegionClock {
+                                sim_fps: 0.0,
+                                time_dilation: 0.0,
+                            });
+                        }
+                    }
+                }
+                None => {
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(RegionClock {
+                            sim_fps: 0.0,
+                            time_dilation: 0.0,
+                        });
+                    }
+                }
+            }
         }
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
@@ -9786,37 +8989,145 @@ fn answer(
             let answer = scene.script_rez_place(*job, asset);
             let _ = reply.send(answer);
         }
-        Request::DerezScript { id, reply } => {
-            // The derez runs as a completion on the script thread, as the
-            // script clock's does (Q432c): the command waits for a drive to
-            // end, and a drive that makes a scene call must be answerable
-            // while it does. A refused admission answers the false the
-            // absent thread answered.
-            let held = Arc::new(Mutex::new(Some(reply)));
-            match scene.script_clock.thread.as_ref() {
-                Some(thread) => {
-                    let done = Arc::clone(&held);
-                    let sent = thread.derez_async(
-                        id,
-                        Box::new(move |removed| {
-                            if let Some(reply) = take_reply(&done) {
-                                let _ = reply.send(removed);
-                            }
-                        }),
-                    );
-                    if let Err(error) = sent {
-                        log::warn!("ferroan-scene: derez script {id}: {error}");
-                        if let Some(reply) = take_reply(&held) {
-                            let _ = reply.send(false);
-                        }
-                    }
-                }
-                None => {
-                    if let Some(reply) = take_reply(&held) {
-                        let _ = reply.send(false);
-                    }
-                }
-            }
+        Request::ScriptScene { call, reply } => {
+            // The frame's own scene-call handler (Q432c): the read or the
+            // write the marker names, answered per the pin's bodies, and the
+            // write applied to the stored scene here — the frame owns scene
+            // state (D39), and the viewers see the change with the frame's
+            // next offer, in frame order. The script thread blocks for the
+            // answer on its own wait; this loop is what answers it. The
+            // heightmap rides along for the calls that sample it (Q457): the
+            // terrain the frame owns, as every other reader of it takes it.
+            // The worker rides along for the calls that read the actors
+            // (Q530's `osGetInertiaData`); the direct-call path's `None`
+            // answers that read the way the worker-less requests above do.
+            let answer = scene.scene_call(&call, map, physics);
+            let _ = reply.send(answer);
+        }
+        #[cfg(test)]
+        Request::ScriptThreadHandle { reply } => {
+            let _ = reply.send(scene.script_clock.thread.clone());
+        }
+        Request::Seat { agent, reply } => {
+            let seat = presences.get(&agent).map(|avatar| Seat {
+                pose: avatar.pose,
+                child: avatar.body.child_agent(),
+                actor: avatar.body.has_actor(),
+                camera: avatar.body.view().camera_center,
+            });
+            let _ = reply.send(seat);
+        }
+        Request::SendRegionHandshake { terrain, reply } => {
+            let _ = reply.send(scene.send_region_handshake_to_all(&terrain));
+        }
+        Request::SendRegionInfo { reply } => {
+            let _ = reply.send(scene.send_region_info_to_all());
+        }
+        Request::ServerTeleport { agent, spec, reply } => {
+            let _ = reply.send(scene.server_teleport(agent, spec));
+        }
+        Request::ServerTeleportOut { send, reply } => {
+            scene.server_teleport_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::SetBakedTerrain { baked, reply } => {
+            scene.baked = Some(baked);
+            let _ = reply.send(());
+        }
+        Request::SetBotNavigationPoints {
+            bot,
+            input,
+            owner,
+            reply,
+        } => {
+            // `BotManager.SetBotNavigationPoints` (`BotManager.cs` 620–647)
+            // (Q634). The terrain the first move's lift reads is this frame's
+            // map, as Q629's move door reads it.
+            let answer = scene.set_bot_navigation_points(bot, &input, owner, map);
+            let _ = reply.send(answer);
+        }
+        Request::SetGridInfo { info, reply } => {
+            scene.grid = info;
+            let _ = reply.send(());
+        }
+        Request::SetHandshakeBuilder { builder, reply } => {
+            scene.handshake_builder = Some(builder);
+            let _ = reply.send(());
+        }
+        Request::SetNpcAppearance {
+            agent,
+            appearance,
+            reply,
+        } => {
+            // `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) (Q628).
+            let answer = scene.set_npc_appearance(agent, &appearance);
+            let _ = reply.send(answer);
+        }
+        Request::SetNpcAttachments { attachments, reply } => {
+            scene.npc_attachments = attachments;
+            let _ = reply.send(());
+        }
+        Request::SetPhysics { token, reply } => {
+            scene.physics_enabled = console_physics(scene.physics_enabled, &token);
+            let _ = reply.send(scene.physics_enabled);
+        }
+        Request::SetTerrainSettings { settings, reply } => {
+            scene.terrain = settings;
+            let _ = reply.send(());
+        }
+        Request::SimulatorFacts { reply } => {
+            // Q460: the live region facts the `llRequestSimulatorData` lane
+            // body reads — the pin's `World.RegionInfo` reads on the service
+            // thread (LSLSystemAPI.cs 16861-16878), answered here where the
+            // frame owns the scene state (D39). A live frame always answers
+            // `Some`; the body reads a dropped reply or a failed send as the
+            // pin's null-region guard.
+            let _ = reply.send(Some(crate::simulator_data::SimulatorFacts {
+                region_name: scene.region_info.sim_name.clone(),
+                maturity: scene.region_info.settings.maturity,
+                world_loc: scene.sim_geo.world_loc,
+                scope_id: scene.sim_geo.scope_id,
+                grid: scene.sim_grid.clone(),
+            }));
+        }
+        Request::SimulatorGeo { geo, reply } => {
+            scene.sim_geo = geo;
+            let _ = reply.send(());
+        }
+        Request::SimulatorGrid { grid, reply } => {
+            scene.sim_grid = Some(grid);
+            let _ = reply.send(());
+        }
+        Request::SimulatorHostname { hostname, reply } => {
+            scene.external_hostname = hostname;
+            let _ = reply.send(());
+        }
+        Request::Sound {
+            max_distance,
+            region_handle,
+            reply,
+        } => {
+            scene.sound_max_distance = max_distance;
+            scene.region_handle = region_handle;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::Stall { duration, reply } => {
+            std::thread::sleep(duration.min(Duration::from_secs(2)));
+            let _ = reply.send(());
+        }
+        Request::StartFollowingAvatar {
+            bot,
+            target,
+            options,
+            owner,
+            reply,
+        } => {
+            // `BotManager.StartFollowingAvatar` (`BotManager.cs` 1082–1105)
+            // (Q634), whose first `FollowStep` sends the bot with this frame's
+            // map for the same lift the move door reads.
+            let answer = scene.start_following_avatar(bot, target, &options, owner, map);
+            let _ = reply.send(answer);
         }
         Request::StartRegionScript {
             item,
@@ -9910,87 +9221,197 @@ fn answer(
                 }
             }
         }
-        Request::PostLinkMessage { part, post, reply } => {
-            // The pin's `DrainPrimLane` clones the targeted prim's task
-            // inventory and posts to every item whose `Type` — the asset-type
-            // column, not the inventory-type column beside it — is
-            // `AssetType.LSLText` or `10` (`PhloxEngine.cs` 2022-2059, the
-            // check at 2042; `TaskInventoryItem.Type` is filled from the
-            // `assetType` column at `SQLiteSimulationData.cs` 1979), in the
-            // clone's own order and not sorted by name. The stored group's
-            // part is that inventory here, and the stored order is the order.
-            // A part the scene does not hold posts nothing, as
-            // `PostObjectEvent` answers false for a part the world has not
-            // (`PhloxEngine.cs` 1970-1971).
-            let items: Vec<Uuid> = scene
-                .objects
-                .groups
-                .iter()
-                .flat_map(|group| group.parts.iter())
-                .find(|candidate| candidate.uuid == part)
-                .map(|candidate| {
-                    candidate
-                        .items
-                        .iter()
-                        .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
-                        .map(|item| item.item_id)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let offered = items.len();
-            match scene.script_clock.thread.as_ref() {
-                Some(thread) => {
-                    // Each offer is its own post, as the lane's walk makes
-                    // each item its own `PostScriptEvent`. A refusal is
-                    // logged and the message goes no further to that item, as
-                    // the pin's pump ignores `PostScriptEvent`'s answer
-                    // (`XmlRequest.cs` 121-126).
-                    for item in &items {
-                        if let Err(error) = thread.post_link_message(*item, post.clone()) {
-                            log::warn!(
-                                "ferroan-scene: the link message did not reach {item}: {error}"
-                            );
+        Request::StatsRegionFlags { flags, reply } => {
+            if let Some(value) = flags {
+                scene.stats_region_flags = value;
+            }
+            let _ = reply.send(scene.stats_region_flags);
+        }
+        Request::Stop => return false,
+        #[cfg(test)]
+        Request::TaintTerrain { reply, .. } => {
+            // The frame loop answers this with the map it owns, before this
+            // match. A direct call holds the map by reference and has nothing
+            // to write.
+            let _ = reply.send(());
+        }
+        Request::Teleport {
+            agent,
+            request,
+            reply,
+        } => {
+            let position = place_teleport(map, &request);
+            let look_at = flatten_look(request.look_at);
+            let mut flags = request.flags;
+            if let Some(avatar) = scene.presences.get(&agent)
+                && avatar.body.flying()
+            {
+                flags |= TELEPORT_IS_FLYING;
+            }
+            // `TeleportWithMomentum` stands a sitter up first (`StandUp(false)`,
+            // `ScenePresence.cs` 1877-1878), and the pin's `StandUp` releases
+            // the object seat and its claim and broadcasts the corrected block
+            // (3420-3426). A bare `Body::stand_up` clears only the body's
+            // flags, leaving `full_of` the dead parent and the group-relative
+            // offset while the claim still bound the part, so the teleport
+            // rides the same helper the re-sit path uses. The broadcast lands
+            // before the landing position, as the pin's does.
+            if scene
+                .presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.is_sitting())
+            {
+                scene.clear_seat(agent);
+            }
+            let avatar = scene
+                .presences
+                .entry(agent)
+                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
+            avatar.pose.position = position;
+            avatar
+                .body
+                .turn_to(look_rotation(look_at), &mut avatar.pose);
+            avatar.pose.velocity = [0.0, 0.0, 0.0];
+            avatar.body.halt_command();
+            avatar.body.clear_contact();
+            // C# sends a terse update here without the thresholds
+            // (`ScenePresence.cs` line 1880). Ferroan leaves it to the next
+            // frame's test, so a landing under 0.05 m away sends nothing.
+            let _ = reply.send(TeleportStored {
+                pose: avatar.pose,
+                look_at,
+                flags,
+            });
+        }
+        Request::UseTrashOnDelete { use_trash, reply } => {
+            scene.use_trash_on_delete = use_trash;
+            let _ = reply.send(());
+        }
+        Request::ViewChild {
+            agent,
+            mut pose,
+            owner,
+            reply,
+        } => {
+            // `RemoveClient` kills only a root (`Scene.cs` 3983–3993).
+            // Replacing another generation's child drops the board entry
+            // and does not send `KillObject`. The viewer entry stays so
+            // the new attach keeps the local id. A same generation re-seat
+            // of a view child does not kill.
+            let existing = scene.presences.get(&agent);
+            let kill_root = existing.is_some_and(|existing| !existing.body.is_child());
+            if existing.is_some()
+                && let Some(local_id) = scene.viewers.get(&agent).map(|viewer| viewer.local_id)
+            {
+                scene.board.remove(local_id);
+                if kill_root {
+                    for (other, _) in scene.viewer_order() {
+                        if other != agent && scene.is_open(&other) {
+                            scene.send(&other, AvatarPacket::Kill(vec![local_id]));
                         }
                     }
                 }
-                None => {
-                    if offered > 0 {
-                        log::warn!(
-                            "ferroan-scene: the region's script thread is not open, so the link \
-                             message reached none of the {offered} scripts of {part}"
-                        );
-                    }
-                }
             }
-            let _ = reply.send(offered);
+            // `ScenePresence` constructor (`ScenePresence.cs` 1190–1197) while
+            // culling is on. A `far` above 32 is kept. Anything else, including
+            // a missing CreateAgent key stored as −1, is the 16 m default.
+            // A hop uses the setter in `Complete`, not this rule.
+            if culling_on {
+                pose.draw_distance = crate::culling::kept_far(pose.draw_distance);
+            }
+            let mut avatar = Avatar::new(agent, pose, fly_slow);
+            avatar.body.set_draw_distance(pose.draw_distance);
+            avatar.body.set_child(true);
+            avatar.body.set_actor(false);
+            avatar.owner = owner;
+            let stored = avatar.pose;
+            scene.presences.insert(agent, avatar);
+            let _ = reply.send(stored);
         }
-        #[cfg(test)]
-        Request::Stall { duration, reply } => {
-            std::thread::sleep(duration.min(Duration::from_secs(2)));
-            let _ = reply.send(());
+        Request::ViewerGod { agent, reply } => {
+            let _ = reply.send(
+                scene
+                    .viewers
+                    .get(&agent)
+                    .map(|viewer| viewer.link.viewer_god),
+            );
         }
         Request::Wake => {}
-        Request::Stop => return false,
-        #[cfg(test)]
-        Request::HoldRezFollow { hold, reply } => {
-            scene.rez_follow_hold = hold;
+        Request::WaterHeight { height, reply } => {
+            scene.water_height = height;
+            // `JoltScene.SetWaterLevel` (`JoltScene.cs` 3691-3695) stores the
+            // scene copy and pushes the backend. The push to the worker goes
+            // out with the next hand-off; the answer does not wait on it, as
+            // the C# scene-level store is unconditional and a backend refusal
+            // is counted there, not answered here.
+            scene.water_pending = Some(height);
             let _ = reply.send(());
         }
-        #[cfg(test)]
-        Request::ScheduleRezFollow { reply } => {
-            scene.rez_follow_hold = false;
-            scene.schedule_rez_follow_ups(true);
+        Request::WorldMapModule { module, reply } => {
+            scene.world_map = module;
             let _ = reply.send(());
         }
-        #[cfg(test)]
-        Request::AgeRegionStart { seconds, reply } => {
-            // The run loop's top stamps this before the first frame (the
-            // `Scene.Start` `m_unixStartTime` write); the rewind reads the
-            // same clock and moves the stamp back. No wall-clock override
-            // belongs in an autoreturn test: the sweep's "now" is the host
-            // clock the `Rezzed` stamps read, not the injected instant.
-            scene.unix_start = scene.wall_now().secs.saturating_sub(seconds);
-            let _ = reply.send(());
+        Request::WriteConsole { write, reply } => {
+            // `EstateManagementCommands.cs` 106-120, 144-158, 181 and 208-236:
+            // the assignment, the classic zero substitution and the property's
+            // own clamp. The water setter is the only one that reaches the
+            // water half, so `ConsoleMoved::water` is `None` for the other
+            // three and the worker stores no water row for them.
+            let _ = reply.send(write.apply(&mut scene.terrain, &mut scene.region_info.settings));
+        }
+        Request::WriteCovenant {
+            covenant,
+            at,
+            reply,
+        } => {
+            // `HandleChangeEstateCovenantRequest` (EstateManagementModule.cs
+            // 793-794): the two assignments, in the source's order.
+            scene.region_info.settings.covenant = covenant;
+            scene.region_info.settings.covenant_changed = at;
+            // The post-write model, which the worker persists, as
+            // `WriteRegionInfo`'s is.
+            let _ = reply.send(scene.region_info.settings.clone());
+        }
+        Request::WriteRegionDebug {
+            disable_scripts,
+            disable_collisions,
+            disable_physics,
+            reply,
+        } => {
+            // `EstateManagementModule.cs` 1637-1639, in the source's order:
+            // physics first, then scripts, then collisions.
+            scene.region_info.settings.disable_physics = disable_physics;
+            scene.region_info.settings.disable_scripts = disable_scripts;
+            scene.region_info.settings.disable_collisions = disable_collisions;
+            // 1644, after the three assignments. The pin's setter keeps the
+            // value when it already matches and pauses or resumes every
+            // engine's scripts when it moves; Ferroan holds no suspension, so
+            // the move is the value alone.
+            scene.scripts_enabled = !disable_scripts;
+            // The answer reads the model back, not the request: a write that
+            // never landed answers with the flags the model still holds.
+            let settings = &scene.region_info.settings;
+            let _ = reply.send(crate::region_info::RegionDebugState {
+                disable_scripts: settings.disable_scripts,
+                disable_collisions: settings.disable_collisions,
+                disable_physics: settings.disable_physics,
+                scripts_enabled: scene.scripts_enabled,
+            });
+        }
+        Request::WriteRegionInfo { write, reply } => {
+            write.apply(&mut scene.region_info.settings);
+            // The post-write model, which the worker persists: the pin's
+            // `Save()` writes the whole object, keys an earlier throwing
+            // write left in memory included.
+            let _ = reply.send(scene.region_info.settings.clone());
+        }
+        Request::WriteTerrain { write, reply } => {
+            // 635-683 and 686-712: the assignment, the zero-UUID return and
+            // the corner switch, with the elevation property's clamp.
+            let _ = reply.send(write.apply(&mut scene.terrain));
+        }
+        Request::WriteWater { write, reply } => {
+            let _ = reply.send(apply_water(scene, write));
         }
     }
     true
