@@ -426,4 +426,45 @@ mod tests {
         let after = crate::parcels::limit_hits(PARCEL_MEDIA_TEXT, "truncate");
         assert_eq!(after - before, 1, "one report for the one cut field");
     }
+
+    /// [`ParcelMediaUpdateArgs::from_parcel`] is the only code in the crate
+    /// that maps the eight fields P5.1b stores onto the packet, so the mapping
+    /// is pinned here and not left to whatever a caller hand-builds. The
+    /// expected arguments are literals, not reads back off the parcel, so a
+    /// swapped `media_size` pair, a description read from `media_type` or a
+    /// field taken from `music_url` lands here: the width is 640 because
+    /// `media_size[0]` is 640 and the height is 480 because `media_size[1]`
+    /// is, and the two differ so the pair is not symmetric.
+    #[test]
+    fn from_parcel_reads_the_eight_stored_fields() {
+        let mut parcel = crate::parcels::edit::terraform_parcel(Uuid::nil(), Uuid::nil(), false, 0);
+        parcel.id = Uuid::from_u128(661_100);
+        parcel.local_id = 7;
+        parcel.media_auto_scale = 2;
+        parcel.media_id = Uuid::from_u128(0x1122_3344_5566_7788_9900_aabb_ccdd_eeff);
+        parcel.media_url = "http://example.test/from-parcel".to_owned();
+        // The parcel also carries a music URL, and the packet has no field
+        // for it: `LLClientView.SendParcelMediaUpdate` (13081-13083) takes
+        // eight arguments and none of them is a music URL.
+        parcel.music_url = "http://example.test/not-in-the-packet".to_owned();
+        parcel.media_type = "audio/x-wav".to_owned();
+        parcel.media_description = "the stored description".to_owned();
+        parcel.media_size = [640, 480];
+        parcel.media_loop = true;
+
+        assert_eq!(
+            ParcelMediaUpdateArgs::from_parcel(&parcel),
+            ParcelMediaUpdateArgs {
+                media_url: "http://example.test/from-parcel".to_owned(),
+                media_id: Uuid::from_u128(0x1122_3344_5566_7788_9900_aabb_ccdd_eeff),
+                media_auto_scale: 2,
+                media_type: "audio/x-wav".to_owned(),
+                media_desc: "the stored description".to_owned(),
+                media_width: 640,
+                media_height: 480,
+                media_loop: true,
+            },
+            "all eight, each from its own stored field"
+        );
+    }
 }
