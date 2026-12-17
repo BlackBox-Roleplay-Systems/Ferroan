@@ -45998,6 +45998,9 @@ mod tests {
             link_root: local,
             friction: run.friction,
             restitution: run.restitution,
+            // The harness's box carries no axis lock, so the stored byte is
+            // zero (Q125's `axisSelect`, `JoltPrim.cs` 2153).
+            rotation_axis_locks: 0,
         }
     }
 
@@ -46757,6 +46760,7 @@ mod tests {
                 link_root: 9201,
                 friction: 0.6,
                 restitution: 0.5,
+                rotation_axis_locks: 0,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let before = scene.prim_read(9201).expect("the read").gravity_factor;
