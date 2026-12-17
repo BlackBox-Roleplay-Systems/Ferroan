@@ -133,7 +133,7 @@ mod bit {
     pub(super) const SANDBOX: u32 = 1 << 8;
     // The bits [`RegionInfoModel::estate_flags`] reads and no other method here
     // sets. `OpenMetaverse.RegionFlags` is not readable from this host, so every
-    // one of these is measured: `fixtures/region-write/cases.txt`'s
+    // one of these is measured: `fixtures/region-write/cases/estateflags.txt`'s
     // `estateflags` rows flip each `EstateSettings` bool the method tests and
     // record the bits the flip moves (Q715).
     /// Set when `EstateSettings.TaxFree` is *false* (2372-2373).
@@ -1085,7 +1085,7 @@ pub struct RegionDebugState {
 /// breaks at the first NUL and leaves the rest of the allocation at its own
 /// zeroes, so the two agree on `"ab\0"` at three bytes and differ on `"ab\0cd"`,
 /// where the pin answers `61 62 00 00 00 00` and Ferroan three
-/// (`fixtures/region-write/cases.txt`, `stringtobytes trailing-nul` and
+/// (`fixtures/region-write/cases/stringtobytes.txt`, `stringtobytes trailing-nul` and
 /// `embedded-nul`). Ferroan stops both of its fields at the first U+0000 and
 /// reports that under the same limit id, because a region name carrying a NUL
 /// is an operator's typo rather than text a viewer depends on, and what the pin

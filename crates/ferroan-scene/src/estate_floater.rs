@@ -68,7 +68,7 @@
 //   at OpenSim-NGC/libopenmetaverse
 //    a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // The bytes each packet carries are measured, not read off the source: the
-// `floater` rows of fixtures/region-write/cases.txt run the pin's own
+// `floater` rows of fixtures/region-write/cases/floater.txt run the pin's own
 // LLClientView send path and its own packet classes and record the datagrams,
 // and docs/found/Q715.md records every departure this port makes from them.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -143,7 +143,7 @@ pub const LIST_IDS_PER_PACKET: usize = 63;
 /// The method names `LLClientView` writes, each with the terminator its own
 /// encoder appends: 6521 and 6701 assign `Utils.StringToBytes("setaccess")`
 /// and `Utils.StringToBytes("estateupdateinfo")`, and that overload writes the
-/// text plus one NUL (`fixtures/region-write/cases.txt`,
+/// text plus one NUL (`fixtures/region-write/cases/stringtobytes.txt`,
 /// `stringtobytes ascii -> len=12 hex=457374617465204e616d6500`). The encoder
 /// counts each into its one-byte `Variable 1` length, so the pin's packets
 /// carry `11` over seventeen bytes and `0a` over ten and their decoded rows
@@ -623,7 +623,7 @@ mod tests {
     /// `EstateSettings` fields and the two `RegionSettings` covenant fields on
     /// the pin's own scene and leaves the other sixteen bools at the pin's
     /// initialisers, which is what [`RegionInfoModel::default`] mirrors. The
-    /// rows are `floater owner` in `fixtures/region-write/cases.txt`, taken
+    /// rows are `floater owner` in `fixtures/region-write/cases/floater.txt`, taken
     /// through the pin's own `getinfo` case (11024–11029), its own private
     /// handler, its own scene and its own packet classes: the detail packet's
     /// ten `hex=` parameter rows and the four lists' six count rows each, and
