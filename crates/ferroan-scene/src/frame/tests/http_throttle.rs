@@ -5,10 +5,10 @@
 //! recording carries: `fixtures/script-oracle/sleeps.txt`'s `http-capped`
 //! section (Q271, P4.19o) runs the same refused call twice — once with the
 //! switch on and once with `[InWorldz.Phlox] HttpInFlightThrottle = false` set
-//! on the region's config (`Sleeps.cs` 218, 630) — and records
+//! on the region's config (`Sleeps.cs` 289, 653-662) — and records
 //! `capped wake 80` against `capped-off wake none`, the refusal shouted the
-//! same either way (`Sleeps.cs` 620-621, 645-646). The fixture guard at
-//! `crates/ferroan-scripting/src/sleeps.rs` 285-299 holds the nine lines; this
+//! same either way (`Sleeps.cs` 695-698, 720-723). The fixture guard at
+//! `crates/ferroan-scripting/src/sleeps.rs` 289-308 holds the nine lines; this
 //! is the run that produces them.
 //!
 //! [`HTTP_CAPPED_DELAY_MS`] sits behind that one switch at two of the handler's
@@ -16,8 +16,12 @@
 //! (19286). Both are driven here, on and off, through the region-start path the
 //! production start runs and the real bridge, so a handler that dropped a guard
 //! parks 80 ms with the switch off and one that dropped the sleep parks nothing
-//! with it on. Each pair is the control for the other: the same call, the same
-//! door answers, the same path, and only the config's key between them.
+//! with it on. The park the switch-on side must answer is the recording's own
+//! `capped wake 80` line read under the fixture's digest, and not the constant
+//! the handler rides: the constant is the expected value nowhere in this file,
+//! so a constant moved off the pin's figure reddens the run beside one that
+//! drops a sleep. Each pair is the control for the other: the same call, the
+//! same door answers, the same path, and only the config's key between them.
 //!
 //! The refusal's text is anchored to the same recording beside the park. This is
 //! the one `llHTTPRequest` refusal the `http-requests` set does not carry — that
@@ -32,7 +36,7 @@
 //!
 //! Three things differ from the recording and are not what this measures. The
 //! recording's refusal is *earned* — the module's per-prim burst of three
-//! empties on the fourth call in a stopped-rate second (`Sleeps.cs` 605-618) —
+//! empties on the fourth call in a stopped-rate second (`Sleeps.cs` 678-694) —
 //! where the stub below refuses the first; the two gated reads sit after the
 //! door's answer either way. The recording drives the call from a `touch_start`
 //! and this drives it from `state_entry`, the handler being the same body and
@@ -51,7 +55,7 @@ use super::*;
 use crate::http_request::HttpStartOutcome;
 use sha2::{Digest, Sha256};
 
-/// The recording's own URL (`Sleeps.cs` 43): a reserved TLD no resolver
+/// The recording's own URL (`Sleeps.cs` 49): a reserved TLD no resolver
 /// answers, which the pin's filter lets through on the DNS error. The stub
 /// answers the filter, so nothing resolves it on either side.
 const THROTTLE_URL: &str = "http://oracle.invalid/sleeps";
@@ -62,26 +66,20 @@ const FIRST_PART: u128 = 37210;
 const SECOND_PART: u128 = 37230;
 
 /// DEBUG_CHANNEL, the channel the recording's `said` lines carry and the one
-/// the handler's first shout rides (`sleeps.txt` 65, 69).
+/// the handler's first shout rides (`sleeps.txt` 73, 77).
 const DEBUG_CHANNEL: i32 = 2147483647;
 
 /// The pin the `sleeps` recording is of, the literal `sleeps.rs` binds to
 /// REFERENCES.md's OpenSim-Tranquillity row.
 const SLEEPS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
-/// The refusal the pin's server shouted, read off the recording rather than
-/// written here: `sleeps.txt`'s `http-capped` section carries the bytes on both
-/// sides of the switch (`said` at 65 with the throttle on and `said-off` at 69
-/// with it off), the tool hexed them off `h.SaidOn`'s DEBUG_CHANNEL entry
-/// (`Sleeps.cs` 622-625, 647-650). Returning them is what anchors the handler's
-/// text to the pin: a handler that rewrote or dropped the shout reads different
-/// bytes than the ones this run produces, and the literal in `frame.rs` is not
-/// the expected value anywhere in this file.
-///
-/// The digest is checked first, so the bytes are the pinned recording's and not
-/// an edited copy's, and the pin header is checked beside it for the same reason
-/// `sleeps.rs` 122-123 checks it.
-fn the_pin_s_refusal() -> (Vec<u8>, Vec<u8>) {
+/// The recording's `http-capped` section in its own right: its lines in the
+/// recording's order, stopping at the next section's heading, so no reader of
+/// the section can reach a neighbouring one's lines. The digest is checked
+/// first, so what the readers below return are the pinned recording's and not
+/// an edited copy's, and the pin header is checked beside it for the same
+/// reason `sleeps.rs` 130-131 checks it.
+fn the_http_capped_section() -> Vec<String> {
     let text = include_str!("../../../../../fixtures/script-oracle/sleeps.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/sleeps.sha256");
     let measured: String = Sha256::digest(text.as_bytes())
@@ -91,7 +89,7 @@ fn the_pin_s_refusal() -> (Vec<u8>, Vec<u8>) {
     assert_eq!(
         measured,
         digest.trim(),
-        "the digest does not cover sleeps.txt, so the refusal read below is not the \
+        "the digest does not cover sleeps.txt, so the lines read below are not the \
          pinned recording's"
     );
     let all: Vec<&str> = text.lines().collect();
@@ -100,28 +98,64 @@ fn the_pin_s_refusal() -> (Vec<u8>, Vec<u8>) {
         all.iter().any(|line| *line == pin_line),
         "sleeps.txt is not the recording at {SLEEPS_PIN}"
     );
-    // The section's own lines, in the recording's order and stopping at the next
-    // section's heading, so neither hex can be read off a neighbouring one.
-    let mut section: Vec<&str> = Vec::new();
+    let mut section: Vec<String> = Vec::new();
     let mut inside = false;
     for line in &all {
         if *line == "section http-capped" {
             inside = true;
-            section.push(line);
+            section.push((*line).to_owned());
             continue;
         }
         if inside {
             if line.starts_with("section ") {
                 break;
             }
-            section.push(line);
+            section.push((*line).to_owned());
         }
     }
     assert_eq!(
-        section.first().copied(),
+        section.first().map(String::as_str),
         Some("section http-capped"),
         "the recording holds no http-capped section"
     );
+    section
+}
+
+/// The park the recording's switch-on side left, in the seconds
+/// `RegionScriptOutcome::Started`'s `sleep` carries: the section's
+/// `capped wake 80` line, the figure the pin's engine left when the switch
+/// parks the refusal and the capped start alike (`Sleeps.cs` 692-694), the
+/// line the fixture guard at `sleeps.rs` 289-308 holds. The handler's own
+/// constant is not the expected value here: a constant moved off the pin's
+/// figure reddens this run beside one that drops a sleep, the recording being
+/// the anchor on both sides, the way the refusal's text is.
+fn the_pin_s_capped_park() -> f32 {
+    let section = the_http_capped_section();
+    let line = section
+        .iter()
+        .find(|line| line.starts_with("capped wake "))
+        .unwrap_or_else(|| panic!("the http-capped section carries no `capped wake` line"));
+    let wake: u32 = line
+        .strip_prefix("capped wake ")
+        .and_then(|rest| rest.trim().parse().ok())
+        .unwrap_or_else(|| panic!("the capped wake is a figure, not none: {line}"));
+    assert!(
+        wake > 0,
+        "the recording parks nothing with the switch on: {line}"
+    );
+    wake as f32 / 1000.0
+}
+
+/// The refusal the pin's server shouted, read off the recording rather than
+/// written here: the section carries the bytes on both sides of the switch
+/// (`said` at 73 with the throttle on and `said-off` at 77 with it off), the
+/// tool hexed them off `h.SaidOn`'s DEBUG_CHANNEL entry (`Sleeps.cs`
+/// 695-698, 720-723). Returning them is what anchors the handler's text to
+/// the pin: a handler that rewrote or dropped the shout reads different bytes
+/// than the ones this run produces, and the literal in `frame.rs` is not the
+/// expected value anywhere in this file.
+fn the_pin_s_refusal() -> (Vec<u8>, Vec<u8>) {
+    let section = the_http_capped_section();
     let hex_of = |prefix: &str| -> Vec<u8> {
         let line = section
             .iter()
@@ -325,13 +359,14 @@ fn park(
     }
 }
 
-/// The recording's control on both gated reads: the refusal parks the pin's 80 ms
-/// with the switch on and nothing with it off, on the throttle refusal and on the
-/// capped start alike — and the call record says the two runs took the two
-/// different paths the switch gates, not one path twice. The refusal's shouted
-/// text is read off the same recording beside it, so the one `llHTTPRequest`
-/// refusal the `http-requests` set does not carry is anchored to the pin here and
-/// not to the literal in `frame.rs`.
+/// The recording's control on both gated reads: the refusal parks the
+/// recording's own wake figure with the switch on and nothing with it off, on
+/// the throttle refusal and on the capped start alike — and the call record
+/// says the two runs took the two different paths the switch gates, not one
+/// path twice. The refusal's shouted text and the park figure are read off the
+/// same recording, so the one `llHTTPRequest` refusal the `http-requests` set
+/// does not carry is anchored to the pin here and not to the literal or the
+/// constant in `frame.rs`.
 #[test]
 fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
     let door = Arc::new(ThrottleDoor {
@@ -341,16 +376,18 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
     });
     let owner = Uuid::from_u128(FIRST_PART + 1);
     let (on_refusal, off_refusal) = the_pin_s_refusal();
+    let on_park = the_pin_s_capped_park();
 
     // ── The switch on: the recording's `capped wake 80` ──────────────────────
     let (on_frame, on_items) = throttle_frame(true);
 
     // The throttle refusal: the door refuses, so the handler answers before the
-    // filter and before the start, and the 80 ms is the refusal's own.
+    // filter and before the start, and the recording's figure is the refusal's
+    // own park.
     let (sleep, calls, says) = park(&on_frame, &door, on_items[0], false, false);
     assert!(
-        (sleep - (HTTP_CAPPED_DELAY_MS as f32) / 1000.0).abs() < 1e-6,
-        "the switch on did not park the refusal on the recording's 80 ms: {sleep}"
+        (sleep - on_park).abs() < 1e-6,
+        "the switch on did not park the refusal on the recording's wake figure: {sleep}"
     );
     assert_eq!(
         calls.len(),
@@ -379,8 +416,8 @@ fn the_in_flight_throttle_off_parks_nothing_on_either_refusal() {
     // the URL and the option walk is clean, so the start's cap is what refuses.
     let (sleep, calls, says) = park(&on_frame, &door, on_items[1], true, true);
     assert!(
-        (sleep - (HTTP_CAPPED_DELAY_MS as f32) / 1000.0).abs() < 1e-6,
-        "the switch on did not park the capped start on the recording's 80 ms: {sleep}"
+        (sleep - on_park).abs() < 1e-6,
+        "the switch on did not park the capped start on the recording's wake figure: {sleep}"
     );
     assert_eq!(
         calls.len(),
