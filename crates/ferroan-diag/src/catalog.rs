@@ -60,6 +60,19 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
+/// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
+/// circuit seat does, and `SetInTransit`'s per-agent refusal is its nearest
+/// bound.
+pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen home reads in flight (Q482c). A command drained
+/// into a read leaves the seat queue while the read runs, so the queue's
+/// bound does not bound the reads; this is the concurrent-read bound, the
+/// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
+/// and has no matching cap.
+pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -280,6 +293,29 @@ pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
+/// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
+/// appends to the live list (Q651). The pin places no cap on this path:
+/// `LandObject.UpdateAccessList` (`LandObject.cs` 1155-1165) appends every
+/// entry of the packet to a copy of `LandData.ParcelAccessList`, and the
+/// module's gates (683-730) read the `0x1B` mask, the estate's `TaxFree`, the
+/// powers the flags ask for and `CanEditParcelProperties` and nothing else.
+/// The only bounds the path is subject to are the wire's — the entry count is
+/// one byte, so one update carries at most 255 entries, and the 4096-byte
+/// `UDPPacketBuffer` the pin receives straight into without comparing `nbytes`
+/// against it (`OpenSimUDPBase.cs` 298-311) caps a non-compressible update near
+/// 167 — and neither bounds what a parcel
+/// accumulates across updates, because a resend of a transaction id inside its
+/// 30 s window appends again with no dedup (1126-1152). Ferroan bounds **one
+/// parcel's** stored list at the 65,536 the region load (`region.parcel-access`)
+/// and the archive load (`oar.parcel-access`) also use: the three share the
+/// value and not the reach, those two counting a region's rows on load and one
+/// load's parcel files while this counts a single parcel, so the aggregate
+/// across parcels grown by updates is bounded by none of them. It counts live
+/// rows — an update the cap refuses first drops, on the work copy, the rows
+/// `LandObject.ExpireAccessList` (2126-2129) would have taken — and it records
+/// no transaction id, so the next packet of a refused transaction is a first
+/// packet and clears again.
+pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
 /// one parcel id's snapshot of the land, its parsed x/y and the region access
@@ -407,6 +443,16 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Terrain patch `LayerData` packets a viewer's terrain check has produced
+/// and the viewer's circuit has not taken yet (`region.terrain-patches`,
+/// Q624). The pin writes each tainted patch straight out
+/// (`SendToClients`' legacy branch, `TerrainModule.cs` 1152-1161); Ferroan
+/// queues them per viewer and the circuit moves them onto its land bucket
+/// only while that bucket's ACK gate has room, so a viewer that stops
+/// acknowledging leaves them here. A push past the
+/// bound refuses the newest patch and reports this limit, as
+/// `region.avatar-packets` does for the avatar queue.
+pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
 /// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
 /// and a value past the bound would space the tick past reason; Ferroan
@@ -868,6 +914,9 @@ pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
 /// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
 pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
 
+/// Entries the dynamic-texture reuse cache holds.
+pub const DYNAMIC_TEXTURE_CACHE_ENTRIES: &str = "modules.dynamic-texture-cache-entries";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
@@ -909,5 +958,37 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
 
+/// Bytes one `[LoginService] MessageUrl` welcome download keeps
+/// (`LLLoginService.cs` 174–193 at Pin10). A body past it is refused and the
+/// configured `WelcomeMessage` answers in its place, the same way a failed
+/// download does. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_WELCOME_BYTES: &str = "login.welcome-bytes";
+
+/// Bytes one of the four access-control texts may hold — `AllowedClients`,
+/// `DeniedClients`, `DeniedMacs` and `DeniedID0s` (`LLLoginService.cs`
+/// 142–172). Each key is bounded on its own and the four are not summed; a
+/// longer value is refused at startup with a warning and this report.
+/// [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
+
+/// Bytes one region's `grid_instant_message` god-kill reply may hold
+/// (`InstantMessageServiceConnector.cs` 48–77 at Pin10). The reply decides
+/// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
+/// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The LSL script seeds one agent-inventory rez may start
+/// (`region.rez-script-seeds`, Q450b). The pin's door starts every LSL item
+/// the rezzed object's task inventory carries (`CreateScriptInstances`,
+/// `InventoryAccessModule.cs` 1114) and caps nothing: `object.task-items`
+/// allows 10,000 items per part and one rez can build a linkset, so one rez
+/// packet can otherwise drive one asset fetch and one script session per
+/// item on the region's single rez worker. Ferroan starts the seeds in the
+/// object's inventory order past 256 — the count `inventory.fetch-items`
+/// puts on one inventory answer's items — and refuses the rest under this
+/// id; the rez itself and the consumed item's delete are not the bound's to
+/// refuse. Charged before the first fetch, under the route `rez-seeds`.
+pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";

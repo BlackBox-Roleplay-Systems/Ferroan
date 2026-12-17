@@ -1,0 +1,23 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+estateflags fresh -> 336756774
+estateflags defaults -> m_AllowLandmark=True m_AllowSetHome=True m_ResetHomeOnTeleport=False m_TaxFree=False m_PublicAccess=True m_BlockDwell=False m_AllowDirectTeleport=True m_EstateSkipScripts=False m_DenyAnonymous=False m_DenyIdentified=False m_DenyTransacted=False m_AllowParcelChanges=True m_AbuseEmailToEstateOwner=False m_AllowVoice=True m_DenyMinors=False m_AllowEnviromentOverride=False
+estateflags m_AllowLandmark -> fresh=336756774 flipped=336756772 delta=2
+estateflags m_AllowSetHome -> fresh=336756774 flipped=336756770 delta=4
+estateflags m_ResetHomeOnTeleport -> fresh=336756774 flipped=336756782 delta=8
+estateflags m_TaxFree -> fresh=336756774 flipped=336756742 delta=32
+estateflags m_PublicAccess -> fresh=336756774 flipped=336592934 delta=163840
+estateflags m_BlockDwell -> fresh=336756774 flipped=337018918 delta=262144
+estateflags m_AllowDirectTeleport -> fresh=336756774 flipped=335708198 delta=1048576
+estateflags m_EstateSkipScripts -> fresh=336756774 flipped=338853926 delta=2097152
+estateflags m_DenyAnonymous -> fresh=336756774 flipped=345145382 delta=8388608
+estateflags m_DenyIdentified -> fresh=336756774 flipped=353533990 delta=16777216
+estateflags m_DenyTransacted -> fresh=336756774 flipped=370311206 delta=33554432
+estateflags m_AllowParcelChanges -> fresh=336756774 flipped=269647910 delta=67108864
+estateflags m_AbuseEmailToEstateOwner -> fresh=336756774 flipped=470974502 delta=134217728
+estateflags m_AllowVoice -> fresh=336756774 flipped=68321318 delta=268435456
+estateflags m_DenyMinors -> fresh=336756774 flipped=1410498598 delta=1073741824
+estateflags m_AllowEnviromentOverride -> fresh=336756774 flipped=336757286 delta=512
+estateflags DoDenyAnonymous=false m_DenyAnonymous=true -> fresh=336756774 flipped=336756774 delta=0
+estateflags DoDenyMinors=false m_DenyMinors=true -> fresh=336756774 flipped=336756774 delta=0

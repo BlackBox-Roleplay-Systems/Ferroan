@@ -32,10 +32,14 @@
 // test harness (SceneHelpers.SetupScene), with a fresh RegionSettings before
 // every case so each observation starts from the C# initialisers.
 //
-// generate writes fixtures/region-write/{cases.txt,digest.txt,revision.txt};
-// verify recomputes and compares. The culture is pinned to en-US: the pin's
-// String coercions parse under the current culture, and Ferroan always
-// parses en-US (docs/found/Q616.md).
+// Q796 writes one file per group: fixtures/region-write/cases/<group>.txt
+// with its own digest at fixtures/region-write/digests/<group>.txt, and
+// revision.txt beside them. The single cases.txt and digest.txt this oracle
+// wrote are gone, so two rows adding cases to different groups write nothing
+// in common. verify recomputes every group and compares each file byte for
+// byte, each digest, the pairing of the two folders and the pin. The culture
+// is pinned to en-US: the pin's String coercions parse under the current
+// culture, and Ferroan always parses en-US (docs/found/Q616.md).
 
 using System.Globalization;
 using System.Net;
@@ -54,6 +58,14 @@ using OpenSim.Region.CoreModules.World.Estate;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
+// The scene commands module the estate debug request reaches
+// (EstateManagementModule.cs 1646-1656). The pin declares it under the
+// attachments namespace — Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs
+// opens `namespace OpenSim.Region.OptionalModules.Avatar.Attachments` at line
+// 36, and PluginRegistration.cs 75 registers that fully-qualified name — so
+// the using below is the one that declares `SceneCommandsModule`, and the
+// path is not. The csproj references the pin's project; nothing is copied.
+using OpenSim.Region.OptionalModules.Avatar.Attachments;
 using OpenSim.Region.PhysicsModules.SharedBase;
 using OpenSim.Tests.Common;
 using RegionInfo = OpenSim.Framework.RegionInfo;
@@ -66,6 +78,12 @@ public static class Program
     static readonly UUID ManagerId = UUID.Parse("00000000-0000-0000-0000-00000000002b");
     static readonly UUID StrangerId = UUID.Parse("00000000-0000-0000-0000-00000000002c");
     static readonly UUID SomeUuid = UUID.Parse("00000000-0000-0000-0000-000000000001");
+    // The three scenes the estate debug request's cases run on (Q741): one per
+    // commands-module state, because a scene cannot unregister a module
+    // interface.
+    static readonly UUID DebugAbsentRegion = UUID.Parse("00000000-0000-0000-0000-000000000075");
+    static readonly UUID DebugCommandsRegion = UUID.Parse("00000000-0000-0000-0000-000000000076");
+    static readonly UUID DebugOptionsRegion = UUID.Parse("00000000-0000-0000-0000-000000000077");
 
     /// One region, the real estate module under test and the real permissions
     /// module behind the gate. The estate module registers before any case
@@ -131,6 +149,66 @@ public static class Program
         }
     }
 
+    /// One scene with the real estate module and an optional
+    /// `ISceneCommandsModule`, for the estate debug request's cases (Q741).
+    /// `SceneBase` keeps no removal for `ModuleInterfaces`, so a scene that
+    /// registered a commands module keeps one: each state gets its own scene.
+    /// The pin's own module goes in through `AddRegion` (`SceneCommandsModule.cs`
+    /// 66-73), which stores the scene its `SetSceneDebugOptions` reads; the
+    /// recording stand-in registers the interface directly.
+    sealed class DebugScene
+    {
+        public Scene Scene { get; }
+        public EstateManagementModule Estate { get; }
+
+        public DebugScene(string name, UUID regionId, ISceneCommandsModule commands)
+        {
+            var helpers = new SceneHelpers();
+            Scene = helpers.SetupScene(name, regionId, 1000, 1000);
+            var estate = new EstateManagementModule();
+            estate.Initialise(new IniConfigSource());
+            estate.AddRegion(Scene);
+            if (Scene.RequestModuleInterface<IEstateModule>() is not EstateManagementModule)
+                throw new InvalidOperationException("EstateManagementModule did not register");
+            if (commands is null)
+            {
+                if (Scene.RequestModuleInterface<ISceneCommandsModule>() is not null)
+                    throw new InvalidOperationException("the scene started with a commands module");
+            }
+            else if (commands is SceneCommandsModule real)
+            {
+                // The pin's own module: AddRegion is what stores m_scene, which
+                // SetSceneDebugOptions reads, so registering the interface
+                // alone would leave it null.
+                real.AddRegion(Scene);
+                if (Scene.RequestModuleInterface<ISceneCommandsModule>() is not SceneCommandsModule)
+                    throw new InvalidOperationException("SceneCommandsModule did not register");
+            }
+            else
+            {
+                Scene.RegisterModuleInterface(commands);
+                if (!ReferenceEquals(Scene.RequestModuleInterface<ISceneCommandsModule>(), commands))
+                    throw new InvalidOperationException("the commands module did not register");
+            }
+            Estate = estate;
+        }
+    }
+
+    /// Records the options dictionary the estate handler hands the commands
+    /// module (Q741), so the keys, their order and the `(!x).ToString()`
+    /// spelling are the recording's and not a reading of the source. It moves
+    /// nothing: the effects of the pin's own `SetSceneDebugOptions` are the
+    /// `SceneCommandsModule` cases'.
+    sealed class RecordingCommands : ISceneCommandsModule
+    {
+        public List<string> Calls { get; } = new();
+
+        public void SetSceneDebugOptions(Dictionary<string, string> options)
+        {
+            Calls.Add(string.Join(",", options.Select(pair => $"{pair.Key}={pair.Value}")));
+        }
+    }
+
     public static int Main(string[] args)
     {
         CultureInfo.CurrentCulture = new CultureInfo("en-US");
@@ -149,13 +227,6 @@ public static class Program
         // fixture path is absolute by then, so the switch is safe.
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
 
-        var cases = new List<string>
-        {
-            "# Q616 region-write oracle: the pinned estate module, permissions gate,",
-            "# OSD coercions and parser sniff. Q715 appends the estate floater's",
-            "# getinfo reply and the one-argument Utils.StringToBytes. en-US pinned.",
-            $"# pin {revision}",
-        };
         World world;
         try
         {
@@ -166,70 +237,253 @@ public static class Program
             Console.Error.WriteLine($"region-write: the fixture scene failed: {error}");
             return 1;
         }
-        CoerceCases(cases);
-        UnicodeCases(cases);
-        Convert260Cases(cases);
-        Param260Cases(cases);
-        CapCases(cases, world);
-        HandlerCases(cases, world);
-        GateCases(cases, world);
-        FlagsCases(cases, world);
-        TerrainCases(cases, world);
-        TerrainConvertCases(cases);
-        SniffCases(cases);
-        RequestCases(cases, world);
-        // Q715 (P5.13c) appends its own group after the rows above it, so
+
+        // Q796: one group, one file. The groups keep the order they were
+        // emitted in while the recording was one file, so concatenating their
+        // rows reproduces the `cases.txt` this replaced line for line; what
+        // changes is that two rows adding cases to different groups now write
+        // different files and different digests.
+        var coerce = new CaseGroup("coerce");
+        CoerceCases(coerce.Rows);
+        var unicode = new CaseGroup("unicode");
+        UnicodeCases(unicode.Rows);
+        var convert260 = new CaseGroup("convert260");
+        Convert260Cases(convert260.Rows);
+        var param260 = new CaseGroup("param260");
+        Param260Cases(param260.Rows);
+        var cap = new CaseGroup("cap");
+        CapCases(cap.Rows, world);
+        var handler = new CaseGroup("handler");
+        HandlerCases(handler.Rows, world);
+        var gate = new CaseGroup("gate");
+        GateCases(gate.Rows, world);
+        var flags = new CaseGroup("flags");
+        FlagsCases(flags.Rows, world);
+        var terrain260 = new CaseGroup("terrain260");
+        TerrainCases(terrain260.Rows, world);
+        TerrainConvertCases(terrain260.Rows);
+        var debug = new CaseGroup("debug");
+        DebugCases(debug.Rows);
+        var sniff = new CaseGroup("sniff");
+        SniffCases(sniff.Rows);
+        var request = new CaseGroup("request");
+        RequestCases(request.Rows, world);
+
+        // Q715 (P5.13c) appends its three groups after the rows above, so
         // Q616's rows keep the positions and the line numbers this fixture's
-        // comments cite.
-        FloaterCases(cases, world);
+        // comments cite and `water260` stays last.
+        var floater = new CaseGroup("floater");
+        FloaterCases(floater.Rows, world);
+        // The estate flags word `estateupdateinfo`'s parameter 3 carries. It is
+        // `GetEstateFlags` (2360-2394), which is not `GetRegionFlags`
+        // (134-191) the `RegionInfo` packet sends: the two read different
+        // fields and set different bits.
+        var estateflags = new CaseGroup("estateflags");
+        EstateFlagsCases(estateflags.Rows, world);
+        // `Utils.StringToBytes`, the one-argument overload both text parameters
+        // ride (6710, 6720), measured on the pin's own assembly.
+        var stringtobytes = new CaseGroup("stringtobytes");
+        StringToBytesCases(stringtobytes.Rows);
 
-        // Last, so the group is a pure addition to the fixture: every line the
-        // groups above it write keeps its offset and its text.
-        WaterCases(cases, world);
+        // Last, so the group is a pure addition to the recording: every row
+        // the groups above it write keeps its place in the concatenation.
+        var water260 = new CaseGroup("water260");
+        WaterCases(water260.Rows, world);
 
-        string text = string.Join("\n", cases) + "\n";
-        string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
-            .ToLowerInvariant();
-        Directory.CreateDirectory(directory);
-        string casesPath = Path.Combine(directory, "cases.txt");
-        string digestPath = Path.Combine(directory, "digest.txt");
+        CaseGroup[] groups =
+        {
+            coerce, unicode, convert260, param260, cap, handler, gate, flags,
+            terrain260, debug, sniff, request, floater, estateflags,
+            stringtobytes, water260,
+        };
+        foreach (CaseGroup group in groups)
+        {
+            // A group that recorded nothing means its call stopped adding
+            // rows, which the single-file recording would have hidden inside
+            // the next group's block.
+            if (group.Rows.Count == 0)
+            {
+                Console.Error.WriteLine($"region-write: the {group.Name} group recorded no rows");
+                return 1;
+            }
+        }
+
+        // Every group file carries the same three header lines: the
+        // recording's title, its culture and the pin the run is at.
+        List<string> header = new()
+        {
+            "# Q616 region-write oracle: the pinned estate module, permissions gate,",
+            "# OSD coercions and parser sniff. en-US culture pinned.",
+            $"# pin {revision}",
+        };
+        var files = new List<CaseFile>(groups.Length);
+        foreach (CaseGroup group in groups)
+        {
+            string text = string.Join("\n", header.Concat(group.Rows)) + "\n";
+            string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
+                .ToLowerInvariant();
+            files.Add(new CaseFile(group, text, digest));
+        }
+
+        string casesDirectory = Path.Combine(directory, "cases");
+        string digestsDirectory = Path.Combine(directory, "digests");
         if (action == "generate")
         {
-            File.WriteAllText(casesPath, text, new UTF8Encoding(false));
-            File.WriteAllText(digestPath, digest + "\n", new UTF8Encoding(false));
+            Directory.CreateDirectory(casesDirectory);
+            Directory.CreateDirectory(digestsDirectory);
+            int rows = 0;
+            foreach (CaseFile file in files)
+            {
+                File.WriteAllText(
+                    Path.Combine(casesDirectory, file.Group.Name + ".txt"),
+                    file.Text,
+                    new UTF8Encoding(false));
+                File.WriteAllText(
+                    Path.Combine(digestsDirectory, file.Group.Name + ".txt"),
+                    file.Digest + "\n",
+                    new UTF8Encoding(false));
+                Console.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt {file.Group.Rows.Count} rows {file.Digest}");
+                rows += file.Group.Rows.Count;
+            }
             File.WriteAllText(
                 Path.Combine(directory, "revision.txt"), revision + "\n", new UTF8Encoding(false));
-            Console.WriteLine($"region-write: {cases.Count} lines, digest {digest}");
+            Console.WriteLine($"region-write: {files.Count} groups, {rows} rows written");
             return 0;
         }
-        if (!File.Exists(casesPath) || !File.Exists(digestPath))
+
+        // The single-file recording Q796 removed must not sit beside the
+        // per-group folders: an old citation would point a reader at it and
+        // nothing would check its bytes.
+        foreach (string stale in new[] { "cases.txt", "digest.txt" })
+        {
+            if (File.Exists(Path.Combine(directory, stale)))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: {stale} is the pre-Q796 single-file recording; remove it and regenerate");
+                return 1;
+            }
+        }
+
+        string revisionPath = Path.Combine(directory, "revision.txt");
+        if (!File.Exists(revisionPath))
         {
             Console.Error.WriteLine($"region-write: fixture missing under {directory}");
             return 1;
         }
-        string stored = File.ReadAllText(casesPath);
-        string storedDigest = File.ReadAllText(digestPath).Trim();
-        if (!stored.Equals(text, StringComparison.Ordinal) || storedDigest != digest)
+        string storedRevision = File.ReadAllText(revisionPath).Trim();
+        if (!string.Equals(storedRevision, revision, StringComparison.Ordinal))
         {
-            Console.Error.WriteLine($"region-write: fixture differs, expected {digest}");
-            string[] expectedLines = text.Split('\n');
-            string[] storedLines = stored.Split('\n');
-            for (int index = 0; index < Math.Max(expectedLines.Length, storedLines.Length); index++)
-            {
-                string expectedLine = index < expectedLines.Length ? expectedLines[index] : "<missing>";
-                string storedLine = index < storedLines.Length ? storedLines[index] : "<missing>";
-                if (!string.Equals(expectedLine, storedLine, StringComparison.Ordinal))
-                {
-                    Console.Error.WriteLine($"  line {index + 1}:");
-                    Console.Error.WriteLine($"    expected: {expectedLine}");
-                    Console.Error.WriteLine($"    stored:   {storedLine}");
-                    break;
-                }
-            }
+            Console.Error.WriteLine(
+                $"region-write: revision.txt records {storedRevision}, not the pin {revision}");
             return 1;
         }
-        Console.WriteLine($"region-write: {digest} verified");
+
+        HashSet<string> expected = new(
+            files.Select(file => file.Group.Name + ".txt"), StringComparer.Ordinal);
+        foreach (string stray in Strays(casesDirectory, expected))
+        {
+            Console.Error.WriteLine(
+                $"region-write: cases/{stray} is not a group this run recorded; remove it or add the group");
+            return 1;
+        }
+        foreach (string stray in Strays(digestsDirectory, expected))
+        {
+            Console.Error.WriteLine(
+                $"region-write: digests/{stray} is not a group this run recorded; remove it or add the group");
+            return 1;
+        }
+
+        int verified = 0;
+        foreach (CaseFile file in files)
+        {
+            string casesPath = Path.Combine(casesDirectory, file.Group.Name + ".txt");
+            string digestPath = Path.Combine(digestsDirectory, file.Group.Name + ".txt");
+            if (!File.Exists(casesPath) || !File.Exists(digestPath))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt or digests/{file.Group.Name}.txt is missing under {directory}");
+                return 1;
+            }
+            string stored = File.ReadAllText(casesPath);
+            string storedDigest = File.ReadAllText(digestPath).Trim();
+            if (!stored.Equals(file.Text, StringComparison.Ordinal)
+                || !string.Equals(storedDigest, file.Digest, StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine(
+                    $"region-write: cases/{file.Group.Name}.txt differs, expected {file.Digest}");
+                string[] expectedLines = file.Text.Split('\n');
+                string[] storedLines = stored.Split('\n');
+                for (int index = 0; index < Math.Max(expectedLines.Length, storedLines.Length); index++)
+                {
+                    string expectedLine = index < expectedLines.Length ? expectedLines[index] : "<missing>";
+                    string storedLine = index < storedLines.Length ? storedLines[index] : "<missing>";
+                    if (!string.Equals(expectedLine, storedLine, StringComparison.Ordinal))
+                    {
+                        Console.Error.WriteLine($"  line {index + 1}:");
+                        Console.Error.WriteLine($"    expected: {expectedLine}");
+                        Console.Error.WriteLine($"    stored:   {storedLine}");
+                        break;
+                    }
+                }
+                return 1;
+            }
+            verified += file.Group.Rows.Count;
+        }
+        Console.WriteLine($"region-write: {files.Count} groups, {verified} rows verified");
         return 0;
+    }
+
+    /// One group's rows, in the order the oracle emits them (Q796). The
+    /// recording is one file per group, so a group is the unit two pull
+    /// requests stop sharing.
+    sealed class CaseGroup
+    {
+        public CaseGroup(string name)
+        {
+            Name = name;
+        }
+
+        public string Name { get; }
+
+        public List<string> Rows { get; } = new();
+    }
+
+    /// One group's recomputed file text and its SHA-256, the two things
+    /// `verify` compares against the committed pair.
+    sealed class CaseFile
+    {
+        public CaseFile(CaseGroup group, string text, string digest)
+        {
+            Group = group;
+            Text = text;
+            Digest = digest;
+        }
+
+        public CaseGroup Group { get; }
+
+        public string Text { get; }
+
+        public string Digest { get; }
+    }
+
+    /// The `.txt` names `directory` holds that `expected` does not, sorted.
+    /// A group the oracle stopped emitting leaves its pair behind, and a
+    /// hand-written file would otherwise be read by nothing and checked by
+    /// nothing.
+    static string[] Strays(string directory, HashSet<string> expected)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return Array.Empty<string>();
+        }
+        return Directory
+            .GetFiles(directory)
+            .Select(Path.GetFileName)
+            .Where(name => name is not null && !expected.Contains(name))
+            .Select(name => name!)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
     }
 
     /// The ten fields both write methods touch, in the pin's assignment
@@ -1480,6 +1734,117 @@ public static class Program
         }
     }
 
+    /// The estate debug request (Q741): the private
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1633-1656) on the pin's own scene, with the commands module absent,
+    /// present and recording. Every row carries the three stored flags and
+    /// both scene values before and after, so a request that stored one flag
+    /// under another name, moved `ScriptsEnabled` with the wrong flag, or
+    /// changed `PhysicsEnabled` without the module cannot match. The six
+    /// inputs cover each flag alone and the three together: the mapping from
+    /// parameter to field is the rows', not the source's.
+    static void DebugCases(List<string> cases)
+    {
+        MethodInfo method = typeof(EstateManagementModule).GetMethod(
+            "HandleEstateDebugRegionRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (method == null)
+        {
+            throw new InvalidOperationException("HandleEstateDebugRegionRequest was not found");
+        }
+
+        var absent = new DebugScene("DebugAbsent", DebugAbsentRegion, null);
+        var commands = new DebugScene("DebugCommands", DebugCommandsRegion, new SceneCommandsModule());
+        var recording = new RecordingCommands();
+        var options = new DebugScene("DebugOptions", DebugOptionsRegion, recording);
+        cases.Add(
+            $"debug module absent -> {absent.Scene.RequestModuleInterface<ISceneCommandsModule>() is null}");
+        cases.Add(
+            $"debug module present -> {commands.Scene.RequestModuleInterface<ISceneCommandsModule>() is not null}");
+
+        // The delegate's first two arguments are unused by the handler's body
+        // (1637-1656 reads neither); the client and the sender are the pin's
+        // own call site's shapes at LLClientView.cs 11211-11212.
+        void Run(
+            DebugScene world,
+            string label,
+            bool disableScripts,
+            bool disableCollisions,
+            bool disablePhysics)
+        {
+            // A known start for both scene values and the stored row, so no
+            // row depends on the case before it.
+            world.Scene.ScriptsEnabled = true;
+            world.Scene.PhysicsEnabled = true;
+            world.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            bool scriptsBefore = world.Scene.ScriptsEnabled;
+            bool physicsBefore = world.Scene.PhysicsEnabled;
+            string outcome;
+            try
+            {
+                method.Invoke(world.Estate, new object[]
+                {
+                    null, UUID.Zero, OwnerId, disableScripts, disableCollisions, disablePhysics,
+                });
+                RegionSettings settings = world.Scene.RegionInfo.RegionSettings;
+                outcome =
+                    $"disable_physics={settings.DisablePhysics} " +
+                    $"disable_scripts={settings.DisableScripts} " +
+                    $"disable_collisions={settings.DisableCollisions} " +
+                    $"scripts_before={scriptsBefore} scripts_after={world.Scene.ScriptsEnabled} " +
+                    $"physics_before={physicsBefore} physics_after={world.Scene.PhysicsEnabled}";
+            }
+            catch (Exception error)
+            {
+                outcome = $"EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}";
+            }
+            cases.Add($"debug {label} -> {outcome}");
+        }
+
+        void Both(string label, bool scripts, bool collisions, bool physics)
+        {
+            Run(absent, $"{label} commands-absent", scripts, collisions, physics);
+            Run(commands, $"{label} commands-present", scripts, collisions, physics);
+        }
+
+        Both("all-off", false, false, false);
+        Both("scripts-only", true, false, false);
+        Both("collisions-only", false, true, false);
+        Both("physics-only", false, false, true);
+        Both("scripts-and-physics", true, false, true);
+        Both("all-on", true, true, true);
+
+        // The options dictionary the handler builds for the module (1650-1655):
+        // the three keys in the source's order and the `(!x).ToString()`
+        // spelling, which is capitalised. The recording scene moves nothing,
+        // so this is the dictionary alone.
+        void Options(string label, bool scripts, bool collisions, bool physics)
+        {
+            options.Scene.ScriptsEnabled = true;
+            options.Scene.PhysicsEnabled = true;
+            options.Scene.RegionInfo.RegionSettings = new RegionSettings();
+            int before = recording.Calls.Count;
+            try
+            {
+                method.Invoke(options.Estate, new object[]
+                {
+                    null, UUID.Zero, OwnerId, scripts, collisions, physics,
+                });
+            }
+            catch (Exception error)
+            {
+                cases.Add($"debug options {label} -> EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}");
+                return;
+            }
+            string recorded = recording.Calls.Count == before + 1
+                ? recording.Calls[^1]
+                : $"calls={recording.Calls.Count - before}";
+            cases.Add($"debug options {label} -> {recorded}");
+        }
+
+        Options("scripts-and-physics", true, false, true);
+        Options("all-off", false, false, false);
+    }
+
     /// The pin's header sniff, on the forms it compares ordinally, on the
     /// pin's own serialized bodies, and on the fallbacks. Ferroan's
     /// parse_body mirrors the routing these lines record.
@@ -2109,16 +2474,6 @@ public static class Program
             cases.Add($"floater transaction is the invoice -> {ids.Contains(invoice)}");
             cases.Add($"floater transaction fields same -> {SameFields(first, second)}");
         }
-
-        // The estate flags word `estateupdateinfo`'s parameter 3 carries. It is
-        // `GetEstateFlags` (2360-2394), which is not `GetRegionFlags`
-        // (134-191) the `RegionInfo` packet sends: the two read different
-        // fields and set different bits.
-        EstateFlagsCases(cases, world);
-
-        // `Utils.StringToBytes`, the one-argument overload both text parameters
-        // ride (6710, 6720), measured on the pin's own assembly.
-        StringToBytesCases(cases);
     }
 
     /// The sixteen `EstateSettings` bools `GetEstateFlags` reads, by their

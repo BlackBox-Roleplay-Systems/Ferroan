@@ -61,8 +61,8 @@ use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionDat
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
     CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
-    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, ParcelDwellReply,
-    PayPriceReply, SoundTrigger, avatar_animation, kill_object,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, ParcelAccessListReply,
+    ParcelDwellReply, PayPriceReply, SoundTrigger, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use glam::Vec3;
@@ -212,6 +212,18 @@ pub enum AvatarPacket {
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
     /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
     TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// access or the ban bucket, built by the frame for the requesting viewer.
+    /// C# writes it reliable on the task category (`OutPacket`,
+    /// `LLClientView.cs` 6917) and zero-codes it (`Header.Zerocoded`, 6916;
+    /// the packet class defaults the reliable flag), as the template marks 216.
+    AccessListReply(ParcelAccessListReply),
+    /// `SendAttachedSoundGainChange` (`LLClientView.cs` 3341–3348): `OutPacket`
+    /// on the task category, like the trigger above. The generated packet class
+    /// sets `Header.Reliable` and leaves `Zerocoded` clear, and the template
+    /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
+    /// not zero-coded.
+    AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
     /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
     /// floater's reply to this client — the `estateupdateinfo` packet or one
     /// `setaccess` list, built by the scene's `estate_floater`. C# writes both
@@ -223,6 +235,19 @@ pub enum AvatarPacket {
     /// be stamped, so `take_avatar_packets` tells the two apart on the
     /// method name.
     EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+}
+
+/// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348): the part's UUID and the clamped gain into `DataBlock`, in the
+/// order the template carries them. The method touches no header field, so the
+/// generated packet's own defaults are the wire's.
+pub fn attached_sound_gain_change(
+    change: &ferroan_scene::avatars::AttachedSoundGainChange,
+) -> ferroan_protocol::msgs::AttachedSoundGainChange {
+    let mut packet = ferroan_protocol::msgs::AttachedSoundGainChange::default();
+    packet.data_block.object_id = change.object_id;
+    packet.data_block.gain = change.gain;
+    packet
 }
 
 /// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
@@ -440,6 +465,17 @@ pub trait EntityUpdates: Send + Sync {
     /// gate leaves this `None`.
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         None
+    }
+    /// At most `max` of the terrain `LayerData` patches the frame's terrain
+    /// check produced for this viewer since the last take, oldest first. The
+    /// pin's legacy `SendToClients` (`TerrainModule.cs` 1126-1165) sends one
+    /// patch per tainted patch to every client at once; a feed that never
+    /// reaches the terrain gate leaves this empty. The circuit asks for the
+    /// room the land bucket's reliable window leaves and the rest wait in the
+    /// feed, bounded by `region.terrain-patches`, as
+    /// [`Self::take_avatar_packets`] does for the avatar queue.
+    fn take_terrain_patches(&self, _max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        Vec::new()
     }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {

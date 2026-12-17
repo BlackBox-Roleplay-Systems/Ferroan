@@ -90,6 +90,7 @@ mod bits;
 pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
+pub mod chat;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
@@ -120,6 +121,7 @@ mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+mod look_at;
 pub mod map_refresh;
 pub mod media_write;
 mod merge;
@@ -150,6 +152,7 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod server_teleport;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
@@ -159,6 +162,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod terrain_brush;
 pub mod terrain_handshake;
 mod viewer_cache;
 mod viewer_environment;
@@ -214,8 +218,8 @@ pub use estate::{
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
-    EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite, WaterApplied, WaterDone,
-    WaterWrite,
+    EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
+    WaterApplied, WaterDone, WaterWrite,
 };
 pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
@@ -246,6 +250,7 @@ pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
+    object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
@@ -286,6 +291,7 @@ pub use raw32::{is_raw32_name, load_raw32};
 pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
+pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
@@ -293,12 +299,13 @@ pub use settings::{
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
-    store_loaded_baked_terrain,
+    store_baked_terrain, store_loaded_baked_terrain, store_terrain,
 };
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
+pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;

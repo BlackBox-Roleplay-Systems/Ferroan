@@ -678,8 +678,11 @@ impl TargetDrive {
     ///
     /// Two branches the pin has are not here. A vehicle's rotation target belongs
     /// to the vehicle row, and `_selected` holds the body still in the build tool;
-    /// the placed seam has neither. Axis locks are P3.44 (Q125), so the plan's
-    /// `LockX`, `LockY` and `LockZ` stay false and `Free` is the identity.
+    /// the placed seam has neither. The axis locks are ported in their controls
+    /// (Q125), but the plan the pin fills from the body's lock bools
+    /// (`JoltPrim.AngularTarget.cs` 220–222) carries no `LockX`, `LockY` or
+    /// `LockZ` fields here yet, so `Free` stays the identity
+    /// (`docs/found/Q125.md`).
     fn prepare_angular(
         &mut self,
         pose: TargetPose,
@@ -1709,6 +1712,10 @@ mod tests {
     /// degree turn about Z written with a length of 2.5.
     #[test]
     fn the_rotation_request_is_stored_normalised() {
+        // The refused requests below report `physics.prim-finite`, an id other
+        // tests count by delta, so this raiser runs under the crate-wide lock
+        // (the convention `body_flags.rs`'s refusal test states).
+        let _guard = crate::terrain::test_refusal_lock();
         let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
         // A 45 degree turn about Z written with a length of 2.5: the same
         // orientation, and not unit. Both bit patterns are the .NET 10 x64 ones
