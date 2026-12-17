@@ -180,10 +180,12 @@ use crate::prim_flags::PHYS_NONE;
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
-    RegionScriptItem, RegionScriptOutcome, decide_async, gate_facts, stored_item,
+    INV_TYPE_LSL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome, RezInventoryAnswer,
+    StartArrival, decide_async, gate_facts_from, rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
 use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
@@ -1562,6 +1564,22 @@ pub(crate) enum Request {
         send: GiveSender,
         reply: oneshot::Sender<()>,
     },
+    /// Install the sink a server-initiated teleport is queued through, beside
+    /// [`Request::ParcelOut`] (Q482c).
+    ServerTeleportOut {
+        send: ServerTeleportSender,
+        reply: oneshot::Sender<()>,
+    },
+    /// One server-initiated teleport (Q482c): the region starts it, as the
+    /// pin's `EntityTransferModule` does for a script's
+    /// `RequestTeleportLocation` / `TeleportClientHome`. The frame checks the
+    /// presence and queues the spec through the installed sink; the circuit
+    /// owns the checks' packets and the sends.
+    ServerTeleport {
+        agent: Uuid,
+        spec: ServerTeleport,
+        reply: oneshot::Sender<Result<(), ServerTeleportRefusal>>,
+    },
     /// `RegionInfo.RegionSettings.RegionUUID` for an outgoing instant message,
     /// installed beside [`Request::ParcelRegion`].
     ImRegion {
@@ -1783,6 +1801,24 @@ pub(crate) enum Request {
         height: f32,
         reply: oneshot::Sender<crate::region_info::WaterApplied>,
     },
+    /// The estate debug request's stored half (Q741): `HandleEstateDebugRegionRequest`
+    /// (`EstateManagementModule.cs` 1637-1639) assigns the three disable flags
+    /// and 1644 moves `Scene.ScriptsEnabled`, in that order. The reply carries
+    /// the four values after both ran. `Save()`, the trigger and the physics
+    /// key are the caller's: the row leaves the stored-row swap to the
+    /// settings writer and reaches the worker through
+    /// [`TerrainFrame::estate_debug`].
+    WriteRegionDebug {
+        disable_scripts: bool,
+        disable_collisions: bool,
+        disable_physics: bool,
+        reply: oneshot::Sender<crate::region_info::RegionDebugState>,
+    },
+    /// The installed model and the live `Scene.ScriptsEnabled` value, read
+    /// together (Q741). The pair is `(model, scripts_enabled)`.
+    RegionInfoState {
+        reply: oneshot::Sender<(crate::region_info::RegionInfoModel, bool)>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -2001,25 +2037,31 @@ pub(crate) enum Request {
         _ticket: RezTicket,
     },
     /// Rez from the agent's inventory once the worker has the item and the
-    /// asset. The reply is whether the item is consumed.
+    /// asset. The reply is whether the item is consumed, and the `on_rez`
+    /// seeds the rezzed object carries (Q450b).
     RezInventory {
         agent: Uuid,
         rez: Box<inventory_rez::RezFromInventory>,
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<RezInventoryAnswer>,
     },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
         id: u64,
         reply: oneshot::Sender<bool>,
     },
-    /// One loaded prim's LSL item at this fresh region start. `source` is
-    /// the item's asset bytes, already fetched. `parcel_allows` is the
+    /// One loaded prim's LSL item at this fresh region start, or one
+    /// rezzed object's LSL item at its rez (Q450b). `source` is the item's
+    /// asset bytes, already fetched. `arrival` is what the load posts: the
+    /// region start's [`crate::region_start::REGION_START_ARRIVAL`]-shaped
+    /// facts, or the rez's post-on-rez shape
+    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel_allows` is the
     /// parcel's answer: false pauses the script with its events queued, as
     /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
     /// The reply is the outcome.
     StartRegionScript {
         item: RegionScriptItem,
         source: Vec<u8>,
+        arrival: StartArrival,
         parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
@@ -2165,6 +2207,15 @@ pub(crate) enum Request {
     /// Tests schedule every owed rez follow-up now, and release the hold.
     #[cfg(test)]
     ScheduleRezFollow {
+        reply: oneshot::Sender<()>,
+    },
+    /// Rewind the region-start stamp so the autoreturn sweep sees a region
+    /// that started `seconds` ago (Q707). Test-only: a box the region
+    /// admitted at startup carries no `Rezzed` entry, and the sweep measures
+    /// its age against this stamp.
+    #[cfg(test)]
+    AgeRegionStart {
+        seconds: i64,
         reply: oneshot::Sender<()>,
     },
 }
@@ -2658,6 +2709,26 @@ impl AttachmentList {
     }
 }
 
+/// Whether a return rode, and when it did not, which side refused.
+/// [`Scene::return_objects`] answers it. The autoreturn sweep breaks on
+/// [`ReturnOutcome::QueueRefused`] only — a full or closed queue refuses
+/// every later root of the pass identically — and continues past
+/// [`ReturnOutcome::NoAdmittedRoot`], which the sweep's preamble makes
+/// unreachable but another caller of `return_objects` need not share.
+enum ReturnOutcome {
+    /// The job rode the queue.
+    Rode,
+    /// No candidate passed the describe guard: nothing was sent and no slot
+    /// was reserved. The next root is unaffected.
+    NoAdmittedRoot,
+    /// The queue refused the job — the reservation was full, the send found
+    /// the channel closed, or the snapshot found every root gone. The bound
+    /// reports the full reservation; the closed queue logs its own line
+    /// instead, and the last cannot happen to a root the caller has just
+    /// read.
+    QueueRefused,
+}
+
 struct Avatar {
     pose: Presence,
     body: Body,
@@ -2796,6 +2867,16 @@ struct Scene {
     /// points it at the recipient's own event queue, as it does
     /// [`Self::parcel_out`]. A missing sink logs and drops the element.
     give_out: Option<GiveSender>,
+    /// The sink a server-initiated teleport is queued through (Q482c). The
+    /// region points it at the agent's circuit seat, as it does
+    /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
+    /// refuses the call: the pin's `GetScenePresence` leg answers null or a
+    /// deleted presence with a silent return (`Scene.cs` 5391-5393,
+    /// 5439-5441), and `TeleportHome` answers `false`
+    /// (`EntityTransferModule.cs` 1702-1709), so no packet goes out for a
+    /// refusal. Ferroan holds no deleted-presence state, so its membership
+    /// check is both of the pin's legs (Q615).
+    server_teleport_out: Option<ServerTeleportSender>,
     /// `RegionInfo.RegionSettings.RegionUUID`, which the pin's
     /// `GridInstantMessage` constructor reads off the scene
     /// (`GridInstantMessage.cs` 96-99). It starts at the nil value and the
@@ -2939,6 +3020,17 @@ struct Scene {
     /// started, read at the top of the run loop. `region_start_time` answers
     /// it and `region_up_time` the difference from now (Q460).
     unix_start: i64,
+    /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
+    /// value (Q741). The constructor writes it from `!DisableScripts`
+    /// (`Scene.cs` 960), which is what installing the model does here, and
+    /// the estate debug request writes it again from its own parameter
+    /// (`EstateManagementModule.cs` 1644) before the commands module's
+    /// `scripting` key reaches the same setter (`SceneCommandsModule.cs`
+    /// 188-193). It is the value, not the suspension: Ferroan has no script
+    /// suspension yet, so nothing pauses or resumes when it moves, and the
+    /// pin's other reader — the commands module's `debug scene get` dump
+    /// (`SceneCommandsModule.cs` 135) — is not ported.
+    scripts_enabled: bool,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -3979,6 +4071,7 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             give_out: None,
+            server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
@@ -3999,6 +4092,7 @@ impl TerrainFrame {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            scripts_enabled: true,
             ossl: Arc::clone(&ossl),
             grid,
             grid_service,
@@ -4262,6 +4356,18 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Test-only (Q707): rewinds the region-start stamp the run loop wrote at
+    /// its top — `Scene.m_unixStartTime`, the instant a startup-admitted
+    /// box's autoreturn age is measured against — to `seconds` ago. The
+    /// sweep's own "now" reads the host clock, so a test that injects a
+    /// wall-clock instant here would skew the two apart and must not.
+    #[cfg(test)]
+    pub fn age_region_start(&self, seconds: i64) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgeRegionStart { seconds, reply })?;
+        Ok(answer)
+    }
+
     /// `Backup(true)` after circuits have drained. The returned batch is what
     /// the region task writes. Dirty groups are cleared as C# clears
     /// `HasGroupChanged` before `StoreObject`.
@@ -4341,6 +4447,34 @@ impl TerrainFrame {
     pub fn set_parcel_sender(&self, send: ParcelSender) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ParcelOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the sink a server-initiated teleport is queued through (Q482c),
+    /// beside [`Self::set_parcel_sender`]. The region points it at the agent's
+    /// circuit seat before logins are enabled; a call before the install
+    /// refuses as [`ServerTeleportRefusal::NoSender`].
+    pub fn set_server_teleport_sender(
+        &self,
+        send: ServerTeleportSender,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ServerTeleportOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// One server-initiated teleport (Q482c), the request-shaped form of the
+    /// frame's internal rule for the region's wiring and the tests. The script
+    /// side reaches the same rule through the scene-call arm Q482b's binding
+    /// names; this is the one narrow internal call, and no LSL function is
+    /// bound here.
+    pub fn server_teleport(
+        &self,
+        agent: Uuid,
+        spec: ServerTeleport,
+    ) -> Result<Pending<Result<(), ServerTeleportRefusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ServerTeleport { agent, spec, reply })?;
         Ok(answer)
     }
 
@@ -5054,6 +5188,66 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The estate debug request's stored half (Q741):
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1637-1639) assigns `DisablePhysics`, `DisableScripts` and
+    /// `DisableCollisions` on `Scene.RegionInfo.RegionSettings`, then 1644
+    /// assigns `Scene.ScriptsEnabled = !disableScripts`. This is that
+    /// assignment, in that order, on the frame's live model and its
+    /// `scripts_enabled` value.
+    ///
+    /// `Save()` (1640) and `TriggerRegionInfoChange()` (1641) are not here:
+    /// the row leaves the stored-row swap to the settings writer, and the
+    /// trigger's only subscriber is the covenant check, which a write that
+    /// never touches `Covenant` leaves inert. The physics key behind
+    /// `ISceneCommandsModule` (1646-1656) is
+    /// [`Self::estate_debug`], which the caller runs after this answers, as
+    /// the pin runs it after the assignment.
+    ///
+    /// The answer is the four values after both ran. The `RegionInfo` packet
+    /// is **not** re-sent: the row does not resend the handshake, and the
+    /// flags word a client would read on its next `RegionInfo` already takes
+    /// these three (`crate::region_info::RegionInfoModel::region_flags`).
+    pub fn write_region_debug(
+        &self,
+        disable_scripts: bool,
+        disable_collisions: bool,
+        disable_physics: bool,
+    ) -> Result<Pending<crate::region_info::RegionDebugState>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteRegionDebug {
+            disable_scripts,
+            disable_collisions,
+            disable_physics,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`, and
+    /// `Scene.ScriptsEnabled` (`Scene.cs` 128-130), read together (Q741). The
+    /// pair is the model and the live scripts value, read on the frame thread
+    /// because that is where the model lives and where the `RegionInfo`
+    /// packet's flags word is built.
+    ///
+    /// **No production code reads this pair, and nothing logs it.** The
+    /// estate debug request's own path does not need it:
+    /// [`Self::write_region_debug`] already answers with the four values after
+    /// both halves ran, so the region's `set_region_debug`
+    /// (`crates/ferroan-region/src/main.rs`) holds them and takes no second
+    /// round trip. The only readers are the two crates' tests — this crate's
+    /// estate-debug tests and the region's two (260) packet tests — which read
+    /// the model back to show the three flags landing on it and
+    /// `Scene.ScriptsEnabled` moving with them. The pin's handler logs nothing
+    /// either, and this row adds no log of its own.
+    pub fn region_info_state(
+        &self,
+    ) -> Result<Pending<(crate::region_info::RegionInfoModel, bool)>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionInfoState { reply })?;
+        Ok(answer)
+    }
+
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
     pub fn parcel_request(
         &self,
@@ -5488,12 +5682,16 @@ impl TerrainFrame {
     }
 
     /// Place, check and add what the item's asset holds. The answer is
-    /// whether `DoPostRezWhenFromItem` deletes the item.
+    /// whether `DoPostRezWhenFromItem` deletes the item, and the `on_rez`
+    /// seeds the rezzed object's task inventory carries (Q450b): the worker
+    /// starts them through [`Self::start_rez_script`] and deletes a consumed
+    /// item only after that, the pin's order
+    /// (`InventoryAccessModule.cs` 1114 before the consumed delete).
     pub fn rez_from_inventory(
         &self,
         agent: Uuid,
         rez: inventory_rez::RezFromInventory,
-    ) -> Result<Pending<bool>, TerrainError> {
+    ) -> Result<Pending<RezInventoryAnswer>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RezInventory {
             agent,
@@ -6573,7 +6771,10 @@ impl TerrainFrame {
     /// region's script thread. `source` is the item's asset bytes. Its
     /// `state_entry` runs there, then `changed(CHANGED_REGION_START)` only
     /// when the state has `changed()`. There is no `on_rez`: the pin posts
-    /// it only with `PostOnRez`, which a region start does not set.
+    /// it only with `PostOnRez`, which a region start does not set
+    /// (`Scene.Inventory.cs` 75 passes `false`). A rezzed object's item
+    /// starts through [`Self::start_rez_script`], which posts the `on_rez`
+    /// instead (Q450b).
     ///
     /// `parcel_allows` is the parcel's answer. False pauses the script with
     /// those events queued, as `PauseForParcel` does at the pin, and the
@@ -6620,6 +6821,60 @@ impl TerrainFrame {
         self.request(Request::StartRegionScript {
             item,
             source: source.to_vec(),
+            arrival: REGION_START_ARRIVAL,
+            parcel_allows,
+            sink,
+            layout,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Start one rezzed object's LSL item at its rez, on the region's script
+    /// thread (Q450b). The load posts what the pin's agent-inventory rez
+    /// posts: `state_entry`, then `on_rez` with `start_parameter` — after
+    /// `state_entry` and before any arrival changed, and unconditionally
+    /// when the load carries `PostOnRez`, whether or not the state has the
+    /// handler (`PhloxExecutionScheduler.cs` 536-549; a post no handler
+    /// takes drops, as the pin's does) — and no arrival changed:
+    /// `ArrivalChange`'s default for a `NewRez` is 0, so the pin posts no
+    /// changed even when the state has the handler (619-638).
+    /// `start_parameter` is the integer `on_rez` carries and the instance
+    /// keeps for `llGetStartParameter` (Q508's read; the pin does not
+    /// persist it, SVC-2251). The agent-inventory door passes 0
+    /// (`InventoryAccessModule.cs` 1114); the shape exists so a scripted
+    /// door that passes the call's parameter fills the same fields.
+    ///
+    /// The string rez parameter is not a fact on this path: the pin nulls
+    /// `RezStringParameter` before the call that starts the scripts
+    /// (`InventoryAccessModule.cs` 1099; the call is 1114), and the plan's
+    /// `rez_parameter` stays `None` — the same null.
+    ///
+    /// `source`, `parcel_allows`, `sink` and `layout` answer exactly as
+    /// [`Self::start_region_script`]'s do, including the re-read: the frame
+    /// answers [`RegionScriptOutcome::Stopped`] for a part, item or
+    /// `ScriptRunning` flag the live layers no longer hold, and
+    /// [`RegionScriptOutcome::MissingAsset`] for an empty source. A rezzed
+    /// object's parts live in the runtime set, which the re-read checks
+    /// first, so the part the rez inserted answers its own seeds.
+    pub fn start_rez_script(
+        &self,
+        item: RegionScriptItem,
+        source: &[u8],
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+        start_parameter: i32,
+    ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
+            return Ok(answer);
+        }
+        self.request(Request::StartRegionScript {
+            item,
+            source: source.to_vec(),
+            arrival: rez_arrival(start_parameter),
             parcel_allows,
             sink,
             layout,
@@ -6637,9 +6892,13 @@ impl TerrainFrame {
     }
 
     /// One object say on channel 0. The caller blocks until the frame returns
-    /// the stored prim's name, owner and world position. A missing prim is
-    /// `Ok(None)`. Any channel other than 0 is `Ok(None)` and is not a viewer
-    /// packet. A second call while one is blocked is [`TerrainError::SayInFlight`].
+    /// the speaking prim's name, owner and world position. The prim resolves
+    /// as [`StoredScene::local_of_uuid`] does — stored first, runtime second —
+    /// so a prim rezzed in this session answers its own says (Q450b: the rez
+    /// worker's scripts say through this path before the next backup). A
+    /// missing prim is `Ok(None)`. Any channel other than 0 is `Ok(None)` and
+    /// is not a viewer packet. A second call while one is blocked is
+    /// [`TerrainError::SayInFlight`].
     /// Do not call this from the frame thread: the reply would wait for the
     /// thread that is blocked in the call. Queuing the packet on a viewer is
     /// the client chat seat (`client.chat-queue` stays 64). This function does
@@ -8014,6 +8273,12 @@ fn answer(
             let _ = reply.send(());
         }
         Request::RegionInfoModel { model, reply } => {
+            // `Scene.cs` 960 writes `m_scripts_enabled` from the stored
+            // `DisableScripts` in the constructor, and installing the model is
+            // Ferroan's equivalent moment (Q741): the live value starts at the
+            // stored flag's negation, so a debug request that re-asserts it is
+            // the no-op the pin's setter guard makes it.
+            scene.scripts_enabled = !model.settings.disable_scripts;
             scene.region_info = model;
             let _ = reply.send(());
         }
@@ -8073,6 +8338,35 @@ fn answer(
                     terrain_lower_limit: lower as f32,
                 },
             ));
+        }
+        Request::WriteRegionDebug {
+            disable_scripts,
+            disable_collisions,
+            disable_physics,
+            reply,
+        } => {
+            // `EstateManagementModule.cs` 1637-1639, in the source's order:
+            // physics first, then scripts, then collisions.
+            scene.region_info.settings.disable_physics = disable_physics;
+            scene.region_info.settings.disable_scripts = disable_scripts;
+            scene.region_info.settings.disable_collisions = disable_collisions;
+            // 1644, after the three assignments. The pin's setter keeps the
+            // value when it already matches and pauses or resumes every
+            // engine's scripts when it moves; Ferroan holds no suspension, so
+            // the move is the value alone.
+            scene.scripts_enabled = !disable_scripts;
+            // The answer reads the model back, not the request: a write that
+            // never landed answers with the flags the model still holds.
+            let settings = &scene.region_info.settings;
+            let _ = reply.send(crate::region_info::RegionDebugState {
+                disable_scripts: settings.disable_scripts,
+                disable_collisions: settings.disable_collisions,
+                disable_physics: settings.disable_physics,
+                scripts_enabled: scene.scripts_enabled,
+            });
+        }
+        Request::RegionInfoState { reply } => {
+            let _ = reply.send((scene.region_info.clone(), scene.scripts_enabled));
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
@@ -8266,6 +8560,13 @@ fn answer(
         Request::GiveOut { send, reply } => {
             scene.give_out = Some(send);
             let _ = reply.send(());
+        }
+        Request::ServerTeleportOut { send, reply } => {
+            scene.server_teleport_out = Some(send);
+            let _ = reply.send(());
+        }
+        Request::ServerTeleport { agent, spec, reply } => {
+            let _ = reply.send(scene.server_teleport(agent, spec));
         }
         Request::ImRegion { region_id, reply } => {
             scene.im_region_id = region_id;
@@ -8644,8 +8945,8 @@ fn answer(
             }
         },
         Request::RezInventory { agent, rez, reply } => {
-            let consumed = scene.rez_inventory(agent, *rez);
-            let _ = reply.send(consumed);
+            let answer = scene.rez_inventory(agent, *rez);
+            let _ = reply.send(answer);
         }
         Request::DerezScript { id, reply } => {
             // The derez runs as a completion on the script thread, as the
@@ -8682,6 +8983,7 @@ fn answer(
         Request::StartRegionScript {
             item,
             source,
+            arrival,
             parcel_allows,
             sink,
             layout,
@@ -8692,6 +8994,11 @@ fn answer(
             // on since. A stopped or gone item is not started, and an empty
             // source is the pin's missing asset.
             //
+            // The re-read runs through the live layers (Q450b): a region
+            // start's item lives in an admitted group, a rez's in the
+            // runtime set the rez inserted it into, and one read answers
+            // both — the runtime layers first, in `live_item`'s order.
+            //
             // The start itself runs as a completion on the script thread
             // (Q432c): `state_entry` runs there and can make a scene call,
             // and the answer to that call is this frame — a wait here would
@@ -8700,18 +9007,18 @@ fn answer(
             let held = Arc::new(Mutex::new(Some(reply)));
             match scene.script_clock.thread.as_ref() {
                 Some(thread) => {
-                    match stored_item(&scene.objects.groups, item.part_id, item.item_id) {
+                    match scene.objects.live_item(item.part_id, item.item_id) {
                         None => {
                             if let Some(reply) = take_reply(&held) {
                                 let _ = reply.send(RegionScriptOutcome::Stopped);
                             }
                         }
-                        Some(stored) if !stored.running => {
+                        Some((_, _, stored)) if !stored.running => {
                             if let Some(reply) = take_reply(&held) {
                                 let _ = reply.send(RegionScriptOutcome::Stopped);
                             }
                         }
-                        Some(_) if source.is_empty() => {
+                        Some((_, _, _)) if source.is_empty() => {
                             if let Some(reply) = take_reply(&held) {
                                 let _ = reply.send(RegionScriptOutcome::MissingAsset);
                             }
@@ -8719,21 +9026,27 @@ fn answer(
                         // The stored item's flags carry its saved engine
                         // choice, read with the source and the layout, its
                         // part and row carrying the OSSL gate's host and item
-                        // facts for the session (Q347). A refused admission
-                        // never reaches the script thread, so the frame
-                        // answers the hold with the refusal.
-                        Some(stored) => {
+                        // facts for the session (Q347). A rootless part
+                        // carries no facts: the session drives with the nil
+                        // host, as the pin's rootless group refuses. A
+                        // refused admission never reaches the script thread,
+                        // so the frame answers the hold with the refusal.
+                        Some((part, root, stored)) => {
                             let item_id = item.item_id;
                             let done = Arc::clone(&held);
+                            let facts = root
+                                .as_ref()
+                                .map(|root| gate_facts_from(&part, root, &stored));
                             let sent = decide_async(
                                 thread,
                                 item,
                                 &source,
+                                arrival,
                                 parcel_allows,
                                 sink,
                                 stored.flags,
                                 layout,
-                                gate_facts(&scene.objects.groups, item.part_id, stored),
+                                facts,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -8775,6 +9088,16 @@ fn answer(
         Request::ScheduleRezFollow { reply } => {
             scene.rez_follow_hold = false;
             scene.schedule_rez_follow_ups(true);
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::AgeRegionStart { seconds, reply } => {
+            // The run loop's top stamps this before the first frame (the
+            // `Scene.Start` `m_unixStartTime` write); the rewind reads the
+            // same clock and moves the stamp back. No wall-clock override
+            // belongs in an autoreturn test: the sweep's "now" is the host
+            // clock the `Rezzed` stamps read, not the injected instant.
+            scene.unix_start = scene.wall_now().secs.saturating_sub(seconds);
             let _ = reply.send(());
         }
     }
@@ -15840,17 +16163,23 @@ impl Scene {
     /// agent is a member, as `HandlerRezObject` does (`LLClientView.cs`
     /// 9200–9202). `CanRezObject` is the parcel check `AddNewPrim` uses, with
     /// the `region.objects` bound folded in as a refusal. The answer is
-    /// whether `DoPostRezWhenFromItem` deletes the item.
+    /// [`RezInventoryAnswer`]: whether `DoPostRezWhenFromItem` deletes the
+    /// item, and the seeds the rezzed object carries.
     ///
     /// The scene holds a post-startup object as one part, so a planned group
     /// of more than one part — a linked object — is not added: nothing is
-    /// rezzed, the item stays, and the log says so. Scripts in the rezzed
-    /// task inventory do not start (Phase 4), and the refused no-copy item's
-    /// `SendBulkUpdateInventory` is still logged: Q625's give path built the
-    /// element and the queue sink for a *copy* it just stored
-    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal to
-    /// that same element is a later row.
-    fn rez_inventory(&self, agent: Uuid, mut rez: inventory_rez::RezFromInventory) -> bool {
+    /// rezzed, the item stays, and the log says so. The answer carries the
+    /// `on_rez` seeds of the rezzed object's task inventory (Q450b) — every
+    /// LSL item, each with the part `uuid` just inserted — and the refused
+    /// no-copy item's `SendBulkUpdateInventory` is still logged: Q625's give
+    /// path built the element and the queue sink for a *copy* it just stored
+    /// (`inventory_transfer::bulk_update_element`), and wiring a rez refusal
+    /// to that same element is a later row.
+    fn rez_inventory(
+        &self,
+        agent: Uuid,
+        mut rez: inventory_rez::RezFromInventory,
+    ) -> RezInventoryAnswer {
         if !rez.group.is_nil() && !self.login_groups(agent).contains_key(&rez.group) {
             rez.group = Uuid::nil();
         }
@@ -15885,8 +16214,12 @@ impl Scene {
                 rez.item.id,
                 linked.group.parts.len()
             );
-            return false;
+            return RezInventoryAnswer {
+                consumed: false,
+                seeds: Vec::new(),
+            };
         }
+        let mut seeds = Vec::new();
         for rezzed in plan.groups {
             let inventory_rez::RezzedGroup {
                 group, selected, ..
@@ -15904,10 +16237,28 @@ impl Scene {
             let flags = crate::stored_scene::rezzed_update_flags(&part);
             let id = part.uuid;
             let position = part.group_position;
+            // The pin's door starts every LSL item the rezzed object's task
+            // inventory carries (`CreateScriptInstances`,
+            // `InventoryAccessModule.cs` 1114). Each LSL item is a seed the
+            // worker fetches and starts through `start_rez_script`, naming
+            // the part the frame just inserted; the inventory order is the
+            // pin's `m_scripts` order.
+            for item in &part.items {
+                if item.inv_type == INV_TYPE_LSL {
+                    seeds.push(RegionScriptItem {
+                        item_id: item.item_id,
+                        part_id: id,
+                        asset_id: item.asset_id,
+                    });
+                }
+            }
             self.objects.insert_runtime(part, update, flags, selected);
             self.offer_new_prim(id, local_id, position);
         }
-        plan.consume
+        RezInventoryAnswer {
+            consumed: plan.consume,
+            seeds,
+        }
     }
 
     fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
@@ -16111,6 +16462,39 @@ impl Scene {
             // A crossing group's updates are dropped by each viewer pass while
             // it is in transit (`LLClientView.cs` 5070).
             self.offer_edit(&applied.offers);
+        }
+    }
+
+    /// One server-initiated teleport (Q482c): the narrow internal call the
+    /// script side reaches through when its binding row (Q482b) lands, and
+    /// that the region's own wiring and the tests drive directly.
+    ///
+    /// The pin's entries answer a null presence silently:
+    /// `Scene.RequestTeleportLocation` returns when `GetScenePresence` is null
+    /// or deleted (`Scene.cs` 5391-5393, 5439-5441, 5461-5463), and
+    /// `EntityTransferModule.TeleportHome` answers `false` for a missing,
+    /// deleted or child presence (`EntityTransferModule.cs` 1702-1709). The
+    /// child and in-transit legs of those checks live on the circuit, which
+    /// owns the seat state and answers them with the pin's packets; this is
+    /// the presence leg, and it refuses instead of returning silently so the
+    /// caller carries a structured reason. No packet goes out for a refusal,
+    /// as the pin sends none on these paths. Ferroan holds no
+    /// deleted-presence state — a departure removes the presence, so
+    /// membership is the liveness half (Q615) — and the membership test is
+    /// therefore both of the pin's legs: a presence the pin would answer
+    /// `IsDeleted` for is not in the map here.
+    fn server_teleport(
+        &self,
+        agent: Uuid,
+        spec: ServerTeleport,
+    ) -> Result<(), ServerTeleportRefusal> {
+        if !self.presences.contains_key(&agent) {
+            return Err(ServerTeleportRefusal::NoPresence);
+        }
+        match &self.server_teleport_out {
+            Some(send) if send(agent, spec) => Ok(()),
+            Some(_) => Err(ServerTeleportRefusal::NotDelivered),
+            None => Err(ServerTeleportRefusal::NoSender),
         }
     }
 
@@ -21788,6 +22172,32 @@ impl Scene {
             });
         }
         let clients = !self.viewers.is_empty();
+        // The pin's `DelinkFromGroup` hands every part that leaves a group the
+        // old root's `Rezzed` (`SceneObjectGroup.cs` 4632, after
+        // `AddNewSceneObject` stood the new group up around the part; the list
+        // overload carries the same write at 4735, inside the commented-out
+        // block that runs 4678-4781 and does not compile, and
+        // `SceneGraph.DelinkObjects` calls the live part overload for each
+        // leaving child at 2071 and for the remainder's parts at 2094), so a
+        // delinked solo ages from the group it left and not from the region's
+        // start (Q707). Capture each affected group's
+        // old root stamp before the commits retire the entries — `commit_link`
+        // drops a member's and `commit_solo` the part it installs as a solo's,
+        // the old root included — then hand it to every part the group was
+        // made of. A stored group's root carries no session stamp, so its
+        // delink keeps falling back to the region start like a restored group.
+        let mut carried: HashMap<u32, i64> = HashMap::new();
+        for (root, parts) in &groups {
+            if parts.len() < 2 {
+                continue;
+            }
+            let Some(ticks) = self.objects.rezzed_ticks(*root) else {
+                continue;
+            };
+            for part in parts.iter() {
+                carried.insert(part.local_id, ticks);
+            }
+        }
         let plans = link::plan_delink(&inputs, self.objects.linkset_capacity(), clients);
         for plan in &plans {
             // A remainder keeps the original group's inventory metadata; the
@@ -21798,6 +22208,9 @@ impl Scene {
                 (Uuid::nil(), None)
             };
             self.commit_parts(&plan.parts, &plan.schedules, meta);
+        }
+        for (id, ticks) in carried {
+            self.objects.carry_rezzed(id, ticks);
         }
         for plan in &plans {
             self.offer_scheduled(&plan.parts, &plan.schedules);
@@ -22049,9 +22462,16 @@ impl Scene {
                 return;
             };
             self.objects.commit_solo(member, meta);
+            // `SceneGraph.DuplicateObject` 2202: the copy's root carries
+            // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
+            // creation and not from the region's start (Q707). The commit
+            // retires any entry under the fresh id first; the stamp lands after
+            // it.
+            self.objects.stamp_rezzed(root);
             return;
         }
         self.objects.commit_link(members, meta);
+        self.objects.stamp_rezzed(root);
     }
 
     /// One planned part as a commit member: the live block revised onto the
@@ -22377,6 +22797,14 @@ impl Scene {
         if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
             return;
         }
+        // The pin's `Backup(false)` runs `TriggerOnBackup` — every group's
+        // `ProcessBackup`, the autoreturn block ahead of the persistence one
+        // for each group — and drains the return record after it
+        // (`Scene.cs` 2171-2231). The sweep is the first half over the roots;
+        // the batch below is the persistence half, and an autoreturned root
+        // leaves the scene before it, so this pass does not store it either,
+        // as the block's `return` (3284) does.
+        self.autoreturn_sweep();
         let mut clock = crate::viewer_cache::utc_ticks;
         let prepared = self.objects.collect_backup(
             crate::viewer_cache::utc_ticks(),
@@ -22391,6 +22819,203 @@ impl Scene {
             let offers: Vec<Offer> = full.into_iter().map(Offer::Full).collect();
             self.offer_edit(&offers);
         }
+    }
+
+    /// `ProcessBackup`'s autoreturn block (`SceneObjectGroup.cs` 3246-3285 at
+    /// Pin10, 3186-3224 at Pin9 — the block is byte-identical at both), the
+    /// sweep the periodic backup pass runs before it queues its batch
+    /// (P5.8b, Q707). The eligibility decision is
+    /// [`persist::autoreturn_eligible`](crate::persist::autoreturn_eligible);
+    /// the preamble guards are the block's own returns, read per root.
+    ///
+    /// The pin reaches the block through `Backup(false)` → `TriggerOnBackup` →
+    /// each subscribed group (`Scene.cs` 2171-2184 behind the frame gate at
+    /// 1880-1882), and the subscription is the `Backup` flag: an attachment is
+    /// never subscribed (`AttachToBackup` returns at `SceneObjectGroup.cs`
+    /// 2360-2362), so no attached group autoreturns. The pin carries a second
+    /// guard under it — `DeRezObjects` removes an attachment from the list
+    /// itself (2915-2921, the tautology TB184 records) — and so does
+    /// [`Self::return_objects`], which makes the sweep's own skip redundant
+    /// with the decision: removing the skip leaves the attachment test green,
+    /// because the second guard takes the box. Both guards stay, each where
+    /// the pin keeps it. The enumeration is
+    /// [`StoredScene::return_candidates`](crate::stored_scene::StoredScene::return_candidates)'s —
+    /// the stored and runtime roots, hidden and link members gone — with the
+    /// preamble's guards over them: `inTransit` (3232), `UUID.IsZero()`
+    /// (3232) and `TemporaryOnRez` (3238). `IsDeleted` has no scene-graph
+    /// counterpart here: a root Ferroan still holds is a root the pin's graph
+    /// holds, and a deleted group left the scene before its store delete
+    /// queued. Two of the three scene gates (3246-3248) hold whenever the
+    /// periodic pass runs — the loop is up and the prims are admitted, and the
+    /// shutdown batch never sweeps, as the pin's `!ShuttingDown` gate leaves
+    /// autoreturn "till next restart". `LoginsEnabled` is the third and has no
+    /// Ferroan flag, and the pin does not hold it on every frame either: it
+    /// turns logins on at frame 20 (`Scene.cs` 1896-1909), after the heartbeat's
+    /// backup gate at 1880, so a configured interval of 1 to 19 frames sweeps a
+    /// couple of seconds before the pin does and returns the same set once the
+    /// region is open. The shipped default interval is 200 frames, whose first
+    /// pass falls after the enable (Q707's review).
+    ///
+    /// An eligible root leaves through [`Self::return_objects`] with a nil
+    /// agent: the pin's `DeRezObjects(null, [RootPart.LocalId], UUID.Zero,
+    /// DeRezAction.Return, UUID.Zero, false)` (3281-3282), whose null-client
+    /// route skips the permission decision and adds the group unasked
+    /// (`Scene.Inventory.cs` 2982-2985). The `AddReturn` the block makes
+    /// beside it (3280) records the return for the `Backup` drain's instant
+    /// message; that record stays deferred as Q657 left it, and the target the
+    /// pin would record — `OwnerID`, or `LastOwnerID` when the owner equals
+    /// the group — is the item owner the take path resolves for the Return
+    /// action (`CreateItemForObject` 748-767, `take.rs`'s `plan_bundles`), so
+    /// the folder evidence rides the job (docs/found/Q707.md). The pin's
+    /// `DetachFromBackup` (3277) has no subscription left to drop: the take
+    /// path's removal retires the root, and `remove_group` retires its maps.
+    ///
+    /// One pass can make many eligible roots and each leaves on its own job,
+    /// as the pin's per-group `DeleteToInventory` holder does; the
+    /// `region.take-jobs` bound refuses the rest of a pass that outruns the
+    /// queue, and a refused root stays eligible and rides the next due frame.
+    /// The pin's queue is unbounded (`docs/found/Q657.md`); its per-root
+    /// outcome — the copy, the kill and the store delete — is the same.
+    fn autoreturn_sweep(&mut self) {
+        // No land loaded: the pin's `GetLandObject` answers nothing over no
+        // channel, and no parcel carries an `OtherCleanTime` to read.
+        let Some(parcels) = self.parcels.clone() else {
+            return;
+        };
+        let now = crate::viewer_cache::utc_ticks();
+        // A restored group's `Rezzed` is its restore time — the no-arg part
+        // constructor's `DateTime.UtcNow` (`SceneObjectPart.cs` 461, the
+        // constructor the region restore code calls) — and the region's start
+        // is the nearest instant Ferroan holds: `Scene.m_unixStartTime`
+        // (`Scene.cs` 1657), stamped at the run loop's top before the first
+        // frame. Its seconds domain moves onto the sweep's clock through
+        // `unix_secs_ticks`; the raw product would sit some five and a half
+        // thousand years before now and age every restored box out at once.
+        let start = crate::viewer_cache::unix_secs_ticks(self.unix_start);
+        // One walk over the presence map per pass, not one per candidate:
+        // the pin's sitter loop walks the group's own `m_sittingAvatars` —
+        // a short list — and only once the age comparison has passed
+        // (3260-3261 ahead of 3265-3275), while Ferroan's sits live on the
+        // presence. Collecting the seated roots once keeps the frame thread
+        // off the candidates-times-presences walk the pin's short per-group
+        // list never needs, and `autoreturn_eligible` stays the single
+        // decision the fixture's replay drives.
+        let sitters = self.autoreturn_sitter_roots();
+        let mut eligible: Vec<crate::parcels::returning::ReturnCandidate> = Vec::new();
+        for candidate in self.objects.return_candidates() {
+            if candidate.attachment || self.objects.in_transit(candidate.root) {
+                continue;
+            }
+            let Some(view) = self.objects.view(candidate.root) else {
+                continue;
+            };
+            if view.part.uuid.is_nil() {
+                continue;
+            }
+            if self.objects.root_is_temporary(candidate.root) == Some(true) {
+                continue;
+            }
+            // `GetLandObject(m_rootPart.GroupPosition.X, .Y)` (3250-3251): the
+            // parcel under the root's position, the posed one the candidate
+            // carries.
+            let Some(parcel) = parcels.at_metres(candidate.position[0], candidate.position[1])
+            else {
+                continue;
+            };
+            let sitter = sitters.contains(&candidate.root);
+            if !crate::persist::autoreturn_eligible(&crate::persist::AutoreturnFacts {
+                other_clean_time: parcel.other_clean_time,
+                parcel_owner: parcel.owner,
+                parcel_group: parcel.group,
+                owner: candidate.owner,
+                group: candidate.group,
+                age_ticks: now - self.objects.rezzed_ticks(candidate.root).unwrap_or(start),
+                sitter,
+            }) {
+                continue;
+            }
+            eligible.push(candidate);
+        }
+        for candidate in eligible {
+            let uuid = self.objects.view(candidate.root).map(|view| view.part.uuid);
+            // The pin's line (3278-3279) fires ahead of `DeRezObjects`, and
+            // the pin's deleter queue is unbounded, so there the line is the
+            // outcome. Ferroan's bound can refuse the job, so the line rides
+            // the admission: a refused pass retries the next due frame
+            // without claiming a return, and a full reservation reports the
+            // bound (`region.take-jobs`) while the closed queue logs its own
+            // line. The `AddReturn` record between the pin's two stays
+            // deferred (docs/found/Q707.md).
+            match self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate)) {
+                ReturnOutcome::Rode => {
+                    tracing::debug!(
+                        "ferroan-scene: Returning object {} due to parcel autoreturn",
+                        uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
+                    );
+                }
+                ReturnOutcome::QueueRefused => {
+                    // The queue refused the job: the reservation was full or
+                    // the channel closed — the snapshot's vanished-root arm
+                    // rides the same answer, and this sweep's preamble keeps
+                    // a candidate's root in the scene until this very call.
+                    // Nothing on the frame thread frees a slot between two
+                    // roots of one pass, so every later root would refuse
+                    // identically: a full queue would pour one bound line per
+                    // root per due frame into the 1000-line ring, a closed
+                    // one its own line per root. Break here; the refused
+                    // roots stay eligible and ride the next due frame, the
+                    // retry shape the bound's row records (docs/LIMITS.md,
+                    // docs/found/Q657.md).
+                    break;
+                }
+                ReturnOutcome::NoAdmittedRoot => {
+                    // The describe guard refused the root. Unreachable
+                    // through this sweep: its candidates are roots the
+                    // preamble read — not hidden, not link children, and the
+                    // attachment registry is the one loop 1 tested — and the
+                    // next root is unaffected either way. Continue.
+                    continue;
+                }
+            }
+        }
+    }
+
+    /// The roots a live non-NPC avatar sits on, collected once per sweep
+    /// pass: the pin's sitter loop (3266-3275) answers per group over the
+    /// group's `m_sittingAvatars` — the record every sit writes, sit target
+    /// set or not (`SceneObjectPart.AddSittingAvatar` 5858-5881) — and keeps
+    /// the group on the first `!IsDeleted && !IsNPC && IsSatOnObject`.
+    /// Ferroan's sits live on the presence: the viewer pipeline's seat and
+    /// the NPC door's body seat are the two records a sit writes, and a seat
+    /// whose part resolves to the group's root is `IsSatOnObject`
+    /// (`ParentID != 0`, `ScenePresence.cs` 1019) on it. The seat names the
+    /// part the avatar clicked, as the pin's `ParentPart`/`ParentID` do
+    /// (3923-3924), and the pin records the sit on the group whatever part
+    /// that was, so the resolution is [`StoredScene::root_of_uuid`]'s: the
+    /// linkset root in either layer, a prim rezzed or duplicated this session
+    /// included — the candidates are roots, so a part's own local id would
+    /// match none of them (Q707's review). `IsDeleted` is the
+    /// presence's removal — a logout drops the presence and its seat with it,
+    /// so a map member is a live sitter — and the NPC kind answers false, "do
+    /// not respect npcs" (3268). Child agents are not filtered: this set does
+    /// not filter them, unlike the removal stand-up
+    /// [`Self::sitters_of_group`] walk. The set answers the pin's per-group
+    /// question at the pin's cost shape — one walk of the sitting records
+    /// per pass, then a lookup per candidate — instead of walking the whole
+    /// presence map for every candidate.
+    fn autoreturn_sitter_roots(&self) -> HashSet<u32> {
+        self.presences
+            .values()
+            .filter(|avatar| avatar.presence != crate::npc::PresenceType::Npc)
+            .filter_map(|avatar| {
+                avatar
+                    .seat
+                    .as_ref()
+                    .map(|seat| seat.part)
+                    .or_else(|| avatar.body.sitting_on().map(|seat| seat.part))
+            })
+            .filter_map(|part| self.objects.root_of_uuid(part))
+            .collect()
     }
 
     /// `DeleteFromStorage` does not wait for the backup frame.
@@ -22914,20 +23539,21 @@ impl Scene {
     /// adjust's queued full update, as `SendKillObject` drops the queued
     /// updates. A TakeCopy leaves the prim and its revised full update for the
     /// viewer. A refused send leaves the prims in the world; the slot frees on
-    /// the return.
+    /// the return. The bool answers whether the job rode: false when the
+    /// reservation refused, nothing was kept, or the send failed.
     fn enqueue_derez_copies(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
-    ) {
+    ) -> bool {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
         // full updates above are already queued, as C#'s per-candidate work
         // runs before its enqueue.
         let Some(slot) = TakeSlot::take(&self.take_waiting) else {
-            return;
+            return false;
         };
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
@@ -22942,7 +23568,7 @@ impl Scene {
         }
         if kept.is_empty() {
             // Nothing was sent: dropping the slot frees it.
-            return;
+            return false;
         }
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
         let job = crate::take::TakeJob {
@@ -22977,7 +23603,7 @@ impl Scene {
                     "take",
                 );
                 drop(job);
-                return;
+                return false;
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 // No copy worker holds the receiver: a missing inventory or
@@ -22990,7 +23616,7 @@ impl Scene {
                     "ferroan-scene: the take queue is closed; the admitted derez job was dropped without a copy worker"
                 );
                 drop(job);
-                return;
+                return false;
             }
         }
         if action != crate::take::DerezAction::TakeCopy {
@@ -23032,6 +23658,7 @@ impl Scene {
                 }
             }
         }
+        true
     }
 
     /// `LandManagementModule.ReturnObjectsInParcel` (1994–2055, Q657): the
@@ -23188,11 +23815,18 @@ impl Scene {
     /// roots ride one job to the copy worker the way `takeDeleteGroups`
     /// rides `DeleteToInventory` (2985–2987): the Return action carries the
     /// Lost and Found copy, the item owner and the reply routing.
+    /// Whether the return rode, and when it did not which side refused,
+    /// answers a [`ReturnOutcome`]: the describe guard or the queue. The
+    /// autoreturn sweep logs its line only on [`ReturnOutcome::Rode`], breaks
+    /// on [`ReturnOutcome::QueueRefused`] and continues past
+    /// [`ReturnOutcome::NoAdmittedRoot`], so a refused pass claims no return;
+    /// the full reservation reports the bound and the closed queue logs its
+    /// own line.
     fn return_objects(
         &mut self,
         agent: Uuid,
         objects: &[crate::parcels::returning::ReturnCandidate],
-    ) {
+    ) -> ReturnOutcome {
         let mut admitted: Vec<u32> = Vec::new();
         for object in objects {
             let Some(facts) = self.objects.describe(object.root) else {
@@ -23208,17 +23842,22 @@ impl Scene {
             self.offer_flag_effect(&effect);
             admitted.push(root);
         }
-        if !admitted.is_empty() {
-            // `Scene.returnObjects` passes `UUID.Zero` as the destination
-            // (3557), and a Return never reads one: the folder decision
-            // answers Lost and Found on the item owner's principal
-            // (CreateItemForObject 807–811).
-            self.enqueue_derez_copies(
-                agent,
-                crate::take::DerezAction::Return,
-                Uuid::nil(),
-                admitted,
-            );
+        if admitted.is_empty() {
+            return ReturnOutcome::NoAdmittedRoot;
+        }
+        // `Scene.returnObjects` passes `UUID.Zero` as the destination
+        // (3557), and a Return never reads one: the folder decision
+        // answers Lost and Found on the item owner's principal
+        // (CreateItemForObject 807–811).
+        if self.enqueue_derez_copies(
+            agent,
+            crate::take::DerezAction::Return,
+            Uuid::nil(),
+            admitted,
+        ) {
+            ReturnOutcome::Rode
+        } else {
+            ReturnOutcome::QueueRefused
         }
     }
 
@@ -23727,6 +24366,7 @@ mod tests {
     mod notecard_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    mod onrez_replay;
     mod ossl_info_replay;
     mod probes;
     mod region_identity_replay;
@@ -23799,6 +24439,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             give_out: None,
+            server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
@@ -23819,6 +24460,7 @@ mod tests {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
@@ -24691,6 +25333,28 @@ mod tests {
         }
     }
 
+    /// Assert the frame's step count stays at `held` for `window`.
+    ///
+    /// A stopped worker has no value to wait for, so the window is the budget
+    /// and every read inside it has to agree — the shape the region crate's
+    /// `physics_flag_held` uses for the same claim. One read after one sleep
+    /// samples the window once; a wrong physics key value steps the worker and
+    /// reddens this on the first read inside it.
+    fn physics_steps_held(frame: &TerrainFrame, held: i64, window: Duration) {
+        let deadline = std::time::Instant::now() + window;
+        loop {
+            let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+            assert_eq!(
+                pose.total_steps, held,
+                "the worker kept stepping after its flag stopped it"
+            );
+            if std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Wait for the frame loop to run one more tick. The loop ticks every
     /// `frame_wait` (91 ms at `FRAME_TIME`), and the deadline is the same five
     /// seconds the physics waits use, so a loaded host slows this test rather
@@ -24856,6 +25520,7 @@ mod tests {
             RegionScriptOutcome::Started {
                 ran_state_entry: true,
                 ran_changed: true,
+                ran_on_rez: false,
                 says: vec![
                     HostSay {
                         channel: 0,
@@ -24899,6 +25564,7 @@ mod tests {
             RegionScriptOutcome::Paused {
                 queued_state_entry: true,
                 queued_changed: true,
+                queued_on_rez: false,
             }
         );
 
@@ -24962,6 +25628,7 @@ mod tests {
             RegionScriptOutcome::Started {
                 ran_state_entry: true,
                 ran_changed: false,
+                ran_on_rez: false,
                 says: vec![HostSay {
                     channel: 0,
                     message: b"entered".to_vec(),
@@ -42431,6 +43098,7 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             give_out: None,
+            server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
             stats_region_flags: 0,
@@ -42451,6 +43119,7 @@ mod tests {
             sim_grid: None,
             frame_count: 0,
             unix_start: 0,
+            scripts_enabled: true,
             ossl: bare_gate(),
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
@@ -49155,6 +49824,200 @@ mod tests {
         assert!(resumed.total_steps >= frozen.total_steps + 2);
     }
 
+    /// The estate debug request's stored half (Q741):
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1637-1639) assigns the three disable flags and 1644 moves
+    /// `Scene.ScriptsEnabled`, in one call and in that order. The answer reads
+    /// the model back, so a write that never landed answers with the flags the
+    /// model still holds, and the bits the handshake would carry — 12
+    /// collisions, 13 scripts, 14 physics (`GetRegionFlags` 152-159) — move
+    /// with them.
+    ///
+    /// The install is `Scene.cs` 960: the live scripts value starts at the
+    /// stored flag's negation, so a request that re-asserts it is the no-op
+    /// the pin's setter guard makes it.
+    #[test]
+    fn the_estate_debug_request_stores_the_three_flags_and_moves_scripts_enabled() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let mut stored = crate::region_info::RegionInfoModel::default();
+        stored.settings.disable_scripts = true;
+        frame
+            .set_region_info_model(stored)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let (model, scripts) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(model.settings.disable_scripts);
+        assert!(
+            !scripts,
+            "the install starts scripts off when the stored row says so"
+        );
+        assert_eq!(model.region_flags() & (1 << 13), 1 << 13);
+
+        // Disable scripts and physics, leave collisions alone.
+        let state = frame
+            .write_region_debug(true, false, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            state,
+            crate::region_info::RegionDebugState {
+                disable_scripts: true,
+                disable_collisions: false,
+                disable_physics: true,
+                scripts_enabled: false,
+            }
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(model.settings.disable_physics);
+        assert!(model.settings.disable_scripts);
+        assert!(
+            !model.settings.disable_collisions,
+            "a flag the request set false is stored false"
+        );
+        assert!(!scripts);
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 0, "collisions stay enabled");
+        assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
+        assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+
+        // Collisions off and the other two back on: all three land, and the
+        // scripts value moves with its own flag alone.
+        let state = frame
+            .write_region_debug(false, true, false)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            state,
+            crate::region_info::RegionDebugState {
+                disable_scripts: false,
+                disable_collisions: true,
+                disable_physics: false,
+                scripts_enabled: true,
+            }
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(scripts);
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 1 << 12, "collisions are disabled");
+        assert_eq!(flags & (1 << 13), 0, "scripts are enabled again");
+        assert_eq!(flags & (1 << 14), 0, "physics is enabled again");
+    }
+
+    /// The same six inputs the fixture's `debug` rows run
+    /// (`fixtures/region-write/cases.txt`, `debug all-off` through `debug
+    /// all-on`), each from a fresh model: every parameter lands on its own
+    /// stored flag and on no other, `Scene.ScriptsEnabled` follows its own
+    /// parameter alone, and the three bits of the flags word follow the three
+    /// stored flags. A request that stored one parameter under another name,
+    /// or moved the scripts value with the wrong flag, fails here.
+    #[test]
+    fn the_estate_debug_request_maps_each_parameter_to_its_own_flag() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let cases: [(&str, bool, bool, bool); 6] = [
+            ("all-off", false, false, false),
+            ("scripts-only", true, false, false),
+            ("collisions-only", false, true, false),
+            ("physics-only", false, false, true),
+            ("scripts-and-physics", true, false, true),
+            ("all-on", true, true, true),
+        ];
+        for (label, scripts, collisions, physics) in cases {
+            frame
+                .set_region_info_model(crate::region_info::RegionInfoModel::default())
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            let state = frame
+                .write_region_debug(scripts, collisions, physics)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert_eq!(
+                state,
+                crate::region_info::RegionDebugState {
+                    disable_scripts: scripts,
+                    disable_collisions: collisions,
+                    disable_physics: physics,
+                    scripts_enabled: !scripts,
+                },
+                "{label}"
+            );
+            let (model, scripts_value) =
+                frame.region_info_state().unwrap().blocking_wait().unwrap();
+            assert_eq!(model.settings.disable_scripts, scripts, "{label}");
+            assert_eq!(model.settings.disable_collisions, collisions, "{label}");
+            assert_eq!(model.settings.disable_physics, physics, "{label}");
+            assert_eq!(scripts_value, !scripts, "{label}");
+            let flags = model.region_flags();
+            assert_eq!(flags & (1 << 12) != 0, collisions, "{label}");
+            assert_eq!(flags & (1 << 13) != 0, scripts, "{label}");
+            assert_eq!(flags & (1 << 14) != 0, physics, "{label}");
+        }
+    }
+
+    /// The whole request through the frame (Q741): the stored half lands, then
+    /// P3.58's `estate_debug` takes the commands module's physics key
+    /// (`EstateManagementModule.cs` 1646-1656). With the module the worker
+    /// stops on the stored flag the request just wrote and the scripts value
+    /// is off; without it the stored flags and the scripts value still land
+    /// and the worker keeps stepping.
+    #[test]
+    fn the_estate_debug_request_changes_the_worker_only_with_the_commands_module() {
+        for commands_present in [true, false] {
+            let frame = TerrainFrame::start_without_map().unwrap();
+            let started = wait_for_physics_steps(&frame, 4);
+            assert!(started.total_steps >= 4);
+            frame
+                .set_region_info_model(crate::region_info::RegionInfoModel::default())
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            let state = frame
+                .write_region_debug(true, true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert!(!state.scripts_enabled, "scripts are off either way");
+            assert!(state.disable_physics);
+            let after = frame
+                .estate_debug(commands_present, state.disable_physics)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            // The worker started enabled — it stepped four times above — so
+            // the module present answers the key's own value, `!disablePhysics`
+            // (`SceneCommandsModule.cs` 195-199), and the module absent
+            // answers the flag it left alone.
+            assert_eq!(
+                after,
+                if commands_present {
+                    !state.disable_physics
+                } else {
+                    true
+                },
+                "the worker's flag follows the request only with the module"
+            );
+            let held = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+            if commands_present {
+                // The worker stopped, so there is no value to wait for: the
+                // window is polled and every read inside it has to agree.
+                physics_steps_held(&frame, held.total_steps, Duration::from_millis(400));
+            } else {
+                // The worker kept stepping, so this waits for its next step
+                // against a budget rather than against a wall clock, and a
+                // loaded host slows the test instead of failing it.
+                let pose = wait_for_physics_steps(&frame, held.total_steps + 1);
+                assert!(
+                    pose.total_steps > held.total_steps,
+                    "the module absent: the worker kept stepping"
+                );
+            }
+        }
+    }
+
     /// The off interval holds a real ray, a real body and the old pose. The
     /// estate request turns physics on. The next successful simulate answers
     /// the ray and inserts the body before the step.
@@ -51748,6 +52611,1414 @@ mod tests {
         }
     }
 
+    // Q707: the autoreturn sweep — `ProcessBackup`'s first half. The pin runs
+    // it behind the periodic backup gate (`Scene.cs` 1880-1882:
+    // `PeriodicBackup && Frame % m_update_backup == 0` → `Backup(false)` →
+    // `TriggerOnBackup` → each subscribed group's `ProcessBackup`), the block
+    // itself at `SceneObjectGroup.cs` 3246-3285 at Pin10 (3186-3224 at Pin9,
+    // byte-identical). The decision table is `persist::autoreturn_eligible`
+    // and its unit tests; these tests drive the sweep through the periodic
+    // pass and the leave sequence through the Q657 return path.
+
+    /// The autoreturn scene (Q707): the region's one cover parcel under
+    /// `parcel_owner` with `other_clean_time` minutes and `parcel_group`,
+    /// `boxes` stored at the login spot with an explicit sit target each, and
+    /// the one viewer attached and logged in. The cover carries
+    /// `CREATE_OBJECTS`, so the stamp tests may rez and duplicate on it. The
+    /// backup policy is the periodic pass every frame with persistence off:
+    /// the pin's autoreturn half runs behind `PeriodicBackup` and reads no
+    /// `UseBackup` state — the block's own gates (3246-3248) are the three
+    /// scene flags the run loop holds whenever the periodic pass runs.
+    /// Returns the frame, the viewer's feed, the take inbox, the viewer's
+    /// agent and the box roots in the order given.
+    fn autoreturn_scene(
+        clean_time: i32,
+        parcel_owner: Uuid,
+        parcel_group: Uuid,
+        boxes: &[(u128, Uuid, Uuid, Uuid)],
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        Uuid,
+        Vec<u32>,
+    ) {
+        autoreturn_scene_with(clean_time, parcel_owner, parcel_group, boxes, |_, _| {})
+    }
+
+    /// [`autoreturn_scene`] with a per-box part edit — the temporary-on-rez
+    /// flag the pin's third guard (3238) reads.
+    fn autoreturn_scene_with(
+        clean_time: i32,
+        parcel_owner: Uuid,
+        parcel_group: Uuid,
+        boxes: &[(u128, Uuid, Uuid, Uuid)],
+        part_setup: impl Fn(u128, &mut crate::ObjectPart),
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        Uuid,
+        Vec<u32>,
+    ) {
+        let viewer = Uuid::from_u128(R_ACTOR);
+
+        let map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 6) | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut parcel = map.parcels()[0].clone();
+        parcel.other_clean_time = clean_time;
+        parcel.group = parcel_group;
+        let map = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the row swaps");
+        let groups: Vec<crate::ObjectGroup> = boxes
+            .iter()
+            .map(|(id, owner, group, last_owner)| {
+                let mut part = autoreturn_part(*id, *owner, *group, *last_owner);
+                part_setup(*id, &mut part);
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }
+            })
+            .collect();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feed = attach(&frame, viewer).1;
+        login(&frame, viewer, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: true,
+                every_n_frames: 1,
+                ..Default::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let roots = boxes
+            .iter()
+            .map(|(id, ..)| take_local(&frame, *id))
+            .collect();
+        (frame, feed, inbox, viewer, roots)
+    }
+
+    /// One stored box for the autoreturn scene: [`return_part`]'s fields plus
+    /// the explicit sit target a metre above the centre, identity rotation and
+    /// no range limit (Q198a's request path), so the sitter tests have
+    /// somewhere to sit.
+    fn autoreturn_part(id: u128, owner: Uuid, group: Uuid, last_owner: Uuid) -> crate::ObjectPart {
+        let mut part = return_part(id, owner, group, last_owner);
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part
+    }
+
+    /// Ages a box `minutes` past the sweep's now: the `RootPart.Rezzed` entry
+    /// the production writers stamp, written back far enough that the periodic
+    /// pass reads the box as old (Q707). The sweep reads the host clock, and
+    /// so does the entry.
+    fn age_box(frame: &TerrainFrame, root: u32, minutes: i64) {
+        let ticks = crate::viewer_cache::utc_ticks()
+            - minutes.saturating_mul(crate::persist::TICKS_PER_MINUTE);
+        frame.objects.set_rezzed_for_test(root, ticks);
+    }
+
+    /// The periodic gate is the pin's own — `PeriodicBackup && Frame %
+    /// m_update_backup == 0` (`Scene.cs` 1880 at Pin10, the run loop counting
+    /// the frame first and then testing it, which is why the first frame here
+    /// is 1) — and the sweep sits behind it, so a policy the gate refuses
+    /// leaves a day-old stranger's box exactly where it is: no job, no kill,
+    /// the box still described. Two refusals over one scene, then the control:
+    /// `PeriodicBackup` off, an interval past the frames these run, and the
+    /// periodic pass every frame the other autoreturn tests install. The last
+    /// phase is what makes the first two mean anything — a scene whose box was
+    /// never eligible would pass them the same way — and it is also what makes
+    /// this test kill the mutation that hoists the sweep above the gate: with
+    /// the sweep outside, the first refused policy would already carry the box
+    /// out and the job assertion below would fire.
+    #[test]
+    fn the_refused_backup_policy_keeps_the_sweep_off_the_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 40);
+        // One scene, one box, one age; only the policy changes. `use_backup`
+        // stays off as the helper installs it — the pin's autoreturn half
+        // reads no `UseBackup` state (3246-3285), so the gate is the only
+        // variable these phases turn.
+        let mut refuses = |policy: crate::persist::BackupPolicy| {
+            frame
+                .install_backup(policy)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            wait_frames(&frame, 3);
+            assert!(
+                return_jobs(&mut inbox).is_empty(),
+                "the gate refuses the pass, so no root reaches the queue"
+            );
+            assert_eq!(
+                take_kills(&feed, roots[0]),
+                (0, 0),
+                "and the box is not killed"
+            );
+            assert!(
+                frame.objects.describe(roots[0]).is_some(),
+                "the aged stranger's box is still in the scene"
+            );
+        };
+        refuses(crate::persist::BackupPolicy {
+            use_backup: false,
+            periodic: false,
+            ..crate::persist::BackupPolicy::default()
+        });
+        refuses(crate::persist::BackupPolicy {
+            use_backup: false,
+            // An interval no frame count reaches, so this refusal does not
+            // depend on how fast the test's frames tick: the loop counts the
+            // frame first and starts at 1, and `Frame % m_update_backup == 0`
+            // holds only at 0 for an interval past every count. A finite one
+            // would leave the phase to the load — the loop runs a tick at once
+            // once it falls a frame behind — and the interval's own arms, the
+            // multiple and the zero, are unit-tested in `persist.rs`.
+            every_n_frames: u64::MAX,
+            ..crate::persist::BackupPolicy::default()
+        });
+        // The control: the admitted pass carries the same box out, so the two
+        // refusals above were the gate's and not the scene's.
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: true,
+                every_n_frames: 1,
+                ..crate::persist::BackupPolicy::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            return_jobs(&mut inbox).len(),
+            1,
+            "the admitted pass sweeps the box the refusals kept"
+        );
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The shutdown batch never sweeps: the pin's autoreturn block sits under
+    /// `!m_scene.ShuttingDown` (3246), so a region winding down leaves
+    /// autoreturn till next restart, and Ferroan's `ForcedBackup` handler —
+    /// the region's shutdown path, `frame.force_backup()` — collects the batch
+    /// without running the sweep. The periodic gate's test above pins the
+    /// other half of the placement; this one pins that half, so moving the
+    /// sweep into the forced path reddens it (Q707).
+    #[test]
+    fn the_shutdown_batch_never_sweeps() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 40);
+        // A policy the periodic gate refuses, so the box's eligibility is the
+        // only thing the forced batch below can act on.
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "the refused periodic gate takes nothing"
+        );
+        // The region's shutdown batch: the forced backup collects the scene
+        // as it stands and answers.
+        let _batch = frame.force_backup().unwrap().blocking_wait().unwrap();
+        wait_frames(&frame, 3);
+
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "the shutdown batch does not sweep"
+        );
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(
+            frame.objects.describe(roots[0]).is_some(),
+            "the aged stranger's box is still in the scene"
+        );
+    }
+
+    /// The aged stranger's box leaves on the periodic pass (Q707): the sweep
+    /// reads the parcel under the box, finds the stranger's box a day past the
+    /// `OtherCleanTime` bound with no sitter on it, and the box leaves the way
+    /// the pin's block leaves it — `DeRezObjects(null, ...)` (3281-3282), one
+    /// Return job carrying nobody as the agent and the box's owner as the
+    /// item's owner, both kills, the scene removal. The `AddReturn` record
+    /// beside it (3280) stays deferred as Q657 left it (docs/found/Q707.md).
+    #[test]
+    fn the_aged_stranger_box_leaves_on_the_backup_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        let mut jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "one eligible root, one job");
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![roots[0]]);
+        }
+        let bundles = jobs.remove(0).bundles(false);
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(
+            bundles[0].item_owner, stranger,
+            "the owner the pin's AddReturn ternary would name (3280)"
+        );
+        assert_eq!(bundles[0].folder, crate::take::FolderSpec::LostAndFound);
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The box inside the bound stays (3260-3261): twenty-nine minutes against
+    /// a thirty-minute `OtherCleanTime` is not past it, and three sweep frames
+    /// leave no job, no kill and the box in the scene.
+    #[test]
+    fn the_young_box_stays() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 29);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The eligibility arms through the sweep (3256-3258), one scene of four
+    /// boxes a day past the bound: the parcel owner's own box stays (the
+    /// owner match), the box of the parcel's group stays (the group match on a
+    /// non-zero parcel group), and the two stranger boxes leave — the
+    /// group-less one through the parcel group's inequality, the
+    /// other-grouped one because its group differs. The group-less box on a
+    /// group-less parcel is test one, the pin's `IsZero` escape.
+    #[test]
+    fn the_stranger_boxes_leave_and_the_owner_s_and_group_s_stay() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let group = Uuid::from_u128(R_GROUP);
+        let other_group = Uuid::from_u128(R_OTHER_GROUP);
+        let (frame, feed, mut inbox, _viewer_agent, roots) = autoreturn_scene(
+            30,
+            owner,
+            group,
+            &[
+                (0x7071, owner, Uuid::nil(), owner),
+                (0x7072, stranger, group, stranger),
+                (0x7073, stranger, Uuid::nil(), stranger),
+                (0x7074, stranger, other_group, stranger),
+            ],
+        );
+        for root in &roots {
+            age_box(&frame, *root, 40);
+        }
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![roots[2]], vec![roots[3]]],
+            "the two stranger boxes, in enumeration order"
+        );
+        for job in jobs {
+            let bundles = job.bundles(false);
+            assert_eq!(bundles.len(), 1);
+            assert_eq!(
+                bundles[0].item_owner, stranger,
+                "neither box is group-owned, so the item owner is the owner"
+            );
+        }
+        let watched = [roots[0], roots[1], roots[2], roots[3]];
+        assert_eq!(
+            take_kills_multi(&feed, &watched),
+            vec![(0, 0), (0, 0), (1, 1), (1, 1)]
+        );
+        assert!(frame.objects.describe(roots[0]).is_some());
+        assert!(frame.objects.describe(roots[1]).is_some());
+        assert!(frame.objects.describe(roots[2]).is_none());
+        assert!(frame.objects.describe(roots[3]).is_none());
+    }
+
+    /// `OtherCleanTime` 0 turns the block off (3253-3255): a day past every
+    /// other bound, the stranger's box stays — the pin reads 0 as "never
+    /// clean", and so does the sweep.
+    #[test]
+    fn the_zero_clean_time_turns_the_sweep_off() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            0,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The attachment never subscribed (3222-3230): `AttachToBackup` returns
+    /// for an attachment (`SceneObjectGroup.cs` 2360-2362), so the pin's
+    /// `!Backup` guard keeps a worn box out of `ProcessBackup` entirely, and
+    /// the sweep skips it the same way — a day past the bound, the attached
+    /// stranger's box stays.
+    #[test]
+    fn the_attached_box_never_leaves_on_the_backup_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        frame.objects.set_attachment(roots[0], 4);
+        assert!(frame.objects.describe(roots[0]).expect("facts").attachment);
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The temporary-on-rez guard (3238): `(RootPart.Flags &
+    /// PrimFlags.TemporaryOnRez) != 0` returns before the parcel is read, so
+    /// a temporary box a day past every bound stays.
+    #[test]
+    fn the_temporary_box_stays() {
+        use crate::prim_flags::TEMPORARY_ON_REZ;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene_with(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+            |id, part| {
+                if id == 0x7071 {
+                    part.flags |= TEMPORARY_ON_REZ;
+                }
+            },
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The in-transit preamble guard (3232): a crossing in flight marks the
+    /// group, and the sweep skips it. The viewer's own box is moved past the
+    /// east border through the real edit path — the `AbsolutePosition` setter
+    /// refuses the position and names the crossing target
+    /// (`SceneObjectGroup.cs` 931-957), and the frame starts the crossing,
+    /// `begin_crossing` marking the group in transit. No crossing worker
+    /// holds the channel in a frame test, so the job rides unanswered and the
+    /// mark stays: the state a cross in flight leaves the pin's group in. The
+    /// box is aged only once the mark holds, and then stays on the passes;
+    /// when the crossing ends and keeps it, the same aged box leaves on the
+    /// next due pass — the skip held the box, not the eligibility.
+    #[test]
+    fn the_in_transit_box_stays_until_its_crossing_ends() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        let (frame, feed, mut inbox, viewer_id, roots) = autoreturn_scene_with(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7076, viewer, Uuid::nil(), viewer)],
+            |_, _| {},
+        );
+        assert_eq!(viewer_id, viewer);
+        // `ObjectChangeType.Position`: the twelve bytes of `Vector3` a viewer
+        // sends, eight metres past the 256-metre east border.
+        let mut block = Vec::new();
+        for axis in [264.0f32, 128.0, 25.0] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        frame
+            .object_change(
+                viewer,
+                vec![crate::object_change::PrimEdit {
+                    local_id: roots[0],
+                    kind: 1,
+                    data: block,
+                }],
+            )
+            .unwrap();
+        wait_frames(&frame, 1);
+        assert!(
+            frame.objects.in_transit(roots[0]),
+            "the refused position started the crossing and marked the root"
+        );
+
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+
+        // The crossing ends and keeps the group: the transit mark clears
+        // (`end_crossing_kept`), and the same aged box leaves on the next
+        // due pass.
+        frame.finish_crossing(roots[0], false).unwrap();
+        wait_frames(&frame, 2);
+        assert!(!frame.objects.in_transit(roots[0]));
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "the kept box leaves once the crossing ends");
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![roots[0]]);
+        }
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The parcel lookup guard (3250-3255): `GetLandObject` answers nothing
+    /// outside the region, so a box past the border stays — while the same
+    /// cover map under the login spot would carry the very same aged box
+    /// (test one). The premise asserts the miss is positional: the map
+    /// covers the region, the login spot reads the aged parcel, and the
+    /// box's own spot reads nothing.
+    #[test]
+    fn the_box_beyond_the_region_stays_on_the_backup_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene_with(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7077, stranger, Uuid::nil(), stranger)],
+            |_, part| {
+                part.group_position = [300.0, 128.0, 25.0];
+            },
+        );
+        let map = frame.parcels.clone().expect("the cover map");
+        let under = map
+            .at_metres(128.0, 128.0)
+            .expect("the login spot reads the parcel");
+        assert_eq!(under.other_clean_time, 30);
+        assert!(
+            map.at_metres(300.0, 128.0).is_none(),
+            "the box's spot reads nothing"
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The queue bound's retry shape — the one shape the pin cannot produce,
+    /// its deleter queue being unbounded (`docs/found/Q657.md`): sixteen
+    /// viewer TakeCopy calls fill `region.take-jobs`, and the due backup pass
+    /// over the aged stranger box refuses at the reservation — before any
+    /// snapshot, kill or removal — with the bound reporting each retry. The
+    /// refused root stays in the scene and eligible; the inbox taking the
+    /// sixteen jobs back frees the slots, and the next due pass carries the
+    /// box out.
+    #[test]
+    fn the_full_take_queue_holds_the_box_until_a_slot_frees() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        // One box for the sweep and sixteen young decoys for the viewer's
+        // TakeCopy calls to fill the queue with — young, so the sweep passes
+        // them over while it fills.
+        let mut boxes: Vec<(u128, Uuid, Uuid, Uuid)> =
+            vec![(0x7078, stranger, Uuid::nil(), stranger)];
+        boxes.extend((0..TAKE_JOBS as u128).map(|i| (0x7080 + i, viewer, Uuid::nil(), viewer)));
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &boxes);
+        let target = roots[0];
+        for (i, decoy) in roots[1..].iter().enumerate() {
+            frame
+                .derez_take(viewer, true, Uuid::nil(), vec![*decoy])
+                .unwrap();
+            let _ = frames(&frame);
+            assert_eq!(
+                frame.take_waiting.load(Ordering::Acquire),
+                i + 1,
+                "the take reserves its slot before the snapshot"
+            );
+        }
+        let prepared = frame.objects.take_prepared();
+        age_box(&frame, target, 40);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The due passes retry and report; none admits a job, and the
+        // refusal lands at the reservation, before any group is snapshotted —
+        // the prepared count is the fillers' alone.
+        wait_frames(&frame, 3);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "each due pass retried and reported the bound"
+        );
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the refused pass reserved no slot"
+        );
+        assert_eq!(
+            frame.objects.take_prepared(),
+            prepared,
+            "the refused pass snapshotted no group"
+        );
+        assert!(frame.objects.describe(target).is_some());
+        assert_eq!(take_kills(&feed, target), (0, 0));
+        // The sixteen jobs on the queue are the fillers' alone — TakeCopy
+        // jobs for the decoys, no sweep job among them — and taking them
+        // back frees every reserved slot.
+        for _ in 0..TAKE_JOBS {
+            let job = inbox.try_recv().expect("the sixteen fillers ride out");
+            assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
+            assert_eq!(job.agent, viewer);
+        }
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 0);
+        assert!(inbox.try_recv().is_err());
+        // The freed slots admit the retry: the same aged box leaves on the
+        // next due pass.
+        wait_frames(&frame, 3);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "one eligible root, one job");
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![target]);
+        }
+        assert_eq!(take_kills(&feed, target), (1, 1));
+        assert!(frame.objects.describe(target).is_none());
+    }
+
+    /// The queue bound reports once per pass, not once per root: two aged
+    /// boxes under a full queue refuse identically — the reservation fails
+    /// only when the queue is full, and the frame thread frees no slot
+    /// between two roots of one pass — so the sweep breaks at the first
+    /// refusal instead of walking every root into the bound, and one
+    /// `region.take-jobs` line rides each due frame rather than one per
+    /// root into the 1000-line ring. Both refused roots stay eligible, and
+    /// the freed slots carry both out: the break drops neither.
+    #[test]
+    fn the_queue_bound_reports_once_per_pass_not_once_per_root() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        // Two boxes for the sweep and sixteen young decoys for the viewer's
+        // TakeCopy calls to fill the queue with — young, so the sweep passes
+        // them over while it fills.
+        let mut boxes: Vec<(u128, Uuid, Uuid, Uuid)> = vec![
+            (0x7078, stranger, Uuid::nil(), stranger),
+            (0x7079, stranger, Uuid::nil(), stranger),
+        ];
+        boxes.extend((0..TAKE_JOBS as u128).map(|i| (0x7080 + i, viewer, Uuid::nil(), viewer)));
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &boxes);
+        let target = roots[0];
+        let second = roots[1];
+        for (i, decoy) in roots[2..].iter().enumerate() {
+            frame
+                .derez_take(viewer, true, Uuid::nil(), vec![*decoy])
+                .unwrap();
+            let _ = frames(&frame);
+            assert_eq!(
+                frame.take_waiting.load(Ordering::Acquire),
+                i + 1,
+                "the take reserves its slot before the snapshot"
+            );
+        }
+        let prepared = frame.objects.take_prepared();
+        age_box(&frame, target, 40);
+        age_box(&frame, second, 41);
+        // The frame index is read first and the hit count after it, so the two
+        // windows the bound below compares close in the same order. Read the
+        // other way round a due pass landing between the two reads reports
+        // inside `hits - before` while its frame is already behind
+        // `frames_before`, and one report outruns the frame window on a loaded
+        // host; read this way round, every refusal counted after the hit read
+        // lands on a frame the index window still holds, and the sweep reports
+        // at most once per frame because of the break.
+        let frames_before = frames(&frame);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The due passes retry and report; none admits a job, the reports
+        // stay at one per frame at most — the break — and the refusal lands
+        // at the reservation, before any group is snapshotted: the prepared
+        // count is the fillers' alone.
+        wait_frames(&frame, 3);
+        let hits = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        let frames_after = frames(&frame);
+        assert!(
+            hits > before,
+            "each due pass retried and reported the bound"
+        );
+        assert!(
+            hits - before <= frames_after - frames_before,
+            "one refusal report per pass at most, not one per root"
+        );
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the refused pass reserved no slot"
+        );
+        assert_eq!(
+            frame.objects.take_prepared(),
+            prepared,
+            "the refused pass snapshotted no group"
+        );
+        assert!(frame.objects.describe(target).is_some());
+        assert!(frame.objects.describe(second).is_some());
+        assert_eq!(
+            take_kills_multi(&feed, &[target, second]),
+            vec![(0, 0), (0, 0)],
+            "the refused pass killed nothing"
+        );
+        // The sixteen jobs on the queue are the fillers' alone — TakeCopy
+        // jobs for the decoys, no sweep job among them — and taking them
+        // back frees every reserved slot.
+        for _ in 0..TAKE_JOBS {
+            let job = inbox.try_recv().expect("the sixteen fillers ride out");
+            assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
+            assert_eq!(job.agent, viewer);
+        }
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 0);
+        assert!(inbox.try_recv().is_err());
+        // The freed slots admit the retry: both refused roots leave, the
+        // break having dropped neither.
+        wait_frames(&frame, 3);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 2, "two eligible roots, two jobs");
+        let mut rode: Vec<u32> = Vec::new();
+        for job in &jobs {
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            rode.extend(job_roots(job));
+        }
+        rode.sort_unstable();
+        let mut both = vec![target, second];
+        both.sort_unstable();
+        assert_eq!(rode, both, "both refused roots ride out");
+        // One drain counts both roots: `take_kills` empties the feed, so a
+        // second call would find the first root's neighbour's kills already
+        // spent.
+        assert_eq!(
+            take_kills_multi(&feed, &[target, second]),
+            vec![(1, 1), (1, 1)],
+            "both refused roots leave with both kills"
+        );
+        assert!(frame.objects.describe(target).is_none());
+        assert!(frame.objects.describe(second).is_none());
+    }
+
+    /// The two refusals answer apart: `return_objects` names the describe
+    /// guard and the queue separately, and that distinction is what lets the
+    /// sweep continue past one and break on the other. An id no layer knows
+    /// is refused by the guard with the queue still open — the sweep's own
+    /// candidates are roots the preamble read, so this is the cause its
+    /// preamble excludes and a caller of `return_objects` need not share —
+    /// and a real root under a full queue is refused by the reservation.
+    /// The scene is driven at the unit level: the sweep's own entry
+    /// cannot seat a candidate the guard refuses (its candidates come from
+    /// `return_candidates`, which answers roots only — not hidden, not link
+    /// children, and the attachment registry is the one the sweep's loop 1
+    /// read), so the guard-side cause is pinned here, where it is reachable.
+    #[test]
+    fn return_objects_answers_the_guard_and_the_queue_apart() {
+        let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let mut scene = object_scene(
+            (1..=17u128)
+                .map(|id| cube(id, [128.0, 128.0, 25.0]))
+                .collect(),
+            interest,
+        );
+        // An id no layer knows: the guard refuses it, nothing is sent and
+        // no slot is reserved.
+        let unknown = crate::parcels::returning::ReturnCandidate {
+            root: u32::MAX,
+            owner: Uuid::nil(),
+            group: Uuid::nil(),
+            position: [0.0; 3],
+            attachment: false,
+        };
+        assert!(matches!(
+            scene.return_objects(Uuid::nil(), &[unknown]),
+            ReturnOutcome::NoAdmittedRoot
+        ));
+        assert_eq!(scene.take_waiting.load(Ordering::Acquire), 0);
+        // Sixteen real roots fill the queue, each riding and leaving the
+        // scene as a Return does; the seventeenth's return then refuses at
+        // the reservation and the outcome names the queue, the slot count
+        // stays full and the refused root stays in the scene — the refusal
+        // strips nothing.
+        let candidates = scene.objects.return_candidates();
+        assert_eq!(candidates.len(), 17);
+        for candidate in &candidates[..TAKE_JOBS] {
+            assert!(matches!(
+                scene.return_objects(Uuid::nil(), std::slice::from_ref(candidate)),
+                ReturnOutcome::Rode
+            ));
+        }
+        assert_eq!(scene.take_waiting.load(Ordering::Acquire), TAKE_JOBS);
+        assert!(matches!(
+            scene.return_objects(Uuid::nil(), std::slice::from_ref(&candidates[TAKE_JOBS])),
+            ReturnOutcome::QueueRefused
+        ));
+        assert_eq!(scene.take_waiting.load(Ordering::Acquire), TAKE_JOBS);
+        assert!(scene.objects.describe(candidates[TAKE_JOBS].root).is_some());
+    }
+
+    /// The sitter keeps the group (3265-3275): a live viewer avatar sitting on
+    /// the box answers the pin's `!IsDeleted && !IsNPC && IsSatOnObject`, so
+    /// the day-old stranger's box stays under it. The sit lands before the
+    /// box is aged — the sweep runs every frame, and aging first would let a
+    /// tick between the two take the box before the sitter arrives.
+    #[test]
+    fn the_live_sitter_keeps_the_box() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let box_uuid = Uuid::from_u128(0x7071);
+        let (frame, feed, mut inbox, viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        frame
+            .sit_request(viewer, box_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        frame.agent_sit(viewer).unwrap();
+        wait_frames(&frame, 1);
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// A live non-NPC sitter on a **child** of a linkset built this session
+    /// keeps the whole group, as the pin does (Q707's review). The pin's sitter
+    /// loop walks the group's own `m_sittingAvatars` (3266-3275) and
+    /// `AddSittingAvatar` records a sit on any part of the group into
+    /// `ParentGroup.m_sittingAvatars` (`SceneObjectPart.cs` 5863-5881, the group
+    /// add at 5874-5875, "called for all the sitting avatars whether there is a
+    /// sit target set or not", 5858), so a sitter on a cushion keeps the
+    /// linkset. `IsSatOnObject` is `ParentID != 0` (`ScenePresence.cs` 1019),
+    /// written on the part actually sat on (3923-3924).
+    ///
+    /// Ferroan's sits live on the presence and name that part, so the sweep has
+    /// to resolve it to its group's root. A part loaded from the store answers
+    /// that through the store's uuid map, which is why the sibling test above —
+    /// a sitter on one stored prim — stays green either way; a prim rezzed or
+    /// duplicated this session is absent from that map, whose only insert is the
+    /// store load, and the runtime layer's own resolution answers the part's
+    /// local id rather than the root's. The sitter set then holds a child id the
+    /// candidates never carry — `return_candidates` emits roots — the
+    /// `contains` misses, and the sweep takes the occupied linkset out from
+    /// under its sitter. Two session linksets age past the bound in one pass:
+    /// the pair the sitter sits on stays and the pair it does not leaves. The
+    /// control is what makes the keep the sitter's — a sweep that took nothing
+    /// at all would leave both pairs in the region and fail the job assertion —
+    /// and the `root_of_uuid` read below is what makes it the *child's* sitter:
+    /// the resolution the sitter set reads answers the linkset root, where the
+    /// runtime layer answering the part's own local id would not.
+    #[test]
+    fn a_sitter_on_a_session_linkset_child_keeps_the_group() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        // One stored box owned by the parcel's own owner: the sweep never takes
+        // it, so every job in the inbox below is a session linkset's.
+        let (frame, feed, mut inbox, viewer, _roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, owner, Uuid::nil(), owner)],
+        );
+        // The seated pair lands within the engine branch's ten metres of the
+        // viewer; the control pair is farther off and nobody sits on it.
+        let seated = session_linkset(&frame, viewer, [128.0, 128.0], [130.0, 128.0]);
+        let control = session_linkset(&frame, viewer, [136.0, 128.0], [138.0, 128.0]);
+        // The sit lands before the ageing: the sweep runs every frame, and an
+        // aged pair with no sitter yet leaves on the tick between the two — the
+        // sibling test's own order.
+        let child_uuid = frame.objects.view(seated.1).expect("the child").part.uuid;
+        frame
+            .sit_request(viewer, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        frame.agent_sit(viewer).unwrap();
+        // The premise, asserted where this handle can reach it. The seat itself
+        // lives on the presence, which the frame thread owns, so two reads stand
+        // in for it: the seated block reaches the viewer with the group root as
+        // its parent — `seat_avatar` wrote the seat and the avatar block named
+        // it — and the store answers the linkset root for the uuid the avatar
+        // sat on, the resolution the sitter set reads. A sit the pipeline
+        // refused writes neither, and the control pair below then fails the test
+        // with the seated pair gone as well. Which part the seat names is the
+        // pin's own `FindNextAvailableSitTarget` (3438-3481): neither part
+        // carries a sit target, so no part is available and the clicked child
+        // answers (`sit.rs` 167-196, `lowest.unwrap_or(clicked)`).
+        wait_until(&frame, |_| drain_avatar_parents(&feed).contains(&seated.0));
+        assert_eq!(
+            frame.objects.root_of_uuid(child_uuid),
+            Some(seated.0),
+            "the runtime layer answers the linkset root for the part rezzed this session"
+        );
+        age_box(&frame, seated.0, 40);
+        age_box(&frame, control.0, 40);
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![control.0]],
+            "the seated linkset stays and the unseated one leaves: {jobs:?}"
+        );
+        for id in [seated.0, seated.1] {
+            assert!(
+                frame.objects.describe(id).is_some(),
+                "the occupied linkset's part {id} stays under its sitter"
+            );
+        }
+        assert!(
+            frame.objects.describe(control.0).is_none(),
+            "the unseated session linkset leaves"
+        );
+        drain_feed(&feed);
+    }
+
+    /// A removal under a session linkset's child stands its sitter up, as the
+    /// pin's `DeleteGroupFromScene` stands every presence a part of the group
+    /// holds (`SceneObjectGroup.cs` 3024-3032, the condition at 3031). This is
+    /// the review's fix read at one of the readers it moves: the stand-up set is
+    /// [`Self::sitters_of_group`], which resolves the part a presence sits on
+    /// through [`StoredScene::root_of_uuid`]. Before the fix that answered the
+    /// rezzed child's own local id, the child was not in the set the root's
+    /// removal stood up, and the sitter's viewer kept the seated block whose
+    /// parent names a part that has gone.
+    ///
+    /// The witness is the viewer's own feed, as the pin's `StandUp` ends its
+    /// sat-on-object branch with `SendAvatarDataToAllAgents()`
+    /// (`ScenePresence.cs` 3426): the seated block goes out with the linkset
+    /// root as its parent, the corrected block with the parent released. The
+    /// presence the stand-up clears lives on the frame thread's `Scene`, which
+    /// this handle does not reach, so the block is the read of it here.
+    #[test]
+    fn a_removal_under_a_session_linkset_child_stands_its_sitter_up() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        // No stored box: the parcel carries CREATE_OBJECTS for the session
+        // linkset, and nothing in the inbox or the feed belongs to the sweep.
+        let (frame, feed, _inbox, viewer, _roots) = autoreturn_scene(30, owner, Uuid::nil(), &[]);
+        let (root, child) = session_linkset(&frame, viewer, [128.0, 128.0], [130.0, 128.0]);
+        // Neither part carries a sit target, so the sit takes the pin's engine
+        // branch and `FindNextAvailableSitTarget` answers the clicked child
+        // (3438-3481), writing the presence's seat on the child whether or not
+        // the part holds one (`SceneObjectPart.cs` 5858).
+        let child_uuid = frame.objects.view(child).expect("the child").part.uuid;
+        frame
+            .sit_request(viewer, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        frame.agent_sit(viewer).unwrap();
+        // The premise: the viewer holds the seated block, its parent the
+        // linkset root the seat wrote. The resolution the stand-up set reads is
+        // asserted in the sibling test above, so that this test's one witness
+        // stays the stand-up itself and not the read that feeds it.
+        wait_until(&frame, |_| drain_avatar_parents(&feed).contains(&root));
+
+        // A plain delete of the root, the trash setting off so the group is
+        // removed here and now rather than riding the copy queue. The viewer
+        // owns both parts, so `CanDeleteObject`'s owner term (1256-1292)
+        // admits it and the refusal path stays out of this test.
+        frame.set_use_trash_on_delete(false).unwrap();
+        frame.derez_delete(viewer, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        assert!(
+            frame.objects.describe(root).is_none(),
+            "the linkset root left"
+        );
+        assert!(
+            frame.objects.describe(child).is_none(),
+            "and its member left with it"
+        );
+
+        // The stand-up, then: the corrected block reaches the sitter's own
+        // viewer with the parent released. Before the fix no block went out at
+        // all, and the loop below names what did.
+        let mut parents = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !parents.contains(&0) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the stand-up never sent its corrected block; the viewer's parents were {parents:?}"
+            );
+            parents.extend(drain_avatar_parents(&feed));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drain_feed(&feed);
+    }
+
+    /// Two prims rezzed this session at the two given spots and linked into one
+    /// runtime linkset, answered `(root, child)`. This is the build the pin's
+    /// `LinkObjects` path serves and the one the review names: neither part is
+    /// in the store's uuid map, so the pair exists only in the runtime layer,
+    /// and the link retires the child's `Rezzed` stamp while the root keeps its
+    /// own (`commit_link`).
+    fn session_linkset(
+        frame: &TerrainFrame,
+        viewer: Uuid,
+        first: [f32; 2],
+        second: [f32; 2],
+    ) -> (u32, u32) {
+        let before: Vec<u32> = frame.objects.runtime_ids();
+        for spot in [first, second] {
+            let mut request = crate::rez::tests_request(0.5, 0);
+            request.ray_start = [spot[0], spot[1], 40.0];
+            request.ray_end = [spot[0], spot[1], 25.0];
+            frame.object_add(viewer, request).unwrap();
+        }
+        wait_until(frame, |frame| {
+            frame.objects.runtime_ids().len() == before.len() + 2
+        });
+        let mut added: Vec<u32> = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .filter(|id| !before.contains(id))
+            .collect();
+        added.sort_unstable();
+        assert_eq!(
+            added.len(),
+            2,
+            "the two rezzed prims are the new runtime parts"
+        );
+        let (root, child) = (added[0], added[1]);
+        frame.object_link(viewer, root, vec![child]).unwrap();
+        wait_frames(frame, 2);
+        wait_until(frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![root, child])
+        });
+        (root, child)
+    }
+
+    /// Every parent an avatar full block in the feed names, in order, draining
+    /// the feed as [`drain_feed`] does. The seated block's parent is the seat's
+    /// `root_local` (`CreateAvatarUpdateBlock` 7537-7541), so this is how a
+    /// frame-handle test sees that a sit wrote its seat.
+    fn drain_avatar_parents(feed: &crate::terse::ViewerFeed) -> Vec<u32> {
+        let mut parents = Vec::new();
+        loop {
+            let batch = feed.take_avatar_packets(64);
+            if batch.is_empty() {
+                break;
+            }
+            for packet in &batch {
+                if let AvatarPacket::Full(full) = packet {
+                    parents.push(full.parent);
+                }
+            }
+        }
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+        parents
+    }
+
+    /// "Do not respect npcs" (3268): an NPC sitter answers `IsNPC` and does
+    /// not keep the group, so the day-old stranger's box leaves under an NPC
+    /// sitting on it — the pin's sitter loop skips the NPC and falls through
+    /// to the leave sequence.
+    #[test]
+    fn the_npc_sitter_does_not_keep_the_box() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let npc = Uuid::from_u128(0x7075);
+        let box_uuid = Uuid::from_u128(0x7071);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        frame
+            .set_npc_config(crate::npc::NpcModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let created = frame
+            .create_npc(npc_input(
+                Some(npc),
+                "Autoreturn",
+                "Npc",
+                [128.0, 128.0, 25.0],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(created, Some(npc));
+        assert!(
+            frame
+                .npc_sit(npc, box_uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The restored box's age (Q71's gap, closed): a group the region
+    /// admitted at startup carries no `Rezzed` entry — the pin's restore code
+    /// builds each part through the no-arg constructor's `DateTime.UtcNow`
+    /// (`SceneObjectPart.cs` 461) — and the sweep answers the missing entry
+    /// with the region start, `Scene.m_unixStartTime` (`Scene.cs` 1657). An
+    /// hour past the start, the day-old bound of thirty minutes is behind the
+    /// stranger's startup box: it leaves.
+    #[test]
+    fn the_startup_box_leaves_when_the_region_started_ago() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The same fallback in a fresh region: the startup box's age is the
+    /// seconds since the loop stamped the start — well inside thirty minutes —
+    /// and it stays. This is the domain proof: a start read in the wrong
+    /// unit, or an absent entry answered as eligible, empties the region on
+    /// the first sweep.
+    #[test]
+    fn the_startup_box_stays_in_a_new_region() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The two session writers of `Rezzed` (Q707), against an hour-old region
+    /// start: the box the viewer rezzes this session (`add_prim` →
+    /// `insert_runtime`, the pin's part constructor's `DateTime.UtcNow`,
+    /// `SceneObjectPart.cs` 461) and the duplicate's copy (`SceneGraph.
+    /// DuplicateObject` 2202's `copy.RootPart.Rezzed = DateTime.UtcNow`) each
+    /// carry their own fresh clock and stay, while the startup box beside them
+    /// — no entry, the aged start — leaves. A writer that stamped nothing
+    /// would drop its box into the fallback and take it on the next sweep.
+    #[test]
+    fn the_session_rez_and_the_duplicate_carry_their_own_fresh_clocks() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, _feed, mut inbox, viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(
+                0x7071,
+                Uuid::from_u128(R_ACTOR),
+                Uuid::nil(),
+                Uuid::from_u128(R_ACTOR),
+            )],
+        );
+        // The duplicate and the rez land before the start is rewound: while
+        // the region is young the sweep takes nothing, and the copy and the
+        // rezzed box carry their stamps into the aged pass below.
+        frame
+            .object_duplicate(viewer, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![roots[0]])
+            .unwrap();
+        let mut request = crate::rez::tests_request(0.5, 0);
+        request.ray_start = [128.0, 128.0, 40.0];
+        request.ray_end = [128.0, 128.0, 25.0];
+        frame.object_add(viewer, request).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![roots[0]]],
+            "only the startup box leaves"
+        );
+        assert!(frame.objects.describe(roots[0]).is_none());
+        for runtime in frame.objects.runtime_ids() {
+            assert!(
+                frame.objects.describe(runtime).is_some(),
+                "the stamped box {runtime} stays under the aged start"
+            );
+        }
+    }
+
+    /// A duplicated linkset carries its own fresh clock the way a duplicated
+    /// solo does. `SceneGraph.DuplicateObject` 2202 stamps
+    /// `copy.RootPart.Rezzed = DateTime.UtcNow` before any solo-or-link
+    /// distinction — the copy is one group either way — and both commit paths
+    /// retire the entry under the fresh id first (`commit_solo` and
+    /// `commit_link` each `rezzed.remove`), so the stamp after `commit_link`
+    /// is the only thing standing between a duplicated linkset and the region
+    /// start. Without it an aged region reads the copy as old and returns it
+    /// the moment it lands, which the pin never does. The sibling test above
+    /// duplicates a single-part box and so reaches only the `commit_solo`
+    /// branch; this one drives the other.
+    #[test]
+    fn the_duplicated_linkset_carries_a_fresh_clock_too() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        let parcel_map = crate::parcels::test_parcel_cover(
+            owner,
+            1 | 2 | 8 | (1 << 6) | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut parcel = parcel_map.parcels()[0].clone();
+        parcel.other_clean_time = 30;
+        let parcel_map = parcel_map
+            .replaced(parcel.local_id, parcel)
+            .expect("the row swaps");
+        // One stored linkset, two prims: the sweep's own part with the link
+        // fields the pin's `Copy` carries over, so the duplicate plans a
+        // group of two and the frame takes its `commit_link` branch.
+        let mut root = autoreturn_part(0x7072, viewer, Uuid::nil(), viewer);
+        root.link_num = 1;
+        let mut child = autoreturn_part(0x7073, viewer, Uuid::nil(), viewer);
+        child.link_num = 2;
+        child.offset = [10.0, 0.0, 0.0];
+        let frame = link_test_frame(
+            parcel_map,
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let feed = attach(&frame, viewer).1;
+        login(&frame, viewer, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: true,
+                every_n_frames: 1,
+                ..crate::persist::BackupPolicy::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let source = frame.stored_groups()[0].parts[0].local_id;
+        // The copy lands while the region is young, so the sweep takes nothing
+        // yet and both the stored linkset and its copy carry their stamps into
+        // the aged pass below — the sibling test's order, and the reason a
+        // missing stamp shows up as a returned copy rather than as nothing.
+        frame
+            .object_duplicate(viewer, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source])
+            .unwrap();
+        wait_frames(&frame, 3);
+        let copies = frame.objects.runtime_ids();
+        assert_eq!(copies.len(), 2, "the duplicate is a two-prim linkset");
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![source]],
+            "only the stored linkset the aged region start reaches leaves"
+        );
+        assert!(
+            frame.objects.rezzed_for_test(copies[0]) > 0,
+            "the duplicated linkset's root carries its own stamp, not the region start's"
+        );
+        for runtime in copies {
+            assert!(
+                frame.objects.describe(runtime).is_some(),
+                "the fresh copy {runtime} stays under the aged start"
+            );
+        }
+        drain_feed(&feed);
+    }
+
+    /// A delinked solo keeps the clock of the group it left. The pin's
+    /// `DelinkFromGroup` hands the unlinked part the old root's `Rezzed`
+    /// (`SceneObjectGroup.cs` 4632 in the part overload `SceneGraph.DelinkObjects`
+    /// calls, after `AddNewSceneObject` stood the new group up; the list
+    /// overload's 4735 is inside the commented-out block that runs 4678-4781),
+    /// so in an aged region the box's age reads from its own rez, not from the
+    /// region's whole uptime: a box rezzed minutes ago does not leave on the
+    /// next due backup frame (Q707). Two boxes rezzed this session link and
+    /// one delinks back out; the commits retire both parts' stamps and the
+    /// frame carries the old root's back over them, so the aged sweep takes
+    /// neither.
+    #[test]
+    fn a_delinked_solo_keeps_the_clock_of_the_group_it_left() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        // One stored box owned by the parcel's own owner: the sweep never
+        // takes it, so every job in the inbox below is the rezzed pair's.
+        let (frame, feed, mut inbox, viewer, _roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, owner, Uuid::nil(), owner)],
+        );
+        // Two boxes rezzed this session, each carrying its own fresh clock.
+        let mut first = crate::rez::tests_request(0.5, 0);
+        first.ray_start = [128.0, 128.0, 40.0];
+        first.ray_end = [128.0, 128.0, 25.0];
+        frame.object_add(viewer, first).unwrap();
+        let mut second = crate::rez::tests_request(0.5, 0);
+        second.ray_start = [131.0, 128.0, 40.0];
+        second.ray_end = [131.0, 128.0, 25.0];
+        frame.object_add(viewer, second).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let mut ids = frame.objects.runtime_ids();
+        ids.sort_unstable();
+        let (parent, child) = (ids[0], ids[1]);
+        // Link the second into the first — the link retires the member's stamp
+        // — then delink it back out, whose commits retire the parts' stamps.
+        frame.object_link(viewer, parent, vec![child]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        frame.object_delink(viewer, vec![child]).unwrap();
+        wait_frames(&frame, 2);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![child])
+        });
+        // The region is now an hour old — past the thirty-minute bound — and
+        // the sweep runs every frame.
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert!(
+            jobs.is_empty(),
+            "the delinked solo and the remainder keep the group's clock: {jobs:?}"
+        );
+        assert!(
+            frame.objects.rezzed_for_test(child) > 0
+                && frame.objects.rezzed_for_test(child) == frame.objects.rezzed_for_test(parent),
+            "the delinked solo carries the old root's stamp, not the region start's"
+        );
+        for id in [parent, child] {
+            assert!(
+                frame.objects.describe(id).is_some(),
+                "the box {id} stays under the aged start"
+            );
+        }
+        drain_feed(&feed);
+    }
+
     /// A stored scene of four boxes for the take tests: the owner's own default
     /// box, a stranger's copyable box, a stranger's locked box and a linked
     /// pair. Every feed is drained, and the take inbox is in hand.
@@ -53204,7 +55475,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed, "a copyable item stays in the folder");
         wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
         let local_id = frame.objects.runtime_ids()[0];
@@ -53232,7 +55504,8 @@ mod tests {
                 )
                 .unwrap()
                 .blocking_wait()
-                .unwrap();
+                .unwrap()
+                .consumed;
             assert!(consumed, "the no-copy item is consumed");
             wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
             frame
@@ -53259,7 +55532,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed);
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 4);
         let coalesced_parts: Vec<_> = frame
@@ -53396,7 +55670,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed);
         assert_eq!(
             agent_alerts(),
@@ -53413,7 +55688,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed);
         assert!(agent_alerts().is_empty(), "a zero asset says nothing");
 
@@ -53432,7 +55708,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         let after = crate::parcels::limit_hits("region.objects", "refuse");
         drop(_limits);
         assert!(!consumed);
@@ -53451,7 +55728,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed, "the scene cannot add a linkset yet");
         wait_frames(&frame, 2);
         assert!(frame.objects.runtime_ids().is_empty());
@@ -54527,7 +56805,8 @@ mod tests {
             .rez_from_inventory(owner, rez(held))
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed, "a copyable item stays in the folder");
         wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
         let first = frame.objects.runtime_ids()[0];
@@ -54541,7 +56820,8 @@ mod tests {
             .rez_from_inventory(owner, rez(stranger))
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed, "the copyable item stays for the second rez too");
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
         let second = frame
@@ -54735,7 +57015,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed, "a copyable item stays");
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
         assert_eq!(
@@ -54751,7 +57032,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed);
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
         assert_eq!(
@@ -57965,9 +60247,12 @@ mod tests {
 
         // The delinked part leaves on its world pose: its group position is
         // where it stood, its offset and parent clear, the old root's last
-        // owner and rezzer come with it, and it keeps its own creation date
-        // (C# carries the old root's `Rezzed`, which Ferroan does not model,
-        // docs/found/Q71.md).
+        // owner and rezzer come with it, and it keeps its own creation date.
+        // The C# carries the old root's `Rezzed` here (`SceneObjectGroup.cs`
+        // 4632); these parts are stored, so their root carries no session
+        // stamp and the delinked solo falls back to the region start like a
+        // restored group — the stamp's carry lives in
+        // `a_delinked_solo_keeps_the_clock_of_the_group_it_left` (Q707).
         let delinked = frame.objects.view(child_id).expect("delinked").part;
         assert_eq!(delinked.group_position, [130.0, 128.0, 30.0]);
         assert_eq!(delinked.offset, [0.0, 0.0, 0.0]);
@@ -62805,6 +65090,124 @@ mod tests {
         );
     }
 
+    // ---- Q482c: the server-initiated teleport rule and its two requests ----
+
+    /// The presence leg of the rule, read straight off a stored scene: a
+    /// missing presence refuses first (`GetScenePresence`'s null leg,
+    /// `Scene.cs` 5391-5393), then the sink's answer decides — its `true` is
+    /// the delivery, its `false` the `NotDelivered` refusal, and no sink at
+    /// all is the internal mismatch. The sink sees the exact agent and spec.
+    #[test]
+    fn the_server_teleport_rule_refuses_then_asks_the_sink() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(482_001);
+        let spec = ServerTeleport::WithinRegion {
+            position: [10.0, 20.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags: 1 << 4,
+        };
+        assert_eq!(
+            scene.server_teleport(agent, spec),
+            Err(ServerTeleportRefusal::NoPresence)
+        );
+        scene.presences.insert(
+            agent,
+            Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        assert_eq!(
+            scene.server_teleport(agent, spec),
+            Err(ServerTeleportRefusal::NoSender)
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, ServerTeleport)>::new()));
+        let sink = Arc::clone(&seen);
+        scene.server_teleport_out = Some(Arc::new(move |agent, spec| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, spec));
+            true
+        }));
+        assert_eq!(scene.server_teleport(agent, spec), Ok(()));
+        scene.server_teleport_out = Some(Arc::new(|_agent, _spec| false));
+        assert_eq!(
+            scene.server_teleport(agent, spec),
+            Err(ServerTeleportRefusal::NotDelivered)
+        );
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(seen.as_slice(), &[(agent, spec)]);
+    }
+
+    /// The request shape the region wires: the install carries the sink to
+    /// the frame loop, and every call carries the rule's answer — the
+    /// refusal before the install, the sink's answer after it, and a
+    /// stranger's `NoPresence` from the loop's own scene.
+    #[test]
+    fn the_frame_carries_the_rule_over_the_install_and_the_call() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(482_002);
+        let stranger = Uuid::from_u128(482_003);
+        let (_local_id, _feed, _seeds) = attach(&frame, agent);
+        login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        let spec = ServerTeleport::Region {
+            handle: (256u64 << 32) | 512,
+            position: [10.0, 20.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags: 1 << 1,
+        };
+        // Before the install the sink does not exist.
+        assert_eq!(
+            frame
+                .server_teleport(agent, spec)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Err(ServerTeleportRefusal::NoSender)
+        );
+        // The install carries the sink; a gate flips its answer, so the
+        // second half of the rule runs on one frame.
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, ServerTeleport)>::new()));
+        let sink = Arc::clone(&seen);
+        let deliver = Arc::new(AtomicBool::new(true));
+        let gate = Arc::clone(&deliver);
+        frame
+            .set_server_teleport_sender(Arc::new(move |agent, spec| {
+                sink.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((agent, spec));
+                gate.load(std::sync::atomic::Ordering::SeqCst)
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .server_teleport(agent, spec)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Ok(())
+        );
+        deliver.store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            frame
+                .server_teleport(agent, spec)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Err(ServerTeleportRefusal::NotDelivered)
+        );
+        // The loop's own scene refuses a stranger on the presence leg.
+        assert_eq!(
+            frame
+                .server_teleport(stranger, spec)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Err(ServerTeleportRefusal::NoPresence)
+        );
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(seen.as_slice(), &[(agent, spec), (agent, spec)]);
+    }
+
     // ---- Q571a: the presence attachment list and the group fields it writes ----
 
     /// One admitted group and the agent present at its point, the scene the
@@ -63472,7 +65875,8 @@ mod tests {
             )
             .unwrap()
             .blocking_wait()
-            .unwrap();
+            .unwrap()
+            .consumed;
         assert!(!consumed, "a copyable item stays in the folder");
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
 
