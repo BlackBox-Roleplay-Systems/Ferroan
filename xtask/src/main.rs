@@ -505,6 +505,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-props-cap generate|verify
        cargo xtask return generate|verify
        cargo xtask parcel-select generate|verify
+       cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -691,6 +692,8 @@ fn main() -> ExitCode {
         ["parcel-select", "verify"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", false)
         }
+        ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
+        ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -1509,6 +1512,9 @@ mod tests {
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
             "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
+            "       cargo xtask live run script-teleport grid --physics basicphysics\n",
+            "       cargo xtask live run script-teleport grid --region ferroan\n",
+            "       cargo xtask live script-teleport-fixtures <capture-dir>\n",
             "       cargo xtask live run parcel-timing grid --physics basicphysics\n",
             "       cargo xtask live run parcel-timing grid --region ferroan\n",
             "       cargo xtask live parcel-timing-fixtures <capture-dir>\n",
