@@ -27,6 +27,22 @@
       "ok": true,
       "value": "all"
     },
+    "create_region_enable_voice": {
+      "ok": true,
+      "value": "False"
+    },
+    "create_region_public": {
+      "ok": true,
+      "value": "False"
+    },
+    "region_file_template": {
+      "ok": true,
+      "value": "{0}x{1}-{2}.ini"
+    },
+    "region_limit": {
+      "ok": true,
+      "value": "0"
+    },
     "keys": [
       "enabled",
       "port",

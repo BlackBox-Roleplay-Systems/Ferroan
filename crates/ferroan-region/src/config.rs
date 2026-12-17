@@ -5396,7 +5396,11 @@ mod tests {
     /// Nini, driven through the reader the region actually uses. The fixture's
     /// probes are of `GetBoolean`, `GetInt` and `GetString`; each is mapped onto
     /// the key the plugin reads it for, so a change to `remote_admin_settings`
-    /// cannot leave the fixture's claims standing next to it.
+    /// cannot leave the fixture's claims standing next to it. The shipped
+    /// section carries the create row's four keys as well (Q689), so the
+    /// written-form contract the create flow reads — as written, absent apart
+    /// from empty, quoted values unquoted, the names exact — is checked
+    /// against the recording too.
     #[test]
     fn the_remote_admin_reader_gives_every_answer_the_pins_nini_gives() {
         let path = concat!(
@@ -5512,7 +5516,7 @@ mod tests {
         // values with the section on, as the probe loops above do. The off file
         // itself is `the_shipped_section_is_off_and_keeps_its_word` in the
         // integration tests, and the disabled gate is the port block above.
-        let mut server = server();
+        let mut shipped_server = server();
         let shipped = fixture["shipped"].as_object().expect("an object");
         for (key, answer) in shipped {
             if key == "section_present" || key == "keys" {
@@ -5521,10 +5525,10 @@ mod tests {
             let value = answer["value"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{key} has a value"));
-            server.set("RemoteAdmin", key, value);
+            shipped_server.set("RemoteAdmin", key, value);
         }
-        server.set("RemoteAdmin", "enabled", "True");
-        let loaded = RegionConfig::from_configs(&server, &regions())
+        shipped_server.set("RemoteAdmin", "enabled", "True");
+        let loaded = RegionConfig::from_configs(&shipped_server, &regions())
             .expect("the shipped section loads")
             .remote_admin;
         let answer = |key: &str| shipped[key]["value"].as_str().expect("a value");
@@ -5537,6 +5541,115 @@ mod tests {
             loaded.access_ip_addresses.is_empty(),
             "the shipped file comments the list out, so Nini answers an empty string and no entry survives"
         );
+        // The create row's four keys (Q689), as written: the reader hands the
+        // create flow the text and the flow's own conversion answers — the
+        // recording's cases pin that half. The loop above wrote the recorded
+        // answers back as the keys' values, so the pass-through comparisons
+        // are against the pin's Nini for the shipped file, and the faces
+        // below are the ones the write-back cannot show: the file's quoted
+        // template, the limit the file leaves commented out, a written
+        // negative limit, an empty value, an exact name and a disabled
+        // section.
+        assert_eq!(
+            loaded.create_region_enable_voice.as_deref(),
+            Some(answer("create_region_enable_voice"))
+        );
+        assert_eq!(
+            loaded.create_region_public.as_deref(),
+            Some(answer("create_region_public"))
+        );
+        assert_eq!(
+            loaded.region_file_template.as_deref(),
+            Some(answer("region_file_template"))
+        );
+        assert_eq!(loaded.region_limit.as_deref(), Some(answer("region_limit")));
+        // The shipped file writes the template quoted and Nini answers it
+        // unquoted — the recorded value is the proof — so the reader must
+        // hand the flow the same unquoted text. The face goes through the
+        // parser, where the quotes come off: `set` stores what it is given.
+        let quoted = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [RemoteAdmin]\nenabled=true\n\
+             region_file_template = \"{0}x{1}-{2}.ini\"\n",
+        )
+        .expect("the quoted template parses");
+        assert_eq!(
+            RegionConfig::from_configs(&quoted, &regions())
+                .expect("the quoted template loads")
+                .remote_admin
+                .region_file_template
+                .as_deref(),
+            Some(answer("region_file_template"))
+        );
+        // The limit the file leaves commented out is absent, and absent is
+        // the code default's half of the read at 705: the flow takes 0, which
+        // is the answer the fixture records for the key. The three active
+        // keys read as the file writes them.
+        let mut absent = server();
+        absent.set("RemoteAdmin", "enabled", "true");
+        absent.set("RemoteAdmin", "create_region_enable_voice", "false");
+        absent.set("RemoteAdmin", "create_region_public", "false");
+        absent.set("RemoteAdmin", "region_file_template", "{0}x{1}-{2}.ini");
+        let absent_settings = RegionConfig::from_configs(&absent, &regions())
+            .expect("the shipped shape loads")
+            .remote_admin;
+        assert_eq!(absent_settings.region_limit, None);
+        assert_eq!(
+            absent_settings.create_region_enable_voice.as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            absent_settings.create_region_public.as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            absent_settings.region_file_template.as_deref(),
+            Some("{0}x{1}-{2}.ini")
+        );
+        // A written negative limit reaches the flow as written — the
+        // recording's "a negative limit refuses every create" case is the
+        // pin's answer for it — and a key present but empty is not the
+        // absent key: the flow's conversion refuses the empty text, where
+        // the fixture's probes record Nini refusing an empty integer and
+        // answering an empty string.
+        let mut faces = server();
+        faces.set("RemoteAdmin", "enabled", "true");
+        faces.set("RemoteAdmin", "region_limit", "-1");
+        faces.set("RemoteAdmin", "region_file_template", "");
+        let faces_settings = RegionConfig::from_configs(&faces, &regions())
+            .expect("the written faces load")
+            .remote_admin;
+        assert_eq!(faces_settings.region_limit.as_deref(), Some("-1"));
+        assert_eq!(faces_settings.region_file_template.as_deref(), Some(""));
+        // The names match exactly, as Nini matches them: a differently
+        // spelled key is not the read at 705.
+        let mut misspelled = server();
+        misspelled.set("RemoteAdmin", "enabled", "true");
+        misspelled.set("RemoteAdmin", "REGION_LIMIT", "-1");
+        assert_eq!(
+            RegionConfig::from_configs(&misspelled, &regions())
+                .expect("a misspelled key loads")
+                .remote_admin
+                .region_limit,
+            None
+        );
+        // A disabled section leaves all four None — the pin's gate at 91–92
+        // keeps the method unregistered, so no create call reads them there.
+        let mut off = server();
+        off.set("RemoteAdmin", "enabled", "false");
+        off.set("RemoteAdmin", "region_limit", "-1");
+        off.set("RemoteAdmin", "region_file_template", "{0}x{1}-{2}.ini");
+        let off_settings = RegionConfig::from_configs(&off, &regions())
+            .expect("a disabled section loads")
+            .remote_admin;
+        assert_eq!(off_settings.region_limit, None);
+        assert_eq!(off_settings.create_region_enable_voice, None);
+        assert_eq!(off_settings.create_region_public, None);
+        assert_eq!(off_settings.region_file_template, None);
         assert_eq!(shipped["section_present"].as_bool(), Some(true));
         assert_eq!(shipped["keys"].as_array().expect("an array").len(), 7);
     }

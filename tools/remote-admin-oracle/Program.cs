@@ -1194,6 +1194,16 @@ static class Program
                          ("access_ip_addresses", ""),
                          ("bind_ip_address", ""),
                          ("enabled_methods", "all"),
+                         // The create row's four keys (Q689), each read with
+                         // the default the pinned method carries: the two
+                         // flags and the template the shipped file writes,
+                         // and the limit it leaves commented out, whose
+                         // recorded answer is therefore the code default
+                         // (RemoteAdminPlugin.cs 705–707 and 813).
+                         ("create_region_enable_voice", false),
+                         ("create_region_public", true),
+                         ("region_file_template", "{0}x{1}-{2}.ini"),
+                         ("region_limit", 0),
                      })
             {
                 values[key] = Read(section, key, def);
