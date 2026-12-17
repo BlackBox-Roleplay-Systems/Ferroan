@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// osSetPenColor (P4.G16.1's worked example, Q523, via Q432d need 3): the
+// osSetPenColor (P4.G16.2's worked example, Q523, via Q432d need 3): the
 // pin's three overloads — the colour-name form (LSLSystemAPI.cs 13918,
 // `Defaults.cs` 6323-6341's `osSetPenColor`), the vector form (13920,
 // `osSetPenColor__2`) and the vector plus alpha form (13923-13928,
