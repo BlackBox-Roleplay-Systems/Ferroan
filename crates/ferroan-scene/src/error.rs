@@ -9,6 +9,15 @@ pub enum TerrainError {
     Edge,
     #[error("terrain blob exceeds the byte cap")]
     Blob,
+    /// A `link_message` post's `str` is longer than
+    /// [`ferroan_scripting::POST_LINK_TEXT_BYTES`]. Refused before the frame
+    /// walks the targeted prim's items, because the script thread enforces the
+    /// same cap only after the walk has handed it a post per item; reporting on
+    /// `script.link-message-bytes` once here keeps one oversized fan-out from
+    /// reading as one refusal per item. A post that reaches the script thread
+    /// from elsewhere is still refused there, under the same limit id.
+    #[error("link message text exceeds the byte cap")]
+    LinkMessageText,
     #[error("terrain revision {0} is not Variable2D (22) or Variable2DGzip (23)")]
     Revision(i32),
     #[error("terrain blob is truncated or not gzip")]
@@ -27,6 +36,37 @@ pub enum TerrainError {
     SayInFlight,
     #[error("RAW32 terrain could not be decoded")]
     Raw32,
+    /// The body decoded as no format the pin's Skia carries a codec for. The
+    /// pin throws `IOException("Failed to decode image from stream")` here
+    /// (`GenericSystemDrawing.cs` 106-107), and that is what a conformant
+    /// baseline TIFF body gets at Pin10: the `libSkiaSharp.so` the pin builds
+    /// against carries no `SkTiffCodec` ([D187](../../../docs/DECISIONS.md)).
+    #[error("terrain image could not be decoded from its stream")]
+    ImageDecode,
+    /// A terrain image this loader will not carry: an edge outside 16..=4096, a
+    /// decoder that answered a size other than the one the body's header
+    /// declared, a cell count that will not fit a buffer, or a colour the
+    /// palette's index would take out of range. Only the edge is a bound and
+    /// only the edge reports, through `terrain.image-edge`, before an allocation;
+    /// the counts cannot overflow behind the edge bound that already passed, and
+    /// the rest are bodies and cells the pin's own code throws on rather than
+    /// sizes this repository capped. The pin bounds none of them, because
+    /// `LoadBitmap` (`GenericSystemDrawing.cs` 112-130) sizes the channel from
+    /// whatever bitmap `SKBitmap.Decode` answered.
+    #[error("terrain image is outside the edge and size bounds")]
+    Image,
+    /// `JPEG.LoadStream` (`JPEG.cs` 52-55), which throws
+    /// `NotImplementedException`, and which `TerrainModule.LoadFromStream`
+    /// catches at 465 to throw
+    /// `TerrainException("unable to load heightmap: parser JPEG does not
+    /// support loading")` at 468. The JPEG loader is save-only at this pin.
+    #[error("the JPEG terrain loader does not support loading")]
+    JpegLoadUnsupported,
+    /// This repository's encoder could not write the bitmap the pin's loader
+    /// encodes. The pin's encoder is Skia's and Ferroan links none, so a
+    /// failure here is Ferroan's own and has no counterpart at the pin.
+    #[error("terrain image could not be encoded: {0}")]
+    ImageEncode(String),
     /// The region ini's OSSL gate could not be read: `AllowOSFunctions` or
     /// `PermissionErrorToOwner` is neither `true` nor `false`. The pin's
     /// `PhloxEngine.Initialise` throws there, and the region does not start.
