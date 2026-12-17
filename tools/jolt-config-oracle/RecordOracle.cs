@@ -113,6 +113,10 @@
 // force, the angular push and the ordinary angular impulse), and a free-fall
 // box takes an ordinary angular request past LimitTorque's cut (
 // PushScaleOracle.cs).
+// It also writes angular-lock.txt (Q125): the six axis-lock and unlock controls
+// at Pin9 - ten wood boxes in free flight under setup locks take impulses,
+// unlocks and a stop-the-spin lock, and three cylinders take the same impulse
+// with their locks mapped through the axis correction (AngularLockOracle.cs).
 // It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
 // rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
 // integrated channel and the pin's own summary figures (BoatOracle.cs).
@@ -328,6 +332,7 @@ static partial class RecordOracle
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
         manifest.Append("push-scale").Append('\n');
+        manifest.Append("angular-lock").Append('\n');
         // Q109b (P3.13a2): the marker after the bind — the open table's query
         // marker and the full table's refusal, the backend driven directly.
         manifest.Append("avatar-marker").Append('\n');
@@ -570,6 +575,9 @@ static partial class RecordOracle
         string pushScale = PushScaleText();
         RejectMachinePaths(pushScale, reference);
         File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
+        string angularLock = AngularLockText();
+        RejectMachinePaths(angularLock, reference);
+        File.WriteAllText(Path.Combine(directory, "angular-lock.txt"), angularLock);
         string avatarMarker = AvatarMarkerText();
         RejectMachinePaths(avatarMarker, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);

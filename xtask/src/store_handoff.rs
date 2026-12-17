@@ -373,6 +373,7 @@ pub(super) fn run(
             None,
             None,
             None,
+            None,
         )?;
         viewer(&proc.log, count)
     };
