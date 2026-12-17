@@ -261,10 +261,10 @@ pub use oar::{
     OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain,
     PermissionClass, SaveError, SaveMember, SaveOarOptions, SaveOarParse, SaveObject, SaveRegion,
     SaveReport, SavedAsset, ScenesGroup, SimulatorRegion, UuidGatherer, archivable,
-    asset_member_id, asset_member_path, can_archive_object, create_control_file, land_data_path,
-    load_oar, load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
-    member_plan, object_body, object_filename, object_path, parse_load_oar, parse_save_oar,
-    request_assets, save_oar, save_oar_to_file, save_object, terrain_body,
+    asset_member_id, asset_member_path, asset_naming, can_archive_object, create_control_file,
+    land_data_path, load_oar, load_oar_settings, load_oar_terrain, load_oar_terrain_baked,
+    load_oar_with, member_plan, object_body, object_filename, object_path, parse_load_oar,
+    parse_save_oar, request_assets, save_oar, save_oar_to_file, save_object, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{

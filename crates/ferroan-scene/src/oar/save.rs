@@ -2107,7 +2107,8 @@ mod tests {
         };
         gatherer.gather_all(&mut source);
         let gathered = gatherer.gathered().to_vec();
-        let (members, write) = request_assets(&gathered, &mut source);
+        let (members, write) =
+            request_assets(&gathered, gatherer.failed_count() as u64, &mut source);
         // The naming list the writer takes: every gathered id with the type the
         // service answered, which is the type the pin names the member by.
         let naming = crate::oar::save_assets::asset_naming(&gathered, &members);
@@ -3027,7 +3028,8 @@ mod tests {
                 data: b"sound-bytes".to_vec(),
             })
         };
-        let (members, _write) = request_assets(&gathered, &mut source);
+        let (members, _write) =
+            request_assets(&gathered, gatherer.failed_count() as u64, &mut source);
         let naming = asset_naming(&gathered, &members);
 
         let mut out = Vec::new();
@@ -3050,6 +3052,18 @@ mod tests {
         .unwrap();
 
         let expected = format!("assets/{id}_sound.ogg");
+        // The id was answered, so nothing is recorded missing (AssetsRequest.cs
+        // 146–150), and the plan carries the one name the fetch produced.
+        assert!(
+            report.assets_missing.is_empty(),
+            "{:?}",
+            report.assets_missing
+        );
+        assert!(
+            report.plan.iter().any(|member| member.path == expected),
+            "{:?}",
+            report.plan
+        );
         let mut raw = Vec::new();
         flate2::read::MultiGzDecoder::new(out.as_slice())
             .read_to_end(&mut raw)

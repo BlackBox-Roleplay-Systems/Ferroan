@@ -536,8 +536,14 @@ impl UuidGatherer {
         &self.gathered
     }
 
-    /// `FailedUUIDs.Count` (284), which `ArchiveWriteRequest.Save` passes to
-    /// `AssetsRequest` as `previousErrorsCount` (192).
+    /// The gather's `FailedUUIDs.Count`. The `HashSet` is the one
+    /// `ArchiveWriteRequest.Save` creates (175), hands to the gatherer's
+    /// constructor (181, 253) and `UuidGatherer` holds as `FailedUUIDs` (286);
+    /// the pin reads its count at 509 and 512. `Save` passes it to
+    /// `AssetsRequest` as `previousErrorsCount` (192), which `Execute` adds to
+    /// its own not-found count for the closing line (186, 193–194) — so a
+    /// caller that hands [`request_assets`] zero under-reports that line
+    /// whenever the gather failed an id.
     pub fn failed_count(&self) -> usize {
         self.failed.len()
     }
@@ -1461,12 +1467,24 @@ impl<'a> NodeCursor<'a> {
 /// `source` answers `None` for an asset the service does not hold. The pin
 /// caps nothing here: the 90-second timer (128–131, 185) bounds a *fetch*
 /// that never answers, and a source that answers is not slow.
-pub fn request_assets<F>(gathered: &[(Uuid, i8)], source: &mut F) -> (Vec<SavedAsset>, AssetWrite)
+///
+/// `previous_errors` is `m_previousErrorsCount`, the constructor's third
+/// parameter (102, 109), which `ArchiveWriteRequest.Save` fills with
+/// `failedIDs.Count` (192) — the gather's own [`UuidGatherer::failed_count`] —
+/// and which `Execute` adds to its not-found count for the closing line (186).
+/// A caller that leaves it at zero under-reports that line whenever the gather
+/// failed an id, so the wiring has to pass the count the gather ended with.
+pub fn request_assets<F>(
+    gathered: &[(Uuid, i8)],
+    previous_errors: u64,
+    source: &mut F,
+) -> (Vec<SavedAsset>, AssetWrite)
 where
     F: FnMut(Uuid) -> Option<AssetData>,
 {
     let mut members = Vec::new();
     let mut write = AssetWrite::default();
+    write.previous_errors = previous_errors;
     for &(id, gathered_type) in gathered {
         // `m_repliesRequired == 0` returns before the timer (122–126), which
         // an empty gather already does by not entering the loop.
@@ -1950,7 +1968,7 @@ mod tests {
         });
 
         // The drain gathers each queued id with the type the source answers —
-        // the pin's `GetAssetUuids` records `asset.Type` (586–592), not the
+        // the pin's `GetAssetUuids` records `asset.Type` (594–595), not the
         // type the queue call passed — and short data names nothing further.
         let mut source = |asked: Uuid| match asked {
             x if x == material => Some(AssetData {
@@ -2056,6 +2074,60 @@ mod tests {
         assert!(long.uncertain.contains(&embedded));
     }
 
+    /// `RecordMaterialAssetUuids` (1289–1309), reached from the `OS_MATERIAL`
+    /// arm of `GetAssetUuids`'s type switch (617–618): the walk reads a
+    /// material asset's own bytes for the lowercase `<uuid>` elements LLSD
+    /// writes and gathers each one that parses and is not zero as
+    /// `AssetType.Texture` (1304–1305). The element's spelling is the LLSD one
+    /// the captured login fixtures carry — `fixtures/login/reply-keys-search.llsd`
+    /// writes `<uuid>00000000-0000-4000-8000-000000000001</uuid>` — and the
+    /// walk skips what the pin skips: a closing tag (1293–1294), a self-closing
+    /// one (1297–1298), and an uppercase `<UUID>`, which is the SOP
+    /// serializer's spelling and not `uuidB` (1296). Without this test the only
+    /// `OS_MATERIAL` data the suite feeds is `b"<Material/>"`, which names
+    /// nothing, so a scanner that gathered no id at all would leave every test
+    /// green.
+    #[test]
+    fn a_material_assets_uuid_elements_are_gathered_as_textures() {
+        let held = id(0xd1);
+        let queued = id(0xd2);
+        // The uppercase element carries an id of its own, not `held`'s: a walk
+        // that gathered the same id twice leaves one entry either way, so with
+        // one id in both spellings the test could not tell a walk that read
+        // `uuidB` from one that read `UUID` as well. That is what the first
+        // version of this test did, and the mutation that widened the prefix
+        // test passed it green.
+        let upper = id(0xd3);
+        let data = format!(
+            "<llsd><map><key>texture_id</key><uuid>{held}</uuid>\
+             <key>spelling</key><UUID>{upper}</UUID><key>none</key><uuid/>\
+             </map></llsd>"
+        );
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_inspection(queued);
+        let mut source = |asked: Uuid| match asked {
+            x if x == queued => Some(AssetData {
+                type_code: OS_MATERIAL,
+                data: data.as_bytes().to_vec(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        // The queued id first, with the type the source answered (594–595),
+        // then the one the walk read out of its bytes. `upper` is not in the
+        // list: `uuidB` (1296) is the lowercase spelling, so a walk that read
+        // the SOP one as well gathers a third entry and reddens this.
+        assert_eq!(
+            gatherer.gathered(),
+            &[(queued, OS_MATERIAL), (held, TEXTURE)][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert!(gatherer.complete());
+    }
+
     /// `AssetsRequest.Execute` (118–198): the members in gather order, the
     /// not-found list, and the unrecognized-type record.
     #[test]
@@ -2075,7 +2147,11 @@ mod tests {
             }),
             _ => None,
         };
-        let (members, write) = request_assets(&gathered, &mut source);
+        // The gather holds no failed id here, and the count the caller passes
+        // is the pin's `m_previousErrorsCount` (102, 109) whatever it is: this
+        // one passes 2 so the field is proved to carry it rather than to be
+        // overwritten by the default.
+        let (members, write) = request_assets(&gathered, 2, &mut source);
 
         // The source answers the second and the third and not the first, so
         // the first is the not-found one and the members follow the gather
@@ -2088,6 +2164,10 @@ mod tests {
         assert_eq!(write.not_found, vec![first]);
         assert_eq!(write.assets_written, 2);
         assert_eq!(write.unrecognized, vec![third]);
+        // `m_previousErrorsCount` (109) carries the caller's count into the
+        // term `Execute` adds at 186, so the closing line's total is the
+        // gather's failed ids plus this one's.
+        assert_eq!(write.previous_errors, 2);
     }
 
     /// The `assets/` member's extension comes from the fetched asset's own
@@ -2112,7 +2192,7 @@ mod tests {
             }),
             _ => None,
         };
-        let (members, write) = request_assets(&gathered, &mut source);
+        let (members, write) = request_assets(&gathered, 0, &mut source);
 
         // The gathered SOUND id answers a Texture asset: the member is named
         // by the fetched type, and `SavedAsset` carries it.

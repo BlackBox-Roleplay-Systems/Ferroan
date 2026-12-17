@@ -87,7 +87,7 @@ pub use save::{
 };
 pub use save_assets::{
     AssetData, AssetReport, AssetWrite, SavedAsset, UuidGatherer, asset_member_id,
-    asset_member_path, request_assets,
+    asset_member_path, asset_naming, request_assets,
 };
 pub use save_bodies::{
     ArchiveCandidate, ArchivePermissions, PermissionClass, archivable, can_archive_object,
