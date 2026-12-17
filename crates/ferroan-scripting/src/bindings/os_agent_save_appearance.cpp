@@ -23,7 +23,7 @@
 // handler.
 //
 // The first argument is the pin's `key avatarKey` (`Defaults.cs` 6859's
-// `VarType.Key`, `slua-patch/ossl-builtins.txt` 378-379) and rides the scene
+// `VarType.Key`, `slua-patch/ossl-builtins.txt` 437-438) and rides the scene
 // key reader, so a key object answers its text and a string or an LSL-mode key
 // answers as it is — which is what `ConvToString` gives the pin's body, and
 // what `UUID.TryParse` at `LSLSystemAPI.cs` 12201 then reads. The second is the

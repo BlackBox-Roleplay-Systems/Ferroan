@@ -101,9 +101,10 @@ const OWNER_NOT_IN_REGION: &str = "osOwnerSaveAppearance: Owner not in region";
 const NO_SUCH_AGENT: &str = "osAgentSaveAppearance: no such agent in this region";
 
 /// The gate's refusals, each the pin's thrown text: the two threat levels' — the
-/// two spaces after "denied" are the pin's (`OsslGate.cs` 553) — the
+/// two spaces after "denied" are the pin's (`OsslGate.cs` 211) — the
 /// per-function line's, the estate-form line's bare one, and the master switch's
-/// with the upstream "funtions" typo (`OsslGate.cs` 484, 525, 560, 610).
+/// with the upstream "funtions" typo (`OsslGate.cs` 213, 241 and, for its two
+/// `Check` overloads, 118 and 124).
 const AGENT_THREAT_REFUSAL: &str = "OSSL Permission Error: osAgentSaveAppearance \
      permission denied.  Allowed threat level is VeryLow but function threat level is VeryHigh";
 const OWNER_THREAT_REFUSAL: &str = "OSSL Permission Error: osOwnerSaveAppearance \

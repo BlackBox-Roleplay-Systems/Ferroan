@@ -22,7 +22,7 @@
 // does not read it; both ids name one handler.
 //
 // The argument is the outfit's name, a string (`Defaults.cs` 5841's
-// `VarType.String`, `slua-patch/ossl-builtins.txt` 234-235), bounded by the
+// `VarType.String`, `slua-patch/ossl-builtins.txt` 293-294), bounded by the
 // engine's own memory account before the bridge copies it and by the text
 // reader's chunk cap here. Unlike `osAgentSaveAppearance` there is no key
 // argument: the owner is the calling prim's owner, which the frame reads off the
