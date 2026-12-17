@@ -45,7 +45,21 @@ mouselook paths, the rest rule and the hold, the linear motor's offset turn,
 the motors carried across a region border, the boat ground drag, the sled's
 slope assist, InWorldz's motor-height rule with its rays hitting and missing,
 and Halcyon's cut of an engine-side velocity spike, and writes
-`fixtures/jolt-file/vehicle-step`. The provider path
+`fixtures/jolt-file/vehicle-step`. Its hover-flag cases (Q163, P3.21a) inject the
+pin's own course heights, `Course.Ground` 25 m and `Course.Water` 20 m
+(`Harness.cs` 385-389), set the four hover flags and the hover parameters through
+the controller's own processors, and record the target the pin's private
+`HoverTarget` computes — read by reflection, as the torque case reads
+`AddTorqueImpulse` — beside each run's final state, so the replay compares the
+port's own choice of height with the pin's and not with a transcribed number.
+They are the four flags, the both-set pair, the global height winning over both,
+`HOVER_UP_ONLY` above and below its height, the row's named critically damped
+settle at the pin's own numbers — its 25.52 m start is `AddBoxOnGround`'s box
+centre, `Harness.cs` 599-603, which the fixture's `source` line records beside
+385-389 — and InWorldz's two. Every case keeps its body
+above the injected terrain: the pin's `BeginUpdate` ground-penetration lift
+(`VehicleController.cs` 1062-1088) samples it before the hover does and answers
+for the hover when a body is under it. The provider path
 is not recorded: its `OnStep` needs the engine's native `StepBody`, which is
 not built; the `vehicle_body.rs` unit tests log the ordered reads and the
 write-back of one whole collision step instead.
