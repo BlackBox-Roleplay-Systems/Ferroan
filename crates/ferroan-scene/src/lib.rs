@@ -163,6 +163,7 @@ mod store;
 mod stored_scene;
 mod terrain_brush;
 pub mod terrain_handshake;
+pub mod terrain_image;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
