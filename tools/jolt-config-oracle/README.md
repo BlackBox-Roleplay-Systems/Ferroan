@@ -34,7 +34,15 @@ mirrored, a 64×64 sphere, a 128×128 torus and a missing image, and writes
 clone with the same package reference and its sculpt bytes did not move).
 Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
-`fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
+`fixtures/jolt-file/crossing`. The vehicle variant (Q204) calls `CrossingFailure`
+on a prim whose `_vehicle` is the split-test rig's controller and writes
+`motor-stop.txt`: the controller's words before the call, after it and after the
+host's next Update, for a deferred host, a host that does not defer, an InWorldz
+car banked by its roll and a prim that is not crossing. The recording backend
+accepts the ordinary restore's own body calls under its crossing flag, and the
+vehicle restore's additional ones (friction-min, allow-sleeping, continuous
+collision, activation) under a vehicle-restore flag only the vehicle capture
+sets, so the ordinary crossing capture keeps throwing on them. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.
 It calls the pinned `VehicleController` step path through the split-test rig,
 with the body reads and writes logged in order, and the saved vehicle's two
@@ -44,7 +52,11 @@ fall-through, InWorldz's hover law, the vertical attractor with banking, both
 mouselook paths, the rest rule and the hold, the linear motor's offset turn,
 the motors carried across a region border, the boat ground drag, the sled's
 slope assist, InWorldz's motor-height rule with its rays hitting and missing,
-and Halcyon's cut of an engine-side velocity spike, and writes
+Halcyon's cut of an engine-side velocity spike, and the failed crossing's motor
+stop in the pin's own state-queue orderings — the queued stop reported off at
+once and landed at the next Update, the stop that acts at once, the motor set
+that runs after a queued stop, the motor set a queued stop drops, and the
+banking pair an InWorldz car's stop zeroes — and writes
 `fixtures/jolt-file/vehicle-step`. Its hover-flag cases (Q163, P3.21a) inject the
 pin's own course heights, `Course.Ground` 25 m and `Course.Water` 20 m
 (`Harness.cs` 385-389), set the four hover flags and the hover parameters through
@@ -82,6 +94,11 @@ It calls the pinned `AvatarStatus` through `HandleJoltConsole` over real
 cast, and writes `fixtures/jolt-file/avatar-status`: the console text and
 the per-avatar `RayCast` log, including the one cast the `!nan` gate at
 826 skips.
+It calls the pinned `VehicleStatus` through `HandleJoltConsole` over prims
+whose controllers the pin's own constructor built over a counting mirror
+body, and writes `fixtures/jolt-file/vehicle-status`: the console text and
+the prim, controller and water state the handler read. The handler makes no
+backend call and touches no body, and the capture fails if either happens.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
