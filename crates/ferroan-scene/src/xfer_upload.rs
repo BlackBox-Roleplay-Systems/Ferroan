@@ -113,15 +113,25 @@ pub const LAST_PACKET: u32 = 0x8000_0000;
 /// `upload filename` parameter (`LLClientView.cs` 11252-11255), whose own
 /// `Parameter` field is also a `Variable 1`, so 255 bytes is the widest name
 /// that can arrive. One of those goes out under a length byte of 0 with all
-/// 256 bytes behind it; TB397 records that and Ferroan's refusal instead.
+/// 256 bytes behind it; TB394 records that and Ferroan's refusal instead.
 pub const MAX_NAME_BYTES: usize = 254;
 
 /// The largest file one upload may assemble, in bytes (Ferroan's own ceiling
-/// on the caller's maximum). The pin's own caller caps a terrain file at
-/// `MaxTerrainFileSize()` (`EstateManagementModule.cs` 1799-1803), which for
-/// the largest region is `13 * 256 * 256 + 65536` = 917,504 bytes; the
-/// `16L << 20` in that expression is the same 16 MiB this ceiling uses.
-pub const MAX_UPLOAD_BYTES: i64 = 16 * 1024 * 1024;
+/// on the caller's maximum).
+///
+/// The ceiling is the largest figure the pin's own caller can produce, so a
+/// legitimate upload is never refused by it: `MaxTerrainFileSize()`
+/// (`EstateManagementModule.cs` 1799-1803) is
+/// `max(13 * RegionSizeX * RegionSizeY, 16L << 20) + 65536`, and `RegionInfo`
+/// clamps a region to `Constants.MaximumRegionSize`, 4096 (`Constants.cs` 49,
+/// `RegionInfo.cs` 799-805), which gives `13 * 4096 * 4096 + 65536` =
+/// 218,169,344. The `16L << 20` term is the floor of that expression, not its
+/// ceiling: every square region up to 1136 on a side lands on it, so a ceiling below
+/// 16,842,752 would refuse the figure the pin's own caller passes for an
+/// ordinary 256-square region and no upload could ever begin. A maximum above
+/// this one is refused and reports `xfer-upload.max-bytes` rather than asking
+/// for a buffer of that size.
+pub const MAX_UPLOAD_BYTES: i64 = 13 * 4096 * 4096 + 65536;
 
 /// The diagnostics route every bound in this module reports on.
 const ROUTE: &str = "scene";
@@ -832,12 +842,38 @@ mod tests {
     /// ([fixtures/xfer-upload](../../../fixtures/xfer-upload/README.md)).
     #[test]
     fn the_id_source_counts_from_the_pins_seed_and_wraps() {
+        // The literal and not [`FIRST_XFER_ID`]: a test that read the constant
+        // back would still pass with the seed changed, and the recording's
+        // first ask carries 5000 from `Util.cs` 159.
         let mut source = XferIdSource::default();
-        assert_eq!(source.next(), FIRST_XFER_ID);
-        assert_eq!(source.next(), FIRST_XFER_ID + 1);
+        assert_eq!(source.next(), 5000);
+        assert_eq!(source.next(), 5001);
         let mut top = XferIdSource(u32::MAX);
         assert_eq!(top.next(), u64::from(u32::MAX));
         assert_eq!(top.next(), 0);
+    }
+
+    /// The ceiling is the largest figure the pin's own caller can produce, so
+    /// it refuses nothing legitimate and still refuses a mis-read setting.
+    /// Both numbers come from the pin, not from [`MAX_UPLOAD_BYTES`]:
+    /// `Constants.MaximumRegionSize` 4096 (`Constants.cs` 49, clamped at
+    /// `RegionInfo.cs` 799-805), 13 bytes a point and the 65536
+    /// `MaxTerrainFileSize()` always adds (`EstateManagementModule.cs`
+    /// 1801-1802), and the floor of that expression for an ordinary region.
+    #[test]
+    fn the_ceiling_is_the_largest_figure_the_pins_caller_produces() {
+        const BYTES_PER_POINT: i64 = 13;
+        const MAXIMUM_REGION_SIZE: i64 = 4096;
+        const ALWAYS_ADDED: i64 = 65536;
+        let largest = BYTES_PER_POINT * MAXIMUM_REGION_SIZE * MAXIMUM_REGION_SIZE + ALWAYS_ADDED;
+        assert_eq!(largest, 218_169_344);
+        assert_eq!(MAX_UPLOAD_BYTES, largest);
+        assert!(XferUpload::begin("t.raw", largest).is_ok());
+        assert!(XferUpload::begin("t.raw", largest + 1).is_err());
+        // The floor of the expression, which is what an ordinary region gets.
+        let ordinary = (16 * 1024 * 1024) + ALWAYS_ADDED;
+        assert_eq!(ordinary, 16_842_752);
+        assert!(XferUpload::begin("t.raw", ordinary).is_ok());
     }
 
     /// The order is the packet's: a packet 1 that arrives before its packet 0

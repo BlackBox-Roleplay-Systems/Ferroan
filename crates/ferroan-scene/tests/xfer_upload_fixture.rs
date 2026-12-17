@@ -42,7 +42,9 @@
 use ferroan_protocol::msgs::{AbortXfer, ConfirmXferPacket, RequestXfer, SendXferPacket};
 use ferroan_protocol::packet::{self, PacketFlags, build_raw};
 use ferroan_protocol::{Msg, build_packet};
-use ferroan_scene::xfer_upload::{Refusal, UploadedFile, XferUpload, XferUploadReply};
+use ferroan_scene::xfer_upload::{
+    Refusal, UploadedFile, XferIdSource, XferUpload, XferUploadReply,
+};
 use serde_json::Value;
 
 const FIXTURE: &str = include_str!("../../../fixtures/xfer-upload/observations.json");
@@ -75,19 +77,40 @@ fn the_xfer_upload_replays_branch_for_branch_datagram_for_datagram_and_state_for
     let cases = document["cases"].as_array().expect("the cases");
     assert_eq!(cases.len(), CASE_COUNT, "every case replayed");
 
+    // The pin's process counter and Ferroan's agree on the seed. The recorded
+    // id is the authority here, not the constant: `Util.cs` 159 seeds the
+    // counter at 5000 and the recording's first ask carries what the pin
+    // actually took, so a changed [`XferIdSource`] fails against the pin's own
+    // bytes rather than against itself.
+    let first_case = &cases[0];
+    let first_steps = first_case["steps"]
+        .as_array()
+        .expect("the first case's steps");
+    let first_step = first_steps.first().expect("the first step");
+    assert_eq!(
+        first_step["op"].as_str(),
+        Some("ask"),
+        "every case opens with the ask"
+    );
+    assert_eq!(
+        first_step["id"].as_u64(),
+        Some(XferIdSource::default().next()),
+        "the seed the pin's counter starts at"
+    );
+
     for case in cases {
         let name = case["name"].as_str().expect("a case name");
         let steps = case["steps"]
             .as_array()
             .unwrap_or_else(|| panic!("{name}: the case carries no steps"));
         assert!(!steps.is_empty(), "{name}: the case carries no steps");
-        replay(name, case, steps);
+        replay(name, steps);
     }
 }
 
 /// One case: the caller's place holding one upload, each step driving it and
 /// comparing what the pin did.
-fn replay(name: &str, case: &Value, steps: &[Value]) {
+fn replay(name: &str, steps: &[Value]) {
     let mut slot: Option<XferUpload> = None;
     for (index, step) in steps.iter().enumerate() {
         let where_ = format!(
@@ -173,8 +196,6 @@ fn replay(name: &str, case: &Value, steps: &[Value]) {
             other => panic!("{where_}: unknown op {other}"),
         }
     }
-    // The last step of every case leaves the recording's own view of the place.
-    let _ = case;
 }
 
 /// One message the pin would have framed, named so a mismatch says which.
