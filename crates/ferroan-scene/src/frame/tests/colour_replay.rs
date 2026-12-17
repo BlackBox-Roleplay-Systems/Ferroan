@@ -846,7 +846,7 @@ fn offered_fulls(frame: &TerrainFrame, feed: &ViewerFeed, call: SceneCall) -> Ve
                 panic!("a write left the viewer holding a probe, not a full update")
             }
             ViewerUpdate::Kill { .. } => panic!("a write left the viewer holding a kill"),
-            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {
                 panic!("a write left the viewer holding a terse block")
             }
         }
