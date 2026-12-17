@@ -93,6 +93,7 @@ pub mod buy;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
+mod collision_filter;
 mod compress;
 mod compressed_update;
 pub mod create_update;
