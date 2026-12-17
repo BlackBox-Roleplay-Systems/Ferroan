@@ -46496,6 +46496,7 @@ mod tests {
                 link_root: local,
                 friction: 0.6,
                 restitution: 0.5,
+                rotation_axis_locks: 0,
             };
             // A non-physical part is placed on the static layer, as the frame
             // places it (`place_prim`'s `JoltPrim.BodyLayer`), and a script's
@@ -46609,6 +46610,7 @@ mod tests {
                 link_root: local,
                 friction: 0.6,
                 restitution: 0.5,
+                rotation_axis_locks: 0,
             };
             assert_eq!(
                 scene.sync_prims(&[], &[prim([64.5, 64.5, 40.0])]),
