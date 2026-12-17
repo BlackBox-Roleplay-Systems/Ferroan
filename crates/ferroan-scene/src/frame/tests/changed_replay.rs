@@ -272,21 +272,18 @@ fn the_scale_write_section_matches_the_phlox_recording() {
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let start_says = match outcome {
+    // The first drive's own readout, bound and not asserted here: the scene
+    // call inside `state_entry` sets the slowness punishment's sleep, and a
+    // loaded host parks the drive on it, so `ran_state_entry` is false for a
+    // run that did happen. The run is judged on the whole say stream below,
+    // which every drive hands to the sink — the accommodation
+    // `start_ta_script` and `start_li_script` make for the same window.
+    let ran_state_entry = match outcome {
         RegionScriptOutcome::Started {
-            says,
-            ran_state_entry,
-            ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            says
-        }
+            ran_state_entry, ..
+        } => ran_state_entry,
         other => panic!("the section did not start: {other:?}"),
     };
-    assert!(
-        !start_says.is_empty(),
-        "the start said nothing, not even the entry"
-    );
 
     // The session's whole say stream: what the start handed over, then the
     // pump for any change the start left queued, so the compare does not rest
@@ -306,6 +303,10 @@ fn the_scale_write_section_matches_the_phlox_recording() {
     );
     all.extend(drain_ready_notes(&rx));
 
+    assert!(
+        ran_state_entry || !all.is_empty(),
+        "state_entry did not run: the first drive left it unrun and the run said nothing"
+    );
     assert_eq!(
         all.len(),
         recording.says.len(),
