@@ -374,7 +374,7 @@ fn a_region_start_sees_the_phlox_rot_values() {
             assert!(!ran.is_empty(), "the finished start ran no event");
             assert_eq!(
                 ran,
-                vec![RanEvent::StateEntry],
+                vec![(RanEvent::StateEntry, true)],
                 "the ran trace is not the one this start's script defines"
             );
             assert_eq!(ran, start.ran, "the ran note is not the start's own list");

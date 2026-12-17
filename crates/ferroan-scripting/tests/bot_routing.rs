@@ -397,8 +397,10 @@ fn a_bot_call_reaches_the_placeholder() {
             .all(|note| matches!(note, RegionNote::Says(_) | RegionNote::Ran(_))),
         "the start left a note other than says and its ran events: {notes:?}"
     );
-    // The ran events are the state entry alone: the two `bot*` calls sit inside
-    // it, neither stops the script, and the fixture carries no other handler.
+    // The ran events are the state entry alone, run to completion (the flag
+    // this row's ran shape carries beside each event): the two `bot*` calls
+    // sit inside it, neither stops the script, and the fixture carries no
+    // other handler.
     assert_eq!(
         notes
             .iter()
@@ -407,7 +409,7 @@ fn a_bot_call_reaches_the_placeholder() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the start's ran events are not the state entry alone: {notes:?}"
     );
     worker.stop().unwrap();
