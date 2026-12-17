@@ -17774,8 +17774,11 @@ impl Scene {
     /// the comment there being Halcyon's "the sides of every prim the link
     /// number selects". A link number past the group's part count selects
     /// nothing and so answers 0. The sum is saturating: every part contributes
-    /// at most nine and the group is bounded by the region's object cap, so the
-    /// pin's wrapping `+=` cannot be reached.
+    /// at most nine and the group is bounded by the region's object cap —
+    /// `region.objects`, the hard 100,000-prim cap of
+    /// `docs/limits/region.objects.md`, recorded under D42 and enforced in
+    /// `objects.rs` and `stored_scene.rs` — so nine times the cap is 900,000,
+    /// far below `i32::MAX`, and the pin's wrapping `+=` cannot be reached.
     fn scene_get_link_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return SceneAnswer::Value(SceneValue::Int(0));
