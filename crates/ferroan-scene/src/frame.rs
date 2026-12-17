@@ -1014,11 +1014,12 @@ pub struct Seat {
 /// row's own evidence carries one presence, where the two orders agree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresenceRow {
-    /// `ScenePresence.Name` (1203): `"{Firstname} {Lastname}"`. A presence with
-    /// neither look — a view child seated before any attach — is empty, as the
-    /// pin's own `Name` would log its empty parts.
+    /// `ScenePresence.Name` (1202): `"{Firstname} {Lastname}"`, the two parts
+    /// read off the controlling client at 1200–1201. A presence whose two parts
+    /// are both empty — a view child seated before any attach — is named by a
+    /// single space, which is what that format leaves between them.
     pub name: String,
-    /// `ScenePresence.UUID` (`m_uuid`, the client's `AgentId`, 1204).
+    /// `ScenePresence.UUID` (`m_uuid`, the client's `AgentId`, 1203).
     pub uuid: Uuid,
     /// `ScenePresence.PresenceType` (130–137), whose `.ToString()` the reply
     /// spells `User` or `Npc`.
@@ -10302,16 +10303,15 @@ fn place_teleport(map: Option<&Heightmap>, request: &LocalTeleport) -> [f32; 3] 
     position
 }
 
-/// `ScenePresence.Name` (1203), `String.Format("{0} {1}", Firstname, Lastname)`.
-/// A presence that holds no look at all keeps the empty text
-/// [`Scene::presence_name`] has always logged for it rather than the single
-/// space the format would otherwise leave between two empty parts.
+/// `ScenePresence.Name` (1202), `String.Format("{0} {1}", Firstname, Lastname)`.
+/// Both parts are always there — the pin reads them off the controlling client at
+/// construction (1200–1201) — so a presence whose two parts are both empty is
+/// named by a single space, which is what the format leaves and what
+/// [`Scene::presence_name`] has always returned for a seat or a viewer look. The
+/// empty text belongs to the one case the format does not reach: a presence that
+/// holds no look at all, which [`Scene::presence_name_parts`] answers `None` for.
 fn joined_name(first: &str, last: &str) -> String {
-    if first.is_empty() && last.is_empty() {
-        String::new()
-    } else {
-        format!("{first} {last}")
-    }
+    format!("{first} {last}")
 }
 
 fn flatten_look(mut look_at: [f32; 3]) -> [f32; 3] {
@@ -14166,30 +14166,33 @@ impl Scene {
     /// The name the collision refusal logs (`NPCModule.cs` 173–174's
     /// `existing.Name`): the seat's look or the viewer's look, as the pin's
     /// `ScenePresence.Name` is the client's first and last
-    /// (`ScenePresence.cs` 1200–1203). A presence with neither look — a view
-    /// child seated before any attach — logs empty, as the pin's `Name` would
-    /// log its own empty parts.
+    /// (`ScenePresence.cs` 1200–1202). A presence with neither look — a view
+    /// child seated before any attach — logs empty; the pin has no such presence,
+    /// every `ScenePresence` taking its two parts off a controlling client at
+    /// 1200–1201, so there is no pin answer for the case and the empty text this
+    /// path has always logged is kept.
     fn presence_name(&self, agent: Uuid, avatar: &Avatar) -> String {
-        let (first, last) = self.presence_name_parts(agent, avatar);
-        joined_name(&first, &last)
+        match self.presence_name_parts(agent, avatar) {
+            Some((first, last)) => joined_name(&first, &last),
+            None => String::new(),
+        }
     }
 
-    /// The two parts [`Self::presence_name`] joins, which
-    /// `SceneGraph.GetScenePresence(firstName, lastName)` (1027–1037) compares
-    /// as separate parts and the remote admin's agent list spells out (Q693).
-    /// The same two sources in the same order: the NPC seat's look, then the
-    /// viewer's link look, then empty for a presence that has neither.
-    fn presence_name_parts(&self, agent: Uuid, avatar: &Avatar) -> (String, String) {
+    /// The two parts [`Self::presence_name`] joins, or `None` for a presence that
+    /// holds no look at all. `SceneGraph.GetScenePresence(firstName, lastName)`
+    /// (1027–1037) compares the parts separately and the remote admin's agent
+    /// list spells them out (Q693). The same two sources in the same order: the
+    /// NPC seat's look, then the viewer's link look.
+    fn presence_name_parts(&self, agent: Uuid, avatar: &Avatar) -> Option<(String, String)> {
         if let Some(seat) = &avatar.npc {
-            return (seat.look.first_name.clone(), seat.look.last_name.clone());
+            return Some((seat.look.first_name.clone(), seat.look.last_name.clone()));
         }
-        if let Some(viewer) = self.viewers.get(&agent) {
-            return (
+        self.viewers.get(&agent).map(|viewer| {
+            (
                 viewer.link.look.first_name.clone(),
                 viewer.link.look.last_name.clone(),
-            );
-        }
-        (String::new(), String::new())
+            )
+        })
     }
 
     /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no collision
@@ -17901,7 +17904,11 @@ impl Scene {
             .presences
             .iter()
             .map(|(agent, avatar)| {
-                let (first, last) = self.presence_name_parts(*agent, avatar);
+                // A row is a presence the pin would hold a `ScenePresence` for,
+                // and that always takes its two parts off a controlling client
+                // (1200–1201), so the no-look case answers the format's own
+                // single space rather than a text the pin has no answer for.
+                let (first, last) = self.presence_name_parts(*agent, avatar).unwrap_or_default();
                 PresenceRow {
                     name: joined_name(&first, &last),
                     uuid: *agent,
