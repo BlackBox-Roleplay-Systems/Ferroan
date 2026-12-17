@@ -484,6 +484,9 @@ mod tests {
             paused: true,
             lane_parked: false,
             ran: Vec::new(),
+            reset: false,
+            timer_carried: false,
+            listens: 0,
             head_outcome: ferroan_scripting::HeadOutcome::Stays,
             timer_request: None,
         };

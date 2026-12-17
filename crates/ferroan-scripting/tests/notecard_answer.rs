@@ -201,7 +201,12 @@ impl Run {
                     }
                 }
                 RegionNote::Ran(ran) => {
-                    for event in ran {
+                    // Q245 gave the trace its second field, whether the event
+                    // ran or the pin dropped it. This run asserts the names the
+                    // pin's own trace spells and nothing else, so it reads the
+                    // first field and leaves the second to the rows that do
+                    // assert it (`reset_run.rs`, `timer_run.rs`).
+                    for (event, _ran_or_dropped) in ran {
                         self.ran.push(format!("{event}"));
                     }
                 }
