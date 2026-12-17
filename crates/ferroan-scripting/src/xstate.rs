@@ -63,6 +63,15 @@
 //! and the start runs without the document, as the pin's fresh default start
 //! does.
 //!
+//! One document is the exception (P4.15): a Phlox carried-state envelope,
+//! `<State Engine="InWorldz.Phlox" ... Version="1">` around the engine's
+//! protobuf (`PhloxEngine.cs` 1665-1689, 1702-1715). Ferroan ports neither the Phlox
+//! engine nor its state format, so [`DocumentError::PhloxEnvelope`] refuses
+//! the start itself — the report names the item and the engine under
+//! [`PHLOX_ENVELOPE_ROUTE`], and the script is neither reset nor started
+//! empty — while a YEngine snapshot is P4.24a through P4.24e's document, not
+//! a refusal of this row.
+//!
 //! Two bounds are Ferroan's own, reported through their limit ids and listed
 //! in `docs/LIMITS.md`: the document's bytes and its nesting depth. The pin
 //! bounds neither, and a document past a bound is a refusal the pin does not
@@ -78,8 +87,9 @@ use xml::common::XmlVersion;
 use xml::reader::{ParserConfig, XmlEvent};
 
 use ferroan_diag::{
-    Kind, SCRIPT_DOCUMENT_BYTES, SCRIPT_DOCUMENT_DEPTH, SCRIPT_SNAPSHOT_BYTES, refuse,
+    Kind, SCRIPT_DOCUMENT_BYTES, SCRIPT_DOCUMENT_DEPTH, SCRIPT_SNAPSHOT_BYTES, log_boundary, refuse,
 };
+use uuid::Uuid;
 
 use crate::functions::omv;
 use crate::object::Global;
@@ -121,6 +131,49 @@ const XSL_LIST: &str = "OpenSim.Region.ScriptEngine.Shared.LSL_Types+list";
 /// `ToString()` (`XMRInstCtor.cs` 939-946).
 const UUID_ZERO: &str = "00000000-0000-0000-0000-000000000000";
 
+/// The engine name a Phlox carried-state envelope carries:
+/// `PhloxEngineHeader.PhloxName` (`PhloxEngineHeader.cs` 69), written into
+/// the `Engine` attribute by `PhloxEngine.CarriedStateXml`
+/// (`PhloxEngine.cs` 1702-1715), the writer `GetXMLState` answers with
+/// (1665-1689). The pin's `SetXMLState` compares the attribute ordinally
+/// against this one name (1723-1762); the first-line `Phlox` alias is a
+/// header rule and no envelope carries it.
+const PHLOX_ENVELOPE_ENGINE: &str = "InWorldz.Phlox";
+
+/// The route the Phlox envelope refusal is reported under. It is not a
+/// catalog id, so it has no `docs/LIMITS.md` row, the same as
+/// [`crate::state_doc::SNAPSHOT_FRAMES_ROUTE`] and
+/// [`crate::routing::YENGINE_ONLY_ROUTE`].
+pub const PHLOX_ENVELOPE_ROUTE: &str = "script.phlox-envelope";
+
+/// A refused Phlox carried-state envelope, as reported: the item it names
+/// and the line the report carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvelopeRefusal {
+    /// The item the refused envelope belongs to.
+    pub item: Uuid,
+    /// The route the report went out under, [`PHLOX_ENVELOPE_ROUTE`].
+    pub route: &'static str,
+    /// The message `log_boundary` received.
+    pub message: String,
+}
+
+/// Report the Phlox envelope refusal for `item` and return it, the way
+/// [`crate::state_doc`] reports a refused snapshot's stack frames: one line
+/// naming the item and the engine, and the script is not reset and is not
+/// started empty (P4.15).
+pub(crate) fn refuse_phlox_envelope(item: Uuid) -> EnvelopeRefusal {
+    let message = format!(
+        "item={item} engine={PHLOX_ENVELOPE_ENGINE}: the carried state is a Phlox protobuf envelope and Ferroan does not port the Phlox engine; the script is not reset and is not started empty; keep the object on a C# region until its state converts"
+    );
+    log_boundary(PHLOX_ENVELOPE_ROUTE, &message);
+    EnvelopeRefusal {
+        item,
+        route: PHLOX_ENVELOPE_ROUTE,
+        message,
+    }
+}
+
 /// Why the pin's reader would have failed the document.
 ///
 /// [`DocumentError::Form`] is a refusal `SetXMLState` makes before the
@@ -142,6 +195,14 @@ pub enum DocumentError {
         /// The limit id the refusal reported.
         id: &'static str,
     },
+    /// The document is a Phlox carried-state envelope: `<State
+    /// Engine="InWorldz.Phlox" ... Version="1">` around one base64 child of
+    /// the engine's protobuf (`PhloxEngine.cs` 1665-1689, 1702-1715). Ferroan does not
+    /// port the Phlox engine, so this refusal is not a form refusal the
+    /// start falls back from: the report names the item and the engine under
+    /// [`PHLOX_ENVELOPE_ROUTE`], and the script is neither reset nor started
+    /// empty (P4.15).
+    PhloxEnvelope,
 }
 
 impl core::fmt::Display for DocumentError {
@@ -150,6 +211,9 @@ impl core::fmt::Display for DocumentError {
             Self::Form(message) => write!(f, "the state document's form was refused: {message}"),
             Self::Decode(message) => write!(f, "the state document failed to decode: {message}"),
             Self::Bound { id } => write!(f, "limit {id}"),
+            Self::PhloxEnvelope => {
+                write!(f, "the state document is a Phlox carried-state envelope")
+            }
         }
     }
 }
@@ -354,6 +418,19 @@ pub fn plan_document(
     let engine = root
         .attr("Engine")
         .ok_or_else(|| DocumentError::Form("<State> lacks the Engine attribute".to_owned()))?;
+    // P4.15: Phlox's carried-state envelope comes first. The pin's Phlox
+    // engine writes `<State Engine="InWorldz.Phlox" UUID Asset Version="1">`
+    // around its protobuf state (`PhloxEngine.cs` 1665-1689, 1702-1715), and its
+    // `SetXMLState` takes no other engine's document (1723-1762); Ferroan
+    // ports neither Phlox's VM nor its state format, so the envelope is not
+    // a form refusal the start falls back from — it refuses the start itself,
+    // the report naming the item and the engine, and the script is neither
+    // reset nor started empty. The comparison is the pin's: the one engine
+    // name, ordinally; the first-line `Phlox` alias is a header rule and no
+    // envelope the pin writes carries it.
+    if engine == PHLOX_ENVELOPE_ENGINE {
+        return Err(DocumentError::PhloxEnvelope);
+    }
     if engine != "YEngine" && engine != "XEngine" {
         return Err(DocumentError::Form(format!(
             "<State> Engine is {engine:?}, not this engine's name"
@@ -1758,5 +1835,58 @@ mod tests {
             matches!(error, DocumentError::Form(_)),
             "64 levels should reach the form gate, got {error:?}"
         );
+    }
+
+    #[test]
+    fn the_phlox_gate_refuses_the_envelope_and_only_the_envelope() {
+        // P4.15: the Phlox carried-state envelope — the shape
+        // `PhloxEngine.CarriedStateXml` writes (`PhloxEngine.cs` 1702-1715),
+        // the answer `GetXMLState` gives (1665-1689) — refuses as itself, not
+        // as the form refusal the start falls back from. The Version the pin
+        // writes is "1" (`CarriedStateVersion`, 1640); the gate reads the
+        // Engine attribute alone, so an envelope of another version is still
+        // Phlox state Ferroan cannot run and refuses the same.
+        let envelope = "<State Engine=\"InWorldz.Phlox\" \
+                        UUID=\"00000000-0000-0000-0000-000000000001\" \
+                        Asset=\"00000000-0000-0000-0000-000000000002\" Version=\"1\">\
+                        <ScriptState>aGk=</ScriptState></State>";
+        assert_eq!(
+            plan_document(envelope.as_bytes(), &[], &[]),
+            Err(DocumentError::PhloxEnvelope),
+            "the envelope must refuse as the Phlox envelope"
+        );
+        let versioned = envelope.replace("Version=\"1\"", "Version=\"2\"");
+        assert_eq!(
+            plan_document(versioned.as_bytes(), &[], &[]),
+            Err(DocumentError::PhloxEnvelope),
+            "another envelope version is still Phlox state"
+        );
+
+        // The first-line alias is a header rule (`PhloxEngineHeader.cs` 69-75)
+        // and no envelope the pin writes carries it: it stays the form refusal
+        // the fresh start falls back from, as every other engine name does.
+        let alias = envelope.replace("Engine=\"InWorldz.Phlox\"", "Engine=\"Phlox\"");
+        assert!(
+            matches!(
+                plan_document(alias.as_bytes(), &[], &[]),
+                Err(DocumentError::Form(_))
+            ),
+            "the alias must stay the form refusal"
+        );
+
+        // This engine's own names pass the gate — a YEngine snapshot is
+        // P4.24a through P4.24e's document, not a refusal of this row. The
+        // read goes on past the gate and fails where this row's reader fails:
+        // the envelope's `<ScriptState>` carries no `<Variables>` child.
+        for engine in ["YEngine", "XEngine"] {
+            let own =
+                envelope.replace("Engine=\"InWorldz.Phlox\"", &format!("Engine=\"{engine}\""));
+            let error = plan_document(own.as_bytes(), &[], &[])
+                .expect_err("the envelope without <Variables> still refuses");
+            assert!(
+                !matches!(error, DocumentError::PhloxEnvelope),
+                "{engine} must not be the Phlox envelope refusal, got {error:?}"
+            );
+        }
     }
 }
