@@ -15035,13 +15035,12 @@ impl RegionScene {
         // 826-844, `try_f` 1181-1188) — so this write carries no unbounded
         // or non-finite outside value, and the sled's default 0 is what makes
         // a sled hold a ramp (2788-2791).
-        let override_friction = if crate::vehicle_params::kind_of(code)
-            == crate::vehicle_params::Kind::Sled
-        {
-            Some(self.vehicle_settings.sled_contact_friction)
-        } else {
-            self.vehicle_settings.contact_friction
-        };
+        let override_friction =
+            if crate::vehicle_params::kind_of(code) == crate::vehicle_params::Kind::Sled {
+                Some(self.vehicle_settings.sled_contact_friction)
+            } else {
+                self.vehicle_settings.contact_friction
+            };
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the calls take no ownership of the body or the interface.
@@ -46991,8 +46990,10 @@ mod tests {
             let car_shipped = read(scene);
             // A section that sets `VehicleContactFriction` reaches every other
             // type, the clear first so the registration re-applies it.
-            let mut config = crate::jolt_config::JoltConfig::default();
-            config.vehicle_contact_friction = Some(0.65);
+            let config = crate::jolt_config::JoltConfig {
+                vehicle_contact_friction: Some(0.65),
+                ..Default::default()
+            };
             scene.with_vehicle_settings(
                 crate::vehicle_laws::VehicleSettings::from_config(&config),
                 config.vehicle_ground_gravity_factor,
