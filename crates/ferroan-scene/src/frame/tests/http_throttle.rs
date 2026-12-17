@@ -12,8 +12,8 @@
 //! is the run that produces them.
 //!
 //! [`HTTP_CAPPED_DELAY_MS`] sits behind that one switch at two of the handler's
-//! three reads: the throttle refusal's (`frame.rs` 19083) and the capped start's
-//! (19286). Both are driven here, on and off, through the region-start path the
+//! three reads: the throttle refusal's (`frame.rs` 19123) and the capped start's
+//! (19326). Both are driven here, on and off, through the region-start path the
 //! production start runs and the real bridge, so a handler that dropped a guard
 //! parks 80 ms with the switch off and one that dropped the sleep parks nothing
 //! with it on. The park the switch-on side must answer is the recording's own
@@ -45,7 +45,7 @@
 //! compared the way `notecard_replay.rs` 1792 compares a recorded wake.
 //!
 //! What this does not reach is the handler's first read — the queue-pressure
-//! park at `frame.rs` 19047-19063, which needs a genuinely full queue and the
+//! park at `frame.rs` 19087-19103, which needs a genuinely full queue and the
 //! frame exposes no public post to fill one with. `http_pressure.rs`'s module
 //! doc records that gap and carries `queue_pressure_sleep`'s own readings; with
 //! no script runtime the depth reads `None` and the park is none either way, so
