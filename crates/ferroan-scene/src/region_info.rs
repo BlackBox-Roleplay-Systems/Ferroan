@@ -812,6 +812,29 @@ fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
+/// The scene state one `setregiondebug` request leaves behind (Q741): the
+/// three stored disable flags of `HandleEstateDebugRegionRequest`
+/// (`EstateManagementModule.cs` 1637-1639) and `Scene.ScriptsEnabled` after
+/// 1644 ran. This is what [`crate::TerrainFrame::write_region_debug`] answers
+/// with, and it is the value alone — Ferroan holds no script suspension, so
+/// nothing pauses or resumes when `scripts_enabled` moves.
+///
+/// The physics worker is not in here: `ISceneCommandsModule.SetSceneDebugOptions`
+/// (1646-1656) runs after this and reaches it through
+/// [`crate::TerrainFrame::estate_debug`], which changes the worker only when
+/// the commands module is present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionDebugState {
+    /// `RegionSettings.DisableScripts` (205) after the assignment.
+    pub disable_scripts: bool,
+    /// `RegionSettings.DisableCollisions` (212) after the assignment.
+    pub disable_collisions: bool,
+    /// `RegionSettings.DisablePhysics` (219) after the assignment.
+    pub disable_physics: bool,
+    /// `Scene.ScriptsEnabled` after `!disableScripts` (1644).
+    pub scripts_enabled: bool,
+}
+
 /// `Utils.StringToBytes` with the template's one-byte length: the UTF-8 text
 /// cut on a character boundary at 254 bytes, a U+0000 ending the text before
 /// it is encoded, one NUL appended, and nothing written for an empty field.

@@ -678,8 +678,11 @@ impl TargetDrive {
     ///
     /// Two branches the pin has are not here. A vehicle's rotation target belongs
     /// to the vehicle row, and `_selected` holds the body still in the build tool;
-    /// the placed seam has neither. Axis locks are P3.44 (Q125), so the plan's
-    /// `LockX`, `LockY` and `LockZ` stay false and `Free` is the identity.
+    /// the placed seam has neither. The axis locks are ported in their controls
+    /// (Q125), but the plan the pin fills from the body's lock bools
+    /// (`JoltPrim.AngularTarget.cs` 220–222) carries no `LockX`, `LockY` or
+    /// `LockZ` fields here yet, so `Free` stays the identity
+    /// (`docs/found/Q125.md`).
     fn prepare_angular(
         &mut self,
         pose: TargetPose,
