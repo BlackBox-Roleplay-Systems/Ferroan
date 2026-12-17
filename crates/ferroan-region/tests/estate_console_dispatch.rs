@@ -20,8 +20,9 @@
 //! (`EstateManagementCommands.cs` 89-243 never call `Output`), that a throw
 //! answers the usage line question 19 decided instead of taking the console
 //! down, that the coordinate filter runs against the region the frame
-//! reports rather than against a hand-built one, and that a command body past
-//! the console's own bound is refused before the module is reached (phase 9,
+//! reports rather than against a hand-built one — both of its legs, the match
+//! and the miss, in phase 4 — and that a command body past
+//! the console's own bound is refused before the module is reached (phase 10,
 //! the byte bound the five commands ride and add no copy of their own). The
 //! report's exact text is transcribed here from the pin's format string and
 //! cross-checked against the pin's own answer in the `console` fixture group,
@@ -207,7 +208,7 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
     // ---- phase 2: a short argument answers the usage line, not a failure ----
     // TB219: 168 reads `args[3]` before the length is looked at, so the pin
     // throws. Question 19 answers with the command's usage line and the console
-    // still running, which phases 3 to 7 prove by reusing this one session.
+    // still running, which phases 3 to 8 prove by reusing this one session.
     let answer = say(&client, &base, &id, "set%20water%20height").await;
     assert!(answer.contains("<Result>OK</Result>"), "{answer}");
     let served = drain(&client, &base, &id).await;
@@ -233,7 +234,59 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         "a command aimed at another region queued a write"
     );
 
-    // ---- phase 4: the water height takes a group separator ----
+    // ---- phase 4: the coordinates that match this region ----
+    // 96-99: the pair the frame reports is what the filter compares, so the
+    // command that missed at 1001 1000 in phase 3 writes at 1000 1000, and a y
+    // that misses on its own writes nothing while its x matches. Phase 3 is the
+    // only other coordinate leg the fixture carries and `-1` wildcards in phases
+    // 5 to 8, so without this phase a frame answering the wrong location — or
+    // `set_region_location` no longer feeding the field `Request::EstateConsole`
+    // reads at `frame.rs` 8347 — would pass every test here and in the replay,
+    // which hands `terrain_decision` the fixture's location directly.
+    say(
+        &client,
+        &base,
+        &id,
+        "set%20water%20height%2025%201000%201000",
+    )
+    .await;
+    assert_eq!(
+        drain(&client, &base, &id).await,
+        NOTHING_NEW,
+        "a setter that wrote served a line; the pin's four print nothing"
+    );
+    // `try_recv` and not `recv`: the handler sends the job before it answers, so
+    // `say` has returned only after the send, and a frame that reported the wrong
+    // location must fail this phase and not hold the test open until a harness
+    // timeout did it.
+    match queued
+        .try_recv()
+        .expect("the coordinates that match this region queued no write")
+    {
+        RegionWriteJob::Console(ConsoleWrite::Water { height }) => {
+            assert_eq!(
+                height, 25.0,
+                "the coordinates that match the region did not reach the write"
+            );
+        }
+        _ => panic!("`set water height` queued something that is not a console write"),
+    }
+    // And each half is compared on its own: this one misses while its x matches,
+    // so a filter that tested only the x would queue here.
+    say(
+        &client,
+        &base,
+        &id,
+        "set%20water%20height%2025%201000%201001",
+    )
+    .await;
+    assert_eq!(drain(&client, &base, &id).await, NOTHING_NEW);
+    assert!(
+        matches!(queued.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "a y that misses this region queued a write"
+    );
+
+    // ---- phase 5: the water height takes a group separator ----
     // 177 is `double.Parse`, which takes `1,000` as 1000 (`console parse double
     // [1,000] -> 1000`).
     say(
@@ -255,7 +308,7 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         _ => panic!("`set water height` queued something that is not a console write"),
     }
 
-    // ---- phase 5: the corner refuses the separator the heights take ----
+    // ---- phase 6: the corner refuses the separator the heights take ----
     // 201 is `int.Parse` under `NumberStyles.Integer`, which carries no group
     // separator, so a comma in `<corner>` throws where the same comma in `<min>`
     // is 1000 — the one difference between the command's own three parses that an
@@ -277,7 +330,7 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         "a corner that will not parse queued a write"
     );
 
-    // ---- phase 6: a height that will not parse is the usage line ----
+    // ---- phase 7: a height that will not parse is the usage line ----
     say(
         &client,
         &base,
@@ -292,7 +345,7 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         "a bad height queued a write"
     );
 
-    // ---- phase 7: the same separator in `<min>` queues, and prints nothing ----
+    // ---- phase 8: the same separator in `<min>` queues, and prints nothing ----
     say(
         &client,
         &base,
@@ -311,13 +364,13 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
             assert_eq!(
                 (low, high),
                 (1000.0, 30.0),
-                "phase 5 refused the separator in the corner and this is the same text in the height"
+                "phase 6 refused the separator in the corner and this is the same text in the height"
             );
         }
         _ => panic!("`set terrain heights` queued something that is not a console write"),
     }
 
-    // ---- phase 8: the console is still up after a throw ----
+    // ---- phase 9: the console is still up after a throw ----
     let read = client
         .post(format!("{base}/ReadResponses/{id}"))
         .send()
@@ -330,7 +383,7 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         "the session closed after a throw"
     );
 
-    // ---- phase 9: the command text is bounded before any handler sees it ----
+    // ---- phase 10: the command text is bounded before any handler sees it ----
     // The five handlers take `body: String`, and `DefaultBodyLimit` applies to
     // exactly the `Bytes` and `String` extractors and no other
     // (`crates/ferroan-services/src/asset/http.rs` 85-86 records that), so the
@@ -353,14 +406,14 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
     );
     // The refusal is the bound and not a handler that ran and failed: nothing
     // reached the queue, which is what separates a 413 from the usage line the
-    // throws of phases 2, 5 and 6 answer.
+    // throws of phases 2, 6 and 7 answer.
     assert!(
         matches!(queued.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
         "a refused body still reached the module"
     );
     // And the session is still up, which is the half that matters: a refused
     // body must not cost the operator their session, the way the throws of
-    // phases 2, 5 and 6 did not.
+    // phases 2, 6 and 7 did not.
     let answer = say(&client, &base, &id, "set%20water%20height%2025").await;
     assert!(answer.contains("<Result>OK</Result>"), "{answer}");
 }

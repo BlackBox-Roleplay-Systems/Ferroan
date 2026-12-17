@@ -410,8 +410,21 @@ fn show_estates(console: &EstateConsole, _args: &[&str]) -> String {
         .owner_names
         .as_ref()
         .and_then(|names| names(region.estate.owner))
-        .unwrap_or_else(|| format!("UnknownUMM2 {}", region.estate.owner));
+        .unwrap_or_else(|| unknown_owner_name(region.estate.owner));
     estate_report(&region, &owner)
+}
+
+/// 260's `GetUserName` on the miss leg: what the pin's `UserManagementModule`
+/// answers for an id its user table holds no user for (`UserManagementModule.cs`
+/// 399-404, the `UnknownUMM2` row at 403).
+///
+/// A function of its own so that the fallback text has one source. A test that
+/// spelled `UnknownUMM2 {owner}` beside it would still match the `console`
+/// group's recorded report if this line changed, because the group records what
+/// the C# answered and not what this port answers; the two tests that read this
+/// text call it.
+fn unknown_owner_name(owner: Uuid) -> String {
+    format!("UnknownUMM2 {owner}")
 }
 
 /// The three lines `ShowEstatesCommand`'s `StringBuilder` holds (251-260), with
@@ -800,13 +813,36 @@ mod tests {
     /// 260's unknown leg: the text `UserManagementModule.GetUserName` answers
     /// for an id it holds no user for (`UserManagementModule.cs` 403), which is
     /// what a region with no user-management module prints.
+    ///
+    /// The fallback is compared with the pin's own answer and not with a second
+    /// copy of itself: the group's `console show unknown_owner` row is the text
+    /// the C# printed, so a change to [`unknown_owner_name`] reddens here as well
+    /// as in the replay, which is what a test building its own literal cannot do.
     #[test]
     fn the_owner_name_falls_back_to_the_pins_unknown_text() {
+        let group = console_group();
+        let owner_line = group
+            .iter()
+            .find(|line| line.starts_with("console show owner -> "))
+            .unwrap_or_else(|| panic!("the fixture carries no `console show owner` line"))
+            .clone();
+        let owner = Uuid::parse_str(&field(&owner_line, "console show owner -> ", " name="))
+            .unwrap_or_else(|error| panic!("the fixture's owner uuid: {error}"));
         let mut region = region(1000, 1000);
-        let owner = Uuid::parse_str("00000000-0000-0000-0000-00000000002a").expect("uuid");
         region.estate.owner = owner;
-        let report = estate_report(&region, &format!("UnknownUMM2 {owner}"));
-        assert!(report.contains(&format!("UnknownUMM2 {owner}")), "{report}");
+        let unknown = unknown_owner_name(owner);
+        let row = group
+            .iter()
+            .find(|line| line.starts_with("console show unknown_owner -> "))
+            .unwrap_or_else(|| panic!("the fixture carries no `console show unknown_owner` line"))
+            .clone();
+        let recorded = unescape(&field(&row, " -> ", " calls="));
+        assert!(
+            recorded.contains(&unknown),
+            "the pin answered {recorded:?} and the fallback is {unknown:?}"
+        );
+        let report = estate_report(&region, &unknown);
+        assert!(report.contains(&unknown), "{report}");
         // A seam that answers a name is used as it stands.
         let report = estate_report(&region, "First Last");
         assert!(report.contains("First Last"), "{report}");
@@ -1386,10 +1422,13 @@ mod tests {
             Uuid::parse_str(&owner).unwrap_or_else(|error| panic!("{owner}: {error}"));
 
         // The two legs are different texts, or the two rows would say the same
-        // thing and prove one of them only.
+        // thing and prove one of them only. The miss leg's name comes from
+        // production's own fallback and not from a second copy of its literal, so
+        // a change to that line reddens the comparison against the pin's recorded
+        // report below.
         assert!(!known.contains("UnknownUMM2"), "the hit leg is {known:?}");
         for (label, name) in [
-            ("unknown_owner", format!("UnknownUMM2 {owner}")),
+            ("unknown_owner", unknown_owner_name(region.estate.owner)),
             ("known_owner", known.clone()),
         ] {
             let line = group
