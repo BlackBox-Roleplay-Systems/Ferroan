@@ -91,18 +91,19 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB,
-    SCENE_DETECTED_POS, SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL,
-    SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS,
-    SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME,
-    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
-    SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER,
-    SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI,
-    SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK,
-    SCENE_GET_INERTIA_DATA, SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR,
-    SCENE_GET_INVENTORY_DESC, SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME,
-    SCENE_GET_INVENTORY_NUMBER, SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CHECK_ODE,
+    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
+    SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
+    SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION,
+    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
+    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
+    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
+    SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
+    SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
+    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
+    SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
     SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
     SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
@@ -119,22 +120,22 @@ use ferroan_scripting::scene_ids::{
     SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
     SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
     SCENE_OS_GET_INVENTORY_LAST_OWNER, SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES,
-    SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
-    SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_VEHICLE_FLAGS,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
-    SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM, SCENE_SET_VEHICLE_ROTATION_PARAM,
-    SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
-    SCENE_WHISPER,
+    SCENE_OWNER_SAVE_APPEARANCE, SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
+    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_VEHICLE_FLAGS, SCENE_RENDER_MATERIAL,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM,
+    SCENE_SET_VEHICLE_ROTATION_PARAM, SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM,
+    SCENE_SHOUT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_LOOK_AT, SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT,
+    SCENE_WATER, SCENE_WHISPER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
@@ -6343,9 +6344,10 @@ impl TerrainFrame {
     /// The outfit names saved under one owner (Q631), sorted:
     /// `BotManager.GetBotOutfitsByOwner` (1693–1702) answers the reverse map's
     /// values, which .NET does not order, so Ferroan sorts them and the row
-    /// that lists outfits (P5.47c) compares against the recording. Empty until
-    /// P5.47c's writes land: this row ports the maps and the create's read of
-    /// them, and no production caller stores an outfit yet.
+    /// that lists outfits (P5.47c) compares against the recording. Q631 ported
+    /// the maps and the create's read of them; Q515's two `os*SaveAppearance`
+    /// doors are the first production caller that writes, so this is no longer
+    /// empty on its own and a region that ran a save script answers names here.
     pub fn bot_outfit_names(&self, owner: Uuid) -> Result<Pending<Vec<String>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::BotOutfits { owner, reply })?;
@@ -17405,6 +17407,30 @@ impl Scene {
                     self.scene_make_notecard(call, true)
                 })
             }
+            // The two `osAgentSaveAppearance` forms share the pin's one gate
+            // name and threat level — `OsslCheck(TlVeryHigh,
+            // "osAgentSaveAppearance")` at `LSLSystemAPI.cs` 12200 for both, the
+            // two-argument body only delegating to the three-argument one with
+            // `includeHuds` 1 (12195) — and one handler: the integer the
+            // three-argument form carries is accepted and not applied (12197),
+            // so both ids answer the same way.
+            // Both run [`Self::scene_gate`] and the body after it rather than
+            // `scene_gated`'s closure, because the write needs the frame mutably.
+            SCENE_AGENT_SAVE_APPEARANCE | SCENE_AGENT_SAVE_APPEARANCE_HUDS => {
+                match self.scene_gate(ThreatLevel::VeryHigh, "osAgentSaveAppearance") {
+                    Ok(()) => self.scene_agent_save_appearance(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
+            // The same for the two `osOwnerSaveAppearance` forms, under the pin's
+            // `OsslCheck(TlHigh, "osOwnerSaveAppearance")` (13265 for both, the
+            // one-argument body delegating with `includeHuds` 1 at 13260).
+            SCENE_OWNER_SAVE_APPEARANCE | SCENE_OWNER_SAVE_APPEARANCE_HUDS => {
+                match self.scene_gate(ThreatLevel::High, "osOwnerSaveAppearance") {
+                    Ok(()) => self.scene_owner_save_appearance(call),
+                    Err(text) => SceneAnswer::Failed(text.into()),
+                }
+            }
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -17658,15 +17684,28 @@ impl Scene {
         function: &'static str,
         body: impl FnOnce() -> SceneAnswer,
     ) -> SceneAnswer {
+        match self.scene_gate(level, function) {
+            Ok(()) => body(),
+            Err(text) => SceneAnswer::Failed(text.into()),
+        }
+    }
+
+    /// [`Self::scene_gated`]'s test alone, for an arm whose body needs the frame
+    /// mutably: a closure handed to `scene_gated` borrows `self` a second time
+    /// while the call itself holds it, which the borrow checker refuses for a
+    /// `&mut self` body (E0500), so those arms run the gate here and the body
+    /// after it. The rule is one copy and the order is the pin's — the master
+    /// switch before the per-function test (`OsslGate.cs` 121-128) — against the
+    /// same nil-host caller and [`NoWorld`] every other scene call runs.
+    fn scene_gate(&self, level: ThreatLevel, function: &'static str) -> Result<(), String> {
         let caller = CallContext {
             host_owner: Uuid::nil(),
             host_position: [0.0; 3],
             item: None,
         };
-        match self.ossl.check_call(level, function, &caller, &NoWorld) {
-            Ok(()) => body(),
-            Err(error) => SceneAnswer::Failed(error.to_string().into()),
-        }
+        self.ossl
+            .check_call(level, function, &caller, &NoWorld)
+            .map_err(|error| error.to_string())
     }
 
     /// `osLoadedCreationDate` (Q546): `World?.RegionInfo?.RegionSettings?
@@ -23419,6 +23458,264 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Void)
     }
 
+    /// The all-zeros key text every refusal of the two `os*SaveAppearance` bodies
+    /// answers: `UUID.Zero.ToString()` at `LSLSystemAPI.cs` 12202, 12204, 12206
+    /// and 12208 for the agent pair and 13266 and 13268 for the owner pair
+    /// (Pin10 7dbaf74dd6). No shout rides it on any of those paths.
+    fn null_key_answer() -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()))
+    }
+
+    /// The pin's `ShoutError(function + ": " + reason)` (`LSLSystemAPI.cs`
+    /// 658-663: `"Script error: "` in front, cut to the chat's 1024 bytes, on
+    /// DEBUG_CHANNEL) answered inside the call and then the all-zeros key text —
+    /// [`Self::null_key_answer`]'s value in the [`SceneAnswer::ValueDelayed`]
+    /// shape the notecard reads run, with no sleep, because the pin's shout runs
+    /// before the body's return and leaves no pause behind it.
+    fn shouted_key_answer(function: &'static str, reason: &str) -> SceneAnswer {
+        let mut body = String::with_capacity(function.len() + reason.len() + 2);
+        body.push_str(function);
+        body.push_str(": ");
+        body.push_str(reason);
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(Uuid::nil().to_string().into_bytes()),
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&body)),
+        }
+    }
+
+    /// `osAgentSaveAppearance` (Q515): `LSLSystemAPI.cs` 12194-12210 at Pin10.
+    /// The two-argument body only delegates to the three-argument one with
+    /// `includeHuds` 1 (12195), and that body's own comment says "includeHuds is
+    /// accepted, not applied: the store keeps the whole appearance" (12197), so
+    /// both ids this row binds name this one handler and read no integer. The
+    /// gate ran in the arm above, as the pin's `OsslCheck(TlVeryHigh,
+    /// "osAgentSaveAppearance")` (12200) runs before the body.
+    ///
+    /// The body is four refusals and one write, in the pin's order:
+    ///
+    /// - `World == null || !UUID.TryParse(avatarKey, out agentId) || agentId ==
+    ///   UUID.Zero` (12201-12202) answers the all-zeros key text with no shout.
+    ///   Ferroan's `World` is the frame and is never null; the parse is
+    ///   [`try_parse_uuid`], the libomv `UUID.TryParse` port already behind the
+    ///   animation and parcel-key reads, and the zero test is the pin's own.
+    /// - `sp == null || sp.IsChildAgent` (12203-12204) shouts `osAgentSaveAppearance:
+    ///   no such agent in this region` and answers the all-zeros key text.
+    ///   `IsChildAgent` is the pin's one flag (`ScenePresence.cs` 1001), true from
+    ///   the constructor (1185) until `MakeRootAgent` clears it (1484) and true
+    ///   again on a downgrade to a child (1789), so a presence that has posted its
+    ///   login pose and not yet arrived reads as a child here as well;
+    ///   [`Self::presence_is_root`] gives that account and the predicate it
+    ///   answers with.
+    /// - `NpcMgr() == null` (12205-12206) answers the all-zeros key text with no
+    ///   shout. `NpcMgr()` is `World?.RequestModuleInterface<IBotManager>()`
+    ///   (14323), and Ferroan's frame always holds the bot session
+    ///   ([`Frame::bots`]), so the pin's region without the NPC module has no
+    ///   counterpart here; [docs/found/Q515.md](../../../docs/found/Q515.md)
+    ///   records that divergence.
+    /// - [`Self::save_outfit`]'s reason (12207-12208) shouts
+    ///   `osAgentSaveAppearance: <reason>` and answers the all-zeros key text.
+    ///   Unreachable from this call: the presence test above already passed and
+    ///   the write re-resolves the same presence on the same frame thread.
+    /// - otherwise the answer is `BotManager.OutfitKey(agentId, notecard)`'s text
+    ///   (12209), the deterministic UUID [`crate::bot::outfit_key`] derives.
+    fn scene_agent_save_appearance(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed(
+                "osAgentSaveAppearance arrived without its outfit name".into(),
+            );
+        };
+        let Some(raw) = call.args.texts.first() else {
+            return Self::null_key_answer();
+        };
+        // `!UUID.TryParse(avatarKey, out UUID agentId) || agentId == UUID.Zero`.
+        let Some(agent) = try_parse_uuid(&String::from_utf8_lossy(raw)) else {
+            return Self::null_key_answer();
+        };
+        if agent.is_nil() {
+            return Self::null_key_answer();
+        }
+        // `var sp = World.GetScenePresence(agentId); if (sp == null ||
+        // sp.IsChildAgent)`.
+        if !self.presence_is_root(agent) {
+            return Self::shouted_key_answer(
+                "osAgentSaveAppearance",
+                "no such agent in this region",
+            );
+        }
+        self.save_outfit(agent, name, "osAgentSaveAppearance")
+    }
+
+    /// `osOwnerSaveAppearance` (Q515): `LSLSystemAPI.cs` 13255-13270, the
+    /// one-argument body delegating with `includeHuds` 1 (13260) and the
+    /// two-argument one accepting it and not applying it (13262-13263), so both
+    /// ids name this one handler. The owner is the calling prim's owner
+    /// (`m_host.OwnerID`, 13267), never an argument. The gate ran in the arm
+    /// above, as the pin's `OsslCheck(TlHigh, "osOwnerSaveAppearance")` (13265)
+    /// runs before the body.
+    ///
+    /// `var mgr = NpcMgr(); if (mgr == null || m_host == null) return
+    /// UUID.Zero.ToString();` (13266) is the pin's two-part refusal: the module,
+    /// which Ferroan's frame always holds, and the gone host, which is the part
+    /// the call addresses no longer existing — the same resolution
+    /// [`Self::scene_make_notecard`] runs. Then [`Self::save_outfit`] with the
+    /// prim's owner, and the reason's shout at 13268 is reachable here, unlike
+    /// the agent pair's: nothing tested the prim's owner for a presence.
+    fn scene_owner_save_appearance(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "osOwnerSaveAppearance arrived without its outfit name".into(),
+            );
+        };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return Self::null_key_answer();
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return Self::null_key_answer();
+        };
+        self.save_outfit(part.owner_id, name, "osOwnerSaveAppearance")
+    }
+
+    /// The pin's `sp != null && !sp.IsChildAgent` for one agent id. Both
+    /// save-appearance bodies test it, at `LSLSystemAPI.cs` 12203-12204 and
+    /// through `BotManager.cs` 1601-1606.
+    ///
+    /// `IsChildAgent` is the pin's one child-agent flag (`ScenePresence.cs`
+    /// 1001), and the pin sets it in three places: true in the `ScenePresence`
+    /// constructor (1185), false in `MakeRootAgent` (1484) and true again when an
+    /// agent is downgraded to a child (1789). A presence the frame holds
+    /// therefore reads as a child until it arrives, and the predicate that says
+    /// so is [`Body::is_child`]'s `child || !actor` — the test
+    /// [`Self::root_look`] applies to this same question, and its own doc names
+    /// the pin's `!ownerSP.IsChildAgent`. The bare [`Body::child_agent`] flag is
+    /// the culled-child bit alone: a presence that has posted its login pose
+    /// (`Request::Pose`, which sets the actor false and leaves the flag at its
+    /// `Avatar::new` default) and not yet arrived reads root through it, where
+    /// the pin reads a child, and the call would then answer the all-zeros key
+    /// with no shout instead of the shout at 12204. `docs/found/Q515.md`
+    /// records that.
+    fn presence_is_root(&self, agent: Uuid) -> bool {
+        self.presences
+            .get(&agent)
+            .is_some_and(|avatar| !avatar.body.is_child())
+    }
+
+    /// The owner's look as the [`crate::npc::NpcAppearance`] that stands in for
+    /// the pin's `new AvatarAppearance(ownerSP.Appearance, true)`
+    /// (`BotManager.cs` 1610): the viewer link's look or a seated NPC's, the two
+    /// doors a Ferroan presence carries one in.
+    ///
+    /// [`Self::root_look`] is the frame's one root test for this question and
+    /// this row does not add a second: its own doc names the pin's
+    /// `!ownerSP.IsChildAgent`, which is the same flag
+    /// [`Self::presence_is_root`] answers, so the save path reads its look
+    /// through the presence rule it already applied to the owner.
+    fn save_outfit_look(&self, owner: Uuid) -> Option<crate::npc::NpcAppearance> {
+        self.root_look(owner)
+            .map(|look| crate::bot::look_appearance(&look))
+    }
+
+    /// `BotManager.SaveOutfitToDatabase` (`BotManager.cs` 1594-1625) with the
+    /// calling function's own shout prefix, then the answer both
+    /// `LSLSystemAPI.cs` bodies give after it: the all-zeros key text on a
+    /// reason (12208, 13268), and `OutfitKey(owner, name)`'s text (12209, 13269)
+    /// when the outfit stored.
+    ///
+    /// The pin resolves the owner's scene through `FindSceneForRootAgent`
+    /// (298-314) — the first scene holding the agent as a root presence, then any
+    /// scene holding it, then `m_scenes[0]`, and null only when the module holds
+    /// no scene at all — and then re-reads the presence from it
+    /// (1601-1606). Ferroan's frame is the one region, so the scene list is never
+    /// empty while a region runs and the pin's first reason, "Owner not in any
+    /// region" (1598-1599), has no counterpart here; what answers is the second,
+    /// "Owner not in region", for an owner who is absent, a child agent or one
+    /// that has not arrived yet.
+    /// [docs/found/Q515.md](../../../docs/found/Q515.md) records that.
+    ///
+    /// The write is the session's two maps under the owner's entry
+    /// (1611-1622), replaced per key, which is [`crate::bot::OutfitStore::store_outfit`].
+    /// Ferroan bounds the name before the fold and the maps take it, and bounds
+    /// the number of entries the owner holds, as the bot create door does and
+    /// reporting both under this door's route; the pin reads no cap on either.
+    ///
+    /// The name is owned before either bound is charged, because each is charged
+    /// on the string the fold and the hash read and `String::from_utf8_lossy` is
+    /// what turns the bridge's bytes into one: bounding the raw bytes would
+    /// measure a different quantity wherever an invalid sequence changes length
+    /// under the replacement. The copy is a temporary that every refusal drops,
+    /// and the bytes it copies are already capped — the trampoline reads the
+    /// argument through `pure_string`, which refuses a string past
+    /// `script.chunk-bytes` (1,048,576 bytes,
+    /// [docs/LIMITS.md](../../../docs/LIMITS.md)) before the call crosses the
+    /// bridge, the same cap `region.animation-overrides`'s row cites for its own
+    /// state text.
+    fn save_outfit(&mut self, owner: Uuid, name: &[u8], function: &'static str) -> SceneAnswer {
+        let name = String::from_utf8_lossy(name).into_owned();
+        if !self.presence_is_root(owner) {
+            return Self::shouted_key_answer(function, "Owner not in region");
+        }
+        let Some(look) = self.save_outfit_look(owner) else {
+            // `presence_is_root` passed, so the presence is here, is not a child
+            // and has arrived; what is missing is a look, the frame holding a
+            // root presence with no viewer entry and no NPC seat. The pin cannot
+            // be in that state — `ownerSP.Appearance` is a property and is never
+            // null — so this is Ferroan's own gap, and the create door answers
+            // the same gap with `empty_appearance` (Q631). This door refuses
+            // instead: what the store holds is what the create door reads back
+            // as a bot's look, and an empty one stored under a real key is a
+            // wrong appearance rather than a refused save.
+            //
+            // The refusal is the pin's zero-key shape and carries no shout
+            // because the pin's reason vocabulary has no "no look" reason to
+            // shout, but it is not silent: no production door creates a
+            // look-less root presence (the viewer flow attaches its circuit's
+            // look, the NPC create seats its own, and `Request::Remove` takes
+            // viewer and presence together), so a reach here is a state no
+            // analysis expects, and `log_boundary` under this row's route is
+            // the readout it leaves. `docs/found/Q515.md` records the gap, the
+            // reachability reading and the log, and
+            // `the_missing_look_answers_the_all_zeros_key_with_no_shout`
+            // drives the arm through `Request::Arrive`'s `or_insert_with`.
+            ferroan_diag::log_boundary(
+                crate::bot::SAVE_ROUTE,
+                "a root presence carries neither a viewer look nor an NPC seat; \
+                 the save refused with the all-zeros key",
+            );
+            return Self::null_key_answer();
+        };
+        // The two bounds the create door charges (`BotManager.cs` 323-327's hash
+        // input and 1611-1622's map keys, whose number the pin reads no cap on),
+        // each under this door's own route so the readout names the call that hit
+        // it. `store_outfit` charges both with the create route, so the checks
+        // here run first and their answer is the one the region reports.
+        if !crate::bot::outfit_name_within_bound(&name, crate::bot::SAVE_ROUTE) {
+            return Self::null_key_answer();
+        }
+        let key = crate::bot::outfit_key(owner, &name);
+        if !self
+            .bots
+            .outfits()
+            .outfit_entries_within_bound(owner, key, crate::bot::SAVE_ROUTE)
+        {
+            return Self::null_key_answer();
+        }
+        // The look's own bytes, the third dimension the pin reads no cap on:
+        // every entry keeps a copy of the owner's look (`BotManager.cs` 1610),
+        // and the count above bounds their number and not their size. The
+        // measurement and the value are the NPC create door's, and the charge
+        // runs before the write keeps another copy.
+        if !crate::bot::outfit_look_within_bound(&look, crate::bot::SAVE_ROUTE) {
+            return Self::null_key_answer();
+        }
+        // `store_outfit` refuses only on the two bounds, which passed, so its
+        // answer cannot be false here; the branch keeps the call honest rather
+        // than dropping a value the pin's `out reason` never carries.
+        if !self.bots.outfits_mut().store_outfit(owner, &name, look) {
+            return Self::null_key_answer();
+        }
+        SceneAnswer::Value(SceneValue::Key(key.to_string().into_bytes()))
+    }
+
     /// `llGetObjectDetails` (Q496): `LSLSystemAPI.cs` 11418-11489, with the
     /// avatar's own at 11492-11542. An unparseable or zero key answers the
     /// empty list, a presence answers the avatar's details, a part answers its
@@ -27018,6 +27315,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
+    mod save_appearance_replay;
     mod scale_replay;
     mod script_accounting_replay;
     mod script_rez_queue;
