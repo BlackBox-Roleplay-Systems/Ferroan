@@ -4813,12 +4813,23 @@ impl RegionScene {
                     ));
                 }
                 // No body and no weld: `Rebuild` builds one. The part is not
-                // leaving, so its vehicle host is carried across the re-place
-                // (Q472) exactly as it is across `sync_prims`': the pin's
+                // leaving, so the re-place asks for the host to be carried
+                // (Q472), as `sync_prims`'s re-place asks: the pin's
                 // `Rebuild` swaps the shape on the actor that is already there
                 // and `_vehicle` is the actor's field, not the body's
                 // (`JoltPrim.cs` 1141–1168, nulled only at 1191 in `Destroy`
-                // and at 2613–2615 in the type setter's inactive arm).
+                // and at 2613–2615 in the type setter's inactive arm). The
+                // `Carry` states that intent and no state reads it: this
+                // branch's own precondition — `recook_prim` answers
+                // `Ok(false)` only for a local `prims` does not hold and
+                // `linked_to` does not name — is the state `remove_prim`'s
+                // entry-absent path returns through before the fate is
+                // consulted, and a host for such a local cannot exist at the
+                // batch's head either: `set_prim_vehicle_type` refuses a
+                // local `prims` does not hold, and the
+                // `retire_unplaced_vehicles` at this batch's end retires any
+                // host whose local left `prims`. The site where the same
+                // argument is read is `sync_prims`'s re-place.
                 Ok(false) => {
                     self.remove_prim(prim.local, &mut dirty, VehicleFate::Carry);
                     if self.admit_body().is_ok() && self.place_prim(prim).is_ok() {
@@ -46645,6 +46656,86 @@ mod tests {
             assert!(
                 scene.vehicle_status(local).is_none(),
                 "the worker still answers a vehicle call for a local it holds no body for"
+            );
+            Ok(())
+        })
+    }
+
+    /// The frame's resize route for a placed vehicle part: a shape-only
+    /// edit goes to `recook_scene_prims` and not a remove and a place, and
+    /// a part the scene holds takes the re-cook's `Ok(true)` route —
+    /// `recook_prim` swaps the shape on the body that is already there and
+    /// the arm never reaches the `remove_prim` the `Ok(false)` arm runs.
+    /// What the pin says that route keeps (`JoltPrim.cs` 974–978,
+    /// 1141–1168): the actor is the same actor, `_vehicle` is the actor's
+    /// field and not the body's, and only `Destroy` (1191) and the type
+    /// setter's inactive arm (2613–2615) null it. So a script's float
+    /// stored in the controller outlives the resize, and the drive's
+    /// attachment is there for the body the re-cook left, as
+    /// `EnsureVehicleStepProvider` (2965–3000) makes it for a recreated
+    /// one. The toggle test above is the other route's witness: the host
+    /// carried across a `sync_prims` re-place.
+    #[test]
+    fn a_shape_only_re_cook_leaves_the_vehicle_host_and_its_stored_float() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let local = 47205u32;
+            // The script-level buoyancy code, as the pin's enum numbers it
+            // (`VehicleParamCodes.cs` 95), the same figure the toggle test
+            // stores and reads back.
+            const P_BUOYANCY: i32 = 27;
+            let mut placed = force_test_box(local, local, [64.5, 64.5, 40.0], true);
+            assert_eq!(
+                scene.sync_prims(&[], &[placed]),
+                1,
+                "the dynamic part is placed"
+            );
+            assert!(
+                scene.set_prim_vehicle_type(local, 2),
+                "the type is a vehicle call on a placed part"
+            );
+            assert!(
+                scene.set_prim_vehicle_float(local, P_BUOYANCY, 1.0),
+                "the float is a vehicle call on a placed part"
+            );
+            let (_, _, floats) =
+                vehicle_stored(scene, local).expect("the host's controller on the placed body");
+            assert_eq!(
+                floats[crate::vehicle_params::F_BUOY],
+                1.0,
+                "the script's buoyancy is stored before the re-cook"
+            );
+
+            // The resize the frame routes here: the same local and the same
+            // part, a new shape, as `a_lone_recook_keeps_the_locks` gives
+            // the re-cook.
+            placed.shape = crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [1.0, 0.5, 0.5],
+            });
+            assert_eq!(scene.recook_prims(&[placed]), 1, "the resize was refused");
+            let (_, _, floats) = vehicle_stored(scene, local).expect("the re-cook took the host");
+            assert_eq!(
+                floats[crate::vehicle_params::F_BUOY],
+                1.0,
+                "the controller that survived lost the figure the script stored in it"
+            );
+
+            // The drive steps the part on the body the re-cook left, and
+            // the attachment is there for it, as it is for the body the
+            // toggle built.
+            scene.activate_more();
+            scene.update((1.0 / HEARTBEAT_HZ) as f32, 6).expect("step");
+            let status = scene
+                .vehicle_status(local)
+                .expect("the host is still there");
+            assert!(
+                status.attached,
+                "the provider was not attached for the body the re-cook left"
+            );
+            assert_ne!(
+                status.drive.branch,
+                VehicleBranch::Skip,
+                "the drive skips a vehicle on a dynamic body the re-cook left"
             );
             Ok(())
         })
