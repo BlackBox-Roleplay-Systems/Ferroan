@@ -24674,6 +24674,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_replay;
     mod keyframed_replay;
     mod lookat_replay;
     mod make_notecard_replay;
