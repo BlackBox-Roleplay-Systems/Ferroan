@@ -5151,6 +5151,65 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The `regions_dir` field [`RegionConfig::load`] resolves from
+    /// `Startup.regionload_regionsdir`: the config directory's `Regions` by
+    /// default, or a trimmed override — `OpenSim.cs` 720 reads the key at
+    /// startup and `RemoteAdminPlugin.cs` 790 recomputes it per create call,
+    /// both `.Trim()`-ed. The create row writes the region file into this
+    /// directory (`create_region.rs` 423, 429), so the three faces below fail a
+    /// load that ignored the override or dropped the trim: each names the one
+    /// directory the file would land in.
+    #[test]
+    fn the_regions_dir_follows_the_startup_override_and_trims_it() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.scratch")
+            .join(format!("region-config-dir-{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("Regions")).unwrap();
+        fs::create_dir_all(dir.join("CustomRegions")).unwrap();
+        fs::write(dir.join("RegionServer.ini"), "[Const]\nServicePort=8003\n[GridService]\nGridServerURI=http://127.0.0.1:${Const|ServicePort}\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:${Const|ServicePort}\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:${Const|ServicePort}\n[Startup]\nInclude-Network=network.ini\n").unwrap();
+        fs::write(
+            dir.join("network.ini"),
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        // One region per directory, the content the include test above uses; each
+        // face loads exactly one of the two directories.
+        let region_ini = "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n";
+        fs::write(dir.join("Regions/custom-name.ini"), region_ini).unwrap();
+        fs::write(dir.join("CustomRegions/custom-name.ini"), region_ini).unwrap();
+
+        let load_with = |extra: &str| RegionLoad {
+            config_dir: dir.clone(),
+            argv: Config::parse(&format!(
+                "[Startup]\ninimaster=none\ninifile=RegionServer.ini\ninidirectory=missing\n{extra}"
+            ))
+            .unwrap(),
+            environment: BTreeMap::new(),
+        };
+
+        // No override: the config directory's `Regions`, as `OpenSim.cs` 720's
+        // default reads.
+        let config = RegionConfig::load(&load_with("")).unwrap();
+        assert_eq!(config.regions_dir, dir.join("Regions"));
+
+        // The override names another directory, and it is the one the create row
+        // would write into.
+        let config =
+            RegionConfig::load(&load_with("regionload_regionsdir=CustomRegions\n")).unwrap();
+        assert_eq!(config.regions_dir, dir.join("CustomRegions"));
+
+        // The override is trimmed, as `RemoteAdminPlugin.cs` 790 and `OpenSim.cs`
+        // 720 both `.Trim()`. Nini's parser keeps the whitespace a quoted value
+        // carries, so this is the face that fails a load that dropped the trim:
+        // the directory name would carry the spaces.
+        let config =
+            RegionConfig::load(&load_with("regionload_regionsdir=\"  CustomRegions  \"\n"))
+                .unwrap();
+        assert_eq!(config.regions_dir, dir.join("CustomRegions"));
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     const ZERO_TILE: &str = "00000000-0000-0000-0000-000000000000";
     const FIRST_TILE: &str = "00000000-0000-0000-0000-000000000001";
     const SECOND_TILE: &str = "00000000-0000-0000-0000-000000000002";
