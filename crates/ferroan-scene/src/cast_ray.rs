@@ -46,8 +46,10 @@
 //! - an exception anywhere inside the cast answers `[RCERR_CAST_TIME_EXCEEDED]`
 //!   (-3, `SlConst.cs` 352) and one throttled log line per script per 60 s
 //!   (`CountRefusedCastRay`, 17743-17764) — Ferroan's frame handler maps the
-//!   worker's refusal and the null host onto the same answer, and its log
-//!   carries no throttle, as docs/found/Q471.md records.
+//!   worker's refusal and the null host onto the same answer, and throttles its
+//!   log the same way: `Scene::log_cast_refused` writes one line per script per
+//!   60 s over a map `script.cast-refused-logs` bounds, which
+//!   docs/found/Q471.md and docs/limits/script.cast-refused-logs.md record.
 //!
 //! The filtered path's post-loop type filtering — the `!engineFilters` branches
 //! at 17681-17690 and 17700 — has no Ferroan counterpart: every engine Ferroan
