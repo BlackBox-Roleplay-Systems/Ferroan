@@ -2508,7 +2508,7 @@
     },
     {
       "name": "name_lone_nul",
-      "why": "The name is one U\u002B0000. The counted length shrinks to 0, which is the helper\u0027s second empty return \u2014 the \u0060nbytes == 0\u0060 test after the count \u2014 so the field goes out with a length of 0 like the empty name\u0027s and not the one-byte \u006000\u0060 the plain append writes. No \u0060stringtobytes\u0060 row carries it: the Q616a rows stop at \u0060ab\u0060 plus a trailing NUL, and this is the shape the review\u0027s fix named, measured here off the pinned handler\u0027s own ask.",
+      "why": "The name is one U\u002B0000. The counted length shrinks to 0, which is the helper\u0027s second empty return \u2014 the \u0060nbytes == 0\u0060 test after the count \u2014 so the field goes out with a length of 0 like the empty name\u0027s and not the one-byte \u006000\u0060 the plain append writes. No \u0060stringtobytes\u0060 row carries it: the Q616a rows that carry a U\u002B0000 are \u0060ab\u0060 plus a trailing one and \u0060ab\u0060 plus an embedded one, and a lone U\u002B0000 is the shape the review\u0027s fix named, measured here off the pinned handler\u0027s own ask.",
       "steps": [
         {
           "sent": [

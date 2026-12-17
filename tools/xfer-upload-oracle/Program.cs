@@ -833,7 +833,7 @@ public static class Program
     static JsonObject NameLoneNul() => NameShape(
         "lone_nul",
         "\0",
-        "The name is one U+0000. The counted length shrinks to 0, which is the helper's second empty return — the `nbytes == 0` test after the count — so the field goes out with a length of 0 like the empty name's and not the one-byte `00` the plain append writes. No `stringtobytes` row carries it: the Q616a rows stop at `ab` plus a trailing NUL, and this is the shape the review's fix named, measured here off the pinned handler's own ask.");
+        "The name is one U+0000. The counted length shrinks to 0, which is the helper's second empty return — the `nbytes == 0` test after the count — so the field goes out with a length of 0 like the empty name's and not the one-byte `00` the plain append writes. No `stringtobytes` row carries it: the Q616a rows that carry a U+0000 are `ab` plus a trailing one and `ab` plus an embedded one, and a lone U+0000 is the shape the review's fix named, measured here off the pinned handler's own ask.");
 
     /// Two trailing U+0000: the case that tells a counted length shrinking by
     /// the one apart from one trimming every trailing U+0000.
