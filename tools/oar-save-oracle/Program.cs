@@ -1991,7 +1991,7 @@ static class Program
     /// <c>RecordMaterialsUuids</c> (UuidGatherer.cs 711–727) reads through
     /// <c>DAMap.TryGetStore</c> (DAMap.cs 275–294) and the one
     /// <c>MaterialsModule.GetLegacyStoredMaterialsInPart</c> (MaterialsModule.cs
-    /// 280–286) uses. The second store, <c>MaterialsDecoy</c>, holds an array
+    /// 282 and 286) uses. The second store, <c>MaterialsDecoy</c>, holds an array
     /// under the same <c>Materials</c> key and an id the pin must not gather, so
     /// a gather that took any <c>Materials</c> array it met rather than the named
     /// store would show an ask and a member the pin never made. The recorded text

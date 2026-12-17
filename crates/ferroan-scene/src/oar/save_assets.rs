@@ -902,13 +902,13 @@ impl UuidGatherer {
     /// `DynAttrs` carry as legacy materials.
     ///
     /// The pin's read is two steps and three levels. `TryGetStore("OpenSim",
-    /// "Materials", out materialsStore)` (717) is the namespace map's `Materials`
+    /// "Materials", out materialsStore)` (719) is the namespace map's `Materials`
     /// *store* — `DAMap.TryGetStore` (`DAMap.cs` 275–294) and its `SetStore`
-    /// counterpart (230–247) index `m_map[namespace][storeName]`, and
+    /// counterpart (230–248) index `m_map[namespace][storeName]`, and
     /// `MaterialsModule.GetLegacyStoredMaterialsInPart` (`MaterialsModule.cs`
-    /// 280–286) reaches the same store the same way — and only then does
-    /// `materialsStore.TryGetValue("Materials", out osdMaterials)` (721) take the
-    /// store's own `Materials` key, which is the array (723). The walk then
+    /// 282 and 286) reaches the same store the same way — and only then does
+    /// `materialsStore.TryGetValue("Materials", out osdMaterials)` (725) take the
+    /// store's own `Materials` key, which is the array (727). The walk then
     /// reads each element's `Material` map for `NormMap` and `SpecMap`, each
     /// inside its own `try`/`catch` that logs a warning and moves to the next
     /// element (733, 759–762).
@@ -921,10 +921,10 @@ impl UuidGatherer {
     /// Array[..] } }` — the namespace map, then the store map, then the array.
     /// Reading the namespace map as the store, as this function did before the
     /// review round of 16 December, finds the store map where it wants the
-    /// array and gathers nothing. Ferroan's `DynAttrs` is the parsed LLSD, so a
-    /// value of the wrong shape is a missing key rather than a throw, and the
-    /// walk answers nothing for it; the `lock` (717) has no counterpart because
-    /// the frame thread is the only writer.
+    /// array and gathers nothing. A value of the wrong shape is a missing key
+    /// rather than the pin's throw, and the walk answers nothing for it; the
+    /// `lock` (717) has no counterpart because the frame thread is the only
+    /// writer.
     fn record_materials_uuids(&mut self, part: &ObjectPart) {
         let Some(dyn_attrs) = part.dyn_attrs.as_ref() else {
             return;
@@ -2077,7 +2077,7 @@ mod tests {
         // inside it and the array that store's own `Materials` key holds — the
         // three levels the pin reads through `DAMap.TryGetStore` (DAMap.cs
         // 275–294) — one element's `Material` map and its two keys, one as a
-        // string and one as a UUID, which `AsUUID` (736, 745) takes alike. A
+        // string and one as a UUID, which `AsUUID` (740, 749) takes alike. A
         // second store under another name holds an array under the same key and
         // an id the pin must not gather, so a walk that took any `Materials`
         // array it met rather than the named store would gather one too.
@@ -2191,10 +2191,10 @@ mod tests {
     /// value that is a map, so a document whose `OpenSim` namespace holds the
     /// `Materials` array directly comes back with an empty namespace and the id
     /// nowhere in it. The pin deletes the same entry: `DAMap.SanitiseMap`
-    /// (`DAMap.cs` 152–171) removes a namespace entry whose value is not an
-    /// `OSDMap` and then a store entry whose value is not one either, and
-    /// `RecordMaterialsUuids` reads through `TryGetStore` (717), which casts the
-    /// store to an `OSDMap`. This is the shape the gather read before the review
+    /// (`DAMap.cs` 125–172) removes a namespace entry whose value is not an
+    /// `OSDMap` (131–149) and then a store entry whose value is not one either
+    /// (152–171), and `RecordMaterialsUuids` reads through `TryGetStore` (719),
+    /// which casts the store to an `OSDMap`. This is the shape the gather read before the review
     /// round of 16 December, and the test that built it directly stayed green
     /// while the walk missed the real one.
     #[test]
