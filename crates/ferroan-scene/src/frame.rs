@@ -723,12 +723,31 @@ pub const DEFAULT_UPDATE_TERRAIN_FRAMES: u64 = 1000;
 /// frame test divide by it.
 pub const MAX_TERRAIN_FRAMES: u64 = 1_000_000;
 /// Terrain save jobs the frame's tick has handed off and the region's store
-/// worker has not taken (`region.terrain-saves`). One job is one tainted
-/// heightmap. The pin stores synchronously on the frame thread and never
-/// queues; Ferroan's store is a task of its own (D6), so the hand-off is
-/// bounded like the backup channel's, and a job past this is refused and
-/// reported while the map keeps its save flag for the next due tick.
+/// worker has not taken (`region.terrain-saves`). One job is one heightmap
+/// bound for one of the region store's two terrain rows. The pin stores
+/// synchronously on the calling thread and never queues; Ferroan's store is
+/// a task of its own (D6), so the hand-off is bounded like the backup
+/// channel's, and a job past this is refused and reported while the map
+/// keeps its save flag for the next due tick.
 pub const TERRAIN_SAVE_JOBS: usize = 4;
+
+/// One job for the region's terrain store worker: the live map of a due
+/// tick, or the baked copy of a bake (Q739).
+#[derive(Debug)]
+pub enum TerrainSaveJob {
+    /// `EventManager_OnTerrainTick`'s tainted map (`TerrainModule.cs`
+    /// 949-971): the worker runs [`crate::store::save_terrain_on_tick`],
+    /// which clears the copy's save flag and replaces the region's
+    /// `terrain` row (`Scene.cs` 2283-2286).
+    Tick(Heightmap),
+    /// `UpdateBakedMap`'s baked copy (`TerrainModule.cs` 752-759, Q739):
+    /// the worker runs `StoreBakedTerrain` (`Scene.cs` 2291-2296), which
+    /// replaces the region's `bakedterrain` row. The live map's taints and
+    /// save flag are not this job's: the pin's next tick still writes the
+    /// `terrain` row after a bake, and the baked copy carries fresh taints
+    /// the way `TerrainData.Clone` (TerrainData.cs 327-333) leaves them.
+    Baked(Heightmap),
+}
 
 /// `[Startup] UpdateTerrainEveryNFrames` (`Scene.cs` 1158 at Pin10): the
 /// terrain tick's period, default 1000 (`Scene.cs` 388). The pin's `GetInt`
@@ -1394,8 +1413,8 @@ fn appearance_channel() -> (
 }
 
 fn terrain_channel() -> (
-    tokio::sync::mpsc::Sender<Heightmap>,
-    tokio::sync::mpsc::Receiver<Heightmap>,
+    tokio::sync::mpsc::Sender<TerrainSaveJob>,
+    tokio::sync::mpsc::Receiver<TerrainSaveJob>,
 ) {
     // The guard for the one store worker, sized by [`TERRAIN_SAVE_JOBS`].
     tokio::sync::mpsc::channel(TERRAIN_SAVE_JOBS)
@@ -2934,6 +2953,14 @@ enum Inbound {
         agent: Uuid,
         blocks: Vec<crate::terrain_brush::BrushInput>,
     },
+    /// The viewer's terrain `bake` (Q739): an `EstateOwnerMessage` (260)
+    /// whose method is `terrain` and whose first parameter block is `bake`
+    /// (`LLClientView.cs` 11235-11247). One post, no answer: the pin's
+    /// delegate returns nothing to the viewer. Both gates have already run
+    /// on the region side — the packet's estate-command gate (11236) and
+    /// `client_OnBakeTerrain`'s owner gate (`TerrainModule.cs` 1551) — so
+    /// the frame thread runs `UpdateBakedMap` (752-759) and nothing else.
+    BakeTerrain,
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
     /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
@@ -3686,12 +3713,12 @@ struct Scene {
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
     update_terrain_every_n_frames: u64,
-    /// Tainted heightmaps bound for the region's store worker, one per due
-    /// tick that found the save flag set.
-    terrain_tx: tokio::sync::mpsc::Sender<Heightmap>,
+    /// Heightmaps bound for the region's store worker: one per due tick
+    /// that found the save flag set, and one baked copy per bake (Q739).
+    terrain_tx: tokio::sync::mpsc::Sender<TerrainSaveJob>,
     /// Keeps the terrain channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
-    _terrain_hold: Option<tokio::sync::mpsc::Receiver<Heightmap>>,
+    _terrain_hold: Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>,
     /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
     take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
     /// Keeps the take channel open when no region task has taken the receiver.
@@ -4164,10 +4191,10 @@ pub struct TerrainFrame {
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
-    /// Tainted heightmaps the frame's terrain tick has handed off and the
-    /// region's store worker has not taken. Handed out once by
+    /// Heightmaps the frame's terrain tick and bakes have handed off and
+    /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
-    terrain_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Heightmap>>>,
+    terrain_rx: Mutex<Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>>,
     cross_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>>>,
     /// `RezObject` requests for the region's rez worker, bounded by
     /// [`INVENTORY_REZ_JOBS`].
@@ -5763,6 +5790,18 @@ impl TerrainFrame {
         blocks: Vec<crate::terrain_brush::BrushInput>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::ModifyTerrain { agent, blocks })
+    }
+
+    /// The viewer's terrain `bake` (Q739): the `terrain` method of a 260
+    /// whose first parameter block is `bake` (`LLClientView.cs`
+    /// 11243-11246). One inbound slot, no answer: the pin's delegate
+    /// (`client_OnBakeTerrain`, `TerrainModule.cs` 1546-1554) returns
+    /// nothing and the bake replies to no viewer. The region runs the two
+    /// gates before this post; the frame thread runs `UpdateBakedMap`
+    /// (752-759) and hands the `bakedterrain` row write to the store
+    /// worker.
+    pub fn bake_terrain(&self) -> Result<(), TerrainError> {
+        self.push(Inbound::BakeTerrain)
     }
 
     /// `ParcelBuy` (Q659). One inbound slot, no answer: the buy's outcome is
@@ -7773,6 +7812,7 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
+        Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::ParcelSelectObjects {
             agent,
             local_id,
@@ -24541,6 +24581,76 @@ impl Scene {
         }
     }
 
+    /// The write half of `client_OnBakeTerrain` (Q739):
+    /// `InterfaceBakeTerrain(null)` (`TerrainModule.cs` 1553, 1611-1614) is
+    /// `UpdateBakedMap()` (752-759). Both gates have already run — the
+    /// packet's estate-command gate (`LLClientView.cs` 11236, the manager
+    /// fold) and the handler's own owner gate (1551, `CanIssueEstateCommand`
+    /// with the owner flag) — so this is the body and nothing else: the
+    /// live map's copy becomes `m_baked`, and `Scene.SaveBakedTerrain`
+    /// (757) writes the `bakedterrain` row.
+    ///
+    /// The pin's `MakeCopy` (`TerrainChannel.cs` 438-445) is
+    /// `TerrainData.Clone` (`TerrainData.cs` 327-333): a fresh map with
+    /// clear taints and the heightfield only, so [`Heightmap::baked_copy`]
+    /// is its counterpart — not the derived `Clone`, which would carry the
+    /// live map's taints and save flag into the baseline. The pin then
+    /// rebuilds `RevertSphere` and `RevertArea` over the new baseline
+    /// (755-756); Ferroan's brush reads `scene.baked` live
+    /// (`paint_point_brush`), so there is no effect dictionary to rebuild
+    /// and the assignment below is the whole of that step. The live map is
+    /// not touched: its cells, taints and save flag stand, and the pin's
+    /// next tick still writes the `terrain` row after a bake.
+    ///
+    /// The row write is the one step the pin runs synchronously on the
+    /// calling thread and the frame thread cannot (D6): the baked copy
+    /// rides the same bounded channel as the tick's save, and the region's
+    /// store worker runs `StoreBakedTerrain` (`Scene.cs` 2291-2296), delete
+    /// then insert. A full queue refuses the hand-off and reports
+    /// `region.terrain-saves` while the bake stands in memory: the pin has
+    /// no queue to fill, so that refusal is Ferroan's own and
+    /// docs/found/Q739.md records it. A closed queue — no store worker, the
+    /// region having no object store to write — drops the write with its
+    /// own log line, as the tick's does.
+    fn apply_bake_terrain(&mut self, map: Option<&Heightmap>) {
+        // The pin's module never exists without its channel (`AddRegion`
+        // 243-250 fills `m_channel`); a frame without a heightmap has
+        // nothing to bake, and the post is dropped as a brush post without
+        // a map paints nothing.
+        let Some(map) = map else {
+            return;
+        };
+        let baked = map.baked_copy();
+        // `m_baked = m_channel.MakeCopy()` (754) and `m_scene.Bakedmap =
+        // m_baked` (757): the estate-limit baseline, the `Revert` brush's
+        // revert map and the next startup's row. The write below carries
+        // this same map, so a refused hand-off still leaves the bake in
+        // memory, as the pin's failed synchronous store would.
+        self.baked = Some(baked.clone());
+        // `m_scene.SaveBakedTerrain()` (757): `Scene.cs` 2291-2296 stores
+        // `Bakedmap.GetTerrainData()` as the region's `bakedterrain` row.
+        match self.terrain_tx.try_send(TerrainSaveJob::Baked(baked)) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_TERRAIN_SAVES,
+                    Kind::Hard,
+                    TERRAIN_SAVE_JOBS as u64,
+                    (TERRAIN_SAVE_JOBS + 1) as u64,
+                    "terrain-saves",
+                );
+                tracing::error!(
+                    "ferroan-scene: the terrain save queue is full; the baked row write was dropped"
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                tracing::error!(
+                    "ferroan-scene: the terrain save queue is closed; the baked row write was dropped without a store worker"
+                );
+            }
+        }
+    }
+
     /// `EventManager_OnTerrainTick` (`TerrainModule.cs` 949-971 at Pin10,
     /// the same at the Pin8 this row cites). The pin gates on `_modifyLock`,
     /// reads `m_tainted`, clears it, pushes the field to physics and stores
@@ -24573,7 +24683,7 @@ impl Scene {
             return;
         }
         let carrier = map.clone();
-        match self.terrain_tx.try_send(carrier) {
+        match self.terrain_tx.try_send(TerrainSaveJob::Tick(carrier)) {
             Ok(()) => {
                 // `m_tainted = false` before the save (957): a store that
                 // fails after the hand-off is not retried on the next tick.
@@ -52741,9 +52851,12 @@ mod tests {
         }
         frames = tick(&mut scene, Some(&mut map), frames);
         assert_eq!(frames, 4);
-        let carrier = rx
+        let TerrainSaveJob::Tick(carrier) = rx
             .try_recv()
-            .expect("frame 4 hands the tainted map to the store worker");
+            .expect("frame 4 hands the tainted map to the store worker")
+        else {
+            panic!("frame 4 handed off a job that is not the tick's");
+        };
         assert_eq!(
             carrier.cells()[4 * 16 + 3],
             22.0,
@@ -52788,7 +52901,10 @@ mod tests {
         );
         frames = tick(&mut scene, Some(&mut map), frames);
         assert_eq!(frames, 8);
-        let carrier = rx.try_recv().expect("frame 8 hands the map off");
+        let TerrainSaveJob::Tick(carrier) = rx.try_recv().expect("frame 8 hands the map off")
+        else {
+            panic!("frame 8 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 22.0);
     }
 
@@ -52828,7 +52944,10 @@ mod tests {
         for _ in 0..4 {
             frames = tick(&mut scene, Some(&mut map), frames);
         }
-        let carrier = rx.try_recv().expect("frame 4 hands the map off");
+        let TerrainSaveJob::Tick(carrier) = rx.try_recv().expect("frame 4 hands the map off")
+        else {
+            panic!("frame 4 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 22.0);
         for _ in 0..4 {
             frames = tick(&mut scene, Some(&mut map), frames);
@@ -52841,7 +52960,10 @@ mod tests {
         for _ in 0..4 {
             frames = tick(&mut scene, Some(&mut map), frames);
         }
-        let carrier = rx.try_recv().expect("frame 12 hands the new map off");
+        let TerrainSaveJob::Tick(carrier) = rx.try_recv().expect("frame 12 hands the new map off")
+        else {
+            panic!("frame 12 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 22.0);
         assert_eq!(carrier.cells()[6 * 16 + 5], 23.0);
     }
@@ -52860,8 +52982,12 @@ mod tests {
         scene.terrain_tx = tx.clone();
         scene.update_terrain_every_n_frames = 4;
         for _ in 0..TERRAIN_SAVE_JOBS {
-            tx.try_send(Heightmap::from_cells(16, 16, vec![21.0; 256]))
-                .expect("the filler jobs fit the cap");
+            tx.try_send(TerrainSaveJob::Tick(Heightmap::from_cells(
+                16,
+                16,
+                vec![21.0; 256],
+            )))
+            .expect("the filler jobs fit the cap");
         }
         let mut map = tainted_terrain_map();
         let before = crate::parcels::limit_hits("region.terrain-saves", "refuse");
@@ -52980,9 +53106,12 @@ mod tests {
             frames = tick(&mut scene, Some(&mut map), frames);
         }
         assert_eq!(frames, 12);
-        let carrier = rx
+        let TerrainSaveJob::Tick(carrier) = rx
             .try_recv()
-            .expect("frame 12 runs the round the held lock skipped");
+            .expect("frame 12 runs the round the held lock skipped")
+        else {
+            panic!("frame 12 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 23.0);
     }
 
@@ -53095,9 +53224,12 @@ mod tests {
         // The taint landed on the frame thread, so the next check frame —
         // within four — sees it and the tick hands the map off.
         wait_frames(&frame, 5);
-        let mut carrier = inbox
+        let TerrainSaveJob::Tick(mut carrier) = inbox
             .try_recv()
-            .expect("the frame loop handed the tainted map to the store worker");
+            .expect("the frame loop handed the tainted map to the store worker")
+        else {
+            panic!("the frame loop handed off a job that is not the tick's");
+        };
         assert_eq!(
             carrier.cells()[4 * 256 + 3],
             22.0,
@@ -53449,6 +53581,643 @@ mod tests {
                 "{mode:?}: the centre cell is what {row} records at the pin"
             );
         }
+    }
+
+    // ---- Q739 (P5.18h): the terrain bake. `UpdateBakedMap`
+    // (`TerrainModule.cs` 752-759) behind the packet's `terrain`/`bake`
+    // case (`LLClientView.cs` 11235-11262): the live map's copy becomes the
+    // baseline, the `bakedterrain` row rides the store worker, and the live
+    // map stands still. The fixture reader below carries only the fields the
+    // bake rows record; the gates that decide whether the region posts this
+    // call at all are replayed against the same fixture in ferroan-region's
+    // `bake_terrain`, and the row write itself in `terrain_save`'s worker
+    // test. The generators, the digest and the changed-cell comparison are
+    // the terrain_brush replay's, restated for this reader.
+
+    #[derive(serde::Deserialize)]
+    struct BakeFixture {
+        revision: String,
+        #[serde(rename = "mapSize")]
+        map_size: i32,
+        users: BakeUsers,
+        cases: Vec<BakeRow>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeUsers {
+        parcel_owner: String,
+        estate_owner: String,
+        manager: String,
+        stranger: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeRow {
+        /// The case's own record: the after-bake brushes' specs live here,
+        /// as they do in the input section every row carries.
+        input: BakeInput,
+        observed: BakeObserved,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeInput {
+        after_bake: Option<Vec<BakeBrush>>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeObserved {
+        id: String,
+        map: BakeMapSpec,
+        baked: BakeMapSpec,
+        parcels: Vec<BakeParcel>,
+        actor: String,
+        bypass: bool,
+        no_module: bool,
+        raise_limit: f64,
+        lower_limit: f64,
+        start_digest: String,
+        gates: BakeGates,
+        brushes: Vec<BakeBrush>,
+        bake: Option<BakeBlock>,
+    }
+
+    /// The pin's two `CanIssueEstateCommand` verdicts for the case's actor:
+    /// the packet's `false` flag (`LLClientView.cs` 11236) and the
+    /// handler's `true` flag (`TerrainModule.cs` 1551).
+    #[derive(serde::Deserialize)]
+    struct BakeGates {
+        manager: bool,
+        owner: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeBlock {
+        baked_before: String,
+        baked_after: String,
+        store_calls: Vec<BakeStoreCall>,
+        live_changed: Vec<BakeCell>,
+        live_digest: String,
+        after_brushes: Vec<BakeAfterBrush>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeStoreCall {
+        region: String,
+        digest: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeAfterBrush {
+        changed: Vec<BakeCell>,
+        digest: String,
+    }
+
+    /// One changed cell as the oracle writes it: `[x, y, bits]`, read
+    /// positionally the way the terrain_brush replay's `Changed` reads it.
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    struct BakeCell {
+        x: i32,
+        y: i32,
+        bits: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeMapSpec {
+        kind: String,
+        value: f32,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeParcel {
+        cells: String,
+        flags: u32,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeBrush {
+        action: u8,
+        height: f32,
+        seconds: f32,
+        brush_size: f32,
+        brush_index: u8,
+        use_extended: bool,
+        north: f32,
+        west: f32,
+        south: f32,
+        east: f32,
+    }
+
+    /// The pin the fixture was generated at, the terrain_brush replay's own
+    /// constant: a fixture from another revision fails here first.
+    const BAKE_FIXTURE_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    /// The region the oracle's fixture scene runs under: its `RegionInfo`
+    /// carries `RegionID = Id("739")`, and `SaveBakedTerrain`
+    /// (`Scene.cs` 2291-2296) stores every `bakedterrain` row under it. The
+    /// region's own worker test writes its row under the same id.
+    const BAKE_FIXTURE_REGION: &str = "00000000-0000-4000-8000-000000000739";
+
+    fn bake_fixture() -> BakeFixture {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/terrain-brush/observations.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("the fixture parses: {error}"))
+    }
+
+    /// The named generator in the pin's double arithmetic and raster order,
+    /// the terrain_brush replay's `heights` restated for this reader.
+    fn bake_heights(spec: &BakeMapSpec, size: i32) -> Vec<f32> {
+        let mut cells = Vec::with_capacity((size * size) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let value = match spec.kind.as_str() {
+                    "flat" => f64::from(spec.value),
+                    "slope" => f64::from(spec.value) + f64::from(x) * 0.5,
+                    "bump" => {
+                        if (8..16).contains(&x) && (8..24).contains(&y) {
+                            f64::from(spec.value) + 6.0
+                        } else {
+                            f64::from(spec.value)
+                        }
+                    }
+                    other => panic!("unknown map {other}"),
+                };
+                cells.push(value as f32);
+            }
+        }
+        cells
+    }
+
+    /// SHA-256 over every cell's four little-endian bits in raster order —
+    /// the oracle's digest, so the replay proves the cells that did not
+    /// change as well as the ones that did.
+    fn bake_digest(cells: &[f32]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut bytes = Vec::with_capacity(cells.len() * 4);
+        for cell in cells {
+            bytes.extend_from_slice(&cell.to_le_bytes());
+        }
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The cells whose bits changed, in raster order, with the new value's
+    /// exact bits — the terrain_brush replay's `changed_cells`.
+    fn bake_changed(before: &[f32], after: &[f32], size: i32) -> Vec<BakeCell> {
+        let mut out = Vec::new();
+        for (index, (old, new)) in before.iter().zip(after).enumerate() {
+            if old.to_bits() != new.to_bits() {
+                let index = index as i32;
+                out.push(BakeCell {
+                    x: index % size,
+                    y: index / size,
+                    bits: format!("{:08x}", new.to_bits()),
+                });
+            }
+        }
+        out
+    }
+
+    fn bake_actor(users: &BakeUsers, name: &str) -> Uuid {
+        let text = match name {
+            "owner" => &users.parcel_owner,
+            "estate-owner" => &users.estate_owner,
+            "manager" => &users.manager,
+            "stranger" => &users.stranger,
+            other => panic!("unknown actor {other}"),
+        };
+        text.parse()
+            .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
+    }
+
+    /// `HandlerModifyLand`'s brush-size rule and the event's argument order,
+    /// the terrain_brush replay's `brush_input`.
+    fn bake_brush(spec: &BakeBrush) -> crate::terrain_brush::BrushInput {
+        let brush_size = if spec.use_extended {
+            spec.brush_size
+        } else {
+            f32::from(1u8 << spec.brush_index.min(2))
+        };
+        crate::terrain_brush::BrushInput {
+            action: spec.action,
+            height: spec.height,
+            strength: spec.seconds,
+            brush_size,
+            north: spec.north,
+            west: spec.west,
+            south: spec.south,
+            east: spec.east,
+        }
+    }
+
+    /// Every fixture bake row whose handler gate admits, end to end through
+    /// the shipped frame path: the generators rebuild the pin's maps and
+    /// baseline, the pre-bake brushes paint the pin's cells, the bake copies
+    /// the live map into the baseline with the pin's fresh taints, the
+    /// `bakedterrain` job carries the same cells down the store channel, the
+    /// live map stands still down to its taints and save flag, and the
+    /// after-bake brushes move exactly the pin's cells to exactly the pin's
+    /// bits — the revert baseline the bake installed.
+    ///
+    /// The rows whose handler gate refuses (the manager, the stranger) post
+    /// nothing here: the region's fold is what decides that, and
+    /// ferroan-region's `bake_terrain` replay carries it against the same
+    /// fixture's verdicts.
+    #[test]
+    fn bake_rows_match_the_pin() {
+        let fixture = bake_fixture();
+        assert_eq!(
+            fixture.revision, BAKE_FIXTURE_REVISION,
+            "the fixture was generated at the row's pin"
+        );
+        let size = fixture.map_size;
+        assert_eq!(size, 32);
+        let mut baked_rows = 0;
+        for row in &fixture.cases {
+            let Some(bake) = row.observed.bake.as_ref() else {
+                continue;
+            };
+            let obs = &row.observed;
+            let id = obs.id.as_str();
+            // The handler's own gate is what writes: `client_OnBakeTerrain`
+            // bakes only when the owner-flag chain admits (1551). The packet
+            // gate runs before it at the region, so a row the handler writes
+            // always passes both; the replay drives the write for exactly
+            // the rows the pin wrote.
+            if !obs.gates.owner {
+                assert_eq!(
+                    bake.baked_before, bake.baked_after,
+                    "{id}: the pin's refusing rows record the baseline standing"
+                );
+                assert!(
+                    bake.store_calls.is_empty(),
+                    "{id}: a refusing row stores no bakedterrain row"
+                );
+                continue;
+            }
+            assert!(
+                obs.gates.manager,
+                "{id}: the handler's gate admits only through the packet's"
+            );
+            baked_rows += 1;
+
+            let mut map = Heightmap::from_cells(size, size, bake_heights(&obs.map, size));
+            assert_eq!(
+                bake_digest(map.cells()),
+                obs.start_digest,
+                "{id}: the generators rebuild the pin's map"
+            );
+            let baked = Heightmap::from_cells(size, size, bake_heights(&obs.baked, size));
+            assert_eq!(
+                bake_digest(baked.cells()),
+                bake.baked_before,
+                "{id}: the generators rebuild the pin's baseline"
+            );
+
+            let mut scene = bare_scene();
+            scene.permission_mode = if obs.no_module {
+                PermissionMode::NoModule
+            } else if obs.bypass {
+                PermissionMode::Bypass
+            } else {
+                PermissionMode::Enforce
+            };
+            scene.region_info.settings.block_terraform = false;
+            scene.region_info.settings.terrain_raise_limit = obs.raise_limit;
+            scene.region_info.settings.terrain_lower_limit = obs.lower_limit;
+            // The pin's land channel always exists; the cover keys on the
+            // ACTOR, not the fixture parcel's owner: the one writing bake
+            // row that paints is `bake-then-revert`, whose estate owner is
+            // admitted by the pin's estate override (`CanTerraformLand`'s
+            // `GenericEstatePermission` arm, PermissionsModule.cs
+            // 2034-2036, through `IsEstateManagerOrOwner` at
+            // EstateSettings.cs 376-379), and `test_parcel_cover` installs
+            // its first argument as the estate, so the actor is estate staff
+            // on the replay side exactly as the override makes it there. The
+            // flags still come from the fixture's own parcel; the seven pure
+            // rows paint nothing and reach no admission.
+            let parcel = &obs.parcels[0];
+            assert_eq!(
+                parcel.cells, "all",
+                "{id}: the case's parcel covers the whole map, so the flags \
+                 govern every cell the brush reaches"
+            );
+            scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
+                bake_actor(&fixture.users, &obs.actor),
+                parcel.flags,
+            )));
+            scene.baked = Some(baked);
+            let (tx, mut rx) = terrain_channel();
+            scene.terrain_tx = tx;
+
+            // The pre-bake brushes, each past the window the last stamped.
+            for (index, brush) in obs.brushes.iter().enumerate() {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                apply_inbound(
+                    Inbound::ModifyTerrain {
+                        agent: bake_actor(&fixture.users, &obs.actor),
+                        blocks: vec![bake_brush(brush)],
+                    },
+                    &mut scene,
+                    Some(&mut map),
+                );
+            }
+
+            // The bake itself: `Inbound::BakeTerrain` is the post the
+            // region's `bake_terrain` makes past both gates.
+            let before_taint = map.terrain_tick_pending();
+            let before_patches = map.any_patch_tainted();
+            let before_cells = map.cells().to_vec();
+            apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+
+            let installed = scene
+                .baked
+                .as_ref()
+                .unwrap_or_else(|| panic!("{id}: the bake installed no baseline"));
+            assert_eq!(
+                bake_digest(installed.cells()),
+                bake.baked_after,
+                "{id}: the baseline is the live map's copy, cell for cell"
+            );
+            assert!(
+                installed.taints_are_clear(),
+                "{id}: the pin's `TerrainData.Clone` (TerrainData.cs 327-333) \
+                 leaves the copy with fresh taints, and so does `baked_copy`"
+            );
+            assert_eq!(
+                map.terrain_tick_pending(),
+                before_taint,
+                "{id}: the bake does not spend the live map's save flag"
+            );
+            assert_eq!(
+                map.any_patch_tainted(),
+                before_patches,
+                "{id}: the bake does not touch the live map's patch taints"
+            );
+            assert_eq!(
+                bake_changed(&before_cells, map.cells(), size),
+                bake.live_changed,
+                "{id}: the live map stands still through the bake"
+            );
+            assert_eq!(
+                bake_digest(map.cells()),
+                bake.live_digest,
+                "{id}: the live map's digest is the pin's"
+            );
+
+            // The row write: one `Baked` job carrying the same cells, the
+            // worker's `StoreBakedTerrain` (proven in `terrain_save`'s own
+            // test) reading it as the region's `bakedterrain` row.
+            let TerrainSaveJob::Baked(stored) = rx
+                .try_recv()
+                .unwrap_or_else(|error| panic!("{id}: the bake handed no row job: {error}"))
+            else {
+                panic!("{id}: the bake handed off a job that is not the baked row's");
+            };
+            assert_eq!(
+                bake_digest(stored.cells()),
+                bake.baked_after,
+                "{id}: the row job carries the baked map"
+            );
+            assert!(
+                stored.taints_are_clear(),
+                "{id}: the row job's copy carries fresh taints"
+            );
+            assert!(
+                rx.try_recv().is_err(),
+                "{id}: one bake is one row write, and `StoreBakedTerrain` \
+                 (Scene.cs 2291-2296) is the only store call the pin makes"
+            );
+            assert_eq!(
+                bake.store_calls.len(),
+                1,
+                "{id}: the pin recorded {} StoreBakedTerrain calls",
+                bake.store_calls.len()
+            );
+            assert_eq!(
+                bake.store_calls[0].digest, bake.baked_after,
+                "{id}: the stored map is the baseline's own cells"
+            );
+            assert_eq!(
+                bake.store_calls[0].region, BAKE_FIXTURE_REGION,
+                "{id}: the row is stored under the fixture scene's RegionID, \
+                 the id `SaveBakedTerrain` passes (`Scene.cs` 2291-2296)"
+            );
+
+            // The after-bake brushes: the baseline moved, and the revert
+            // blends toward it. Each waits out the window the brush before
+            // it stamped, as the oracle does; the bake itself stamps none.
+            // The specs are the case's own record from the input section;
+            // the steps are the pin's observation of them.
+            let after_specs = bake
+                .after_brushes
+                .iter()
+                .zip(row.input.after_bake.iter().flatten())
+                .count();
+            assert_eq!(
+                after_specs,
+                bake.after_brushes.len(),
+                "{id}: every recorded after-bake step carries its spec"
+            );
+            for (index, (step, spec)) in bake
+                .after_brushes
+                .iter()
+                .zip(row.input.after_bake.iter().flatten())
+                .enumerate()
+            {
+                std::thread::sleep(Duration::from_millis(30));
+                let before = map.cells().to_vec();
+                apply_inbound(
+                    Inbound::ModifyTerrain {
+                        agent: bake_actor(&fixture.users, &obs.actor),
+                        blocks: vec![bake_brush(spec)],
+                    },
+                    &mut scene,
+                    Some(&mut map),
+                );
+                assert_eq!(
+                    bake_changed(&before, map.cells(), size),
+                    step.changed,
+                    "{id}: after-bake brush {index} moved the pin's cells to \
+                     the pin's bits — the revert baseline is the one the bake \
+                     installed"
+                );
+                assert_eq!(
+                    bake_digest(map.cells()),
+                    step.digest,
+                    "{id}: after-bake brush {index} leaves the pin's map"
+                );
+            }
+        }
+        assert!(
+            baked_rows >= 6,
+            "the fixture carries {baked_rows} baking rows"
+        );
+    }
+
+    /// The bake's copy semantics on a live map with taints and a raised save
+    /// flag: the baseline takes the cells and fresh taints, the live map
+    /// keeps its own state down to the flag the next tick spends, and the
+    /// row job rides the channel. This is the mutation floor under
+    /// `bake_rows_match_the_pin`: a bake that copied with the derived
+    /// `Clone` (carrying the taints), one that spent the live flag, or one
+    /// that queued a `Tick` job reddens here on a map the fixture's rows
+    /// leave clean.
+    #[test]
+    fn a_bake_keeps_the_live_maps_taints_and_flag_and_clears_the_copies() {
+        let mut scene = bare_scene();
+        let (tx, mut rx) = terrain_channel();
+        scene.terrain_tx = tx;
+        let mut map = Heightmap::from_cells(16, 16, vec![21.0; 256]);
+        map.assign_cell(3, 4, 22.0);
+        // The check's half: the flag up and the patch taints cleared, the
+        // shape a painted map has at a due tick.
+        map.check_terrain_updates();
+        assert!(map.terrain_tick_pending(), "the test map's flag is up");
+        scene.baked = Some(Heightmap::from_cells(16, 16, vec![20.0; 256]));
+
+        apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+
+        let installed = scene.baked.as_ref().expect("the bake installed");
+        assert_eq!(installed.cells()[4 * 16 + 3], 22.0, "the changed cell");
+        assert!(
+            installed.taints_are_clear(),
+            "the copy carries fresh taints, as TerrainData.Clone leaves them"
+        );
+        assert!(
+            map.terrain_tick_pending(),
+            "the live map's save flag stands for the next tick"
+        );
+        assert!(
+            !map.any_patch_tainted(),
+            "the live map's taints are the check's, untouched by the bake"
+        );
+        let TerrainSaveJob::Baked(stored) = rx.try_recv().expect("the row job") else {
+            panic!("the bake handed off a job that is not the baked row's");
+        };
+        assert_eq!(stored.cells()[4 * 16 + 3], 22.0, "the job's cell");
+        assert!(
+            stored.taints_are_clear(),
+            "the job's copy carries fresh taints"
+        );
+    }
+
+    /// A frame without a heightmap bakes nothing: the pin's module never
+    /// exists without its channel (`AddRegion` 243-250), and the post is
+    /// dropped as a brush post without a map paints nothing. The installed
+    /// baseline stands and no job rides the channel.
+    #[test]
+    fn a_bake_without_a_map_does_nothing() {
+        let mut scene = bare_scene();
+        let (tx, mut rx) = terrain_channel();
+        scene.terrain_tx = tx;
+        let standing = Heightmap::from_cells(16, 16, vec![20.0; 256]);
+        scene.baked = Some(standing.clone());
+
+        apply_inbound(Inbound::BakeTerrain, &mut scene, None);
+
+        assert_eq!(
+            bake_digest(scene.baked.as_ref().expect("the baseline stands").cells()),
+            bake_digest(standing.cells()),
+            "the baseline is untouched"
+        );
+        assert!(rx.try_recv().is_err(), "no job rode the channel");
+    }
+
+    /// A full save queue refuses the row write and reports
+    /// `region.terrain-saves`, while the bake stands in memory: the pin's
+    /// `m_baked` is set before its synchronous store (754-757), so a store
+    /// that cannot run leaves the baseline installed — and the pin has no
+    /// queue to fill, so the refusal is Ferroan's own (docs/found/Q739.md).
+    #[test]
+    fn a_full_save_queue_refuses_the_bake_row_write_and_keeps_the_baseline() {
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (tx, mut rx) = terrain_channel();
+        scene.terrain_tx = tx.clone();
+        for _ in 0..TERRAIN_SAVE_JOBS {
+            tx.try_send(TerrainSaveJob::Tick(Heightmap::from_cells(
+                16,
+                16,
+                vec![21.0; 256],
+            )))
+            .expect("the filler jobs fit the cap");
+        }
+        let mut map = Heightmap::from_cells(16, 16, vec![18.0; 256]);
+        scene.baked = Some(Heightmap::from_cells(16, 16, vec![20.0; 256]));
+        let before = crate::parcels::limit_hits("region.terrain-saves", "refuse");
+
+        apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+
+        assert!(
+            scene
+                .baked
+                .as_ref()
+                .is_some_and(|baked| bake_digest(baked.cells()) == bake_digest(map.cells())),
+            "the baseline is the live map's copy even though the write was refused"
+        );
+        assert!(
+            crate::parcels::limit_hits("region.terrain-saves", "refuse") > before,
+            "the refusal is counted"
+        );
+        let mut queued = 0;
+        while rx.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(
+            queued, TERRAIN_SAVE_JOBS,
+            "the channel still holds exactly the fillers: the bake's job was refused, not queued"
+        );
+    }
+
+    /// A closed queue — no store worker, the region having no object store
+    /// to write — drops the row write with its own log line, as the tick's
+    /// does, and the bake stands in memory the same way.
+    #[test]
+    fn a_closed_save_queue_drops_the_bake_row_write_with_its_log() {
+        let mut scene = bare_scene();
+        let (tx, rx) = terrain_channel();
+        scene.terrain_tx = tx;
+        drop(rx);
+        let mut map = Heightmap::from_cells(16, 16, vec![18.0; 256]);
+        scene.baked = None;
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("the baked row write was dropped without a store worker"),
+            "the frame logged the dropped write; what it emitted was: {out}"
+        );
+        assert!(
+            scene
+                .baked
+                .as_ref()
+                .is_some_and(|baked| { bake_digest(baked.cells()) == bake_digest(map.cells()) }),
+            "the baseline stands past the dropped write, as the pin's set-then-store order leaves it"
+        );
     }
 
     /// One list of roots in attach order goes to every open viewer, a child
