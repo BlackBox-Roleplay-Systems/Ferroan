@@ -39,19 +39,26 @@ What it does, and where each piece comes from:
   (`Scene.cs` 985). Heights go through `Appearance.SetSize` (488-514), the
   production-shaped path that stores the height the non-legacy lift reads
   (3895).
-- **The grid.** Fifteen cases: the legacy lift (identity up, the seeded
+- **The grid.** Eighteen cases: the legacy lift (identity up, the seeded
   capture's target, a 90-degree pitch, an unnormalized target whose squared
   norm turns the 0.05 division back into exactly the identity's lift, and a
   target whose norm rounds off below the 1e-6 division guard); the
   non-legacy lift (the default height, a 40-degree tilt — the
   associativity discriminator, the capture's target at 2.5, an unnormalized
   target through the normalize branch, a zero quaternion and a near-unit
-  quaternion); a rotated root; and the child composition (a 90-degree pitch,
-  a 30-degree pitch at a custom height, and a tilted target under a
+  quaternion); a rotated root; the child composition (a 90-degree pitch,
+  a 30-degree pitch at a custom height, a tilted target under a
   45-degree child under a 90-degree root — the two-non-trivial-rotation
-  quaternion product). The degenerate targets record the `Rotation`
-  setter's guard (965-992) keeping the presence's pre-sit rotation; the
-  fixture carries that rotation as its last columns.
+  quaternion product — and a child whose tiny-norm target composes to a
+  rotation that is not the raw target); and the setter's guard itself (an
+  infinite and a NaN target component). The degenerate and non-finite
+  targets record the `Rotation` setter's guard (965-992) keeping the
+  presence's pre-sit rotation — both clauses of it, the `float.IsFinite`
+  check and the 1e-6 squared-length bound; the fixture carries that
+  rotation as its last columns, and the non-finite rows carry the NaN seat
+  offset and world position the pin's lift arithmetic produced (the
+  0.05 divided by an infinite norm, the up axis's infinite-times-zero
+  products, the false NaN comparisons).
 - **The height.** `Appearance.AvatarHeight` is stored the production way —
   `SetSize` clamps it to 0.1..32 and keeps it (499-503) — and the recorded
   figure is the read-back, so the lift consumes the same bits both sides.

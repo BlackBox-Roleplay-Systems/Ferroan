@@ -24,8 +24,13 @@ the pose columns are the presence's `OffsetPosition` (`m_pos`), `Rotation`
 and the seated `AbsolutePosition` the getter derives (786-822) after it. The
 last four columns are the rotation the presence carried before the sit: the
 `Rotation` setter (965-992) ignores a pose rotation that is not finite or
-whose squared length is under 1e-6 and keeps the previous one, so the two
-degenerate-target rows record that retained rotation as their seat rotation.
+whose squared length is under 1e-6 and keeps the previous one, so the
+degenerate and non-finite target rows record that retained rotation as
+their seat rotation — the tiny-norm and zero-quaternion roots, the child
+whose tiny-norm target composes to a rotation that is not the raw target,
+and the infinite- and NaN-component targets, whose rows also carry the NaN
+seat offset and world position the pin's lift arithmetic produced (the
+`R` format spells them `NaN` and `Infinity`, which Rust parses back).
 Floats are the round-trippable `R` format; the header names the pin revision
 the figures ran at, and a pin move fails `verify` until someone re-runs
 `generate`.
@@ -50,13 +55,23 @@ What the grid pins that no tolerance can:
 - The seated world getter: the root's position plus the seat offset turned
   by the root's world rotation — not the group-relative seat on a rotated
   root.
+- Both clauses of the `Rotation` setter's guard (965-992), and the composed
+  rotation it reads: the tiny-norm and zero-quaternion rows pin the 1e-6
+  squared-length bound; the infinite and NaN target rows pin the
+  `float.IsFinite` clause a norm-only rule would miss (`inf >= 1e-6` passes
+  a norm test), and the child's tiny-norm target pins that the value 3911
+  hands the setter is the composed `RotationOffset * SitTargetOrientation`,
+  not the raw target — under a non-trivial child rotation the composed
+  value is not the target, so a consumer that keys the retained-rotation
+  branch on the target alone reads the wrong branch for that row.
 
 The consuming tests are `the_explicit_seat_pose_matches_a_pinned_run` in
 `crates/ferroan-scene/src/sit.rs` — the pure pose, exact — and
 `every_recorded_seat_pose_survives_the_real_sit_path` in
 `crates/ferroan-scene/src/frame.rs` — every row rebuilt as a stored group
 and seated through the real request path, exact on the tracked seat, the
-world position, the pose rotation and the seated block. A wrong lift order,
-a dropped guard, a reordered quaternion product or a lost composition turns
-either red where the transcribed unit tests and the seeded-sit capture
-cannot.
+world position, the pose rotation and the seated block, both keying the
+retained-rotation branch on the composed pose rotation `seat_pose` returns.
+A wrong lift order, a dropped guard, a norm-only rotation rule, a reordered
+quaternion product or a lost composition turns either red where the
+transcribed unit tests and the seeded-sit capture cannot.
