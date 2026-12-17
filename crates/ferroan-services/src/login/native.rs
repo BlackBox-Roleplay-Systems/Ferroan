@@ -1523,20 +1523,22 @@ fn parse_uri_float(text: &str) -> Result<f32, Failure> {
     Ok(value)
 }
 
-/// `Math.Clamp(value, 0.5f, regionSize - 0.5f)` (786–787). The pin's clamp
-/// throws `ArgumentException` when the bounds are not ascending — a region
-/// smaller than one metre — and the catch answers `InternalError`; Ferroan
-/// takes the same path. The comparison is written out because the pin's
-/// `Math.Clamp` orders through `CompareTo`, which places NaN above every
-/// number, so a NaN position clamps to the maximum; Rust's `clamp` panics on
-/// a NaN bound and answers NaN for a NaN value.
+/// `Math.Clamp(value, 0.5f, regionSize - 0.5f)` (786–787). All three arguments
+/// are `float`, so .NET binds the `Single` overload, not the generic
+/// `CompareTo` one; measured on the pin's runtime that overload returns a NaN
+/// value unchanged, because a NaN satisfies neither `value < min` nor
+/// `value > max`, and throws `ArgumentException` when the bounds are not
+/// ascending — a region smaller than one metre — which the catch answers
+/// `InternalError`. The comparison is written out rather than calling Rust's
+/// `clamp`, which panics where .NET throws; a NaN value then falls through both
+/// comparisons to `Ok`, as .NET returns it.
 fn clamp_coordinate(value: f32, min: f32, max: f32) -> Result<f32, Failure> {
     if max < min {
         return Err(Failure);
     }
     if value < min {
         Ok(min)
-    } else if value > max || value.is_nan() {
+    } else if value > max {
         Ok(max)
     } else {
         Ok(value)
@@ -2827,5 +2829,32 @@ mod tests {
         assert!(text.contains(">New login detected<"));
         assert!(text.contains(">GRID<"));
         assert!(text.contains("<name>dialog</name><value><string>+g==</string>"));
+    }
+
+    #[test]
+    fn clamp_coordinate_passes_nan_through_and_clamps_a_number() {
+        // Measured on the pin's runtime: .NET binds Math.Clamp's `Single`
+        // overload, which returns a NaN value unchanged and clamps a number to
+        // the ascending bounds. A NaN last position — which `position_vector`
+        // can parse from a stored form — must therefore fall through both
+        // comparisons rather than clamp to the maximum.
+        assert!(
+            clamp_coordinate(f32::NAN, 0.5, 255.5).unwrap().is_nan(),
+            "a NaN position passes through, as .NET's Math.Clamp returns it"
+        );
+        assert_eq!(clamp_coordinate(300.0, 0.5, 255.5).unwrap(), 255.5);
+        assert_eq!(clamp_coordinate(-3.0, 0.5, 255.5).unwrap(), 0.5);
+        assert_eq!(clamp_coordinate(128.0, 0.5, 255.5).unwrap(), 128.0);
+    }
+
+    #[test]
+    fn clamp_coordinate_answers_failure_when_the_bounds_are_not_ascending() {
+        // A sub-metre region leaves max = size - 0.5 below min = 0.5. .NET
+        // throws ArgumentException, which the catch answers InternalError, and
+        // Ferroan answers Failure on the same path.
+        assert!(
+            clamp_coordinate(1.0, 0.5, 0.4).is_err(),
+            "max < min answers Failure, where .NET throws"
+        );
     }
 }
