@@ -32,7 +32,7 @@ pub use canvas::Bitmap;
 pub use codestream::{EncodeError, encode};
 pub use colour::SkColor;
 pub use font::{DEFAULT_FONT_FAMILY, FontError, load_font, rasterise};
-pub use image::{Decoded, ImageError, decode, from_url};
+pub use image::{Decoded, ImageError, URL_BYTES, decode, from_url};
 pub use params::{DrawParams, ParamError, parse};
 pub use text_size::{TextFont, load_text_font, string_size};
 // The measurement threshold the advance rule flips at, named so the recording's

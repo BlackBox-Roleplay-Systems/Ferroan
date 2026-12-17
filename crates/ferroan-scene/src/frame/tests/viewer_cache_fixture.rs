@@ -546,7 +546,7 @@ fn wave(world: &Replay, feed: &ViewerFeed) -> Vec<Event> {
                 crc: None,
                 compress: None,
             }),
-            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {}
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse { .. } => {}
         }
     }
     out
