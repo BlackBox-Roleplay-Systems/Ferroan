@@ -153,6 +153,7 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod script_rez;
 pub mod server_teleport;
 pub mod set_appearance;
 mod settings;

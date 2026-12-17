@@ -3902,7 +3902,7 @@ mod step_oracle {
     //! `q2 * q1`, and a pairwise-length normalise), pinned against the real
     //! System.Numerics in `.scratch/snturn.cs`.
 
-    use super::{DriverView, VehicleController};
+    use super::{DriverView, VehicleController, params};
     use crate::jolt_config::VehicleBehaviour;
     use crate::vehicle_body::{MotorRunningState, VehicleBody};
     use crate::vehicle_laws::VehicleSettings;
@@ -3926,19 +3926,25 @@ mod step_oracle {
     const P_HOVER_TIMESCALE: i32 = 26;
     const P_BUOYANCY: i32 = 27;
     const P_LINEAR_DEFLECTION_TIMESCALE: i32 = 29;
+    const P_ANGULAR_DEFLECTION_EFFICIENCY: i32 = 32;
     const P_ANGULAR_DEFLECTION_TIMESCALE: i32 = 33;
+    const P_ANGULAR_MOTOR_TIMESCALE: i32 = 34;
+    const P_ANGULAR_MOTOR_DECAY: i32 = 35;
     const P_ATTRACTION_EFFICIENCY: i32 = 36;
     const P_ATTRACTION_TIMESCALE: i32 = 37;
     const P_BANKING_EFFICIENCY: i32 = 38;
     const P_BANKING_MIX: i32 = 39;
     /// The script-level code of `BANKING_TIMESCALE` (VehicleParamCodes.cs 40).
     const P_BANKING_TIMESCALE: i32 = 40;
+    const P_BANKING_AZIMUTH: i32 = 11_003;
+    const P_INVERTED_BANKING: i32 = 11_006;
     const P_DISABLE_ABOVE: i32 = 11_004;
     const P_DISABLE_AFTER: i32 = 11_005;
     const P_LINEAR_WIND: i32 = 12_001;
     const TYPE_SLED: i32 = 1;
     const TYPE_CAR: i32 = 2;
     const TYPE_BOAT: i32 = 3;
+    const TYPE_AIRPLANE: i32 = 4;
     const FLAG_LIMIT_ROLL_ONLY: i32 = 2;
     // The four hover flags the row names, at the script-level numbers
     // VehicleConstants.cs' VehicleFlag gives them, 163-170 (Q163).
@@ -4565,7 +4571,15 @@ mod step_oracle {
             let roll = (roll_degrees * (std::f64::consts::PI / 180.0)) as f32;
             let pitch_quat = om_cfaa(om::UNIT_Y, pitch);
             let roll_quat = om_cfaa(om::UNIT_X, roll);
-            self.body.orientation = om::quat_mul(pitch_quat, roll_quat);
+            let next = om::quat_mul(pitch_quat, roll_quat);
+            // The pin's Tilt helper assigns through the body's Orientation
+            // property, which logs while the case logs (LoggingBody.Orientation's
+            // setter): a tilt between Updates therefore stands in the access log.
+            // add() no-ops while logging is off, so the tilts before a case's
+            // logging stay unlogged as before (Q162's banking-order case flips
+            // the roll mid-run).
+            self.body.add("Orientation", 'w', &fx4(next));
+            self.body.orientation = next;
         }
     }
 
@@ -6157,6 +6171,624 @@ mod step_oracle {
         )
     }
 
+    /// The rig the Q162 angular-motor cases run on: a car with the given behaviour.
+    fn motor_rig(second_life: bool) -> Rig {
+        if second_life {
+            Rig::new(VehicleSettings::default(), TYPE_CAR, false)
+        } else {
+            Rig::new(
+                VehicleSettings {
+                    behaviour: VehicleBehaviour::InWorldz,
+                    ..Default::default()
+                },
+                TYPE_CAR,
+                false,
+            )
+        }
+    }
+
+    /// The signed angular motor, under either behaviour: the negative yaw direction,
+    /// the motor's show words and the rate the body takes (Q162 cases 24-25).
+    fn angular_motor_signed(second_life: bool) -> CaseResult {
+        let mut rig = motor_rig(second_life);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, -0.5], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..12 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "motor_param".to_string(),
+                    fx3(rig.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "direction_in_effect".to_string(),
+                    fx3(rig.car.angular_motor_direction_in_effect()),
+                ),
+                ("motor_age".to_string(), fx(rig.car.angular_motor_age())),
+                (
+                    "target_z".to_string(),
+                    fx(rig.car.dynamics.angular_target_velocity[2]),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+            ],
+        )
+    }
+
+    /// The held direction over the cap, Second Life: (9,0,-12) has the length 15 the
+    /// 4 pi cap bounds, scaled down with its direction kept (Q162 case 26).
+    fn angular_motor_held_sl() -> CaseResult {
+        let mut rig = motor_rig(true);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [9.0, 0.0, -12.0], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..3 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "motor_param".to_string(),
+                    fx3(rig.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "direction_in_effect".to_string(),
+                    fx3(rig.car.angular_motor_direction_in_effect()),
+                ),
+                ("motor_age".to_string(), fx(rig.car.angular_motor_age())),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+            ],
+        )
+    }
+
+    /// The held direction over the cap, InWorldz: each axis held on its own, and the
+    /// angular rate limiter scaling the direction by the deflection settings at the
+    /// set (Q162 case 27).
+    fn angular_motor_held_inworldz() -> CaseResult {
+        let mut held = motor_rig(false);
+        held.car
+            .process_vector_param(P_ANGULAR_MOTOR, [20.0, 0.0, -20.0], &mut held.body);
+        held.body.log_on = true;
+        for _ in 0..3 {
+            held.step_update(f64::from(UPDATE), 1);
+        }
+        held.body.log_on = false;
+        let mut limited = motor_rig(false);
+        limited
+            .car
+            .process_float_param(P_ANGULAR_DEFLECTION_EFFICIENCY, 1.0, &mut limited.body);
+        limited
+            .car
+            .process_float_param(P_ANGULAR_DEFLECTION_TIMESCALE, 0.0156, &mut limited.body);
+        limited
+            .car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, -0.6], &mut limited.body);
+        logging_result(
+            &held.body,
+            vec![
+                (
+                    "motor_param".to_string(),
+                    fx3(held.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "direction_in_effect".to_string(),
+                    fx3(held.car.angular_motor_direction_in_effect()),
+                ),
+                ("final_angular_z".to_string(), fx(held.body.angular[2])),
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(held.body.angular)),
+                ),
+                (
+                    "limited_motor_param".to_string(),
+                    fx3(limited.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "limited_direction_in_effect".to_string(),
+                    fx3(limited.car.angular_motor_direction_in_effect()),
+                ),
+                (
+                    "limited_deflection_eff".to_string(),
+                    fx(limited.car.get_float_param(params::F_ANG_DEF_EFF)),
+                ),
+                (
+                    "limited_deflection_ts".to_string(),
+                    fx(limited.car.get_float_param(params::F_ANG_DEF_TS)),
+                ),
+            ],
+        )
+    }
+
+    /// Zero input and decay under InWorldz: spin up, zero the direction (the grip
+    /// restarts, the target unscaled while the clock is under the threshold), and
+    /// the ramp runs the velocity back toward zero (Q162 case 28).
+    fn angular_motor_zero_inworldz() -> CaseResult {
+        let mut rig = motor_rig(false);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.6], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..5 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let age_after_spin = rig.car.angular_motor_age();
+        let target_after_spin = rig.car.dynamics.angular_target_velocity[2];
+        let z_after_spin = rig.body.angular[2];
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.0], &mut rig.body);
+        for _ in 0..10 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("age_after_spin".to_string(), fx(age_after_spin)),
+                ("target_z_after_spin".to_string(), fx(target_after_spin)),
+                ("angular_z_after_spin".to_string(), fx(z_after_spin)),
+                (
+                    "motor_param".to_string(),
+                    fx3(rig.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "direction_in_effect".to_string(),
+                    fx3(rig.car.angular_motor_direction_in_effect()),
+                ),
+                (
+                    "age_after_zero".to_string(),
+                    fx(rig.car.angular_motor_age()),
+                ),
+                (
+                    "target_z_after_zero".to_string(),
+                    fx(rig.car.dynamics.angular_target_velocity[2]),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// The same zero input and decay under Second Life's behaviour (Q162 case 29).
+    fn angular_motor_zero_sl() -> CaseResult {
+        let mut rig = motor_rig(true);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.5], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..5 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let age_after_spin = rig.car.angular_motor_age();
+        let z_after_spin = rig.body.angular[2];
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.0], &mut rig.body);
+        for _ in 0..10 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("age_after_spin".to_string(), fx(age_after_spin)),
+                ("angular_z_after_spin".to_string(), fx(z_after_spin)),
+                (
+                    "motor_param".to_string(),
+                    fx3(rig.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "direction_in_effect".to_string(),
+                    fx3(rig.car.angular_motor_direction_in_effect()),
+                ),
+                (
+                    "age_after_zero".to_string(),
+                    fx(rig.car.angular_motor_age()),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// The angular friction's decay: with no motor set the friction alone takes the
+    /// velocity's share each step; with the motor pulling, InWorldz adds the friction
+    /// change on top and it does not hold the motor down (Q162 case 30).
+    fn angular_friction_decay_inworldz() -> CaseResult {
+        let mut coast = motor_rig(false);
+        coast
+            .car
+            .process_vector_param(P_ANGULAR_FRICTION, [0.3, 0.3, 0.3], &mut coast.body);
+        coast.body.angular = [0.0, 0.0, 0.8];
+        coast.body.log_on = true;
+        for _ in 0..12 {
+            coast.step_update(f64::from(UPDATE), 1);
+        }
+        coast.body.log_on = false;
+        let mut driven = motor_rig(false);
+        driven
+            .car
+            .process_vector_param(P_ANGULAR_FRICTION, [0.3, 0.3, 0.3], &mut driven.body);
+        driven
+            .car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.6], &mut driven.body);
+        driven.body.log_on = true;
+        for _ in 0..12 {
+            driven.step_update(f64::from(UPDATE), 1);
+        }
+        driven.body.log_on = false;
+        logging_result(
+            &coast.body,
+            vec![
+                (
+                    "friction_ts".to_string(),
+                    fx3(coast.car.get_vec_param(params::V_ANG_FRIC)),
+                ),
+                ("coast_angular_z".to_string(), fx(coast.body.angular[2])),
+                ("driven_angular_z".to_string(), fx(driven.body.angular[2])),
+                (
+                    "driven_target_z".to_string(),
+                    fx(driven.car.dynamics.angular_target_velocity[2]),
+                ),
+                (
+                    "driven_motor_age".to_string(),
+                    fx(driven.car.angular_motor_age()),
+                ),
+            ],
+        )
+    }
+
+    /// InWorldz's banking: the roll asks for a yaw rate (BankingDirection) and the
+    /// banking turn motor ramps the body's yaw toward it on Halcyon's clock
+    /// (Q162 case 31).
+    fn banking_inworldz() -> CaseResult {
+        let mut rig = motor_rig(false);
+        rig.car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_MIX, 0.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_TIMESCALE, 0.5, &mut rig.body);
+        rig.tilt(20.0, 0.0);
+        rig.body.log_on = true;
+        for _ in 0..12 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "banking_efficiency".to_string(),
+                    fx(rig.car.get_float_param(params::F_BANK_EFF)),
+                ),
+                (
+                    "banking_azimuth".to_string(),
+                    fx(rig.car.get_float_param(params::F_BANK_AZ)),
+                ),
+                (
+                    "banking_direction".to_string(),
+                    fx(rig.car.dynamics.banking_direction),
+                ),
+                (
+                    "banking_target_velocity".to_string(),
+                    fx(rig.car.dynamics.banking_target_velocity),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+            ],
+        )
+    }
+
+    /// The banking command order and its cadence: LIMIT_MOTOR_UP back on (the
+    /// strength fades with the time in the air, accumulated in every collision
+    /// step), the roll flips between Updates, two collision steps per Update
+    /// (Q162 case 32).
+    fn banking_order_inworldz() -> CaseResult {
+        let mut rig = motor_rig(false);
+        rig.car.process_vehicle_flags(FLAG_LIMIT_MOTOR_UP, false);
+        rig.car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_MIX, 0.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_TIMESCALE, 0.5, &mut rig.body);
+        rig.tilt(20.0, 0.0);
+        rig.body.log_on = true;
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let direction_before_flip = rig.car.dynamics.banking_direction;
+        rig.tilt(-20.0, 0.0);
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 2);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "direction_before_flip".to_string(),
+                    fx(direction_before_flip),
+                ),
+                (
+                    "banking_direction".to_string(),
+                    fx(rig.car.dynamics.banking_direction),
+                ),
+                (
+                    "banking_target_velocity".to_string(),
+                    fx(rig.car.dynamics.banking_target_velocity),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+            ],
+        )
+    }
+
+    /// The LimitRollOnly tenth: the same 15-degree pitch, the car keeps a tenth of
+    /// the pitch righting under the flag, the whole of it without, the airplane
+    /// none of it (Q162 case 33).
+    fn rollonly_pitch_tenth_inworldz() -> CaseResult {
+        let mut tenth = motor_rig(false);
+        tenth
+            .car
+            .process_float_param(P_ATTRACTION_EFFICIENCY, 0.6, &mut tenth.body);
+        tenth
+            .car
+            .process_float_param(P_ATTRACTION_TIMESCALE, 2.0, &mut tenth.body);
+        tenth.tilt(0.0, 15.0);
+        let mut full = motor_rig(false);
+        full.car.process_vehicle_flags(FLAG_LIMIT_ROLL_ONLY, true);
+        full.car
+            .process_float_param(P_ATTRACTION_EFFICIENCY, 0.6, &mut full.body);
+        full.car
+            .process_float_param(P_ATTRACTION_TIMESCALE, 2.0, &mut full.body);
+        full.tilt(0.0, 15.0);
+        let mut plane = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_AIRPLANE,
+            false,
+        );
+        plane
+            .car
+            .process_float_param(P_ATTRACTION_EFFICIENCY, 0.6, &mut plane.body);
+        plane
+            .car
+            .process_float_param(P_ATTRACTION_TIMESCALE, 2.0, &mut plane.body);
+        plane.tilt(0.0, 15.0);
+        tenth.body.log_on = true;
+        for _ in 0..8 {
+            tenth.step_update(f64::from(UPDATE), 1);
+            full.step_update(f64::from(UPDATE), 1);
+            plane.step_update(f64::from(UPDATE), 1);
+        }
+        tenth.body.log_on = false;
+        logging_result(
+            &tenth.body,
+            vec![
+                ("tenth_angular_y".to_string(), fx(tenth.body.angular[1])),
+                ("full_angular_y".to_string(), fx(full.body.angular[1])),
+                ("airplane_angular_y".to_string(), fx(plane.body.angular[1])),
+                (
+                    "tenth_angular_length".to_string(),
+                    fx(om::len(tenth.body.angular)),
+                ),
+                (
+                    "full_angular_length".to_string(),
+                    fx(om::len(full.body.angular)),
+                ),
+                (
+                    "tenth_flags".to_string(),
+                    format!("{:08X}", tenth.car.flags()),
+                ),
+                (
+                    "full_flags".to_string(),
+                    format!("{:08X}", full.car.flags()),
+                ),
+                (
+                    "airplane_flags".to_string(),
+                    format!("{:08X}", plane.car.flags()),
+                ),
+            ],
+        )
+    }
+
+    /// Banking's zero input and off configurations: efficiency 0, the timescale at
+    /// the 500 s off value and the roll under the pi/128 threshold leave the yaw
+    /// alone; a roll just over it asks for a rate (Q162 case 34).
+    fn banking_zero_and_off_inworldz() -> CaseResult {
+        let mut zero_eff = motor_rig(false);
+        zero_eff.tilt(20.0, 0.0);
+        let mut off_ts = motor_rig(false);
+        off_ts
+            .car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut off_ts.body);
+        off_ts
+            .car
+            .process_float_param(P_BANKING_TIMESCALE, 500.0, &mut off_ts.body);
+        off_ts.tilt(20.0, 0.0);
+        let mut under = motor_rig(false);
+        under
+            .car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut under.body);
+        under
+            .car
+            .process_float_param(P_BANKING_TIMESCALE, 0.5, &mut under.body);
+        under.tilt(1.0, 0.0);
+        let mut over = motor_rig(false);
+        over.car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut over.body);
+        over.car
+            .process_float_param(P_BANKING_TIMESCALE, 0.5, &mut over.body);
+        over.tilt(1.5, 0.0);
+        zero_eff.body.log_on = true;
+        for _ in 0..6 {
+            zero_eff.step_update(f64::from(UPDATE), 1);
+            off_ts.step_update(f64::from(UPDATE), 1);
+            under.step_update(f64::from(UPDATE), 1);
+            over.step_update(f64::from(UPDATE), 1);
+        }
+        zero_eff.body.log_on = false;
+        logging_result(
+            &zero_eff.body,
+            vec![
+                (
+                    "zero_eff_direction".to_string(),
+                    fx(zero_eff.car.dynamics.banking_direction),
+                ),
+                (
+                    "off_timescale_direction".to_string(),
+                    fx(off_ts.car.dynamics.banking_direction),
+                ),
+                (
+                    "under_threshold_direction".to_string(),
+                    fx(under.car.dynamics.banking_direction),
+                ),
+                (
+                    "over_threshold_direction".to_string(),
+                    fx(over.car.dynamics.banking_direction),
+                ),
+                (
+                    "zero_eff_angular_z".to_string(),
+                    fx(zero_eff.body.angular[2]),
+                ),
+                (
+                    "off_timescale_angular_z".to_string(),
+                    fx(off_ts.body.angular[2]),
+                ),
+                (
+                    "under_threshold_angular_z".to_string(),
+                    fx(under.body.angular[2]),
+                ),
+                (
+                    "over_threshold_angular_z".to_string(),
+                    fx(over.body.angular[2]),
+                ),
+                (
+                    "over_threshold_target".to_string(),
+                    fx(over.car.dynamics.banking_target_velocity),
+                ),
+                (
+                    "off_timescale_param".to_string(),
+                    fx(off_ts.car.get_float_param(params::F_BANK_TS)),
+                ),
+            ],
+        )
+    }
+
+    /// The cited parameter keys under InWorldz: an out-of-range value is clamped, a
+    /// non-finite one is ignored and the stored value stands, a zero is stored as
+    /// the range allows; the motor direction set as a float routes to the motor
+    /// (the logged KeepAwake) and a non-finite component leaves the stored vector
+    /// (Q162 case 35).
+    fn angular_banking_param_clamps() -> CaseResult {
+        let mut rig = motor_rig(false);
+        rig.body.log_on = true;
+        rig.car
+            .process_float_param(P_ANGULAR_MOTOR, 0.5, &mut rig.body);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [f32::NAN, 0.0, 0.0], &mut rig.body);
+        rig.car
+            .process_float_param(P_ANGULAR_DEFLECTION_EFFICIENCY, 5.0, &mut rig.body);
+        let def_eff = rig.car.get_float_param(params::F_ANG_DEF_EFF);
+        rig.car
+            .process_float_param(P_ANGULAR_DEFLECTION_EFFICIENCY, f32::NAN, &mut rig.body);
+        let def_eff_nan = rig.car.get_float_param(params::F_ANG_DEF_EFF);
+        rig.car
+            .process_float_param(P_ANGULAR_DEFLECTION_TIMESCALE, 0.0, &mut rig.body);
+        let def_ts_floor = rig.car.get_float_param(params::F_ANG_DEF_TS);
+        rig.car
+            .process_float_param(P_ANGULAR_DEFLECTION_TIMESCALE, 5000.0, &mut rig.body);
+        let def_ts = rig.car.get_float_param(params::F_ANG_DEF_TS);
+        rig.car
+            .process_float_param(P_ANGULAR_MOTOR_TIMESCALE, 0.0, &mut rig.body);
+        let motor_ts_floor = rig.car.get_vec_param(params::V_ANG_TS);
+        rig.car
+            .process_float_param(P_ANGULAR_MOTOR_DECAY, -1.0, &mut rig.body);
+        let decay_floor = rig.car.get_vec_param(params::V_ANG_DECAY);
+        rig.car
+            .process_float_param(P_ANGULAR_MOTOR_DECAY, 2000.0, &mut rig.body);
+        let decay_ceil = rig.car.get_vec_param(params::V_ANG_DECAY);
+        rig.car
+            .process_float_param(P_ANGULAR_MOTOR_DECAY, f32::INFINITY, &mut rig.body);
+        let decay_inf = rig.car.get_vec_param(params::V_ANG_DECAY);
+        rig.car
+            .process_float_param(P_BANKING_EFFICIENCY, -2.0, &mut rig.body);
+        let bank_eff_clamped = rig.car.get_float_param(params::F_BANK_EFF);
+        rig.car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.0, &mut rig.body);
+        let bank_eff_zero = rig.car.get_float_param(params::F_BANK_EFF);
+        rig.car
+            .process_float_param(P_BANKING_MIX, 2.0, &mut rig.body);
+        let bank_mix_clamped = rig.car.get_float_param(params::F_BANK_MIX);
+        rig.car
+            .process_float_param(P_BANKING_MIX, 0.0, &mut rig.body);
+        let bank_mix_zero = rig.car.get_float_param(params::F_BANK_MIX);
+        rig.car
+            .process_float_param(P_BANKING_TIMESCALE, 0.0, &mut rig.body);
+        let bank_ts_floor = rig.car.get_float_param(params::F_BANK_TS);
+        rig.car
+            .process_float_param(P_BANKING_AZIMUTH, 0.001, &mut rig.body);
+        let bank_az_floor = rig.car.get_float_param(params::F_BANK_AZ);
+        rig.car
+            .process_float_param(P_BANKING_AZIMUTH, 7.0, &mut rig.body);
+        let bank_az = rig.car.get_float_param(params::F_BANK_AZ);
+        rig.car
+            .process_float_param(P_INVERTED_BANKING, 11.0, &mut rig.body);
+        let inv_bank = rig.car.get_float_param(params::F_INV_BANK);
+        rig.car
+            .process_float_param(P_INVERTED_BANKING, f32::NAN, &mut rig.body);
+        let inv_bank_nan = rig.car.get_float_param(params::F_INV_BANK);
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "motor_param".to_string(),
+                    fx3(rig.car.get_vec_param(params::V_ANG_DIR)),
+                ),
+                (
+                    "direction_in_effect".to_string(),
+                    fx3(rig.car.angular_motor_direction_in_effect()),
+                ),
+                ("ang_def_eff".to_string(), fx(def_eff)),
+                ("ang_def_eff_nan".to_string(), fx(def_eff_nan)),
+                ("ang_def_ts_floor".to_string(), fx(def_ts_floor)),
+                ("ang_def_ts".to_string(), fx(def_ts)),
+                ("ang_motor_ts_floor".to_string(), fx3(motor_ts_floor)),
+                ("ang_motor_decay_floor".to_string(), fx3(decay_floor)),
+                ("ang_motor_decay".to_string(), fx3(decay_ceil)),
+                ("ang_motor_decay_inf".to_string(), fx3(decay_inf)),
+                ("bank_eff".to_string(), fx(bank_eff_clamped)),
+                ("bank_eff_zero".to_string(), fx(bank_eff_zero)),
+                ("bank_mix".to_string(), fx(bank_mix_clamped)),
+                ("bank_mix_zero".to_string(), fx(bank_mix_zero)),
+                ("bank_ts_floor".to_string(), fx(bank_ts_floor)),
+                ("bank_az_floor".to_string(), fx(bank_az_floor)),
+                ("bank_az".to_string(), fx(bank_az)),
+                ("inv_bank".to_string(), fx(inv_bank)),
+                ("inv_bank_nan".to_string(), fx(inv_bank_nan)),
+            ],
+        )
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -6275,6 +6907,18 @@ mod step_oracle {
         results.push(stop_then_motor_set_runs());
         results.push(motor_set_then_stop_dropped());
         results.push(stop_motors_banking_inworldz());
+        results.push(angular_motor_signed(true));
+        results.push(angular_motor_signed(false));
+        results.push(angular_motor_held_sl());
+        results.push(angular_motor_held_inworldz());
+        results.push(angular_motor_zero_inworldz());
+        results.push(angular_motor_zero_sl());
+        results.push(angular_friction_decay_inworldz());
+        results.push(banking_inworldz());
+        results.push(banking_order_inworldz());
+        results.push(rollonly_pitch_tenth_inworldz());
+        results.push(banking_zero_and_off_inworldz());
+        results.push(angular_banking_param_clamps());
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
