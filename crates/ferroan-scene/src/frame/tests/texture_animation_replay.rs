@@ -62,8 +62,12 @@ const TA_ITEM_ROOT: u128 = 0x432d_0011;
 const TA_ITEM_LINKSET: u128 = 0x432d_0012;
 const TA_ITEM_SET: u128 = 0x432d_0013;
 const TA_ITEM_CLEAR: u128 = 0x432d_0014;
-/// The float-range edge's own item id, outside the recording's four.
-const TA_ITEM_RANGE: u128 = 0x432d_0015;
+/// The float-range edge's own item id, outside the recording's four and
+/// outside the block `iw_inventory_replay.rs` holds: the two files shared
+/// 0x432d_0015 until this round's review named it, and while each run builds
+/// its own frame and script thread so nothing broke, the value meant two
+/// things across the item's replay files.
+const TA_ITEM_RANGE: u128 = 0x432d_0018;
 
 /// One prim line's identity: the role and the uuid. The line's owner and
 /// owner mask are parsed and format-checked but not held — they are the
