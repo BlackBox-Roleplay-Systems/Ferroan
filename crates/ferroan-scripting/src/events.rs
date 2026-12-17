@@ -829,8 +829,6 @@ impl PostedQueue {
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
     /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
-    /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
     /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
     /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
