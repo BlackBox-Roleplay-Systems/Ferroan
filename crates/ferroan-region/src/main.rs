@@ -754,6 +754,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
+    let mut script_rez_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut response_drive = None;
@@ -1001,6 +1002,37 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the rez queue was already taken");
+            }
+        }
+        // The script-rez worker (Q450d). An admitted `llRezObject` or
+        // `llRezAtRoot` waits here for the object asset the frame thread cannot
+        // read (D39); the frame holds the sender and the worker is the queue's
+        // one receiver. A closed queue — no worker, or no asset URI — is not
+        // the bound: the frame logs its own warning and answers the same
+        // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
+        // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        match frame.script_rez_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        script_rez_drive = Some(ferroan_region::script_rez_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: script rezzes will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the script-rez queue was already taken");
             }
         }
         // The give worker (Q625). An admitted offer waits here for the
@@ -1508,6 +1540,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = script_rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // A region-info write in flight dies here with its worker: the cap's
         // answer channel drops and the request answers 500.
         if let Some(task) = region_write_drive.as_mut() {
@@ -1663,6 +1699,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     if let Some(task) = rez_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // A script rez in flight dies here with its worker: the object asset read
+    // is abandoned and the caller's answer channel drops, as the pin's own rez
+    // thread does with the process.
+    if let Some(task) = script_rez_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -2930,6 +2973,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             |stored| Ok(pose_reply(stored)),
         ),
         SceneCall::InitialLand => answered(frame.initial_land(agent), |()| Ok(SceneReply::Applied)),
+        // `ClientSendDetailedEstateData` (Q715): the frame queues the
+        // `estateupdateinfo` packet and the four `setaccess` lists onto this
+        // viewer's own feed before it answers, so the post is applied and the
+        // count carries nothing the circuit reads. The gate ran in the
+        // login-scene closure, as the pin's runs in `HandleEstateOwnerMessage`
+        // before it raises the event.
+        SceneCall::EstateInfoRequest { invoice } => {
+            answered(frame.estate_floater(agent, invoice), |_queued| {
+                Ok(SceneReply::Applied)
+            })
+        }
         SceneCall::Read => answered(frame.presence(agent), |stored| {
             Ok(stored.map_or(SceneReply::Missing, pose_reply))
         }),
@@ -3375,6 +3429,19 @@ async fn dispatch_circuits(
             }
             if let SceneCall::SetRegionDebug(debug) = call {
                 return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
+            }
+            if let SceneCall::EstateInfoRequest { .. } = call
+                // `LLClientView.cs` 11024–11029: the `getinfo` case asks
+                // `CanIssueEstateCommand` at 11025 before it raises
+                // `OnDetailedEstateDataRequest`, and returns at 11029 either
+                // way, so a client that may not issue estate commands gets no
+                // reply and no alert — the check and the silent return the
+                // `setregioninfo` case makes at 11031 and 11040, and the
+                // answer `set_region_info_write` gives a refusal it queues
+                // nothing for.
+                && !estate_gate.can_issue_estate_command(agent)
+            {
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
             }
             scene_call(&frame, agent, call)
         }));
@@ -4330,6 +4397,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         reset_list,
                         local_ids,
                     });
+                }
+                // The frame built the estate floater's packet whole (Q715);
+                // only the circuit's own session is missing, and
+                // `take_avatar_packets` stamps it into the `setaccess` packets
+                // and into none of the `estateupdateinfo` one.
+                ferroan_scene::AvatarPacket::EstateOwnerMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateOwnerMessage(packet));
                 }
             }
         }
@@ -6704,6 +6778,100 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// The (260) read's production routing: a `getinfo` packet on an admitted
+    /// circuit that may issue estate commands reaches the frame through the
+    /// login-scene closure `dispatch_circuits` installs, and the viewer that
+    /// asked gets the whole reply on its own socket — the `estateupdateinfo`
+    /// packet with both of its ids nil (`LLClientView.cs` 6698-6701) and the
+    /// four `setaccess` lists carrying the asker's id and the session the
+    /// circuit stamps (6518-6519). A stranger's packet reaches the same closure
+    /// and gets nothing at all, the silent return at 11029.
+    ///
+    /// Neither end of the pair covers the arm that joins them: the client's
+    /// `estate_info_request_posts_the_invoice` posts the call into a recording
+    /// scene, and the frame's
+    /// `the_estate_floater_reaches_only_the_client_that_asked` builds the
+    /// packets without a circuit. Deleting the gate arm would leave both green
+    /// while production answered a stranger's `getinfo` with the region's
+    /// estate.
+    #[tokio::test]
+    async fn a_260_getinfo_packet_replies_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The request's method name is `getinfo`
+        // (`estate_owner_message::estate_info_invoice`); the reply's first
+        // packet is the `estateupdateinfo` one.
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"getinfo\0".to_vec();
+        message.method_data.invoice = Uuid::from_u128(0xe1);
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 4).await;
+
+        let replies = floater_datagrams(&socket, 5).await;
+        // The measured bytes and not the constants the builder writes: this test
+        // reads the reply off a real socket, so comparing it with the value
+        // `estate_floater` put there would pass whatever those held. The pin's
+        // `Utils.StringToBytes` appends the terminator (6701 and 6521), so the
+        // wire carries `11` over seventeen bytes and `0a` over ten, which is
+        // what the fixture's two `reencoded` rows read at the method's offset.
+        assert_eq!(
+            replies[0].method_data.method,
+            b"estateupdateinfo\0".to_vec()
+        );
+        assert_eq!(replies[0].method_data.invoice, Uuid::from_u128(0xe1));
+        assert_eq!(replies[0].agent_data.agent_id, Uuid::nil(), "6698-6701");
+        assert_eq!(replies[0].agent_data.session_id, Uuid::nil(), "6698-6701");
+        let methods: Vec<Vec<u8>> = replies[1..]
+            .iter()
+            .map(|reply| reply.method_data.method.clone())
+            .collect();
+        let lists: Vec<u8> = b"setaccess\0".to_vec();
+        assert!(
+            methods.iter().all(|method| **method == lists),
+            "the four lists follow the detail packet"
+        );
+        for reply in &replies[1..] {
+            assert_eq!(reply.agent_data.agent_id, owner.agent_id, "6518");
+            assert_eq!(
+                reply.agent_data.session_id, owner.session_id,
+                "the circuit stamps it"
+            );
+            assert_eq!(reply.method_data.invoice, Uuid::from_u128(0xe1));
+        }
+
+        // A stranger's `getinfo` answers nothing at all: no packet, no alert.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 3).await;
+        assert_eq!(
+            floater_datagrams_quiet(&other).await,
+            0,
+            "a refused agent gets no reply at all"
+        );
+        harness.finish().await.unwrap();
     }
 
     /// The circuit's login callback keeps the frame, and therefore a backup
@@ -10467,6 +10635,56 @@ mod tests {
         .await
         .unwrap();
         found
+    }
+
+    /// Every `EstateOwnerMessage` datagram on a socket until `count` have been
+    /// seen, in wire order. An estate floater reply is five or six task packets
+    /// behind the circuit's throttle, so the window is generous beside
+    /// `wait_packet`'s three seconds; every other packet an arrival sends is
+    /// read and dropped.
+    async fn floater_datagrams(
+        socket: &tokio::net::UdpSocket,
+        count: usize,
+    ) -> Vec<ferroan_protocol::msgs::EstateOwnerMessage> {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let mut found = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            while found.len() < count {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != EstateOwnerMessage::ID {
+                    continue;
+                }
+                found.push(packet.decode::<EstateOwnerMessage>().unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        found
+    }
+
+    /// How many `EstateOwnerMessage` datagrams reach a socket in three seconds.
+    /// The negative half of the routing test: a refused agent's `getinfo`
+    /// answers nothing, so this counts what must not arrive, and the window is
+    /// the one the write's stranger row uses.
+    async fn floater_datagrams_quiet(socket: &tokio::net::UdpSocket) -> usize {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let mut count = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    if parse_packet(&bytes[..len]).unwrap().id == EstateOwnerMessage::ID {
+                        count += 1;
+                    }
+                }
+                Ok(Err(error)) => panic!("the refused agent's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        count
     }
 
     #[tokio::test]
@@ -14566,6 +14784,135 @@ mod tests {
             installed.cells().iter().all(|cell| *cell == 100.0),
             "the frame's baseline is the store's `bakedterrain` row (100.0), not the 21.0 terrain row the startup copy would hold: {:?}",
             &installed.cells()[..4]
+        );
+    }
+
+    /// A server config with an optional `[EstateManagement]` section appended,
+    /// for the two ignore keys `estate_access_ignores` reads under it.
+    fn estate_config(estate_management: &str) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n{estate_management}"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// A stored estate row with both deny bits on and everything else at the
+    /// pin's fresh values, the row a region whose operators stored the bits
+    /// loads.
+    fn stored_deny_row() -> ferroan_scene::StoredEstate {
+        ferroan_scene::StoredEstate {
+            estate_id: 120,
+            regions: Vec::new(),
+            name: "Deny".to_owned(),
+            owner: Uuid::nil(),
+            abuse_email: String::new(),
+            parent_estate_id: 1,
+            price_per_meter: 1,
+            redirect_grid_x: 0,
+            redirect_grid_y: 0,
+            billable_factor: 0.0,
+            sun_position: 0.0,
+            allow_landmark: true,
+            allow_parcel_changes: true,
+            allow_set_home: true,
+            use_global_time: false,
+            fixed_sun: false,
+            allow_voice: true,
+            allow_direct_teleport: false,
+            deny_anonymous: true,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            block_dwell: false,
+            estate_skip_scripts: false,
+            reset_home_on_teleport: false,
+            tax_free: false,
+            public_access: true,
+            deny_minors: true,
+            allow_environment_override: false,
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed_experiences: Vec::new(),
+            key_experiences: Vec::new(),
+            blocked_experiences: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    /// The `DoDeny` factor the estate word reads: the pin's `GetEstateFlags`
+    /// (2360-2405) reads the `DenyAnonymous` and `DenyMinors` properties,
+    /// whose getters (EstateSettings.cs 156-159, 236-239) fold `DoDeny*`
+    /// (307-308) into the stored bits, and `EstateManagementModule.RegionLoaded`
+    /// (122-123) replaces the `true` initialisers with the negations of the
+    /// two `[EstateManagement]` ignore keys at region load. The shipped
+    /// `RegionServerDefaults.ini` 636-645 carries the section with both keys
+    /// commented out, so a stock region stores the bits and does not answer
+    /// them; a config without the section enforces (the module's field
+    /// initialisers, 60-61); and each factor folds its own key only —
+    /// `DoDenyAnonymous` from `IgnoreEstatePaymentAccessControl` (123). This
+    /// drives `region_info_model_for` over a stored row with both bits on and
+    /// the three config shapes, reading the word `estateupdateinfo`'s
+    /// parameter 3 carries; the fixture's two `DoDeny` rows measure the same
+    /// suppression on the pin's own property.
+    #[test]
+    fn the_estate_word_folds_the_deny_factor_the_config_carries() {
+        let stored = stored_deny_row();
+
+        // Stock: the section present, both keys absent, as the shipped ini
+        // carries them commented out.
+        let stock = estate_config("[EstateManagement]\nAllowRegionRestartFromClient=true\n");
+        let word = region_info_model_for(&stock, None, Some(&stored)).estate_flags();
+        assert_eq!(
+            word & (1 << 23),
+            0,
+            "a stock region does not answer the stored DenyAnonymous"
+        );
+        assert_eq!(
+            word & (1 << 30),
+            0,
+            "a stock region does not answer the stored DenyMinors"
+        );
+
+        // No section: the module's field initialisers keep both ignores
+        // false, so both stored bits are answered.
+        let bare = estate_config("");
+        let word = region_info_model_for(&bare, None, Some(&stored)).estate_flags();
+        assert_ne!(
+            word & (1 << 23),
+            0,
+            "without the section DenyAnonymous is answered"
+        );
+        assert_ne!(
+            word & (1 << 30),
+            0,
+            "without the section DenyMinors is answered"
+        );
+
+        // One key false and the other absent: each factor folds its own key,
+        // and the absent payment key keeps its `GetBoolean` default of true.
+        let mixed = estate_config("[EstateManagement]\nIgnoreEstateMinorAccessControl=false\n");
+        let word = region_info_model_for(&mixed, None, Some(&stored)).estate_flags();
+        assert_ne!(
+            word & (1 << 30),
+            0,
+            "IgnoreEstateMinorAccessControl=false answers DenyMinors"
+        );
+        assert_eq!(
+            word & (1 << 23),
+            0,
+            "an absent payment key still ignores DenyAnonymous"
         );
     }
 

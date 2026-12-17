@@ -1052,7 +1052,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::RequestRegionInfo
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
-            | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
+            | SceneCall::SoundTrigger { .. }
+            | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -6887,10 +6888,14 @@ async fn estate_owner_message_set_region_info_posts_converted_arguments() {
         )
         .await
         .unwrap();
-    // Another method name posts nothing, ids and all.
+    // Another method name posts nothing, ids and all. `getinfo` was this row's
+    // second example until Q715 gave it a case of its own
+    // (`LLClientView.cs` 11024-11029); `estate_info_request_posts_the_invoice`
+    // below covers it, and a name the pin's switch has no case for is what
+    // "posts nothing" means now.
     message.agent_data.agent_id = expect.agent_id;
     message.agent_data.session_id = expect.session_id;
-    message.method_data.method = b"getinfo".to_vec();
+    message.method_data.method = b"nosuchmethod".to_vec();
     let bytes = wire(&message, 5, &[]);
     state
         .handle(
@@ -7041,8 +7046,11 @@ async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
         )
         .await
         .unwrap();
-    // Another method name posts nothing.
-    message.method_data.method = b"getinfo".to_vec();
+    // Another method name the switch does not act on posts nothing. `getinfo`
+    // is not one any more: Q715 gave it the pin's case (11024-11029), so it
+    // posts `EstateInfoRequest`, which `estate_info_request_posts_the_invoice`
+    // below carries on its own.
+    message.method_data.method = b"unknownmethod".to_vec();
     let bytes = wire(&message, 8, &[]);
     state
         .handle(
@@ -7502,6 +7510,95 @@ async fn estate_owner_message_texture_commit_posts_the_call() {
     );
     assert!(matches!(seen[0], SceneCall::CommitEstateTerrainTexture));
     assert!(matches!(seen[1], SceneCall::CommitEstateTerrainTexture));
+}
+
+/// The 260 `getinfo` packet posts the invoice and nothing else (Q715).
+/// `HandleEstateOwnerMessage`'s `getinfo` case (`LLClientView.cs`
+/// 11024–11029) reads the method name and `MethodData.Invoice`, gates on
+/// `CanIssueEstateCommand` — which is the region's, where the staff state
+/// lives, and not this circuit's — and raises `OnDetailedEstateDataRequest`
+/// with the invoice. It reads no parameter block, so a `getinfo` carrying none
+/// still posts; a packet whose AgentData does not name this circuit is dropped
+/// before the handler, as the pin's `NeedValidateIDs` check
+/// (`LLUDPServer.cs` 1327–1331) drops it.
+#[tokio::test]
+async fn estate_info_request_posts_the_invoice() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let invoice = Uuid::from_u128(0x715);
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"getinfo".to_vec();
+    message.method_data.invoice = invoice;
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(seen.len(), 1);
+        let SceneCall::EstateInfoRequest { invoice: posted } = &seen[0] else {
+            panic!("not an EstateInfoRequest post");
+        };
+        assert_eq!(*posted, invoice, "the packet's own invoice, unchanged");
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1,
+        "the mismatched packet posted nothing"
+    );
+    // No parameter blocks at all: the case at 11024–11029 reads none, so this
+    // posts where `setregioninfo` would refuse.
+    message.agent_data.agent_id = expect.agent_id;
+    message.param_list.clear();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 2, "a getinfo with no blocks still posts");
+    assert!(matches!(seen[1], SceneCall::EstateInfoRequest { .. }));
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose

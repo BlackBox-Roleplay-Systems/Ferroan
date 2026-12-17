@@ -51,6 +51,7 @@ pub mod remote_load_drive;
 pub mod response_drive;
 pub mod rez_drive;
 pub mod script_http;
+pub mod script_rez_drive;
 pub mod service_door;
 pub mod settings;
 pub mod simulation;
