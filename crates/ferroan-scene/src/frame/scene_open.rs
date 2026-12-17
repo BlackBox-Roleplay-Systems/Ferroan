@@ -6,9 +6,10 @@
 //! hand back.
 //!
 //! Q795a moved this run of `impl TerrainFrame` out of
-//! `crate::frame` unchanged, so a feature that edits one of these
-//! lands here and not in the 64k-line `frame.rs`. The bodies are
-//! byte-identical to the ones they left; see
+//! `crate::frame` with no edit to any body, so a feature that
+//! edits one of these lands here and not in `frame.rs`. A merge
+//! that changes one of these bodies lands its change here, as the
+//! one that brought this file up to date did; see
 //! [docs/found/Q795.md](../../../../docs/found/Q795.md) for the
 //! measurement behind the split and for the rest of the map.
 
