@@ -754,6 +754,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
+    let mut script_rez_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut notecard_drive = None;
@@ -1000,6 +1001,37 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the rez queue was already taken");
+            }
+        }
+        // The script-rez worker (Q450d). An admitted `llRezObject` or
+        // `llRezAtRoot` waits here for the object asset the frame thread cannot
+        // read (D39); the frame holds the sender and the worker is the queue's
+        // one receiver. A closed queue — no worker, or no asset URI — is not
+        // the bound: the frame logs its own warning and answers the same
+        // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
+        // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        match frame.script_rez_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        script_rez_drive = Some(ferroan_region::script_rez_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: script rezzes will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the script-rez queue was already taken");
             }
         }
         // The give worker (Q625). An admitted offer waits here for the
@@ -1473,6 +1505,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = script_rez_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         // A region-info write in flight dies here with its worker: the cap's
         // answer channel drops and the request answers 500.
         if let Some(task) = region_write_drive.as_mut() {
@@ -1622,6 +1658,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     if let Some(task) = rez_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // A script rez in flight dies here with its worker: the object asset read
+    // is abandoned and the caller's answer channel drops, as the pin's own rez
+    // thread does with the process.
+    if let Some(task) = script_rez_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

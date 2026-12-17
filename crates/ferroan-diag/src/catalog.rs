@@ -105,6 +105,9 @@ pub const OAR_SAVE_MEMBERS: &str = "oar.save-members";
 pub const OAR_SAVE_PATH_BYTES: &str = "oar.save-path-bytes";
 pub const OAR_SAVE_MEMBER_BYTES: &str = "oar.save-member-bytes";
 pub const OAR_SAVE_CONTROL_BYTES: &str = "oar.save-control-bytes";
+pub const OAR_SAVE_ASSET_MEMBERS: &str = "oar.save-asset-members";
+pub const OAR_SAVE_ASSET_BYTES: &str = "oar.save-asset-bytes";
+pub const OAR_SAVE_BYTES: &str = "oar.save-bytes";
 pub const IAR_MEMBERS: &str = "iar.members";
 pub const IAR_MEMBER_BYTES: &str = "iar.member-bytes";
 pub const IAR_PATH_BYTES: &str = "iar.path-bytes";
@@ -346,6 +349,15 @@ pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+/// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
+/// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
+/// reading no asset and is waiting for the region's worker to read the object
+/// asset the frame thread cannot fetch (D39).
+pub const REGION_SCRIPT_REZ_JOBS: &str = "region.script-rez-jobs";
+/// Bytes one script rez's inventory item name may carry
+/// (`region.script-rez-item-bytes`, Q450d): the engine's own ceiling on one
+/// LSL string, `ferroan_scripting::MAX_STRING_LEN`.
+pub const REGION_SCRIPT_REZ_ITEM_BYTES: &str = "region.script-rez-item-bytes";
 pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
 /// Folders one folder-give job creates (`region.give-folders`, Q626): the
 /// copies `Scene.GiveInventoryFolder` stores, one per folder of the sender's
