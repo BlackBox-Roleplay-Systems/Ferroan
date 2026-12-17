@@ -152,6 +152,11 @@ public static class Program
             MaxSizeExactBoundary,
             ManyPacketsInOrder,
             NameEncoding,
+            NameEmpty,
+            NameTrailingNul,
+            NameEmbeddedNul,
+            NameLoneNul,
+            NameTwoTrailingNuls,
         })
         {
             cases.Add(build());
@@ -776,6 +781,59 @@ public static class Program
             "RequestStartXfer puts Utils.StringToBytes(m_name) in the RequestXfer's variable Filename field (81, LLClientView.SendXferRequest 6047-6057), and the name is whatever the viewer's estate tool typed (LLClientView.cs 11253-11255). This case names the file with a two-byte and a three-byte character so the recording carries the encoding the pin actually writes; the replay reads the same bytes out of the ask datagram it compares.",
             steps);
     }
+
+    /// One name shape's case, the five the review's fix round added. The ask
+    /// carries `Utils.StringToBytes(name)` (81) in the `Filename` field, and
+    /// the measurement behind the rule — the pinned `Utils.StringToBytes`
+    /// itself — is `fixtures/region-write/cases/stringtobytes.txt`, produced by
+    /// `tools/region-write-oracle`'s `StringToBytesCases`. These cases carry
+    /// the half the replay compares: what the pinned handler's own ask puts on
+    /// the wire for each shape. One packet with the size and the last-packet
+    /// bit then finishes the upload, so the recording also carries the name
+    /// `TerrainUploadDone` fires with (155) — the same name, U+0000 included.
+    static JsonObject NameShape(string label, string name, string why)
+    {
+        using World world = World.Open(name, 1000);
+        var steps = new JsonArray { AskStep(world, name, 1000) };
+        steps.Add(PacketStep(world, world.Handler.XferID, 0 | LastPacket, First(2, 5, 6)));
+        return Case("name_" + label, why, steps);
+    }
+
+    /// The empty name: the helper's first empty return, so the field is zero
+    /// bytes and not the one-byte `00` the plain append writes.
+    static JsonObject NameEmpty() => NameShape(
+        "empty",
+        "",
+        "The name is empty, so `Utils.StringToBytes(m_name)` (81) answers its first empty return and the ask's `Filename` field goes out with a length of 0 and nothing behind it — not the one-byte `00` the plain 'the text plus one NUL' writes. The pinned assembly's own answer is `fixtures/region-write/cases/stringtobytes.txt`'s `stringtobytes empty -> len=0`, and the datagram here is the pinned handler's; the fields behind the name align only when the lengths happen to match, so a one-byte field would shift every one of them. One packet with the size and the last-packet bit then completes the upload, and the recording carries the name `TerrainUploadDone` fires with (155): the empty one.");
+
+    /// The trailing-U+0000 name: the counted length does not carry it, so the
+    /// field is three bytes and not four.
+    static JsonObject NameTrailingNul() => NameShape(
+        "trailing_nul",
+        "ab\0",
+        "The name is `ab` plus one U+0000 and the pin's counted length does not carry that last character: `Utils.StringToBytes` answers the three bytes `616200` — the pinned assembly's own row, `fixtures/region-write/cases/stringtobytes.txt`'s `stringtobytes trailing-nul -> len=3 hex=616200` — where appending one NUL to the whole text would answer the four `61620000`. Both the field's length byte and its body differ from the plain append, and the variable fields behind it in the coded body shift with the length.");
+
+    /// The embedded-U+0000 name: the copy stops at the NUL and the rest of the
+    /// allocation keeps its zero, so the body differs while the length happens
+    /// to match.
+    static JsonObject NameEmbeddedNul() => NameShape(
+        "embedded_nul",
+        "ab\0cd",
+        "The name carries U+0000 in the middle: the pin's copy stops at it and the rest of the allocation keeps its zero initialiser, so `Utils.StringToBytes` answers the six bytes `616200000000` (`stringtobytes embedded-nul -> len=6 hex=616200000000`). Copying every byte and appending one NUL gives `616200636400` — the same length, so the fields behind it still align, and a different body: `cd` where the pin writes the allocation's zeros.");
+
+    /// The lone-U+0000 name: the counted length shrinks to 0, the helper's
+    /// second empty return, and the field is zero bytes like the empty name's.
+    static JsonObject NameLoneNul() => NameShape(
+        "lone_nul",
+        "\0",
+        "The name is one U+0000. The counted length shrinks to 0, which is the helper's second empty return — the `nbytes == 0` test after the count — so the field goes out with a length of 0 like the empty name's and not the one-byte `00` the plain append writes. No `stringtobytes` row carries it: the Q616a rows stop at `ab` plus a trailing NUL, and this is the shape the review's fix named, measured here off the pinned handler's own ask.");
+
+    /// Two trailing U+0000: the case that tells a counted length shrinking by
+    /// the one apart from one trimming every trailing U+0000.
+    static JsonObject NameTwoTrailingNuls() => NameShape(
+        "two_trailing_nuls",
+        "a\0\0",
+        "The name is `a` plus two U+0000, and the counted length shrinks by the one the last character takes and not by both: the pinned ask carries the length `03` and the field `610000` — `a` and the allocation's two zeros — where a count trimming every trailing U+0000 would answer the two bytes `6100` under a length of `02`. This is the case that tells the two rules apart, and the pin's is the shrink by the one; the plain append would have answered the four bytes `61000000`.");
 
     #endregion
 }

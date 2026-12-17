@@ -2313,6 +2313,326 @@
           "failed": null
         }
       ]
+    },
+    {
+      "name": "name_empty",
+      "why": "The name is empty, so \u0060Utils.StringToBytes(m_name)\u0060 (81) answers its first empty return and the ask\u0027s \u0060Filename\u0060 field goes out with a length of 0 and nothing behind it \u2014 not the one-byte \u006000\u0060 the plain \u0027the text plus one NUL\u0027 writes. The pinned assembly\u0027s own answer is \u0060fixtures/region-write/cases/stringtobytes.txt\u0060\u0027s \u0060stringtobytes empty -\u003E len=0\u0060, and the datagram here is the pinned handler\u0027s; the fields behind the name align only when the lengths happen to match, so a one-byte field would shift every one of them. One packet with the size and the last-packet bit then completes the upload, and the recording carries the name \u0060TerrainUploadDone\u0060 fires with (155): the empty one.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000ffff00019c9613001c"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5014,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "",
+          "max": 1000,
+          "id": 5014,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139613000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5014,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5014,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_trailing_nul",
+      "why": "The name is \u0060ab\u0060 plus one U\u002B0000 and the pin\u0027s counted length does not carry that last character: \u0060Utils.StringToBytes\u0060 answers the three bytes \u0060616200\u0060 \u2014 the pinned assembly\u0027s own row, \u0060fixtures/region-write/cases/stringtobytes.txt\u0060\u0027s \u0060stringtobytes trailing-nul -\u003E len=3 hex=616200\u0060 \u2014 where appending one NUL to the whole text would answer the four \u006061620000\u0060. Both the field\u0027s length byte and its body differ from the plain append, and the variable fields behind it in the coded body shift with the length.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 20,
+              "datagram": "c00000000000ffff00019c971300060361620016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5015,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "ab\u0000",
+          "max": 1000,
+          "id": 5015,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139713000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5015,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5015,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "ab\u0000",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_embedded_nul",
+      "why": "The name carries U\u002B0000 in the middle: the pin\u0027s copy stops at it and the rest of the allocation keeps its zero initialiser, so \u0060Utils.StringToBytes\u0060 answers the six bytes \u0060616200000000\u0060 (\u0060stringtobytes embedded-nul -\u003E len=6 hex=616200000000\u0060). Copying every byte and appending one NUL gives \u0060616200636400\u0060 \u2014 the same length, so the fields behind it still align, and a different body: \u0060cd\u0060 where the pin writes the allocation\u0027s zeros.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 20,
+              "datagram": "c00000000000ffff00019c981300060661620019"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5016,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "ab\u0000cd",
+          "max": 1000,
+          "id": 5016,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139813000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5016,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5016,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "ab\u0000cd",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_lone_nul",
+      "why": "The name is one U\u002B0000. The counted length shrinks to 0, which is the helper\u0027s second empty return \u2014 the \u0060nbytes == 0\u0060 test after the count \u2014 so the field goes out with a length of 0 like the empty name\u0027s and not the one-byte \u006000\u0060 the plain append writes. No \u0060stringtobytes\u0060 row carries it: the Q616a rows stop at \u0060ab\u0060 plus a trailing NUL, and this is the shape the review\u0027s fix named, measured here off the pinned handler\u0027s own ask.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000ffff00019c9913001c"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5017,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "\u0000",
+          "max": 1000,
+          "id": 5017,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139913000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5017,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5017,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "\u0000",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_two_trailing_nuls",
+      "why": "The name is \u0060a\u0060 plus two U\u002B0000, and the counted length shrinks by the one the last character takes and not by both: the pinned ask carries the length \u006003\u0060 and the field \u0060610000\u0060 \u2014 \u0060a\u0060 and the allocation\u0027s two zeros \u2014 where a count trimming every trailing U\u002B0000 would answer the two bytes \u00606100\u0060 under a length of \u006002\u0060. This is the case that tells the two rules apart, and the pin\u0027s is the shrink by the one; the plain append would have answered the four bytes \u006061000000\u0060.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 19,
+              "datagram": "c00000000000ffff00019c9a13000603610017"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5018,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "a\u0000\u0000",
+          "max": 1000,
+          "id": 5018,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139a13000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5018,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5018,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "a\u0000\u0000",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
     }
   ],
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"

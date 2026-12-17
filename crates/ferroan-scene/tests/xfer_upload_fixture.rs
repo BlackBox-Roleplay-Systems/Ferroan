@@ -57,7 +57,7 @@ const REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 /// The number of cases the recording holds. A truncated document fails here
 /// instead of replaying nothing.
-const CASE_COUNT: usize = 14;
+const CASE_COUNT: usize = 19;
 
 /// The throttle category the pin's three senders all pass
 /// (`LLClientView.cs` 6056, 6065, 3058): `ThrottleOutPacketType.Asset`, which

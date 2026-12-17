@@ -106,8 +106,10 @@ pub const LAST_PACKET: u32 = 0x8000_0000;
 ///
 /// 254 and not 255, because the ask's `Filename` field is a `Variable 1`
 /// (`message_template.msg`'s `RequestXfer.XferID.Filename`): its one length
-/// byte also counts the NUL [`name_field`] appends, so the field holds 255
-/// bytes and a 255-byte name would not fit in it. The pin puts
+/// byte carries the field [`name_field`] fills, which is the name's counted
+/// length plus one and at most the name's whole byte length plus one, so a
+/// 254-byte name already fills all 255 bytes the length byte can carry and a
+/// 255-byte name would not fit in it. The pin puts
 /// `Utils.StringToBytes(m_name)` (`RequestStartXfer` 81) into that field with
 /// no cap at all, and the name is the viewer's own — the (260) estate message's
 /// `upload filename` parameter (`LLClientView.cs` 11252-11255), whose own
@@ -518,17 +520,50 @@ impl XferUpload {
     }
 }
 
-/// `Utils.StringToBytes(m_name)` (`EstateTerrainXferHandler.cs` 81): the
-/// name's UTF-8 bytes plus the one NUL the pin's helper appends, and the
-/// variable field's length counts it. The recording carries both shapes: an
-/// 11-byte name goes out with a length of 12 and `terréain-中.raw`, whose
-/// UTF-8 is 17 bytes, with a length of 18
+/// `Utils.StringToBytes(m_name)` (`EstateTerrainXferHandler.cs` 81), the
+/// libopenmetaverse one-argument overload TB298 read at
+/// `OpenMetaverse.Types/UtilsConversions.cs` 1976-1987: an empty array for an
+/// empty name or a counted length of zero, and otherwise the name's UTF-8
+/// bytes up to its first U+0000 in an allocation of the counted length plus
+/// one, the rest of the allocation kept at zero and the helper's one trailing
+/// 0 among them. The counted length is the whole UTF-8 text and shrinks by
+/// the one when the name's last character is U+0000, so this is **not** "the
+/// text plus one NUL": `""` and `"\0"` answer the empty array, `"ab\0"` the
+/// three bytes `616200`, `"ab\0cd"` the six `616200000000` — a copy that ran
+/// past the U+0000 and appended one would answer `616200636400`, the same
+/// length with `cd` where the pin writes zeros — and `"a\0\0"` the three
+/// `610000`, the shrink being by the one and not by both trailing NULs.
+/// The measurement is the pinned code's at both ends:
+/// [fixtures/region-write/cases/stringtobytes.txt](../../../fixtures/region-write/cases/stringtobytes.txt)
+/// records `Utils.StringToBytes` itself over the pinned assembly, and this
+/// row's recording carries the ask the pinned handler puts on the wire for
+/// every shape
 /// ([fixtures/xfer-upload](../../../fixtures/xfer-upload/README.md), the
-/// `packets_in_order` and `name_encoding` asks).
+/// `name_*` cases). `region_info::string_to_bytes` is not a drop-in for it:
+/// that is the stricter cut TB298 recorded at the estate-menu sites, and it
+/// does not zero-fill after an embedded U+0000.
 fn name_field(name: &str) -> Vec<u8> {
-    let mut bytes = name.as_bytes().to_vec();
-    bytes.push(0);
-    bytes
+    let bytes = name.as_bytes();
+    // The counted length: the whole UTF-8 text, less the one when the last
+    // character is U+0000. An empty name and a lone U+0000 both count zero
+    // and answer the empty array, the helper's two empty returns.
+    let count = bytes.len() - usize::from(bytes.last() == Some(&0));
+    if count == 0 {
+        return Vec::new();
+    }
+    // The copy stops at the first U+0000 and the allocation's rest keeps its
+    // zero initialiser, the trailing 0 the helper writes among those zeros.
+    // The prefix is at most `count` bytes — a name ending in U+0000 has its
+    // first U+0000 at or before `count`, and one not ending in it has none
+    // past `count` — and the min keeps that a bound rather than an argument.
+    let stop = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len())
+        .min(count);
+    let mut field = vec![0u8; count + 1];
+    field[..stop].copy_from_slice(&bytes[..stop]);
+    field
 }
 
 /// `SendConfirmXfer` (6059-6066): the confirm carries the xfer id and the
@@ -554,7 +589,8 @@ mod tests {
         let mut upload = XferUpload::begin("terrain.raw", 1000).unwrap();
         let ask = upload.request_start_xfer(7);
         assert_eq!(ask.xfer_id.id, 7);
-        // `Utils.StringToBytes` appends the NUL the field's length counts.
+        // The name holds no U+0000, so the field is its bytes and the one NUL
+        // the counted length carries (`name_field`).
         assert_eq!(ask.xfer_id.filename, b"terrain.raw\0");
         assert_eq!(ask.xfer_id.v_file_type, 0);
         assert_eq!(ask.xfer_id.v_file_id, uuid::Uuid::nil());
@@ -798,6 +834,41 @@ mod tests {
         assert!(XferUpload::begin("t.raw", MAX_UPLOAD_BYTES).is_ok());
     }
 
+    /// The name field is the pin's `Utils.StringToBytes`, not "the text plus
+    /// one NUL". Every literal here is measured from the pinned code, never
+    /// read back off [`name_field`]:
+    /// [fixtures/region-write/cases/stringtobytes.txt](../../../fixtures/region-write/cases/stringtobytes.txt)
+    /// carries the pinned `Utils.StringToBytes` itself over the pinned
+    /// assembly (`empty`, `trailing-nul`, `embedded-nul`, `utf8`), and this
+    /// row's recording carries the ask the pinned handler puts on the wire
+    /// for each shape (`name_empty`, `name_trailing_nul`, `name_embedded_nul`,
+    /// `name_lone_nul`, `name_two_trailing_nuls`), which the replay compares
+    /// byte for byte. A plain append is red on five of the seven rows.
+    #[test]
+    fn the_name_field_is_the_pins_string_to_bytes() {
+        // The empty name and the lone U+0000 both answer the empty array:
+        // the helper's two empty returns, the second reached because the
+        // counted length shrinks to zero.
+        assert_eq!(name_field(""), Vec::<u8>::new());
+        assert_eq!(name_field("\0"), Vec::<u8>::new());
+        // The trailing U+0000 is not carried by the counted length: three
+        // bytes, where appending one NUL to the whole text answers four
+        // (`61620000`).
+        assert_eq!(name_field("ab\0"), [0x61, 0x62, 0x00]);
+        // The embedded U+0000 stops the copy and the allocation's rest keeps
+        // its zero: six bytes, where copying past the NUL and appending one
+        // answers `616200636400` — the same length with `cd` in the zeros.
+        assert_eq!(name_field("ab\0cd"), [0x61, 0x62, 0x00, 0x00, 0x00, 0x00]);
+        // Two trailing U+0000: the counted length shrinks by the one the last
+        // character takes and not by both, so the field is three bytes and
+        // not the two a trim-every-trailing-NUL count would answer.
+        assert_eq!(name_field("a\0\0"), [0x61, 0x00, 0x00]);
+        // The two shapes the recording's older names carry, where the helper
+        // and a plain append agree: the name's bytes and the one NUL.
+        assert_eq!(name_field("terrain.raw"), b"terrain.raw\0");
+        assert_eq!(name_field("éü"), [0xc3, 0xa9, 0xc3, 0xbc, 0x00]);
+    }
+
     /// The name bound is the *field's*, not the name's. At [`MAX_NAME_BYTES`]
     /// the `Filename` field is exactly 255 bytes, so `Writer::var1`'s one
     /// length byte carries it whole; `var1` clamps the length and drops the
@@ -850,8 +921,8 @@ mod tests {
     }
 
     /// `Util.GetNextXferID` counts from the pin's own seed (Util.cs 159) and
-    /// wraps as C#'s `uint` does. The recording's fourteen asks carry
-    /// 5000 to 5013 in case order
+    /// wraps as C#'s `uint` does. The recording's nineteen asks carry
+    /// 5000 to 5018 in case order
     /// ([fixtures/xfer-upload](../../../fixtures/xfer-upload/README.md)).
     #[test]
     fn the_id_source_counts_from_the_pins_seed_and_wraps() {
