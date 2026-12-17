@@ -211,28 +211,24 @@ pub struct RegionInfoSettings {
     /// `Maturity` (198), default 0. `Scene.RegionInfo.AccessLevel` derives
     /// from it.
     pub maturity: i32,
-    /// `Covenant` (`RegionSettings.cs` 409-414), default `UUID.Zero`: the
-    /// estate's covenant asset id, which the (260) `estatechangecovenantid`
-    /// write (Q724) stores and the (203) request answers with.
-    pub covenant: Uuid,
-    /// `CovenantChangedDateTime` (417-422), default 0: Unix seconds
-    /// (`Util.UnixTimeSinceEpoch()`, `Util.cs` 1143-1147), stamped by the
-    /// covenant write and sent as the reply's `CovenantTimestamp` through the
-    /// pin's `(uint)` cast (6685).
-    pub covenant_datetime: i32,
     /// `WaterHeight` (343), default 20.
     pub water_height: f64,
     /// `TerrainRaiseLimit` (350), default 100.
     pub terrain_raise_limit: f64,
     /// `TerrainLowerLimit` (357), default -100.
     pub terrain_lower_limit: f64,
-    /// `Covenant` (`RegionSettings.cs` 409-415), default the nil UUID. The
-    /// estate floater's `estateupdateinfo` parameter 6
-    /// (`LLClientView.cs` 6717).
+    /// `Covenant` (`RegionSettings.cs` 409-415), default the nil UUID: the
+    /// estate's covenant asset id. The estate floater's `estateupdateinfo`
+    /// parameter 6 (`LLClientView.cs` 6717), the (260)
+    /// `estatechangecovenantid` write (Q724) that stores it and the (203)
+    /// request that answers with it.
     pub covenant: Uuid,
-    /// `CovenantChangedDateTime` (417-423), default 0. The floater's
+    /// `CovenantChangedDateTime` (417-423), default 0: Unix seconds
+    /// (`Util.UnixTimeSinceEpoch()`, `Util.cs` 1143-1147). The floater's
     /// `estateupdateinfo` parameter 7 (6718), cast `(uint)` at the call site
-    /// (`EstateManagementModule.cs` 513).
+    /// (`EstateManagementModule.cs` 513), and the covenant write's own stamp,
+    /// sent as the reply's `CovenantTimestamp` through the pin's `(uint)` cast
+    /// (6685, Q724).
     pub covenant_changed: i32,
     /// `LoadedCreationDateTime` (425-430), default 0. The stamp the two
     /// creation-stamp script calls format; MySQL and PostgreSQL carry it in
@@ -265,8 +261,6 @@ impl Default for RegionInfoSettings {
             agent_limit: 40,
             object_bonus: 1.0,
             maturity: 0,
-            covenant: Uuid::nil(),
-            covenant_datetime: 0,
             water_height: 20.0,
             terrain_raise_limit: 100.0,
             terrain_lower_limit: -100.0,
@@ -299,8 +293,6 @@ impl RegionInfoSettings {
             agent_limit: settings.agent_limit,
             object_bonus: settings.object_bonus,
             maturity: settings.maturity,
-            covenant: settings.covenant,
-            covenant_datetime: settings.covenant_datetime,
             water_height: settings.water_height,
             terrain_raise_limit: settings.terrain_raise_limit,
             terrain_lower_limit: settings.terrain_lower_limit,
@@ -357,7 +349,7 @@ impl RegionInfoSettings {
         row.object_bonus = self.object_bonus;
         row.maturity = self.maturity;
         row.covenant = self.covenant;
-        row.covenant_datetime = self.covenant_datetime;
+        row.covenant_datetime = self.covenant_changed;
     }
 }
 
@@ -850,7 +842,7 @@ impl RegionInfoModel {
         msgs::EstateCovenantReply {
             data: estate_covenant_reply::Data {
                 covenant_id: self.settings.covenant,
-                covenant_timestamp: self.settings.covenant_datetime as u32,
+                covenant_timestamp: self.settings.covenant_changed as u32,
                 estate_name: text_field(&self.estate.estate_name),
                 estate_owner_id: self.estate.owner,
             },
@@ -2149,7 +2141,7 @@ mod tests {
             "RegionSettings.cs 409-414"
         );
         assert_eq!(
-            model.settings.covenant_datetime, 0,
+            model.settings.covenant_changed, 0,
             "RegionSettings.cs 417-422"
         );
         assert_eq!(model.estate.owner, Uuid::nil(), "EstateSettings.cs 228-233");
@@ -2186,7 +2178,7 @@ mod tests {
             Some(&estate),
         );
         assert_eq!(model.settings.covenant, Uuid::from_u128(0xd2));
-        assert_eq!(model.settings.covenant_datetime, 1_234_567);
+        assert_eq!(model.settings.covenant_changed, 1_234_567);
         assert_eq!(model.estate.owner, Uuid::from_u128(0x2a));
 
         let reply = model.estate_covenant_reply();
@@ -2219,7 +2211,7 @@ mod tests {
         assert_eq!(reply.data.estate_owner_id, Uuid::nil());
 
         let mut model = plain();
-        model.settings.covenant_datetime = -1;
+        model.settings.covenant_changed = -1;
         assert_eq!(
             model.estate_covenant_reply().data.covenant_timestamp,
             u32::MAX,

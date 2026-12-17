@@ -8746,7 +8746,7 @@ fn answer(
             // `HandleChangeEstateCovenantRequest` (EstateManagementModule.cs
             // 793-794): the two assignments, in the source's order.
             scene.region_info.settings.covenant = covenant;
-            scene.region_info.settings.covenant_datetime = at;
+            scene.region_info.settings.covenant_changed = at;
             // The post-write model, which the worker persists, as
             // `WriteRegionInfo`'s is.
             let _ = reply.send(scene.region_info.settings.clone());
@@ -44985,7 +44985,7 @@ mod tests {
         let (_, bystander_feed, _) = attach(&frame, bystander);
         let mut model = crate::region_info::RegionInfoModel::default();
         model.settings.covenant = Uuid::from_u128(0xd2);
-        model.settings.covenant_datetime = 1_234_567;
+        model.settings.covenant_changed = 1_234_567;
         model.estate.owner = Uuid::from_u128(0x2a);
         frame
             .set_region_info_model(model)
@@ -45023,7 +45023,7 @@ mod tests {
             .blocking_wait()
             .unwrap();
         assert_eq!(settings.covenant, Uuid::from_u128(0xd3));
-        assert_eq!(settings.covenant_datetime, 1_700_000_123);
+        assert_eq!(settings.covenant_changed, 1_700_000_123);
         assert!(
             covenant_replies(&feed).is_empty(),
             "the covenant write pushes nobody"
@@ -45068,7 +45068,7 @@ mod tests {
         let seed_model = || {
             let mut model = crate::region_info::RegionInfoModel::default();
             model.settings.covenant = Uuid::from_u128(0xd2);
-            model.settings.covenant_datetime = 1_234_567;
+            model.settings.covenant_changed = 1_234_567;
             model
         };
         let install = |model: crate::region_info::RegionInfoModel| {
@@ -45091,7 +45091,7 @@ mod tests {
             Uuid::nil(),
             "the pin's handler has no zero-id guard, so a nil id stores"
         );
-        assert_eq!(settings.covenant_datetime, 1_700_000_101);
+        assert_eq!(settings.covenant_changed, 1_700_000_101);
         frame.estate_covenant_request(agent).unwrap();
         let zeroed = wait_for_covenant_replies(&feed);
         assert_eq!(zeroed.len(), 1, "one reply per request");
@@ -45110,7 +45110,7 @@ mod tests {
             .unwrap();
         assert_eq!(settings.covenant, held, "the held id is written back");
         assert_eq!(
-            settings.covenant_datetime, 1_700_000_102,
+            settings.covenant_changed, 1_700_000_102,
             "the handler does not compare against the held id, so the stamp is taken again"
         );
         frame.estate_covenant_request(agent).unwrap();

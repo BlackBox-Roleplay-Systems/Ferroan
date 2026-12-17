@@ -3376,7 +3376,7 @@ mod tests {
         // no job below writes first, so each of the three is a change.
         let mut model = ferroan_scene::RegionInfoModel::default();
         model.settings.covenant = Uuid::from_u128(0x72400);
-        model.settings.covenant_datetime = 1_234_567;
+        model.settings.covenant_changed = 1_234_567;
         frame
             .set_region_info_model(model)
             .unwrap()
