@@ -11170,6 +11170,86 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The queue-depth publication the frame's `llHTTPRequest` handler reads for
+    /// its pressure sleep: what the drive was handed less the head the drive
+    /// delivers, the pin's reading of its scheduler queue once
+    /// `ProcessEventQueue` has taken the delivered event out (`PhloxExecutionScheduler.cs`
+    /// 1810-1813 — the handler lookup and the no-handler skip both run after the
+    /// pop, and 1819 reads the count the queue is left with). The self-review's
+    /// check 4 named the gap: the park's own run supplies its figures through the
+    /// public `note_queue_depth` seam, and `the_queue_depths_follow_the_sessions`
+    /// reads the map's lifecycle and no drive, so a publication that handed the
+    /// drive its whole list — dropping the head it is about to deliver — passed
+    /// the workspace. This run posts three events to one held session, lets the
+    /// thread's own drives deliver them, and reads the depth the last drive
+    /// published: the queue left empty, where the drive's whole list would leave
+    /// one behind.
+    #[test]
+    fn the_published_depth_is_what_is_left_after_the_head_the_drive_delivers() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            land_collision(vector pos) { llSay(0, \"hit\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(37271),
+                asset(37271),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+
+        // Three events to the one held session, delivered by the thread's own
+        // drives — the publication is the drive's, not the test's, and this is
+        // the shape the handler reads: a prim whose queue holds the events that
+        // are still waiting when its script calls.
+        for _ in 0..3 {
+            thread
+                .post_object(
+                    item(37271),
+                    ObjectPost {
+                        event: ObjectEvent::LandCollision,
+                        grab_update: false,
+                        pos: [0.0, 0.0, 0.0],
+                        detect: DetectVars::empty(),
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            collect_says(&notes, 3),
+            vec![say(0, b"hit"), say(0, b"hit"), say(0, b"hit")],
+            "the three posts did not each reach the handler"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(37271))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered events stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        assert_eq!(
+            thread
+                .shared_runtime()
+                .queue_depth(SessionId::Item(item(37271))),
+            Some(0),
+            "the publication left the head the drive delivered in the depth, so \
+             the handler's park reads a queue the pin has already been popped"
+        );
+        thread.stop().unwrap();
+    }
+
     /// The dataserver post's cap (Q375): the answer's text is refused
     /// before the command queues, on `script.dataserver-post-bytes`. The
     /// pin's fan-out posts the text whole (`PhloxEngine.cs` 2137-2163 at
