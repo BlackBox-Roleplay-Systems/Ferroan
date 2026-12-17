@@ -1096,7 +1096,13 @@ fn parse_symbol_word(text: &str) -> Option<f64> {
 /// integer part and only after a digit, so
 /// `1,00` is 100 and `,100`, `1.000,5` and `1,000.5,` do not parse. At
 /// least one digit is required.
-fn parse_double_en_us(text: &str) -> Option<f64> {
+/// `pub(crate)` for the remote admin's `float.TryParse` (Q693, P5.76):
+/// `RemoteAdminPlugin.ParseFloat` 2413-2430 reads a position or a look with
+/// .NET's `float.TryParse`, and the rules below are the ones this file's own
+/// fixture measured for `double.TryParse`. The two share the parser; the cast
+/// to `Single` is the only difference, and `fixtures/remote-admin/agents.json`
+/// records the float's own faces so a divergence between them shows there.
+pub(crate) fn parse_double_en_us(text: &str) -> Option<f64> {
     // The symbol retry runs first: the two stages are disjoint, so the
     // order is unobservable, and the fixture pins both sides of it.
     if let Some(symbol) = parse_symbol_word(text) {

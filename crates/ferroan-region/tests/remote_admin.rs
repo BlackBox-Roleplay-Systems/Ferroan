@@ -110,7 +110,7 @@ async fn the_pins_failure_is_the_answer() {
             let caller: std::net::IpAddr = caller_text
                 .parse()
                 .unwrap_or_else(|e| panic!("{label}: {e}"));
-            let bytes = match admin.handle(request.as_bytes(), caller, false) {
+            let bytes = match admin.handle(request.as_bytes(), caller, false).await {
                 Reply::Xml { body, .. } => body,
                 Reply::NotFound => {
                     panic!(

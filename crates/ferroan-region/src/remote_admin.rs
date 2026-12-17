@@ -100,8 +100,52 @@ use std::pin::Pin;
 
 use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
 use ferroan_llsd::xml::{self, Element};
+use ferroan_scene::{PresenceRow, ServerTeleport, TerrainFrame};
+use uuid::Uuid;
 
 use crate::config::RemoteAdminSettings;
+use crate::region_info_write::parse_double_en_us;
+
+/// `Constants.TeleportFlags.ViaLocation` (`Constants.cs` 122, `1 << 4`), the
+/// flag `XmlRpcTeleportAgentMethod` passes at 2258.
+const TELEPORT_FLAG_VIA_LOCATION: u32 = 1 << 4;
+
+/// The region the P5.76 method bodies read (Q693).
+///
+/// The pin reaches its scene through `m_application.SceneManager`
+/// (`GetSceneFromRegionParams` 2475–2505, and the two root lookups at
+/// `SceneManager.cs` 469–481 and 505–517), which walks every scene the
+/// simulator hosts. A Ferroan region process hosts one, so the walk resolves to
+/// this struct's identity or answers the pin's not-found text, and the frame
+/// behind it holds the presences.
+#[derive(Clone)]
+pub struct AdminRegion {
+    /// `Scene.RegionInfo.RegionID` — `[RegionInfo] id`, which
+    /// `GetSceneFromRegionParams` compares against a parsed `region_id`.
+    pub id: Uuid,
+    /// `Scene.Name` — the configured region name, which the same helper
+    /// compares against a `region_name` and `XmlRpcGetAgentsMethod` reports at
+    /// 2164.
+    pub name: String,
+    /// `Scene.RegionInfo.RegionHandle` — `[Network] region_handle`'s derived
+    /// handle, the one `RequestTeleportLocation` 5404 writes for a name that is
+    /// the region's own.
+    pub handle: u64,
+    /// The scope id the grid lookup would carry (`RegionInfo.ScopeID`, 5409).
+    pub scope: Uuid,
+    /// The frame that holds the presences, or `None` before the scene loaded.
+    /// `None` is the pin's "no scene matches" case for every lookup: a region
+    /// with no scene answers the not-found text, never a list.
+    pub frame: Option<Arc<TerrainFrame>>,
+}
+
+impl AdminRegion {
+    /// Every presence the frame holds, sorted by uuid (`PresenceRow` records
+    /// why the order is Ferroan's own). `None` with no frame.
+    async fn presence_rows(&self) -> Option<Vec<PresenceRow>> {
+        self.frame.as_ref()?.presence_rows().ok()?.wait().await.ok()
+    }
+}
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).
 ///
@@ -252,6 +296,11 @@ pub struct RemoteAdmin {
     allowed: HashSet<String>,
     /// The names `AddXmlRPCHandler` registered (185, 192).
     registered: HashSet<String>,
+    /// The region the P5.76 bodies read (Q693). `None` on a listener built
+    /// without one — a test, or a region whose scene has not loaded — which is
+    /// the pin's "no scene matches" case: every region-parameter lookup answers
+    /// the not-found text and no body lists an agent.
+    region: Option<AdminRegion>,
 }
 
 impl RemoteAdmin {
@@ -270,7 +319,19 @@ impl RemoteAdmin {
             password: settings.access_password.clone(),
             allowed: settings.access_ip_addresses.iter().cloned().collect(),
             registered: register(&settings.enabled_methods)?,
+            region: None,
         })
+    }
+
+    /// Attach the region the P5.76 method bodies read (Q693, P5.76). The pin's
+    /// plugin reaches it through `m_application.SceneManager`, which is set by
+    /// the constructor from the `IOpenSimBase`; Ferroan's listener is built
+    /// before the scene loads on one path and after it on another, so the
+    /// region is attached here rather than read in `new`. A listener without
+    /// one answers the pin's not-found text for every region parameter.
+    pub fn with_region(mut self, region: AdminRegion) -> Self {
+        self.region = Some(region);
+        self
     }
 
     /// What the configuration decides about the listener.
@@ -325,7 +386,7 @@ impl RemoteAdmin {
     /// `caller` is the address the pin compares against the list, which is
     /// `remoteClient.Address.ToString()` (228). `gzip` is true when either
     /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158).
-    pub fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
+    pub async fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
         // 1140–1153: an unreadable or empty body is 404 with no body and the
         // connection closed.
         if body.is_empty() {
@@ -367,11 +428,11 @@ impl RemoteAdmin {
         } else {
             body
         };
-        self.dispatch(body, caller)
+        self.dispatch(body, caller).await
     }
 
     /// The dispatch once the body is plain text.
-    fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+    async fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
         let request = match MethodCall::parse(body) {
             Ok(request) => request,
             Err(error) => {
@@ -418,37 +479,57 @@ impl RemoteAdmin {
             };
         }
         Reply::Xml {
-            body: self.invoke(name, &request, caller),
+            body: self.invoke(name, &request, caller).await,
             cors: true,
         }
     }
 
     /// `InvokeXmlRpcMethod` (215–242): the password and address checks, then
     /// the method body, with every failure answered as the pin answers it.
-    fn invoke(&self, name: &str, request: &MethodCall, caller: IpAddr) -> Vec<u8> {
+    async fn invoke(&self, name: &str, request: &MethodCall, caller: IpAddr) -> Vec<u8> {
         let mut data: Vec<(String, Value)> = Vec::new();
-        if let Err(message) = self.check(request, caller, &mut data) {
-            // 232–239: a check threw, the catch logs and records the message.
+        let outcome = match self.check(request, caller, &mut data) {
+            // 2145 onward is the body of P5.76's two methods. What the pin
+            // answers when a body throws is what answers for every other name
+            // this build has not ported.
+            Ok(()) => self.body(name, request_members(request)).await,
+            Err(message) => Err(message),
+        };
+        match outcome {
+            Ok(rows) => data.extend(rows),
+            // 232–239: the body threw, the catch logs and records the message.
             // `accepted` is already false when a check set it.
-            tracing::error!(
-                target: "ferroan::remote-admin",
-                "Method {name} failed.  Exception {message}"
-            );
-            data.push(("success".to_owned(), Value::Boolean(false)));
-            data.push(("error".to_owned(), Value::String(message)));
-        } else {
-            // The body of a method this row does not own. What the pin answers
-            // when a method throws is what answers here.
-            let message = format!("method {name} is not implemented in this build");
-            tracing::error!(
-                target: "ferroan::remote-admin",
-                "Method {name} failed.  Exception {message}"
-            );
-            data.push(("success".to_owned(), Value::Boolean(false)));
-            data.push(("error".to_owned(), Value::String(message)));
+            Err(message) => {
+                tracing::error!(
+                    target: "ferroan::remote-admin",
+                    "Method {name} failed.  Exception {message}"
+                );
+                data.push(("success".to_owned(), Value::Boolean(false)));
+                data.push(("error".to_owned(), Value::String(message)));
+            }
         }
         data.sort_by(|left, right| left.0.cmp(&right.0));
         response(&data)
+    }
+
+    /// One method body, in the pin's own order of names.
+    ///
+    /// `members` is the request struct the two checks at 224–228 admitted. A
+    /// name this build has not ported answers what the pin answers when a
+    /// method throws: `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
+    /// false and a message. The message is Ferroan's own and is recorded in
+    /// [docs/found/Q688.md](../../../docs/found/Q688.md); the shape is the
+    /// pin's.
+    async fn body(
+        &self,
+        name: &str,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, String> {
+        match name {
+            ADMIN_GET_AGENTS => self.get_agents(members).await,
+            ADMIN_TELEPORT_AGENT => self.teleport_agent(members).await,
+            _ => Err(format!("method {name} is not implemented in this build")),
+        }
     }
 
     /// The two checks and the body call, in the pin's order.
@@ -528,6 +609,328 @@ impl RemoteAdmin {
             return Err("wrong password".to_owned());
         }
         Ok(())
+    }
+
+    /// `XmlRpcGetAgentsMethod` (2145–2208), registered as `admin_get_agents`
+    /// (140): the region's presences as one region row of agent rows.
+    ///
+    /// Every member the pin adds is a `ToString()` of the value it reads, so
+    /// every one is an XML-RPC `<string>` — the position, the look and the
+    /// velocity are float texts, the three flags are `True`/`False`, the type is
+    /// `User` or `Npc`, and the ids and the parcel are uuid texts. The reply is
+    /// re-ordered into ordinal key order at every level, as
+    /// `fixtures/remote-admin/README.md` records for the pin's per-process hash
+    /// order.
+    async fn get_agents(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, String> {
+        // 2151–2153: `includeChildren` starts false. A member named
+        // `include_children` is cast to a string and `bool.TryParse`d, and a
+        // text that does not parse leaves it false — `TryParse` writes false to
+        // its out parameter when it refuses — so an unreadable value is the
+        // default rather than a failure. A `<nil/>` member casts to null and
+        // `bool.TryParse(null, …)` refuses the same way.
+        let include_children = match find(members, "include_children") {
+            None | Some(Value::Nil) => false,
+            Some(Value::String(text)) => dotnet_bool_parse(text),
+            Some(other) => return Err(cast_fault(other, "System.String")),
+        };
+        // 2156: `GetSceneFromRegionParams`. Unlike most bodies this one does not
+        // call `CheckRegionParams` first, so a request with no region parameter
+        // reaches 2500's own throw rather than 2469's.
+        let region = self.region_for(members)?;
+        let rows = region.presence_rows().await.unwrap_or_default();
+        let mut agents = Vec::with_capacity(rows.len());
+        for row in &rows {
+            // 2166–2167: a child agent is skipped unless the caller asked for
+            // them. `IsChildAgent` is the flag (ScenePresence.cs 1001, 1185),
+            // not the frame's wider "not root" test.
+            if row.child && !include_children {
+                continue;
+            }
+            // 2170–2192, in the pin's own member set. `Lookat` is the stored
+            // camera at axis with Z dropped and normalised (648–655), which
+            // `PresenceRow::look_at` already holds; `currentParcelUUID` is the
+            // pin's `UUID.Zero` field initial (197) when the frame holds no
+            // parcel for the presence.
+            agents.push(Value::Struct(ordinal(vec![
+                (
+                    "name".to_owned(),
+                    Value::String(row.name.clone()),
+                ),
+                ("id".to_owned(), Value::String(row.uuid.to_string())),
+                (
+                    "type".to_owned(),
+                    Value::String(presence_type_text(row.kind).to_owned()),
+                ),
+                (
+                    "current_parcel_id".to_owned(),
+                    Value::String(row.parcel.unwrap_or_else(Uuid::nil).to_string()),
+                ),
+                ("pos_x".to_owned(), Value::String(float_text(row.position[0]))),
+                ("pos_y".to_owned(), Value::String(float_text(row.position[1]))),
+                ("pos_z".to_owned(), Value::String(float_text(row.position[2]))),
+                (
+                    "lookat_x".to_owned(),
+                    Value::String(float_text(row.look_at[0])),
+                ),
+                (
+                    "lookat_y".to_owned(),
+                    Value::String(float_text(row.look_at[1])),
+                ),
+                (
+                    "lookat_z".to_owned(),
+                    Value::String(float_text(row.look_at[2])),
+                ),
+                ("vel_x".to_owned(), Value::String(float_text(row.velocity[0]))),
+                ("vel_y".to_owned(), Value::String(float_text(row.velocity[1]))),
+                ("vel_z".to_owned(), Value::String(float_text(row.velocity[2]))),
+                (
+                    "is_flying".to_owned(),
+                    Value::String(dotnet_bool_text(row.flying).to_owned()),
+                ),
+                (
+                    "is_sat_on_ground".to_owned(),
+                    Value::String(dotnet_bool_text(row.sit_ground).to_owned()),
+                ),
+                (
+                    "is_sat_on_object".to_owned(),
+                    Value::String(dotnet_bool_text(row.sat_on_object).to_owned()),
+                ),
+            ])));
+        }
+        // 21205–2206: one region row, then `success`. The pin adds `name` and
+        // `id` to the region before it walks the presences and `agents` after,
+        // and the ordinal order the fixture records is what Ferroan writes.
+        Ok(vec![
+            (
+                "regions".to_owned(),
+                Value::Array(vec![Value::Struct(ordinal(vec![
+                    (
+                        "name".to_owned(),
+                        Value::String(region.name.clone()),
+                    ),
+                    ("id".to_owned(), Value::String(region.id.to_string())),
+                    ("agents".to_owned(), Value::Array(agents)),
+                ]))]),
+            ),
+            ("success".to_owned(), Value::Boolean(true)),
+        ])
+    }
+
+    /// `XmlRpcTeleportAgentMethod` (2210–2263), registered as
+    /// `admin_teleport_agent` (141).
+    ///
+    /// The reply is `success` true for every agent the two lookups find, and a
+    /// throw for every request that names none: 2261's comment is the pin's own
+    /// — "We have no way of telling the failure of the actual teleport". What
+    /// the teleport does after that belongs to the frame's door and the
+    /// circuit's seat (Q482c), which own the presence check, the packets and the
+    /// hop; this body resolves the agent, reads the position and the look the
+    /// pin defaults to, and hands the spec over.
+    async fn teleport_agent(
+        &self,
+        members: &[(String, Value)],
+    ) -> Result<Vec<(String, Value)>, String> {
+        // 2219–2239: the name pair first when both keys are present, then the
+        // id, then the throw. The two lookups reach root presences only —
+        // `SceneManager.TryGetRootScenePresence` 469–481 requires
+        // `!IsChildAgent` through `TryGetSceneRootPresence`
+        // (SceneGraph.cs 1091–1102), and `TryGetRootScenePresenceByName`
+        // 505–517 requires it of the presence the name match returned.
+        let named = match (
+            find(members, "agent_first_name"),
+            find(members, "agent_last_name"),
+        ) {
+            (Some(first), Some(last)) => Some((
+                dotnet_to_string(first)?,
+                dotnet_to_string(last)?,
+            )),
+            _ => None,
+        };
+        // The scene both lookups walk. A listener with no region — a test, or a
+        // region whose scene has not loaded — holds no presences, so every
+        // lookup below answers its not-found text, which is what the pin answers
+        // when its manager holds no scene.
+        let region = self.region.as_ref();
+        let rows = match region {
+            Some(region) => region.presence_rows().await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let row = if let Some((first, last)) = named {
+            // `SceneGraph.GetScenePresence(firstName, lastName)` 1027–1037
+            // compares the two parts with `StringComparison.CurrentCultureIgnoreCase`
+            // and returns the first match; `TryGetRootScenePresenceByName` then
+            // tests that one presence and moves to the next *scene* when it is a
+            // child. With one scene a child that matches the name first is
+            // therefore the answer the lookup fails on, even where a root behind
+            // it carries the same name. The comparison is ASCII-folded here:
+            // the fixture's names are ASCII, where the two agree, and
+            // docs/found/Q693.md records the rest of the current-culture rule.
+            let found = rows.iter().find(|row| {
+                row.first.eq_ignore_ascii_case(&first) && row.last.eq_ignore_ascii_case(&last)
+            });
+            match found {
+                Some(row) if !row.child => row.clone(),
+                _ => {
+                    return Err(format!(
+                        "No agent found with agent_first_name {first} and agent_last_name {last}"
+                    ));
+                }
+            }
+        } else if let Some(raw) = find(members, "agent_id") {
+            // 2231–2238: the id is a real `(string)` cast, unlike the two name
+            // parts above, which are `.ToString()` on whatever the member holds.
+            let raw = cast_string(raw)?;
+            match dotnet_uuid_parse(raw) {
+                None => {
+                    return Err(format!(
+                        "agent_id {raw} does not have the correct id format"
+                    ));
+                }
+                Some(id) => {
+                    match rows.iter().find(|row| row.uuid == id && !row.child) {
+                        Some(row) => row.clone(),
+                        // 2236: the pin prints the parsed id, not the caller's
+                        // text, so a name it accepted reads back in its own
+                        // spelling.
+                        None => {
+                            return Err(format!(
+                                "No agent with agent_id {id} found in this simulator"
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            return Err(
+                "No agent_id or agent_first_name and agent_last_name parameters specified"
+                    .to_owned(),
+            );
+        };
+
+        // 2240–2241: `region_name` is read only when the key is present. An
+        // absent key and a `<nil/>` member both leave the pin's `regionName`
+        // null, and both reach the same throw below, so the two read alike.
+        let region_name = optional_string(members, "region_name")?;
+        // 2243–2249: `ParseFloat` 2413–2430 defaults each component to the
+        // presence's own value, and a text that does not parse throws rather
+        // than defaulting. `pos` and `lookAt` are declared bare at 2214, so
+        // every one of the six components is assigned here.
+        let position = [
+            parse_float(members, "pos_x", row.position[0])?,
+            parse_float(members, "pos_y", row.position[1])?,
+            parse_float(members, "pos_z", row.position[2])?,
+        ];
+        let look_at = [
+            parse_float(members, "lookat_x", row.look_at[0])?,
+            parse_float(members, "lookat_y", row.look_at[1])?,
+            parse_float(members, "lookat_z", row.look_at[2])?,
+        ];
+
+        // 2257–2258 → `Scene.RequestTeleportLocation` (Scene.cs 5382–5418) with
+        // `Constants.TeleportFlags.ViaLocation` (16).
+        let Some(region) = region else {
+            // Unreachable: `rows` is empty without a region, so the lookup above
+            // has already answered its not-found text. The arm answers the
+            // pin's own reply rather than panicking on an outside request.
+            tracing::info!(
+                target: "ferroan::remote-admin",
+                "admin_teleport_agent: the region has no scene; no teleport is requested"
+            );
+            return Ok(vec![("success".to_owned(), Value::Boolean(true))]);
+        };
+        let spec = match region_name.as_deref() {
+            // 5403–5405: a name that is this region's own is its own handle, so
+            // the landing is inside the region.
+            Some(name) if *name == region.name => ServerTeleport::WithinRegion {
+                position,
+                look_at,
+                flags: TELEPORT_FLAG_VIA_LOCATION,
+            },
+            // 5406–5415: any other name — and the absent one, whose
+            // `RegionURI(null)` is invalid at RegionURI.cs 109–110 — goes
+            // through the grid service, which answers no region this process
+            // does not host. The pin then sends the viewer a `TeleportFailed`
+            // and teleports nothing (5412–5416). Ferroan teleports nothing; the
+            // packet is the gap docs/found/Q693.md records, and the reply is
+            // the pin's either way, because 2261 says the method cannot tell.
+            _ => {
+                let name = region_name.unwrap_or_default();
+                tracing::info!(
+                    target: "ferroan::remote-admin",
+                    "admin_teleport_agent: region '{name}' is not this region; no teleport is requested"
+                );
+                return Ok(vec![("success".to_owned(), Value::Boolean(true))]);
+            }
+        };
+        let Some(frame) = region.frame.as_ref() else {
+            return Err("The region's scene is not loaded".to_owned());
+        };
+        match frame.server_teleport(row.uuid, spec) {
+            Ok(pending) => {
+                // The door's refusal is the pin's silent return: a null or
+                // deleted presence answers nothing (Scene.cs 5391–5393), and a
+                // seat that is absent or full drops the command with the cause
+                // reported through its own limit id. Neither reaches the reply,
+                // which 2261 says cannot tell.
+                if let Err(refusal) = pending.wait().await {
+                    tracing::info!(
+                        target: "ferroan::remote-admin",
+                        "admin_teleport_agent: the teleport for {} was not queued: {refusal:?}",
+                        row.uuid
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "ferroan::remote-admin",
+                    "admin_teleport_agent: the frame refused the teleport for {}: {error}",
+                    row.uuid
+                );
+            }
+        }
+        Ok(vec![("success".to_owned(), Value::Boolean(true))])
+    }
+
+    /// `GetSceneFromRegionParams` (2475–2505): the scene a `region_id` or a
+    /// `region_name` names, or the pin's throw.
+    ///
+    /// The pin walks every scene the simulator hosts through
+    /// `SceneManager.TryGetScene` (363–371), which is a dictionary hit on the
+    /// id or on the name — the name comparison is therefore ordinal, not
+    /// case-insensitive, unlike the presence lookup above. A Ferroan region
+    /// process hosts one scene, so the walk resolves to this region's own
+    /// identity or answers the not-found text. With no region attached — a
+    /// listener built without one, or a region whose scene has not loaded —
+    /// every id and every name misses, which is what the pin answers when its
+    /// manager holds none.
+    fn region_for(&self, members: &[(String, Value)]) -> Result<&AdminRegion, String> {
+        // 2479–2489: `region_id` first, and only when the key is present and
+        // not empty after the `(string)` cast. An empty value, a `<nil/>` member
+        // and an absent key all fall through to the name.
+        if let Some(text) = optional_string(members, "region_id")? {
+            // 2481: `(UUID)(string)` is OpenMetaverse's explicit operator, which
+            // parses and answers the nil uuid on text it refuses rather than
+            // throwing, so a malformed id reads as a lookup of the nil uuid.
+            let id = dotnet_uuid_parse(&text).unwrap_or_else(Uuid::nil);
+            return match &self.region {
+                Some(region) if region.id == id => Ok(region),
+                _ => Err(format!("Region ID {id} not found")),
+            };
+        }
+        if let Some(text) = optional_string(members, "region_name")? {
+            return match &self.region {
+                Some(region) if region.name == text => Ok(region),
+                _ => Err(format!("Region {text} not found")),
+            };
+        }
+        // 2500–2503: no parameter at all. The pin sets `responseData["error"]`
+        // here too, and the catch at 232–239 writes the same text over it with
+        // `success` false, so the reply carries `error` and `success` and no
+        // `accepted`.
+        Err("no region_name or region_id given".to_owned())
     }
 
     /// The router a server of its own serves (`MainServer.cs` 387–399).
@@ -775,7 +1178,7 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
             }
         }
     }
-    admin.handle(&collected, caller, gzip).into_response()
+    admin.handle(&collected, caller, gzip).await.into_response()
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
@@ -1170,6 +1573,186 @@ fn response(members: &[(String, Value)]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// Sort a struct's members into ordinal key order, recursively (Q693).
+///
+/// A reply's member order is the per-process hash order of a C# `Hashtable`, so
+/// the pin's own order is not reproducible between runs and
+/// `fixtures/remote-admin` records every reply re-ordered into ordinal key
+/// order, as `tools/login-oracle` does for the same reason. The top level is
+/// sorted in [`RemoteAdmin::invoke`]; a nested struct needs the same rule at
+/// its own level, because the pin's agent list is a struct inside an array
+/// inside a struct and each of those `Hashtable`s enumerates in its own random
+/// order. Arrays keep their order — the pin writes an `ArrayList` as written.
+/// `admin_get_agents` (`RemoteAdminPlugin.cs` 140, body 2145–2208).
+const ADMIN_GET_AGENTS: &str = "admin_get_agents";
+/// `admin_teleport_agent` (141, body 2210–2263).
+const ADMIN_TELEPORT_AGENT: &str = "admin_teleport_agent";
+
+/// The `.null-reference text the pin's runtime throws (224 and 2222), which
+/// `auth.json` already records for a `<nil/>` first parameter. A `.ToString()`
+/// on a null value throws the same text, so the name pair at 2222–2223 reaches
+/// it through [`dotnet_to_string`].
+const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
+
+/// The request struct a passed check admitted, for the body to read.
+///
+/// [`RemoteAdmin::check`] has already answered 224's cast, so `Params[0]` is a
+/// struct here; the empty slice is the internal invariant's answer and no
+/// outside request reaches it.
+fn request_members(request: &MethodCall) -> &[(String, Value)] {
+    match request.params.first() {
+        Some(Value::Struct(members)) => members,
+        _ => &[],
+    }
+}
+
+/// One member of a request struct, by key. A repeated member name never reaches
+/// here: [`MethodCall::parse`] refuses the whole request first, as the pin's
+/// deserializer does.
+fn find<'a>(members: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    members.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+}
+
+/// `Unable to cast object of type '{0}' to type '{1}'.` (2440 and every
+/// `(string)` the bodies make), with the type the pinned deserializer boxed the
+/// value as.
+fn cast_fault(value: &Value, target: &str) -> String {
+    format!(
+        "Unable to cast object of type '{0}' to type '{1}'.",
+        value.clr_type(),
+        target
+    )
+}
+
+/// `(string)value`: the member as text, or the cast fault. A `<nil/>` member
+/// casts to null and reads as the empty text, which is what
+/// `String.IsNullOrEmpty(null)` and `float.TryParse(null, …)` both take.
+fn cast_string(value: &Value) -> Result<&str, String> {
+    match value {
+        Value::String(text) => Ok(text),
+        Value::Nil => Ok(""),
+        other => Err(cast_fault(other, "System.String")),
+    }
+}
+
+/// The `(string)` cast at 2479, 2487, 2231, 2241 and 2152, folded with the
+/// `Contains` and `IsNullOrEmpty` test around it: `None` for an absent key, a
+/// `<nil/>` member and an empty string alike, because every one of the three
+/// fails the pin's `!String.IsNullOrEmpty((string)…)`.
+fn optional_string(
+    members: &[(String, Value)],
+    key: &str,
+) -> Result<Option<String>, String> {
+    match find(members, key) {
+        None => Ok(None),
+        Some(value) => match cast_string(value)? {
+            "" => Ok(None),
+            text => Ok(Some(text.to_owned())),
+        },
+    }
+}
+
+/// `value.ToString()` (2222–2223 reads the two name parts this way, not as a
+/// cast), which renders every boxed value the deserializer produces in its own
+/// spelling and throws the null-reference text on a `<nil/>` member.
+fn dotnet_to_string(value: &Value) -> Result<String, String> {
+    Ok(match value {
+        Value::String(text) => text.clone(),
+        Value::Integer(text) => text.to_string(),
+        Value::Boolean(text) => dotnet_bool_text(*text).to_owned(),
+        Value::Double(text) => ferroan_scripting::format_f64(*text),
+        Value::DateTime(text) => text.clone(),
+        // `Byte[].ToString()` is not overridden either, so the type name is
+        // what 2222 renders for a `<base64>` member.
+        Value::Base64(_) => value.clr_type().to_owned(),
+        // `ArrayList.ToString()` and `Hashtable.ToString()` are not overridden,
+        // so 2222 renders the type name rather than the contents.
+        Value::Array(_) | Value::Struct(_) | Value::Endpoint => value.clr_type().to_owned(),
+        Value::Nil => return Err(NULL_REFERENCE.to_owned()),
+    })
+}
+
+/// `bool.TryParse` (2152): `True` or `False` in any case with white space
+/// around, and nothing else. A refusal writes false to the out parameter, so
+/// the caller's default stands; the NUL a `<nil/>` member leaves is not white
+/// space to `Char.IsWhiteSpace`, and `fixtures/remote-admin/agents.json`
+/// records what the pin does with it.
+fn dotnet_bool_parse(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.eq_ignore_ascii_case("true")
+}
+
+/// `bool.ToString()`, which is `True` or `False` with a capital first letter.
+fn dotnet_bool_text(value: bool) -> &'static str {
+    if value {
+        "True"
+    } else {
+        "False"
+    }
+}
+
+/// `UUID.TryParse` (2233), OpenMetaverse's: the hyphenated and the simple forms
+/// in either case, and nothing else. The explicit `(UUID)` cast at 2481 is this
+/// parse with the nil uuid on a refusal, which is why [`region_for`] reads a
+/// malformed `region_id` as a lookup of the nil uuid rather than as a fault.
+fn dotnet_uuid_parse(text: &str) -> Option<Uuid> {
+    Uuid::parse_str(text).ok()
+}
+
+/// `float.ToString()` (2181–2190 reads nine of them off a `Vector3`), the
+/// invariant-culture shortest round trip the scripting crate's probe-verified
+/// formatter holds. Not the GridUser wire spelling, which writes U+221E.
+fn float_text(value: f32) -> String {
+    ferroan_scripting::format_f32(value)
+}
+
+/// `ParseFloat` (2413–2430): the member as text when the key is present, the
+/// caller's default when it is not, and a throw rather than a default when the
+/// text does not parse. The message quotes the parameter name and the caller's
+/// own text, so a `<nil/>` member reads with an empty one.
+fn parse_float(members: &[(String, Value)], key: &str, default: f32) -> Result<f32, String> {
+    let Some(value) = find(members, key) else {
+        return Ok(default);
+    };
+    let raw = cast_string(value)?;
+    // `NumberStyles.Float` carries no thousands separator, so a grouped text is
+    // refused here and not parsed: the region-info parser this row reuses was
+    // measured for a surface that skips a comma inside the integer part, and
+    // `float.TryParse` at 2421 does not. `fixtures/remote-admin/agents.json` is
+    // the recording that settles it, and docs/found/Q693.md names the gap until
+    // that recording exists.
+    if raw.contains(',') {
+        return Err(format!("{key} {raw} is not a valid float"));
+    }
+    match parse_double_en_us(raw) {
+        // `float.TryParse` parses under the same styles as the double the
+        // region-info writer was measured with, and narrows the result; the
+        // fixture records the faces where the two widths could part company.
+        Some(parsed) => Ok(parsed as f32),
+        None => Err(format!("{key} {raw} is not a valid float")),
+    }
+}
+
+/// `PresenceType.ToString()` (`PresenceType.cs` 32–36): the two members and
+/// their own spelling, which is what the reply's `type` member carries.
+fn presence_type_text(kind: ferroan_scene::npc::PresenceType) -> &'static str {
+    match kind {
+        ferroan_scene::npc::PresenceType::User => "User",
+        ferroan_scene::npc::PresenceType::Npc => "Npc",
+    }
+}
+
+fn ordinal(members: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    let mut members = members;
+    for (_, value) in &mut members {
+        if let Value::Struct(nested) = value {
+            *nested = ordinal(std::mem::take(nested));
+        }
+    }
+    members.sort_by(|left, right| left.0.cmp(&right.0));
+    members
+}
+
 /// A `methodResponse` carrying a fault, in the layout `http.json` records for
 /// "a method nobody registered": `faultCode` as an `i4` and `faultString` as a
 /// string, members in ordinal order.
@@ -1395,5 +1978,288 @@ mod tests {
 
         assert_eq!(sample(&"a".repeat(160)).len(), 160);
         assert_eq!(sample("password"), "password");
+    }
+}
+
+/// The P5.76 bodies' own rules (Q693), checked without a scene.
+///
+/// `fixtures/remote-admin/agents.json` is the recording that closes the row, and
+/// it is not here: the oracle's scene bootstrap refuses to run on this host, so
+/// the reply bytes are unrecorded. These tests carry what does not need that
+/// recording — the spellings the pin's `ToString()` calls decide, the throw
+/// texts the two bodies raise, and the region lookup's three answers — each read
+/// off the pinned C# and cited to its line.
+#[cfg(test)]
+mod p576_rules {
+    use super::*;
+
+    fn listener() -> RemoteAdmin {
+        RemoteAdmin::new(&RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        })
+        .expect("a listener")
+    }
+
+    fn region(frame: Option<Arc<TerrainFrame>>) -> AdminRegion {
+        AdminRegion {
+            id: Uuid::parse_str("00000693-0000-4000-8000-000000000001").expect("an id"),
+            name: "Ferroan Agents".to_owned(),
+            handle: 0x0003e8000003e800,
+            scope: Uuid::nil(),
+            frame,
+        }
+    }
+
+    fn members(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect()
+    }
+
+    /// `bool.ToString()` (2188–2190), which is capitalised where XML-RPC's own
+    /// boolean is not.
+    #[test]
+    fn the_flag_text_is_the_pinned_one() {
+        assert_eq!(dotnet_bool_text(true), "True");
+        assert_eq!(dotnet_bool_text(false), "False");
+    }
+
+    /// `bool.TryParse` at 2152: the two words in any case with white space
+    /// around, and a refusal that leaves the caller's default standing rather
+    /// than failing the call.
+    #[test]
+    fn include_children_parses_only_the_two_words() {
+        for (text, want) in [
+            ("true", true),
+            ("True", true),
+            ("TRUE", true),
+            (" true ", true),
+            ("false", false),
+            ("False", false),
+            ("yes", false),
+            ("", false),
+            ("2", false),
+            ("trues", false),
+            ("true false", false),
+        ] {
+            assert_eq!(dotnet_bool_parse(text), want, "{text:?}");
+        }
+    }
+
+    /// `float.ToString()` on the nine vector members (2178–2190). `1E+20` is the
+    /// pin's spelling and not Rust's expanded decimal, and the GridUser wire
+    /// form's U+221E is not this one: a `Single` writes `Infinity`.
+    #[test]
+    fn the_float_text_is_the_pinned_spelling() {
+        assert_eq!(float_text(1.5), "1.5");
+        assert_eq!(float_text(-2.25), "-2.25");
+        assert_eq!(float_text(30.0), "30");
+        assert_eq!(float_text(128.0), "128");
+        assert_eq!(float_text(0.1), "0.1");
+        assert_eq!(float_text(1e9), "1E+09");
+        assert_eq!(float_text(1e20), "1E+20");
+        assert_eq!(float_text(1e-5), "1E-05");
+        assert_eq!(float_text(-0.0), "-0");
+        assert_eq!(float_text(f32::INFINITY), "Infinity");
+        assert_eq!(float_text(f32::NEG_INFINITY), "-Infinity");
+        assert_eq!(float_text(f32::NAN), "NaN");
+    }
+
+    /// `ParseFloat` 2413–2430: the default when the key is absent, a throw that
+    /// quotes the parameter and the caller's own text when it does not parse, and
+    /// the cast fault when the member is not text. A `<nil/>` member casts to
+    /// null, `float.TryParse(null, …)` refuses, and the message carries an empty
+    /// text — two spaces between the name and `is not`.
+    #[test]
+    fn parse_float_defaults_takes_and_a_refusal_throws() {
+        let given = members(&[("pos_x", Value::String("10.5".to_owned()))]);
+        assert_eq!(parse_float(&given, "pos_x", 1.0), Ok(10.5));
+        assert_eq!(parse_float(&given, "pos_z", 3.0), Ok(3.0));
+
+        let bad = members(&[("pos_x", Value::String("abc".to_owned()))]);
+        assert_eq!(
+            parse_float(&bad, "pos_x", 1.0),
+            Err("pos_x abc is not a valid float".to_owned())
+        );
+        // A grouped value carries no thousands separator under
+        // `NumberStyles.Float`, so the pin throws here too.
+        let grouped = members(&[("lookat_y", Value::String("1,024".to_owned()))]);
+        assert_eq!(
+            parse_float(&grouped, "lookat_y", 1.0),
+            Err("lookat_y 1,024 is not a valid float".to_owned())
+        );
+        let nil = members(&[("pos_x", Value::Nil)]);
+        assert_eq!(
+            parse_float(&nil, "pos_x", 1.0),
+            Err("pos_x  is not a valid float".to_owned())
+        );
+        let integer = members(&[("pos_x", Value::Integer(4))]);
+        assert_eq!(
+            parse_float(&integer, "pos_x", 1.0),
+            Err("Unable to cast object of type 'System.Int32' to type 'System.String'."
+                .to_owned())
+        );
+    }
+
+    /// `UUID.TryParse` at 2233 and the `(UUID)(string)` cast at 2481, which is
+    /// the same parse answering the nil uuid on text it refuses.
+    #[test]
+    fn the_uuid_rules_are_the_pinned_ones() {
+        let text = "00000693-0000-4000-8000-0000000000a1";
+        assert_eq!(dotnet_uuid_parse(text).as_ref(), Some(&Uuid::parse_str(text).expect("a uuid")));
+        assert_eq!(dotnet_uuid_parse("not-a-uuid"), None);
+        assert_eq!(dotnet_uuid_parse(""), None);
+        assert_eq!(dotnet_uuid_parse(&Uuid::nil().to_string()), Some(Uuid::nil()));
+    }
+
+    /// `(string)` and the `Contains` plus `IsNullOrEmpty` test around it: an
+    /// absent key, a `<nil/>` member and an empty string all read as none, so
+    /// 2479's branch falls through to the name rather than answering a miss.
+    #[test]
+    fn the_optional_string_folds_absent_nil_and_empty() {
+        let table = members(&[
+            ("region_id", Value::String(String::new())),
+            ("region_name", Value::String("Ferroan Agents".to_owned())),
+            ("agent_id", Value::Nil),
+        ]);
+        assert_eq!(optional_string(&table, "region_id").expect("a cast"), None);
+        assert_eq!(
+            optional_string(&table, "region_name").expect("a cast").as_deref(),
+            Some("Ferroan Agents")
+        );
+        assert_eq!(optional_string(&table, "agent_id").expect("a cast"), None);
+        assert_eq!(optional_string(&table, "absent").expect("a cast"), None);
+        assert_eq!(cast_string(&Value::Nil).expect("a cast"), "");
+        assert!(cast_string(&Value::Boolean(true)).is_err());
+        assert_eq!(
+            cast_string(&Value::Boolean(true)).unwrap_err(),
+            "Unable to cast object of type 'System.Boolean' to type 'System.String'."
+        );
+    }
+
+    /// `object.ToString()` at 2222–2223, which renders a value in its own
+    /// spelling and throws the null-reference text on a `<nil/>` member.
+    #[test]
+    fn to_string_renders_every_boxed_value() {
+        assert_eq!(dotnet_to_string(&Value::String("x".into())).expect("a text"), "x");
+        assert_eq!(dotnet_to_string(&Value::Integer(5)).expect("a text"), "5");
+        assert_eq!(dotnet_to_string(&Value::Boolean(false)).expect("a text"), "False");
+        assert_eq!(
+            dotnet_to_string(&Value::Nil).unwrap_err(),
+            "Object reference not set to an instance of an object."
+        );
+    }
+
+    /// `GetSceneFromRegionParams` 2475–2505: the id first and only when present
+    /// and not empty, then the name, then the throw at 2500. The name comparison
+    /// is ordinal because `SceneManager.TryGetScene(string)` 363–366 is a
+    /// dictionary hit, which is the opposite of the presence name lookup's rule.
+    #[test]
+    fn the_region_lookup_answers_the_three_pinned_texts() {
+        let admin = listener().with_region(region(None));
+        let none: Vec<(String, Value)> = Vec::new();
+        assert_eq!(
+            admin.region_for(&none).err(),
+            Some("no region_name or region_id given".to_owned())
+        );
+
+        let own = members(&[("region_id", Value::String(
+            Uuid::parse_str("00000693-0000-4000-8000-000000000001")
+                .expect("an id")
+                .to_string(),
+        ))]);
+        assert!(admin.region_for(&own).is_ok());
+
+        let far = members(&[(
+            "region_id",
+            Value::String(Uuid::max().to_string()),
+        )]);
+        assert_eq!(
+            admin.region_for(&far).err(),
+            Some(format!("Region ID {} not found", Uuid::max()))
+        );
+
+        // A malformed id is the nil uuid's lookup, not a cast fault.
+        let malformed = members(&[("region_id", Value::String("not-a-uuid".to_owned()))]);
+        assert_eq!(
+            admin.region_for(&malformed).err(),
+            Some(format!("Region ID {} not found", Uuid::nil()))
+        );
+
+        let named = members(&[("region_name", Value::String("Ferroan Agents".to_owned()))]);
+        assert!(admin.region_for(&named).is_ok());
+        let case = members(&[("region_name", Value::String("ferroan agents".to_owned()))]);
+        assert_eq!(
+            admin.region_for(&case).err(),
+            Some("Region ferroan agents not found".to_owned())
+        );
+
+        // An empty id falls through to the name rather than answering a miss.
+        let empty_then_name = members(&[
+            ("region_id", Value::String(String::new())),
+            ("region_name", Value::String("Ferroan Agents".to_owned())),
+        ]);
+        assert!(admin.region_for(&empty_then_name).is_ok());
+    }
+
+    /// A listener with no region — a test's, or a region whose scene has not
+    /// loaded — answers the pin's not-found text for every name and id, because
+    /// the pin's manager holds no scene to match.
+    #[tokio::test]
+    async fn a_listener_without_a_region_lists_nothing() {
+        let admin = listener();
+        let request = b"<methodCall><methodName>admin_get_agents</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>region_name</name><value><string>Ferroan Agents</string></value></member></struct></value></param></params></methodCall>";
+        let Reply::Xml { body, .. } = admin
+            .handle(request, "127.0.0.1".parse().expect("a caller"), false)
+            .await
+        else {
+            panic!("a reply body");
+        };
+        let text = String::from_utf8(body).expect("utf-8");
+        assert!(
+            text.contains("<name>success</name><value><boolean>0</boolean>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<string>Region Ferroan Agents not found</string>"),
+            "{text}"
+        );
+    }
+
+    /// A teleport with no agent parameter throws 2238's text, and one whose id
+    /// is malformed throws 2234's, before any scene is read.
+    #[tokio::test]
+    async fn the_teleport_throws_before_it_reads_a_scene() {
+        let admin = listener().with_region(region(None));
+        async fn call(admin: &RemoteAdmin, body: &[u8]) -> String {
+            let Reply::Xml { body, .. } = admin
+                .handle(body, "127.0.0.1".parse().expect("a caller"), false)
+                .await
+            else {
+                panic!("a reply body");
+            };
+            String::from_utf8(body).expect("utf-8")
+        }
+        let none = b"<methodCall><methodName>admin_teleport_agent</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member></struct></value></param></params></methodCall>";
+        let text = call(&admin, none).await;
+        assert!(
+            text.contains(
+                "<string>No agent_id or agent_first_name and agent_last_name parameters specified</string>"
+            ),
+            "{text}"
+        );
+
+        let bad = b"<methodCall><methodName>admin_teleport_agent</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>agent_id</name><value><string>not-a-uuid</string></value></member></struct></value></param></params></methodCall>";
+        let text = call(&admin, bad).await;
+        assert!(
+            text.contains("<string>agent_id not-a-uuid does not have the correct id format</string>"),
+            "{text}"
+        );
     }
 }

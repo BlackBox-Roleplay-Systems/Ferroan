@@ -998,6 +998,59 @@ pub struct Seat {
     pub camera: [f32; 3],
 }
 
+/// One presence as the remote admin's agent list reads it (Q693, P5.76): the
+/// members `XmlRpcGetAgentsMethod` takes off a `ScenePresence`
+/// (`RemoteAdminPlugin.cs` 2145–2208 at Pin10 `7dbaf74dd6`), plus the two name
+/// parts `XmlRpcTeleportAgentMethod`'s name lookup compares
+/// (`SceneGraph.cs` 1027–1037). The frame reads them on its own thread and
+/// answers the whole list at once, so the ported body holds the pin's filter
+/// and lookup rather than the frame doing either.
+///
+/// The order of a [`TerrainFrame::presence_rows`] answer is Ferroan's own: the
+/// pin walks `SceneGraph.m_scenePresenceList`, cached from a `Dictionary`'s
+/// `Values` (`SceneGraph.cs` 963–975), which is insertion order until a removal
+/// reuses a slot and is not reproducible between runs. Ferroan's map is a hash
+/// map, so the rows come back sorted by [`Self::uuid`] — deterministic, and the
+/// row's own evidence carries one presence, where the two orders agree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresenceRow {
+    /// `ScenePresence.Name` (1203): `"{Firstname} {Lastname}"`. A presence with
+    /// neither look — a view child seated before any attach — is empty, as the
+    /// pin's own `Name` would log its empty parts.
+    pub name: String,
+    /// `ScenePresence.UUID` (`m_uuid`, the client's `AgentId`, 1204).
+    pub uuid: Uuid,
+    /// `ScenePresence.PresenceType` (130–137), whose `.ToString()` the reply
+    /// spells `User` or `Npc`.
+    pub kind: crate::npc::PresenceType,
+    /// `ScenePresence.currentParcelUUID` (197–219). `None` is the pin's
+    /// `UUID.Zero` field initial at 197, which its `.ToString()` spells as the
+    /// nil uuid.
+    pub parcel: Option<Uuid>,
+    /// `ScenePresence.AbsolutePosition`.
+    pub position: [f32; 3],
+    /// `ScenePresence.Lookat` (648–655): the stored camera at axis with Z
+    /// dropped and normalised, through [`crate::terse::look_at`].
+    pub look_at: [f32; 3],
+    /// `ScenePresence.Velocity`.
+    pub velocity: [f32; 3],
+    /// `ScenePresence.Flying` (328–336): true only with a physics actor that
+    /// flies.
+    pub flying: bool,
+    /// `ScenePresence.SitGround` (362).
+    pub sit_ground: bool,
+    /// `ScenePresence.IsSatOnObject` (1019): `ParentID != 0`.
+    pub sat_on_object: bool,
+    /// `ScenePresence.IsChildAgent` (1001), the flag the agent list filters on
+    /// and the root lookups require clear.
+    pub child: bool,
+    /// `ScenePresence.Firstname` and `.Lastname` (658–659), which
+    /// `GetScenePresence(firstName, lastName)` compares as two parts rather
+    /// than as the joined [`Self::name`].
+    pub first: String,
+    pub last: String,
+}
+
 /// One inbound child `AgentPosition` after the source-cell shift.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChildViewUpdate {
@@ -1828,6 +1881,14 @@ pub(crate) enum Request {
         agent: Uuid,
         spec: ServerTeleport,
         reply: oneshot::Sender<Result<(), ServerTeleportRefusal>>,
+    },
+    /// Every presence as the remote admin's agent list reads it (Q693, P5.76):
+    /// `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), the shared list the
+    /// pin walks, root and child together. The frame answers the whole list and
+    /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
+    /// the one a recording compares against.
+    PresenceRows {
+        reply: oneshot::Sender<Vec<PresenceRow>>,
     },
     /// `RegionInfo.RegionSettings.RegionUUID` for an outgoing instant message,
     /// installed beside [`Request::ParcelRegion`].
@@ -4906,6 +4967,18 @@ impl TerrainFrame {
     ) -> Result<Pending<Result<(), ServerTeleportRefusal>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ServerTeleport { agent, spec, reply })?;
+        Ok(answer)
+    }
+
+    /// Every presence the frame holds, as [`PresenceRow`] (Q693, P5.76): the
+    /// pin's `Scene.GetScenePresences()`, root and child together and in the
+    /// pin's own member set. The remote admin's agent list and its teleport
+    /// lookup both read this one answer, so the filter and the name match stay
+    /// in the ported body beside the C# they follow. A stopped frame refuses
+    /// the question.
+    pub fn presence_rows(&self) -> Result<Pending<Vec<PresenceRow>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PresenceRows { reply })?;
         Ok(answer)
     }
 
@@ -9309,6 +9382,9 @@ fn answer(
         Request::ServerTeleport { agent, spec, reply } => {
             let _ = reply.send(scene.server_teleport(agent, spec));
         }
+        Request::PresenceRows { reply } => {
+            let _ = reply.send(scene.presence_rows());
+        }
         Request::ImRegion { region_id, reply } => {
             scene.im_region_id = region_id;
             let _ = reply.send(());
@@ -10224,6 +10300,18 @@ fn place_teleport(map: Option<&Heightmap>, request: &LocalTeleport) -> [f32; 3] 
     // NaN stays NaN. The bounds are finite and ordered.
     position[2] = position[2].clamp(MIN_HEIGHT, MAX_HEIGHT);
     position
+}
+
+/// `ScenePresence.Name` (1203), `String.Format("{0} {1}", Firstname, Lastname)`.
+/// A presence that holds no look at all keeps the empty text
+/// [`Scene::presence_name`] has always logged for it rather than the single
+/// space the format would otherwise leave between two empty parts.
+fn joined_name(first: &str, last: &str) -> String {
+    if first.is_empty() && last.is_empty() {
+        String::new()
+    } else {
+        format!("{first} {last}")
+    }
 }
 
 fn flatten_look(mut look_at: [f32; 3]) -> [f32; 3] {
@@ -14082,16 +14170,26 @@ impl Scene {
     /// child seated before any attach — logs empty, as the pin's `Name` would
     /// log its own empty parts.
     fn presence_name(&self, agent: Uuid, avatar: &Avatar) -> String {
+        let (first, last) = self.presence_name_parts(agent, avatar);
+        joined_name(&first, &last)
+    }
+
+    /// The two parts [`Self::presence_name`] joins, which
+    /// `SceneGraph.GetScenePresence(firstName, lastName)` (1027–1037) compares
+    /// as separate parts and the remote admin's agent list spells out (Q693).
+    /// The same two sources in the same order: the NPC seat's look, then the
+    /// viewer's link look, then empty for a presence that has neither.
+    fn presence_name_parts(&self, agent: Uuid, avatar: &Avatar) -> (String, String) {
         if let Some(seat) = &avatar.npc {
-            return format!("{} {}", seat.look.first_name, seat.look.last_name);
+            return (seat.look.first_name.clone(), seat.look.last_name.clone());
         }
         if let Some(viewer) = self.viewers.get(&agent) {
-            return format!(
-                "{} {}",
-                viewer.link.look.first_name, viewer.link.look.last_name
+            return (
+                viewer.link.look.first_name.clone(),
+                viewer.link.look.last_name.clone(),
             );
         }
-        String::new()
+        (String::new(), String::new())
     }
 
     /// What `CreateAvatarUpdateBlock` reads now. The stand-in sets no collision
@@ -17782,6 +17880,47 @@ impl Scene {
             Some(_) => Err(ServerTeleportRefusal::NotDelivered),
             None => Err(ServerTeleportRefusal::NoSender),
         }
+    }
+
+    /// Every presence the frame holds as [`PresenceRow`] (Q693, P5.76): the
+    /// pin's `Scene.GetScenePresences()` (`Scene.cs` 5778–5782), which answers
+    /// the scene graph's shared list — root and child presences together, its
+    /// own remark at 5770–5777 saying so. The members are the ones
+    /// `XmlRpcGetAgentsMethod` reads (2145–2208) and the two name parts the
+    /// teleport's lookup compares; the `IsChildAgent` filter and the name match
+    /// stay in the caller, beside the C# they follow.
+    ///
+    /// The order is Ferroan's own. The pin walks a list cached from a
+    /// `Dictionary`'s `Values` (`SceneGraph.cs` 963–975), which is insertion
+    /// order until a removal reuses a slot and is not reproducible between
+    /// runs; Ferroan's presence map is a hash map, so the rows come back sorted
+    /// by uuid and [`PresenceRow`] records that. The row's own evidence carries
+    /// one presence, where the two orders agree.
+    fn presence_rows(&self) -> Vec<PresenceRow> {
+        let mut rows: Vec<PresenceRow> = self
+            .presences
+            .iter()
+            .map(|(agent, avatar)| {
+                let (first, last) = self.presence_name_parts(*agent, avatar);
+                PresenceRow {
+                    name: joined_name(&first, &last),
+                    uuid: *agent,
+                    kind: avatar.presence,
+                    parcel: avatar.parcel,
+                    position: avatar.pose.position,
+                    look_at: crate::terse::look_at(avatar.body.camera_at_axis()),
+                    velocity: avatar.pose.velocity,
+                    flying: avatar.body.flying(),
+                    sit_ground: avatar.body.view().sit_ground,
+                    sat_on_object: avatar.body.sits_on_object(),
+                    child: avatar.body.child_agent(),
+                    first,
+                    last,
+                }
+            })
+            .collect();
+        rows.sort_by_key(|row| row.uuid);
+        rows
     }
 
     /// One scene call a script made inline (Q432c): the frame's handler for
