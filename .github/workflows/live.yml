@@ -136,6 +136,7 @@ jobs:
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
           cargo xtask land-buy verify
+          cargo xtask access-list verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify

@@ -81,7 +81,7 @@ use ferroan_diag::{
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
     REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -2060,6 +2060,13 @@ pub(crate) enum Request {
         query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
     },
+    /// `ParcelAccessListRequest` (Q651). The answer follows the two queued
+    /// `ParcelAccessListReply` packets.
+    ParcelAccessList {
+        agent: Uuid,
+        local_id: i32,
+        reply: oneshot::Sender<()>,
+    },
     /// `[Startup] UseSceneBackup` and the persistence window.
     InstallBackup {
         policy: crate::persist::BackupPolicy,
@@ -2481,6 +2488,18 @@ enum Inbound {
         return_type: u32,
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
+    },
+    /// `ParcelAccessListUpdate` (Q651): the access and ban lists, as
+    /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
+    /// 683-730) reads them. One post, no answer: the pin's update path sends
+    /// no packet. Each entry is the block's `(ID, Time)`; the block's own
+    /// flags never reach a stored entry (LandObject.cs 1157-1162).
+    ParcelAccessUpdate {
+        agent: Uuid,
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: Vec<(Uuid, i32)>,
     },
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the request type
     /// and the owner list (`LLClientView.cs` 10935-10949). The frame forces the
@@ -3189,6 +3208,15 @@ struct Scene {
     groups: Arc<Vec<ObjectGroup>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
     parcel_seq: HashMap<i32, i32>,
+    /// `LandObject.m_listTransactions` (LandObject.cs 64) for each local id:
+    /// the transaction ids a stored update recorded at 1128-1130, so the next
+    /// packet on that flags word appends instead of clearing the parcel's access
+    /// and ban lists (Q651). An update the cap refuses records nothing, because
+    /// the pin's `Add` runs on the one path that then assigns
+    /// `ParcelAccessList` (1155-1171). The pin holds one cache per land object;
+    /// the frame holds one per local id, which outlives a parcel replace the
+    /// same way the pin's land object does.
+    access_transactions: HashMap<i32, crate::parcels::access::ListTransactions>,
     objects: Arc<StoredScene>,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
@@ -4186,6 +4214,7 @@ impl TerrainFrame {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
             allow_god_functions: false,
@@ -5343,6 +5372,40 @@ impl TerrainFrame {
             reply,
         })?;
         Ok(answer)
+    }
+
+    /// `ParcelAccessListRequest` (Q651). The two `ParcelAccessListReply`
+    /// packets are queued to the requesting viewer before the answer.
+    pub fn parcel_access_request(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ParcelAccessList {
+            agent,
+            local_id,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `ParcelAccessListUpdate`. One inbound slot, no answer.
+    pub fn parcel_access_update(
+        &self,
+        agent: Uuid,
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: Vec<(Uuid, i32)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelAccessUpdate {
+            agent,
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        })
     }
 
     /// Draw from the frame's single region-wide counter (`SceneBase.AllocateLocalId`).
@@ -7722,6 +7785,13 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             owner_ids,
             task_ids,
         } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
+        Inbound::ParcelAccessUpdate {
+            agent,
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::ParcelSelectObjects {
             agent,
@@ -8757,6 +8827,14 @@ fn answer(
             reply,
         } => {
             scene.answer_parcel(agent, query);
+            let _ = reply.send(());
+        }
+        Request::ParcelAccessList {
+            agent,
+            local_id,
+            reply,
+        } => {
+            scene.answer_access_list(agent, local_id);
             let _ = reply.send(());
         }
         Request::InstallBackup { policy, reply } => {
@@ -14860,6 +14938,162 @@ impl Scene {
         // 3868: `OutPacket(reply, ThrottleOutPacketType.Land)`. The reply
         // rides the avatar feed the way `AvatarPacket::ParcelOverlay` does.
         self.send(&agent, AvatarPacket::ParcelInfoReply(Box::new(reply)));
+    }
+
+    /// `ClientOnParcelAccessListRequest` (LandManagementModule.cs 672-681)
+    /// into `LandObject.SendAccessList` (1075-1113): a parcel that exists
+    /// answers the requesting viewer with the two `ParcelAccessListReply`
+    /// packets — the access bucket, then the ban bucket — and a missing one
+    /// answers nothing (`land?.`, 680). The pin's `SendAccessList` ignores the
+    /// packet's agent, session, flags and sequence (1075-1077);
+    /// `SendLandAccessListData` (LLClientView.cs 6895-6920) stamps the
+    /// viewer's own agent id, sequence 0, the bucket's flag on the packet and
+    /// on every block, and the parcel's local id, then zero-codes the packet
+    /// onto the task category.
+    fn answer_access_list(&mut self, agent: Uuid, local_id: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        // 1078: `Util.UnixTimeSinceEpoch()`, the same instant the rest of the
+        // frame's wall-clock reads take (Q510's seam).
+        let now = unix_seconds(self.wall_now());
+        for reply in crate::parcels::access::list_replies(parcel, now) {
+            if reply.overflow {
+                // Ferroan's guard, not the pin's (Q651): the bucket holds more
+                // unexpired rows than one datagram carries, so the walk above
+                // stopped copying it and this reply is refused before the
+                // message is built — a request must not be able to spend the
+                // parcel's whole stored list on a packet that cannot leave.
+                // The pin splits the packet instead (`LLUDPServer.cs` 691-701)
+                // and this crate does not split messages (`docs/PROTOCOL.md`),
+                // the divergence `docs/found/Q651.md` records; the circuit's
+                // own `udp.datagram` refusal stays behind this one for every
+                // other avatar packet.
+                refuse(
+                    UDP_DATAGRAM,
+                    Kind::Hard,
+                    ferroan_protocol::packet::MAX_DATAGRAM as u64,
+                    crate::parcels::access::reply_datagram_bytes(reply.rows) as u64,
+                    "udp",
+                );
+                continue;
+            }
+            let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+            message.data.agent_id = agent;
+            message.data.sequence_id = 0;
+            message.data.flags = reply.flags;
+            message.data.local_id = parcel.local_id;
+            // 6907-6917: every block carries the bucket's flag, the entry's
+            // agent and its expiry; the zero entry an empty bucket sends
+            // carries the same flag with a nil id and time 0.
+            message.list = reply
+                .entries
+                .iter()
+                .map(
+                    |entry| ferroan_protocol::msgs::parcel_access_list_reply::List {
+                        id: entry.agent,
+                        time: entry.expires,
+                        flags: reply.flags,
+                    },
+                )
+                .collect();
+            self.send(&agent, AvatarPacket::AccessListReply(Box::new(message)));
+        }
+    }
+
+    /// `ClientOnParcelAccessListUpdateRequest` (LandManagementModule.cs
+    /// 683-730): the mask gate (689-690) and the estate's `TaxFree`
+    /// (692-693) run before the lookup, so a `TaxFree` estate keeps the stored
+    /// lists and an unknown local id on one logs nothing; the lookup's miss
+    /// warns (726-729). Then the powers the flags ask for (703-714),
+    /// `CanEditParcelProperties` (716-717), and `UpdateAccessList` (719) on
+    /// the parcel. The pin's `UpdateLandObject` (721-723) swaps the
+    /// in-memory `LandData` — the map replace below — and triggers the
+    /// land-object-updated event; its store write is the P2.0e4.w1 writer
+    /// this row defers to, so a stored list lives in memory only, as a
+    /// region without the swap does.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_access_list_update(
+        &mut self,
+        agent: Uuid,
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: &[(Uuid, i32)],
+    ) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let estate = map.estate_flags();
+        if !crate::parcels::access::update_gate(flags, estate.tax_free) {
+            return;
+        }
+        let Some(current) = map.by_local_id(local_id) else {
+            log::warn!("ferroan-scene: invalid local land id {local_id} for an access list update");
+            return;
+        };
+        let required = crate::parcels::access::required_powers(flags);
+        // 713-714: unreachable behind the mask gate, which the same bits
+        // passed; the pin writes it, so it stays.
+        if required == 0 {
+            return;
+        }
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate_flags, resell) = self.edit_answers(&map, agent);
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate_flags.tax_free,
+                deny_minors: estate_flags.deny_minors,
+                deny_anonymous: estate_flags.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            current,
+            required,
+            false,
+        );
+        if !allowed {
+            return;
+        }
+        let mut updated = current.clone();
+        // 10846-10872: the handler builds each entry from the block's ID and
+        // Time; the block's own flags never reach a stored entry (1157-1162).
+        let land_entries: Vec<crate::parcels::LandAccess> = entries
+            .iter()
+            .map(|(entry_agent, expires)| crate::parcels::LandAccess {
+                agent: *entry_agent,
+                flags: 0,
+                expires: *expires,
+            })
+            .collect();
+        // 1078's `Util.UnixTimeSinceEpoch()`, the instant `answer_access_list`
+        // reads for the reply's keep rule and the expiry clock the guard's reap
+        // takes. It is read before the transaction entry below borrows `self`.
+        let now = unix_seconds(self.wall_now());
+        let transactions = self.access_transactions.entry(local_id).or_default();
+        let outcome = crate::parcels::access::update_access_list(
+            &mut updated,
+            flags,
+            transaction_id,
+            &land_entries,
+            transactions,
+            clock_ms(Instant::now()),
+            now,
+        );
+        if !outcome.stored {
+            return;
+        }
+        if let Some(next) = map.replaced(local_id, updated) {
+            self.parcels = Some(Arc::new(next));
+        }
     }
 
     /// `ClientOnParcelSelectObjects` (`LandManagementModule.cs` 1705-1708) into
@@ -24971,6 +25205,7 @@ mod tests {
     use super::*;
     use crate::height::Heightmap;
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
+    use crate::parcels::LandAccess;
     use crate::region_start::INV_TYPE_LSL;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
@@ -25059,6 +25294,7 @@ mod tests {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::clone(&objects.groups),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects,
             fly_slow: false,
             allow_god_functions: false,
@@ -42538,7 +42774,8 @@ mod tests {
     /// create-update, region-info and parcel-info replies, in the order a
     /// feed holds them. A parcel overlay chunk reports its sequence number
     /// under `O`, a triggered sound and a gain change the part's own uuid
-    /// under `S` and `G`.
+    /// under `S` and `G`, and an access-list reply reports its bucket flag
+    /// under `L`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -42566,6 +42803,11 @@ mod tests {
                 }
                 AvatarPacket::ParcelOverlay { sequence_id, .. } => {
                     Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
+                }
+                // An access-list reply (Q651) reports the bucket's flag under
+                // `L`: 1 for the access packet, 2 for the ban packet.
+                AvatarPacket::AccessListReply(packet) => {
+                    Some(('L', u128::from(packet.data.flags)))
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
@@ -43718,6 +43960,7 @@ mod tests {
             default_landing: DEFAULT_NPC_LANDING,
             groups: Arc::default(),
             parcel_seq: HashMap::new(),
+            access_transactions: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
             allow_god_functions: false,
@@ -47367,6 +47610,664 @@ mod tests {
                 "the point {outside:?} is not on the parcel"
             );
         }
+    }
+
+    /// Q651's request through the real dispatcher: the two
+    /// `ParcelAccessListReply` packets land on the requesting viewer's feed
+    /// in `SendAccessList` (LandObject.cs 1075-1113) order — the access
+    /// bucket, then the ban — each stamped the way `SendLandAccessListData`
+    /// (LLClientView.cs 6895-6920) stamps: the viewer's own agent id,
+    /// sequence 0, the bucket's flag on the packet and on every block, and
+    /// the parcel's local id. The keep rule is `expires > now || expires == 0`
+    /// (1085) at the frame's wall instant, an empty bucket goes as one zero
+    /// entry carrying the bucket's flag (1098-1112), a missing parcel answers
+    /// nothing (`land?.`, 680), and an agent without a viewer gets nothing.
+    #[tokio::test]
+    async fn the_access_request_answers_both_lists_to_the_viewer() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let viewer = Uuid::from_u128(61);
+        let (feed, _) = open_viewer_flags(&mut scene, viewer, true, 1 << 7);
+        // Whatever the attach queued, the request's own packets come after.
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let agent_c = Uuid::from_u128(0x63);
+        let agent_d = Uuid::from_u128(0x64);
+        let agent_e = Uuid::from_u128(0x66);
+        // The fixed instant the wall-clock getters read (Q510's seam), the
+        // fixture's reference second.
+        const REF: i64 = 1_700_000_000;
+        *scene.wall_override.lock().unwrap() = Some(REF * 1_000_000_000);
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        seeded.access = vec![
+            LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: (REF + 3600) as i32,
+            },
+            // Expired before the instant: out (1085).
+            LandAccess {
+                agent: agent_b,
+                flags: 1,
+                expires: (REF - 10) as i32,
+            },
+            // The boundary: `expires == now` does not keep.
+            LandAccess {
+                agent: agent_d,
+                flags: 1,
+                expires: REF as i32,
+            },
+            // The never-expiring row: absolute 0 keeps (1085).
+            LandAccess {
+                agent: agent_c,
+                flags: 2,
+                expires: 0,
+            },
+            // Kept by the expiry rule but joined by no bucket: the pin's
+            // bucketing is equality, not a mask (1087-1094).
+            LandAccess {
+                agent: agent_e,
+                flags: 3,
+                expires: (REF + 60) as i32,
+            },
+        ];
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let blocks = |packet: &ferroan_protocol::msgs::ParcelAccessListReply| {
+            packet
+                .list
+                .iter()
+                .map(|block| (block.id, block.time, block.flags))
+                .collect::<Vec<_>>()
+        };
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the two replies and nothing else");
+        let access = match &packets[0] {
+            AvatarPacket::AccessListReply(packet) => packet,
+            other => panic!("the access packet came first, got {other:?}"),
+        };
+        assert_eq!(access.data.agent_id, viewer, "the viewer's own id (6897)");
+        assert_eq!(access.data.sequence_id, 0, "sequence 0 (6905)");
+        assert_eq!(access.data.flags, 1, "the bucket's flag on the packet");
+        assert_eq!(access.data.local_id, local_id);
+        assert_eq!(
+            blocks(access),
+            vec![(agent_a, (REF + 3600) as i32, 1)],
+            "the expired and boundary rows are out and the flags-3 row joins \
+             no bucket, stored order kept, the block carries the bucket's flag"
+        );
+        let ban = match &packets[1] {
+            AvatarPacket::AccessListReply(packet) => packet,
+            other => panic!("the ban packet came second, got {other:?}"),
+        };
+        assert_eq!(ban.data.flags, 2);
+        assert_eq!(ban.data.local_id, local_id);
+        assert_eq!(
+            blocks(ban),
+            vec![(agent_c, 0, 2)],
+            "the never-expiring row keeps, under the ban flag"
+        );
+
+        // Both buckets empty: one zero entry each — nil id, time 0, the
+        // bucket's flag on packet and block (1098-1112, 6907-6917).
+        let map = scene.parcels.as_ref().unwrap();
+        let mut empty = map.by_local_id(local_id).cloned().unwrap();
+        empty.access = Vec::new();
+        let next = map.replaced(local_id, empty).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2);
+        for (packet, bucket) in packets.iter().zip([1, 2]) {
+            let AvatarPacket::AccessListReply(reply) = packet else {
+                panic!("both packets are access-list replies")
+            };
+            assert_eq!(reply.data.flags, bucket);
+            assert_eq!(
+                blocks(reply),
+                vec![(Uuid::nil(), 0, bucket)],
+                "the empty bucket goes as one zero entry"
+            );
+        }
+
+        // A missing parcel answers nothing (680), and an agent without a
+        // viewer gets nothing and no panic.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id: 999,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: Uuid::from_u128(65),
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(
+            feed.take_avatar_packets(usize::MAX)
+                .iter()
+                .all(|packet| !matches!(packet, AvatarPacket::AccessListReply(_))),
+            "a missing parcel and a viewer-less agent answer nothing"
+        );
+    }
+
+    /// Q651's reply guard through the real dispatcher: a parcel whose access
+    /// bucket holds more unexpired rows than one datagram carries sends no
+    /// access reply and reports `udp.datagram`, so a request cannot spend the
+    /// parcel's whole stored list on a packet that cannot leave. The guard is
+    /// per bucket, so the ban bucket — empty here, so the one zero entry
+    /// (1098-1112) — still answers. The pin splits the packet instead
+    /// (`LLUDPServer.cs` 691-701) and this crate does not split messages
+    /// (`docs/PROTOCOL.md`, `docs/found/Q651.md`).
+    #[tokio::test]
+    async fn the_access_request_answers_nothing_for_a_bucket_past_the_budget() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let viewer = Uuid::from_u128(61);
+        let (feed, _) = open_viewer_flags(&mut scene, viewer, true, 1 << 7);
+        // Whatever the attach queued, the request's own packets come after.
+        feed.take_avatar_packets(usize::MAX);
+        let budget = crate::parcels::access::MAX_REPLY_ENTRIES;
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // Never-expiring rows, so the bucket's size does not depend on the
+        // frame's wall clock: one row past the budget.
+        seeded.access = (0..budget + 1)
+            .map(|index| LandAccess {
+                agent: Uuid::from_u128(index as u128 + 1),
+                flags: 1,
+                expires: 0,
+            })
+            .collect();
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let before = refuse_count(&ferroan_diag::metrics(), UDP_DATAGRAM);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelAccessList {
+                agent: viewer,
+                local_id,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let ban_flag = crate::parcels::access::BAN;
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let flags: Vec<u32> = packets
+            .iter()
+            .map(|packet| match packet {
+                AvatarPacket::AccessListReply(reply) => reply.data.flags,
+                other => panic!("only access-list replies reach the feed, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            vec![ban_flag],
+            "the bucket past the budget answers with nothing and the ban bucket \
+             still answers"
+        );
+        let AvatarPacket::AccessListReply(ban) = &packets[0] else {
+            panic!("the ban reply is the one packet");
+        };
+        assert_eq!(
+            ban.list
+                .iter()
+                .map(|block| (block.id, block.time, block.flags))
+                .collect::<Vec<_>>(),
+            vec![(Uuid::nil(), 0, ban_flag)],
+            "the empty ban bucket is the one zero entry (1098-1112)"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), UDP_DATAGRAM) - before,
+            1,
+            "the guard reported udp.datagram once"
+        );
+    }
+
+    /// Q651's update path through the real dispatcher: the pin's
+    /// `UpdateAccessList` (LandObject.cs 1115-1172) with its per-parcel
+    /// transaction cache (64-65), rows stored under the packet's masked flags
+    /// word and never the block's (1157-1162), the `UseAccessList` and
+    /// `UseBanList` bits turning on with the first stored update
+    /// (1144-1148, 1168-1171), a new transaction id clearing the matching
+    /// rows before it appends (1130-1139), the lone zero agent deleting the
+    /// whole list (1142-1151) and taking the transaction entry with it
+    /// (1149), and the `UpdateLandObject` swap (721-723) the frame runs as
+    /// its map replace. The pin's update path sends no packet, so the feed
+    /// stays empty.
+    #[tokio::test]
+    async fn the_owner_update_stores_rows_and_turns_on_the_use_flags() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let agent_c = Uuid::from_u128(0x63);
+        let zero = Uuid::nil();
+        let t1 = Uuid::from_u128(0x7a1);
+        let t2 = Uuid::from_u128(0x7a2);
+        let t3 = Uuid::from_u128(0x7a3);
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let update =
+            |scene: &mut Scene, flags: u32, transaction: Uuid, entries: Vec<(Uuid, i32)>| {
+                apply(
+                    Inbound::ParcelAccessUpdate {
+                        agent: owner,
+                        flags,
+                        transaction_id: transaction,
+                        local_id,
+                        entries,
+                    },
+                    scene,
+                );
+            };
+
+        // The access update: the row stores under the packet's flags and
+        // `UseAccessList` (512) turns on; the ban side stays off.
+        update(&mut scene, 1, t1, vec![(agent_a, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access,
+            vec![LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: 0
+            }]
+        );
+        assert_ne!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0
+        );
+        assert_eq!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // The same transaction id appends to the list (1155-1165).
+        update(&mut scene, 1, t1, vec![(agent_b, 7)]);
+        let stored = read(&scene);
+        assert_eq!(stored.access.len(), 2, "the matching id appends");
+        assert_eq!(stored.access[1].expires, 7);
+
+        // A zero agent inside the transaction appends as a row too: the
+        // delete-all shape only fires on a fresh cache entry (1126-1142).
+        update(&mut scene, 1, t1, vec![(zero, 0)]);
+        let stored = read(&scene);
+        assert_eq!(stored.access.len(), 3, "the zero row appends within");
+        assert_eq!(stored.access[2].agent, zero);
+
+        // The ban side: a second flags word keeps its own cache entry, the
+        // access rows survive, and `UseBanList` (1024) turns on.
+        update(&mut scene, 2, t2, vec![(agent_c, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access.len(),
+            4,
+            "the ban update keeps the access rows"
+        );
+        assert_ne!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // A new id on the access word clears the matching rows first
+        // (1130-1139) and appends the packet's own.
+        update(&mut scene, 1, t2, vec![(agent_a, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access,
+            vec![
+                LandAccess {
+                    agent: agent_c,
+                    flags: 2,
+                    expires: 0
+                },
+                LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0
+                },
+            ],
+            "the stale access rows cleared, the ban row untouched"
+        );
+
+        // The lone zero agent on a fresh id deletes the whole access list,
+        // clears `UseAccessList`, and removes the transaction entry (1142-1151).
+        update(&mut scene, 1, t3, vec![(zero, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access,
+            vec![LandAccess {
+                agent: agent_c,
+                flags: 2,
+                expires: 0
+            }]
+        );
+        assert_eq!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0,
+            "the clear turns the use flag off"
+        );
+        assert_ne!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // The removed transaction entry (1149): the same clear again runs
+        // the delete-all afresh instead of appending the zero row.
+        update(&mut scene, 1, t3, vec![(zero, 0)]);
+        let stored = read(&scene);
+        assert_eq!(stored.access.len(), 1, "the clear is not remembered");
+
+        // The mask gate (689-690): flags outside 0x1B store nothing, so the
+        // whole stored state stands still.
+        let before = read(&scene);
+        update(&mut scene, 4, t1, vec![(agent_a, 0)]);
+        let stored = read(&scene);
+        assert_eq!(
+            stored.access, before.access,
+            "flags outside the mask keep the rows"
+        );
+        assert_eq!(
+            stored.flags, before.flags,
+            "flags outside the mask keep the flags"
+        );
+
+        // The pin's update path sends no packet.
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "an update answers nothing"
+        );
+    }
+
+    /// Q651's stored bound on the real dispatcher: a parcel whose whole list is
+    /// rows the pin's reaper would have taken (`ExpireAccessList`,
+    /// LandObject.cs 2126-2129) still accepts an update, because the cap reaps
+    /// before it refuses. Everything around that is the production path's — the
+    /// owner asking the access bit, the mask gate (689-690),
+    /// `CanEditParcelProperties` (716-717), `UpdateAccessList` (719) and the
+    /// `UpdateLandObject` map replace (721-723) — and the instant is the
+    /// injected wall clock (Q510's seam), so the rows are expired by
+    /// construction and not by the host clock's accident. Without the reap this
+    /// update is refused under `region.parcel-access-update` and the parcel
+    /// keeps all 65,536 rows it can never reply with, which is the starvation
+    /// the reap ends. The predicate's `< now` edge is
+    /// `parcels::access::tests::the_reap_is_the_pins_removal_predicate`'s, not
+    /// this case's: a row ten seconds past the instant is expired under any
+    /// reading of the edge.
+    #[tokio::test]
+    async fn an_update_reaches_a_parcel_full_of_expired_rows() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        feed.take_avatar_packets(usize::MAX);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        // The fixture's reference second, the instant
+        // `the_access_request_answers_both_lists_to_the_viewer` injects too.
+        const REF: i64 = 1_700_000_000;
+        *scene.wall_override.lock().unwrap() = Some(REF * 1_000_000_000);
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // At the cap, and every row ten seconds past the injected instant: no
+        // reply carries them (1085) and the pin's reap would have taken them.
+        //
+        // They stand under the **ban** word while the packet asks the access
+        // one, and that is what reaches the cap at all. The transaction id is
+        // new to this parcel, so the pin's first-packet clear runs (1126-1139)
+        // and it keeps a row only where the stored flags do not touch the
+        // packet's; seed them under the packet's own word and the clear empties
+        // the list before the cap is ever measured. The unit case in
+        // `parcels::access` reaches it the other way, priming the cache so the
+        // clear does not run. The reap itself is flag-blind — 2126-2129 removes
+        // by expiry alone — so a ban parcel's expired rows go under an access
+        // update exactly as an access parcel's would.
+        seeded.access = (0..crate::parcels::access::MAX_PARCEL_ACCESS)
+            .map(|index| LandAccess {
+                agent: Uuid::from_u128(index as u128 + 1),
+                flags: 2,
+                expires: (REF - 10) as i32,
+            })
+            .collect();
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: 1,
+                transaction_id: Uuid::from_u128(0x7d1),
+                local_id,
+                entries: vec![(agent_a, 0), (agent_b, 0)],
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored
+                .access
+                .iter()
+                .map(|row| row.agent)
+                .collect::<Vec<_>>(),
+            vec![agent_a, agent_b],
+            "the update stored through the real path, the expired rows reaped"
+        );
+        assert_ne!(
+            stored.flags & crate::parcels::edit::flags::USE_ACCESS_LIST,
+            0,
+            "the stored update turns the Use bit on (1168-1169)"
+        );
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the update still answers nothing"
+        );
+    }
+
+    /// The update's gates and powers before any store: the mask (689-690),
+    /// the estate's `TaxFree` keeping the stored list (692-693, before the
+    /// lookup), `CanEditParcelProperties` with the flags' powers (703-717) —
+    /// the parcel's owner, a group member holding the asked power, nobody
+    /// else — and the lookup's miss (726-729), which stores nothing and does
+    /// not panic.
+    #[tokio::test]
+    async fn the_update_gates_refuse_masks_tax_free_estates_and_strangers() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(71);
+        let member = Uuid::from_u128(72);
+        let agent_a = Uuid::from_u128(0x61);
+        let agent_b = Uuid::from_u128(0x62);
+        let group = Uuid::from_u128(0x77);
+        let t1 = Uuid::from_u128(0x7a1);
+        let t2 = Uuid::from_u128(0x7a2);
+        let t3 = Uuid::from_u128(0x7a3);
+        // One stored row, so every refusal leaves a visible list.
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        seeded.access = vec![LandAccess {
+            agent: agent_a,
+            flags: 1,
+            expires: 0,
+        }];
+        let next = parcels.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let read = |scene: &Scene| {
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(local_id)
+                .cloned()
+                .unwrap()
+        };
+        let update = |scene: &mut Scene,
+                      agent: Uuid,
+                      flags: u32,
+                      transaction: Uuid,
+                      entries: Vec<(Uuid, i32)>| {
+            apply(
+                Inbound::ParcelAccessUpdate {
+                    agent,
+                    flags,
+                    transaction_id: transaction,
+                    local_id,
+                    entries,
+                },
+                scene,
+            );
+        };
+
+        // The mask gate: flags 4 and 0 store nothing (689-690).
+        for gated in [4, 0] {
+            update(&mut scene, owner, gated, t1, vec![(agent_a, 0)]);
+            let stored = read(&scene);
+            assert_eq!(
+                stored.access,
+                vec![LandAccess {
+                    agent: agent_a,
+                    flags: 1,
+                    expires: 0
+                }],
+                "flags {gated} outside the mask store nothing"
+            );
+        }
+
+        // A TaxFree estate keeps the stored list (692-693), owner asking:
+        // the row stands with its stored expiry, not the packet's.
+        parcels.set_estate(None, Vec::new(), true);
+        update(&mut scene, owner, 1, t2, vec![(agent_a, 5)]);
+        assert_eq!(
+            read(&scene).access,
+            vec![LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: 0
+            }],
+            "a TaxFree estate keeps the stored list, expiry included"
+        );
+        parcels.set_estate(None, Vec::new(), false);
+
+        // A stranger is refused (716-717): not the owner, no group, not an
+        // administrator under the stock settings.
+        update(&mut scene, stranger, 1, t2, vec![(agent_a, 5)]);
+        assert_eq!(
+            read(&scene).access.len(),
+            1,
+            "a stranger's update stores nothing"
+        );
+
+        // The group member holding `LandManageAllowed` stores; the same
+        // holding does not carry `LandManageBanned`.
+        let mut grouped = read(&scene);
+        grouped.group = group;
+        grouped.group_owned = true;
+        let map = scene.parcels.as_ref().unwrap();
+        let next = map.replaced(local_id, grouped).unwrap();
+        scene.parcels = Some(Arc::new(next));
+        let (_member_feed, _) = open_viewer_flags(&mut scene, member, true, 1 << 7);
+        let mut rights = DeleteRights::default();
+        rights
+            .groups
+            .insert(group, crate::parcels::edit::powers::LAND_MANAGE_ALLOWED);
+        apply(
+            Inbound::DeleteRights {
+                agent: member,
+                rights,
+            },
+            &mut scene,
+        );
+        update(&mut scene, member, 1, t3, vec![(agent_b, 9)]);
+        assert_eq!(
+            read(&scene).access,
+            vec![LandAccess {
+                agent: agent_b,
+                flags: 1,
+                expires: 9
+            }],
+            "the fresh id cleared the owner's row and stored the member's"
+        );
+        update(&mut scene, member, 2, t3, vec![(agent_b, 9)]);
+        let stored = read(&scene);
+        assert!(
+            stored.access.iter().all(|row| row.flags & 2 == 0),
+            "the allowed power does not carry the ban power"
+        );
+        assert_eq!(stored.flags & crate::parcels::edit::flags::USE_BAN_LIST, 0);
+
+        // An unknown local id stores nothing and does not panic (726-729).
+        apply(
+            Inbound::ParcelAccessUpdate {
+                agent: owner,
+                flags: 1,
+                transaction_id: t1,
+                local_id: 999,
+                entries: vec![(agent_a, 0)],
+            },
+            &mut scene,
+        );
+        assert_eq!(read(&scene).access.len(), 1, "the miss stores nothing");
     }
 
     /// The estate row's production wiring, which the fixture replay answers

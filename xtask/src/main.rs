@@ -504,6 +504,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask return generate|verify
+       cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask land-buy generate|verify
@@ -685,6 +686,8 @@ fn main() -> ExitCode {
         }
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["access-list", "generate"] => access_oracle::run("access-list", "AccessListOracle", true),
+        ["access-list", "verify"] => access_oracle::run("access-list", "AccessListOracle", false),
         ["parcel-select", "generate"] => {
             access_oracle::run("parcel-select", "ParcelSelectOracle", true)
         }
