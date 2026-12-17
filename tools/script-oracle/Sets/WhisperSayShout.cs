@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // whisper-say-shout.txt: P4.F3.1's recording (Q364). One Phlox engine, one
-// scene, six sections, and every one of them reads the pin's own chat path
+// scene, eight sections, and every one of them reads the pin's own chat path
 // rather than a stub: the script's llWhisper / llSay / llShout call
 // HostSimChat (LSLSystemAPI.cs 1539-1561 at Pin10), which calls
 // Scene.SimChat with the part's position, name and uuid and fromAgent false
@@ -69,7 +69,7 @@
 //                        with the input digest.
 //   queue <n>            the two listeners' pending-event counts at the end.
 //
-// The six sections and what each one tells apart:
+// The eight sections and what each one tells apart:
 //
 //   whisper, say, shout  one type per section, each with its three boundary
 //                        seats nine, ten and eleven metres, nineteen, twenty
@@ -92,12 +92,44 @@
 //                        the ten-metre one hears the say and the shout and not
 //                        the whisper, the exact range being outside it for a
 //                        script (PhloxListenManager.cs 557's `>=`).
-//   cut                  the 1024-byte cap on the four texts that decide it:
+//   units                what the pin's UTF-8 encoder writes for a string the
+//                        engine does not hold the same way: U+1F600 spoken as a
+//                        literal and sliced back out with the pin's own
+//                        llGetSubString range rule. All three types, all on
+//                        channel 0, from a speaker whose one seat stands five
+//                        metres out — so the chat lines, the viewer calls and
+//                        the datagrams all carry the same bytes, and a side
+//                        that passed the engine's three-byte form of a unit
+//                        through would send eighteen bytes for the pair where
+//                        the pin sends four.
+//   lone                 each unpaired half on its own, and one between two
+//                        ASCII bytes, which the pin's encoder writes as
+//                        U+FFFD's three bytes and the engine's three-byte form
+//                        would expand to nine without the conversion. No seat
+//                        hears them: the pin's own packet walk truncates a
+//                        message at an unpaired unit, which `WssLoneAt`'s
+//                        comment records, so this section's evidence is the chat
+//                        line's bytes alone.
+//   cut                  the 1024-byte cap on the six texts that decide it:
 //                        exactly 1024 bytes (kept whole), 1025 (cut to 1024),
 //                        a two-byte character straddling the cut (dropped
-//                        whole, not split) and the empty message (delivered).
+//                        whole, not split), the empty message (delivered), and
+//                        the same two boundaries with a supplementary
+//                        character — 256 emoji exactly at the cap and 1021
+//                        bytes of ASCII plus one emoji past it. The last two
+//                        are the unit conversion's: the cap counts the bytes the
+//                        pin's encoder writes, so a side that cut the engine's
+//                        form would drop a different number of characters.
 //                        The speaker stands 200 m out so no seat is in range
 //                        and the section carries no viewer line.
+//
+// Three of the set's scripts are persisted beside the recording —
+// `whisper-say-shout-units.lsl`, `whisper-say-shout-lone.lsl` and
+// `whisper-say-shout-cut.lsl`, the source the pin compiled for the units, lone
+// and cut sections — so the replay in crates/ferroan-client/src/chat.rs runs
+// that text through Ferroan's own binding and compares what the sink and the
+// outbox answer against the lines and digests below. The hash set's inputs are
+// the same shape (Q590).
 //
 // Every identifier in this file carries the set's own prefix: the oracle's
 // sets are all one partial class, and docs/found/Q364.md records the CS0102
@@ -112,12 +144,27 @@ internal static partial class Program
         public override string Name => "whisper-say-shout";
 
         public override string Record(string revision, bool yengine) => RunWhisperSayShout(revision, yengine);
+
+        // The three scripts the pin ran, persisted beside the recording so the
+        // replay in crates/ferroan-client/src/chat.rs runs the very text the
+        // engine compiled (the hash set's shape, Q590). The units and lone ones
+        // are the paired and unpaired UTF-16 unit cases end to end through
+        // Ferroan's own binding; the cut one carries the 1024-byte cases the far
+        // speaker raises.
+        public override IEnumerable<(string Name, string Text)> Inputs =>
+            new[]
+            {
+                ("whisper-say-shout-units.lsl", WssUnitsScript()),
+                ("whisper-say-shout-lone.lsl", WssLoneScript()),
+                ("whisper-say-shout-cut.lsl", WssCutScript()),
+            };
     }
 
     // ── The set's own ids, names and seats ───────────────────────────────────
 
-    // The speaking prims, one per section. Five of the six stand at the same
-    // point, so every section's distances are measured from one place.
+    // The speaking prims, one per section. Five of the eight stand at the same
+    // point, so those sections' distances are measured from one place; the cut,
+    // units and lone speakers each stand clear of every seat in the run.
     private static readonly UUID WssWhisperId = new("00000000-0000-0000-0000-00000000a101");
     private static readonly UUID WssSayId = new("00000000-0000-0000-0000-00000000a102");
     private static readonly UUID WssShoutId = new("00000000-0000-0000-0000-00000000a103");
@@ -131,12 +178,44 @@ internal static partial class Program
     private const string WssDebugName = "WssDebug";
     private const string WssChannelName = "WssChannel";
     private const string WssCutName = "WssCut";
+    private const string WssUnitsName = "WssUnits";
+    private const string WssLoneName = "WssLone";
 
     private static readonly Vector3 WssSpeakerAt = new(12.5f, 40f, 23f);
 
     // The cut section's speaker, far enough from every seat that not even the
     // shout's 100 m cap reaches one, so the section carries no viewer line.
     private static readonly Vector3 WssCutAt = new(200f, 200f, 23f);
+
+    // The units section's speaker, and the one seat five metres from it. Both
+    // stand away from every other seat in the run — the nearest is over a
+    // hundred and eighty metres off, past even the shout's cap — so the
+    // section's only audience is the seat named `u05`, and its four viewer
+    // calls and packets are the whole delivery evidence for the pair cases.
+    // The scene takes a prim's absolute position only inside the region, so
+    // this stays well within it the way the cut section's 200, 200 does.
+    private static readonly UUID WssUnitsId = new("00000000-0000-0000-0000-00000000a109");
+    private static readonly Vector3 WssUnitsAt = new(200f, 20f, 23f);
+    private static readonly Vector3 WssUnitSeatAt = new(205f, 20f, 23f);
+
+    // The lone-half section's speaker, and the reason that section has no seat.
+    // A message holding an unpaired UTF-16 unit reaches the pin's viewer packet
+    // empty rather than converted: `LLClientView.SendChatMessage` writes
+    // `Util.StringToBytes1024(message)` into the field and, when that walk
+    // returns nothing, writes the field's two zero bytes and no payload
+    // (LLClientView.cs 1137-1143). The datagram the pre-split run captured for a
+    // lone high half is exactly that empty field, and `a` + the half + `b`
+    // arrives as `a` and its terminator (length 2), where Ferroan's compare
+    // reported the replacement character's three bytes and all five content
+    // bytes. The walk behind it is libopenmetaverse's and not the pin's — the
+    // source Ferroan's own `string_to_bytes_no_term` port cites
+    // (UtilsConversions.cs at a3596616) — so the rule is not readable at the pin
+    // and reproducing it is another row's work; docs/found/Q364.md records the
+    // measurement and why Ferroan's lossy read cannot yield it at that point.
+    // These four cases therefore stand where no seat can hear them and their
+    // evidence is the chat line's bytes alone.
+    private static readonly UUID WssLoneId = new("00000000-0000-0000-0000-00000000a10a");
+    private static readonly Vector3 WssLoneAt = new(180f, 220f, 23f);
 
     // The listener prims: one inside the whisper range and one exactly at it.
     private static readonly UUID WssNearListenerId = new("00000000-0000-0000-0000-00000000a107");
@@ -186,11 +265,17 @@ internal static partial class Program
     private static readonly WssSeat WssDebugBystander =
         new("bye", new("00000000-0000-0000-0000-00000000a20a"), new(24.5f, 141f, 23f));
 
+    // The units section's seat: five metres from its speaker, so inside the
+    // whisper's ten, the say's twenty and the shout's hundred, and over a
+    // hundred and eighty metres from every other speaker the run drives.
+    private static readonly WssSeat WssUnitSeat =
+        new("u05", new("00000000-0000-0000-0000-00000000a20b"), WssUnitSeatAt);
+
     /// <summary>One chat line as the scene raised it, with the type the script spoke.</summary>
     private sealed record WssLine(
         string Kind, int Channel, Vector3 At, string From, UUID Sender, UUID Owner, string Message);
 
-    /// <summary>The cut case's four texts, each with the label the file carries.</summary>
+    /// <summary>The cut cases' texts, each with the label the file carries.</summary>
     private static readonly (string Label, string Text)[] WssCuts =
     {
         // Exactly the cap: kept whole.
@@ -202,10 +287,87 @@ internal static partial class Program
         // The empty message: delivered, as Halcyon's and YEngine's WorldComm
         // deliver it (PhloxListenManager.cs 489-490).
         ("empty", string.Empty),
+        // The same two boundaries with a supplementary character, which is the
+        // case the UTF-16 unit conversion decides. 256 emoji are exactly the
+        // cap's 1024 bytes and stay whole; 1021 bytes of ASCII plus one emoji
+        // is 1025, so the pin drops the four-byte character whole rather than
+        // split it. Both counts are the pin's own encoder's
+        // (Encoding.UTF8.GetBytes, 1577): a side that cut the engine's
+        // three-byte form of each unit instead would cut a different number of
+        // characters, and the two digests below would not be the pin's.
+        ("emoji-exact", WssRepeat(WssEmoji, 256)),
+        ("emoji-split", new string('a', 1021) + WssEmoji),
     };
 
     /// <summary>U+00E9, two bytes in UTF-8, the split character InstantMessage.cs uses too.</summary>
     private const char WssSplitChar = 'é';
+
+    /// <summary>
+    /// U+1F600 and its two halves, written as the pair's escapes so this source
+    /// file's own code page cannot change the text (the hash set's literals are
+    /// written the same way, Q590). The pair is one .NET string and the pin's
+    /// encoder writes its four UTF-8 bytes; each half on its own is what the
+    /// engine hands over as its three-byte UTF-8-style encoding, and the pin's
+    /// encoder writes each as U+FFFD's three bytes.
+    /// </summary>
+    private const string WssEmoji = "😀";
+    private const string WssEmojiHigh = "\uD83D";
+    private const string WssEmojiLow = "\uDE00";
+
+    /// <summary>The pin's own `llGetSubString` range rule (15588-15601) over
+    /// UTF-16 units: the high half, the low half, and the pair both halves
+    /// make, which is the control that keeps a joined pair intact.</summary>
+    private static readonly string WssHighExpr = "llGetSubString(\"" + WssEmoji + "\", 0, 0)";
+    private static readonly string WssLowExpr = "llGetSubString(\"" + WssEmoji + "\", 1, 1)";
+    private static readonly string WssPairExpr = "llGetSubString(\"" + WssEmoji + "\", 0, 1)";
+
+    /// <summary>
+    /// One unit case: the chat call the speaker makes, the type it must raise and
+    /// the .NET text the pin's encoder must write for it. The expected text is
+    /// what the engine's own chat line is checked against below, so the bytes
+    /// the file carries are the pin's and not this tool's arithmetic.
+    /// </summary>
+    private readonly record struct WssUnit(string Call, string Kind, string Expected);
+
+    /// <summary>
+    /// The units section's four cases: a supplementary character and the pair its
+    /// own literal slices back out, on all three types. These reach the one seat
+    /// in range, so the section carries the viewer calls and the datagrams that
+    /// prove the converted text on the wire as well as in the chat line.
+    /// </summary>
+    private static readonly WssUnit[] WssUnitsCases =
+    {
+        // A supplementary character as the literal itself: the pair is one .NET
+        // string and the encoder writes its four bytes, on all three types.
+        new("llWhisper(0, \"" + WssEmoji + "\");", "whisper", WssEmoji),
+        new("llSay(0, \"" + WssEmoji + "\");", "say", WssEmoji),
+        new("llShout(0, \"" + WssEmoji + "\");", "shout", WssEmoji),
+        // The same pair sliced back out with the pin's own range rule: the
+        // control that separates a lone-half divergence from a pipeline error.
+        new("llWhisper(0, " + WssPairExpr + ");", "whisper", WssEmoji),
+    };
+
+    /// <summary>
+    /// The lone-half section's four cases: each unpaired unit on its own and one
+    /// between two ASCII bytes, which the pin's encoder writes as U+FFFD's three
+    /// bytes and which the engine's three-byte form would expand to three
+    /// U+FFFDs without the conversion. No seat hears them — see
+    /// <see cref="WssLoneAt"/>'s comment for the packet truncation that keeps
+    /// them there.
+    /// </summary>
+    private static readonly WssUnit[] WssLoneCases =
+    {
+        new("llWhisper(0, " + WssHighExpr + ");", "whisper", WssEmojiHigh),
+        new("llSay(0, " + WssHighExpr + ");", "say", WssEmojiHigh),
+        new("llShout(0, " + WssLowExpr + ");", "shout", WssEmojiLow),
+        // A lone half mid-string, so the conversion is pinned beside ASCII on
+        // both sides and not only at the ends.
+        new("llWhisper(0, \"a\" + " + WssHighExpr + " + \"b\");", "whisper", "a" + WssEmojiHigh + "b"),
+    };
+
+    /// <summary>`times` copies of `text` joined, for the over-cap literals.</summary>
+    private static string WssRepeat(string text, int times)
+        => string.Concat(Enumerable.Repeat(text, times));
 
     private static string RunWhisperSayShout(string revision, bool yengine)
     {
@@ -241,7 +403,7 @@ internal static partial class Program
         // line below it is a section the pin told nobody.
         var seats = new List<WssRig>();
         foreach (WssSeat seat in WssWhisperSeats.Concat(WssSaySeats).Concat(WssShoutSeats)
-                     .Append(WssDebugOwner).Append(WssDebugBystander))
+                     .Append(WssDebugOwner).Append(WssDebugBystander).Append(WssUnitSeat))
         {
             seats.Add(WssRig.Of(h, seat));
         }
@@ -306,7 +468,23 @@ internal static partial class Program
         WssAppendHeard(sb, WssNearListenerName, nearTap);
         WssAppendHeard(sb, WssEdgeListenerName, edgeTap);
 
-        // ── The cut: four texts, and the digest of each side of every one ────
+        // ── The UTF-16 units: the pin's encoder, not the engine's ────────────
+        // A supplementary character is what the engine hands over as two
+        // three-byte UTF-8-style encodings side by side and the pin's encoder
+        // writes as four bytes; a lone half is the three-byte encoding the pin
+        // writes as U+FFFD's three. The pair cases reach the one seat five
+        // metres out, so that section carries the viewer calls and the
+        // datagrams as well as the chat lines; the lone-half cases stand where
+        // no seat can hear them, for the packet truncation `WssLoneAt`'s
+        // comment records.
+        UUID unitsItem = WssUnitSection(
+            h, sb, lines, seats, "units", WssUnitsName, WssUnitsId, WssUnitsAt,
+            WssUnitsCases, true);
+        UUID loneItem = WssUnitSection(
+            h, sb, lines, seats, "lone", WssLoneName, WssLoneId, WssLoneAt,
+            WssLoneCases, false);
+
+        // ── The cut: six texts, and the digest of each side of every one ─────
         Line(sb, "section cut");
         Line(sb, "speaker " + WssCutName + " " + WssCutId + " at " + V(WssCutAt));
         int cutMark = WssCount(lines);
@@ -335,6 +513,8 @@ internal static partial class Program
         Require(WssWaiting(h, debugItem), "the debug speaker is " + h.RunStateOf(debugItem));
         Require(WssWaiting(h, channelItem), "the channel speaker is " + h.RunStateOf(channelItem));
         Require(WssWaiting(h, cutItem), "the cut speaker is " + h.RunStateOf(cutItem));
+        Require(WssWaiting(h, unitsItem), "the units speaker is " + h.RunStateOf(unitsItem));
+        Require(WssWaiting(h, loneItem), "the lone speaker is " + h.RunStateOf(loneItem));
         return sb.ToString();
     }
 
@@ -415,6 +595,83 @@ internal static partial class Program
             sb.Append("llWhisper(0, \"").Append(WssEscapeLsl(cut.Text)).Append("\");\n");
         }
         return WssLsl(sb.ToString());
+    }
+
+    /// <summary>
+    /// The units section's script: one call per case, in list order. The calls
+    /// are written exactly as they are checked above, and the set persists this
+    /// text as `whisper-say-shout-units.lsl`, so the replay in
+    /// crates/ferroan-client/src/chat.rs runs the source the pin compiled and
+    /// not a copy of it.
+    /// </summary>
+    private static string WssUnitsScript() => WssScriptOf(WssUnitsCases);
+
+    private static string WssLoneScript() => WssScriptOf(WssLoneCases);
+
+    /// <summary>One section's script: its cases' calls, in list order.</summary>
+    private static string WssScriptOf(WssUnit[] cases)
+    {
+        var sb = new StringBuilder();
+        foreach (WssUnit unit in cases)
+        {
+            sb.Append(unit.Call).Append('\n');
+        }
+        return WssLsl(sb.ToString());
+    }
+
+    /// <summary>
+    /// One unit section: its speaker rez'd and driven, every chat line checked
+    /// against the case the set declares, and the rows written. `audience` names
+    /// the one seat the speaker stands next to: with it the section carries the
+    /// viewer calls and their datagrams, and without it no seat may be reached —
+    /// the lone-half cases' packets are truncated by the pin's own walk
+    /// (`WssLoneAt`), so that section's evidence is the chat line alone.
+    /// </summary>
+    private static UUID WssUnitSection(
+        SchedulerHarness h, StringBuilder sb, List<WssLine> lines, List<WssRig> seats,
+        string sectionName, string primName, UUID primId, Vector3 at, WssUnit[] cases,
+        bool audience)
+    {
+        Line(sb, "section " + sectionName);
+        Line(sb, "speaker " + primName + " " + primId + " at " + V(at));
+        // Both marks are taken before the speaker runs: the chat the pin's path
+        // raises is delivered inside the call, so everything this section earns
+        // is already in the two lists when the script is Waiting.
+        int mark = WssCount(lines);
+        int[] seen = WssSeenMark(seats);
+        int total = WssCountSeen(seats);
+        UUID item = WssSpeak(h, primName, primId, at, WssScriptOf(cases));
+        WssLine[] sectionLines;
+        lock (lines) sectionLines = lines.Skip(mark).Where(l => l.Sender == primId).ToArray();
+        Require(sectionLines.Length == cases.Length,
+            "the " + sectionName + " section raised " + sectionLines.Length
+            + " chat lines, not " + cases.Length);
+        for (int i = 0; i < cases.Length; i++)
+        {
+            WssUnit unit = cases[i];
+            WssLine line = sectionLines[i];
+            Require(line.Kind == unit.Kind && line.Channel == 0,
+                sectionName + " case " + i + " (" + unit.Call + ") raised a " + line.Kind + " on "
+                + line.Channel + ", not a " + unit.Kind + " on channel 0");
+            Require(line.Message == unit.Expected,
+                sectionName + " case " + i + " (" + unit.Call + ") kept "
+                + Hex(Encoding.UTF8.GetBytes(line.Message)) + ", not the "
+                + Hex(Encoding.UTF8.GetBytes(unit.Expected))
+                + " the pin's encoder writes for it");
+        }
+        WssAppendLines(sb, lines, mark, primId, cases.Length);
+        if (!audience)
+        {
+            Require(WssCountSeen(seats) == total,
+                "the " + sectionName + " section reached a viewer, and an unpaired unit in its message is truncated by the pin's packet walk");
+            return item;
+        }
+        WssAppendViewers(sb, seats, seen);
+        WssAppendPackets(sb, seats, seen);
+        Require(WssCountSeen(seats) - total == cases.Length,
+            "the " + sectionName + " section made " + (WssCountSeen(seats) - total)
+            + " viewer calls, not the one seat's " + cases.Length);
+        return item;
     }
 
     private static string WssListenScript()
