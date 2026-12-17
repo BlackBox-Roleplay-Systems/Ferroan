@@ -2986,6 +2986,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ParcelAccessRequest { local_id } => {
+            answered(frame.parcel_access_request(agent, local_id), |()| {
+                Ok(SceneReply::Applied)
+            })
+        }
+        SceneCall::ParcelAccessUpdate {
+            flags,
+            transaction_id,
+            local_id,
+            entries,
+        } => queued(frame.parcel_access_update(agent, flags, transaction_id, local_id, entries)),
         SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ParcelSelectObjects {
             local_id,
@@ -4247,6 +4258,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::TriggeredSound(
                         ferroan_client::triggered_sound(&sound),
                     ));
+                }
+                ferroan_scene::AvatarPacket::AccessListReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::AccessListReply(*packet));
                 }
                 ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
                     out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
