@@ -645,6 +645,7 @@ dependencies = [
  "ferroan-diag",
  "ferroan-outbound",
  "image",
+ "owned_ttf_parser",
  "pnj2k",
  "serde_json",
  "sha2",
@@ -751,6 +752,7 @@ name = "ferroan-scene"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "ferroan-capture",
  "ferroan-config",
  "ferroan-db",
@@ -812,6 +814,7 @@ dependencies = [
  "sha2",
  "tracing",
  "uuid",
+ "xml",
 ]
 
 [[package]]
@@ -828,6 +831,7 @@ dependencies = [
  "ferroan-diag",
  "ferroan-http",
  "ferroan-llsd",
+ "ferroan-regex",
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
@@ -835,6 +839,7 @@ dependencies = [
  "iana-time-zone",
  "indexmap",
  "md-5",
+ "reqwest",
  "serde_json",
  "sha1",
  "sha2",

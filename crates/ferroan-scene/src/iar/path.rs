@@ -25,28 +25,38 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveUtils.cs
-//     (FindFoldersByPath 140-218, SplitEscapedPath 363-386, UnescapePath 393-421,
-//      UnescapeArchivePath 441-444)
+//     (FindFoldersByPath 140-218, FindItemByPath 242-278, FindItemsByPath
+//      280-352, SplitEscapedPath 363-386, UnescapePath 393-421,
+//      EscapeArchivePath 430-434, UnescapeArchivePath 441-444)
+//   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveWriteRequest.cs
+//     (CreateArchiveFolderName 558-565, CreateArchiveItemName 573-580)
 //   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
-//     (ExtractPlainPathFromIarPath 185-203)
+//     (ExtractPlainPathFromIarPath 189-206, INVENTORY_NODE_NAME_COMPONENT_SEPARATOR 90)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The archive path operations of the IAR load: the escaped-path split and
-//! unescape, the plain-path extraction merge resolution queries with, and
-//! `FindFoldersByPath` over the inventory service.
+//! The archive path operations of the IAR load and save: the escaped-path split
+//! and unescape, the plain-path extraction merge resolution queries with,
+//! `FindFoldersByPath` and `FindItemsByPath` over the inventory service, and
+//! the archive member names the save writes.
 //!
 //! Every index here is a character index. The C# string operations count UTF-16
 //! code units, and the two agree because every delimiter the path code searches
 //! for (`/`, `\`, `__`) is ASCII, so a surrogate pair is never split and never
-//! matched. The recursive `FindFoldersByPath` runs on an explicit stack: the
-//! pin's recursion depth follows the path's component count, and the console
-//! inventory path arrives unbounded, where the pin would overflow its stack.
+//! matched. The recursive `FindFoldersByPath` and `FindItemsByPath` each run on
+//! an explicit stack: the pin's recursion depth follows the path's component
+//! count, and the console inventory path arrives unbounded, where the pin would
+//! overflow its stack.
+//!
+//! `FindItemsByPath` has none of `FindFoldersByPath`'s early returns. It trims
+//! only the leading delimiters, so an empty path and a `/` path both look for an
+//! item whose name is empty, and a whitespace-only path looks for an item whose
+//! name is that whitespace.
 
 use uuid::Uuid;
 
-use super::{IarFolder, IarInventory, LoadError};
+use super::{IarFolder, IarInventory, IarItem, IarSaveInventory, LoadError};
 
 /// The character used for escaping the path delimiter (`\/`) and itself (`\\`).
 const ESCAPE_CHARACTER: char = '\\';
@@ -192,6 +202,7 @@ fn frame_for(inventory: &mut impl IarInventory, folder: &IarFolder, path: &str) 
     // reads only the folders of the collection.
     let candidates: Vec<IarFolder> = inventory
         .get_folder_content(folder.owner, folder.id)
+        .folders
         .into_iter()
         .filter(|found| found.name == head)
         .collect();
@@ -214,6 +225,116 @@ pub(super) fn find_user_folders_by_path(
         None => Vec::new(),
         Some(root) => find_folders_by_path(inventory, root, path),
     }
+}
+
+/// `EscapeArchivePath`: `&` becomes `&amp;`, then `/` becomes `&#47;`, in that
+/// order — the two `String.Replace` calls run one after the other, so an `&`
+/// the first replace wrote is not escaped again by the second.
+pub(super) fn escape_archive_path(name: &str) -> String {
+    name.replace('&', "&amp;").replace('/', "&#47;")
+}
+
+/// `CreateArchiveFolderName(name, id)`: the escaped name, the `__` separator and
+/// the folder's id, with the trailing `/` that makes the member a directory.
+pub(super) fn create_archive_folder_name(name: &str, id: Uuid) -> String {
+    format!("{}{SEPARATOR}{id}/", escape_archive_path(name))
+}
+
+/// `CreateArchiveItemName(name, id)`: the escaped name, the `__` separator, the
+/// item's id and the `.xml` extension.
+pub(super) fn create_archive_item_name(name: &str, id: Uuid) -> String {
+    format!("{}{SEPARATOR}{id}.xml", escape_archive_path(name))
+}
+
+/// `FindItemsByPath` from the folder the path starts at, in the pin's order:
+/// every folder whose name matches the first component, recursed into with the
+/// rest, and at one component the folder's own items whose name matches.
+///
+/// Unlike [`find_folders_by_path`] this has no empty-path, trimmed-`/` or
+/// trim early return: `FindItemsByPath` trims only the leading delimiters, so an
+/// empty path looks for an item named `""` and a `/` path does the same.
+pub(super) fn find_items_by_path(
+    inventory: &mut impl IarSaveInventory,
+    start: IarFolder,
+    path: &str,
+) -> Vec<IarItem> {
+    let mut frame = item_frame(inventory, start, path);
+    // The pin recurses per component; the stack keeps that depth off the Rust
+    // one, as `find_folders_by_path` does for the same reason: the console
+    // inventory path arrives unbounded.
+    let mut stack: Vec<ItemFrame> = Vec::new();
+    loop {
+        if frame.next < frame.folders.len() {
+            let child = frame.folders[frame.next].clone();
+            frame.next += 1;
+            let rest = frame.rest.clone().unwrap_or_default();
+            stack.push(frame);
+            frame = item_frame(inventory, child, &rest);
+            continue;
+        }
+        match stack.pop() {
+            Some(mut parent) => {
+                parent.out.extend(frame.out);
+                frame = parent;
+            }
+            None => return frame.out,
+        }
+    }
+}
+
+/// One recursion level of [`find_items_by_path`]: the folders whose names
+/// matched the component and the path left after it, or, at the leaf, the items
+/// whose names matched and no folders left to walk.
+struct ItemFrame {
+    rest: Option<String>,
+    folders: Vec<IarFolder>,
+    next: usize,
+    out: Vec<IarItem>,
+}
+
+fn item_frame(inventory: &mut impl IarSaveInventory, folder: IarFolder, path: &str) -> ItemFrame {
+    let trimmed = path.trim_start_matches(PATH_DELIMITER);
+    let (head, rest) = split_escaped_path(trimmed);
+    let head = unescape_path(head);
+    match rest {
+        // One component: the folder's own items, whose names match. The leaf's
+        // result is already collected, so the walk pops it at once.
+        None => {
+            let out = inventory
+                .get_folder_items(folder.owner, folder.id)
+                .into_iter()
+                .filter(|item| item.name == head)
+                .collect();
+            ItemFrame {
+                rest: None,
+                folders: Vec::new(),
+                next: 0,
+                out,
+            }
+        }
+        Some(rest) => ItemFrame {
+            rest: Some(rest.to_owned()),
+            folders: inventory
+                .get_folder_content(folder.owner, folder.id)
+                .folders
+                .into_iter()
+                .filter(|found| found.name == head)
+                .collect(),
+            next: 0,
+            out: Vec::new(),
+        },
+    }
+}
+
+/// `FindItemByPath`: [`find_items_by_path`]'s first result, or `None`.
+pub(super) fn find_item_by_path(
+    inventory: &mut impl IarSaveInventory,
+    start: IarFolder,
+    path: &str,
+) -> Option<IarItem> {
+    find_items_by_path(inventory, start, path)
+        .into_iter()
+        .next()
 }
 
 /// `String.LastIndexOf(char, startIndex)` with the pin's startIndex, which is

@@ -247,6 +247,11 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendParcelDwellReply` (Q654): the dwell answer to one viewer's
+    /// `ParcelDwellRequest`, built for the recipient with its own agent id
+    /// (`DwellModule.cs` 97-106, `LLClientView.cs` 4437-4450). C# writes it
+    /// on the land category; the circuit encodes it from the land bucket.
+    ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply),
     /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the
     /// `ParcelInfoRequest` handler answers with, built by
     /// [`crate::parcels::info::reply_packet`] from the 30-second cache or a
@@ -255,10 +260,47 @@ pub enum AvatarPacket {
     /// this rides the avatar feed the way `ParcelOverlay` does, reliable and
     /// zero-coded as the template marks packet 55.
     ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer
+    /// (`LLClientView.cs` 6920-6962). `reset_list` is the packet's
+    /// `Header.ResetList`, set on the first chunk of a selection and clear on
+    /// the rest. The frame chunks at `MAX_OBJECTS_PER_PACKET` (251) and sends
+    /// nothing for an empty selection, as the pin's loop does. C# writes it on
+    /// the task category with `Header.Zerocoded` set (6959) and never clears
+    /// the reliable bit the constructed header carries, so it leaves reliable;
+    /// the circuit zero codes it the way the terse update does and `build_raw`
+    /// clears the flag when coding does not help, as `SendPacketData` does.
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
     /// `LLClientView.SendTriggeredSound` (3327–3339): one viewer's
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `LLClientView.SendAttachedSoundGainChange` (3341–3348): one viewer's
+    /// attached-sound volume. `SceneObjectPart.AdjustSoundGain`
+    /// (`SceneObjectPart.cs` 2209–2220) sends one to every root client.
+    AttachedSoundGainChange(AttachedSoundGainChange),
+}
+
+/// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348) writes into `DataBlock`: the part's own UUID and the gain it
+/// narrows from the `double` `AdjustSoundGain` clamped (`SceneObjectPart.cs`
+/// 2211–2214, 2218).
+///
+/// `gain` stays an `f32` because the packet carries an `F32`, and the clamp
+/// that produced it is `AdjustSoundGain`'s own pair of `if`s, not
+/// `SendSound`'s `Utils.Clamp`: a NaN survives the first and reaches the
+/// packet, while the second answers 1 for it (`crate::sound`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachedSoundGainChange {
+    /// `DataBlock.ObjectID`: `SceneObjectPart.UUID`, the part the volume
+    /// belongs to. The packet carries no sound id, so the viewer reads it off
+    /// the object it already knows.
+    pub object_id: Uuid,
+    /// `DataBlock.Gain`, already narrowed as 2218 narrows it.
+    pub gain: f32,
 }
 
 /// The seven fields `SendTriggeredSound` writes into `SoundData`, in the
