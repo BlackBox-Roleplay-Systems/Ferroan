@@ -426,23 +426,39 @@ fn start_li_script(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let says = match outcome {
+    let (first_says, ran_state_entry, finished) = match outcome {
         RegionScriptOutcome::Started {
             says,
             ran_state_entry,
             finished,
             ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
-            says
-        }
+        } => (says, ran_state_entry, finished),
         other => panic!("the section did not start: {other:?}"),
     };
+    // Every drive hands its says to the sink, so this is the run's whole say
+    // sequence whether the first drive ran `state_entry` to the end or a
+    // resume drive did after the engine parked the first one: the scene call
+    // inside `state_entry` sets the slowness punishment's sleep, and a loaded
+    // host parks the drive on it, leaving the first drive's own readout
+    // `ran_state_entry`/`finished` false for a run that did happen.
     let notes = match rx.recv_timeout(LI_WAIT) {
         Ok(RegionNote::Says(says)) => says,
         Ok(other) => panic!("the sink got {other:?}"),
         Err(error) => panic!("no say note arrived: {error}"),
+    };
+    assert!(
+        ran_state_entry || !notes.is_empty(),
+        "state_entry did not run: the first drive left it unrun and the sink got no say"
+    );
+    if ran_state_entry {
+        assert!(finished, "the region start did not finish");
+    }
+    // The says the run made: the first drive's when it finished the sequence,
+    // the sink's — the resume drive's — when the engine parked the first one.
+    let says = if ran_state_entry {
+        first_says
+    } else {
+        notes.clone()
     };
     (says, notes)
 }
