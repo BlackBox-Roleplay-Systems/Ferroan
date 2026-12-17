@@ -3015,4 +3015,66 @@ mod tests {
         // and the figures above are the exact ones.
         assert!(ferroan_diag::metrics().contains(OAR_SAVE_ASSET_BYTES));
     }
+
+    /// The scan goes on past an escaped `<` whose header read fails, and the
+    /// store in [`NodeCursor::next_node`]'s escaped-`<` branch is what lets it.
+    ///
+    /// A self-review finding proposed deleting that store: on the path that
+    /// answers `Some`, the final `self.at = ed + 1` always wins and the
+    /// branch's store is overwritten before any read, so the finding read the
+    /// branch as inert and the `NodeCursor` doc and
+    /// `D-Q679-the-asset-xml-escape-scan-diverges` as claiming a reproduction
+    /// the code could not deliver. The `Some` path is only half of it. On the
+    /// paths the function answers `None` from — no `>` after the `<`, or a
+    /// header that is not valid UTF-8 — the function returns before that final
+    /// store, the branch's store is the cursor it leaves behind, and a caller
+    /// that keeps walking the cursor reads it: [`NodeCursor::xml_uuid_value`]
+    /// answers `None` into a branch of
+    /// [`UuidGatherer::record_scene_object_asset_uuids`] whose outer loop calls
+    /// `next_node` again. This drives the production path — the id queued,
+    /// `gather_all` draining it, the fetch answering an object asset whose
+    /// `<CollisionSound>` element's read fails at a header that is not valid
+    /// UTF-8, behind an escaped `<`, with a gatherable `<SculptTexture>` after
+    /// it — and the nested id is gathered because the failed read left the
+    /// cursor one past the escaped `<`. Deleting the branch empties the nested
+    /// id out of the list, measured: the store is load-bearing on malformed
+    /// input, which is the parting family the decision entry records, from
+    /// Ferroan's side and without resting on the `osUTF8Slice` inference the
+    /// entry declines to rely on.
+    #[test]
+    fn the_scan_goes_on_past_an_escaped_lt_after_a_failed_header() {
+        let object = id(0xd6);
+        let nested = id(0xd7);
+        // `<CollisionSound>`, then an escaped `<` whose header text is the one
+        // byte that is not valid UTF-8, then the gatherable element.
+        let mut data = b"<CollisionSound>".to_vec();
+        data.push(b'\\');
+        data.push(b'<');
+        data.push(0xff);
+        data.push(b'>');
+        data.extend_from_slice(
+            format!("<SculptTexture><UUID>{nested}</UUID></SculptTexture>").as_bytes(),
+        );
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_inspection(object);
+        let mut source = |queried: Uuid| match queried {
+            x if x == object => Some(AssetData {
+                type_code: OBJECT,
+                data: data.clone(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        // The object first, recorded with the type the fetch answered, then the
+        // scan's find behind the failed header.
+        assert_eq!(
+            gatherer.gathered(),
+            &[(object, OBJECT), (nested, TEXTURE)][..],
+            "{:?}",
+            gatherer.gathered()
+        );
+        assert_eq!(gatherer.error_count(), 0);
+    }
 }
