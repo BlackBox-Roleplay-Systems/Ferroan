@@ -1503,8 +1503,11 @@ async fn create_new_estate_mysql(pool: &sqlx::MySqlPool) -> Result<StoredEstate,
     // `MySQLEstateData.DoCreate` 194-247: the id column is auto-increment, so
     // the row goes in without it and `LAST_INSERT_ID()` — read on the same
     // connection, inside the transaction that holds it — names the row. The
-    // `es.Save()` the pin ends with is the [`write_estate`] REPLACE below.
-    let assigned: i64 = {
+    // column answers the store's unsigned bigint type and the pin reads it
+    // through `Convert.ToUInt32`, so the decode is `u64` and the `u32` below
+    // is the pin's conversion. The `es.Save()` the pin ends with is the
+    // [`write_estate`] REPLACE below.
+    let assigned: u64 = {
         let estate = default_stored(0);
         let mut conn = pool.acquire().await.map_err(db)?;
         let mut tx = conn.begin().await.map_err(db)?;
@@ -1535,7 +1538,7 @@ async fn create_new_estate_mysql(pool: &sqlx::MySqlPool) -> Result<StoredEstate,
         }
         insert.push(")");
         insert.build().execute(&mut *tx).await.map_err(db)?;
-        let id: i64 = sqlx::query_scalar("SELECT LAST_INSERT_ID()")
+        let id: u64 = sqlx::query_scalar("SELECT LAST_INSERT_ID()")
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
