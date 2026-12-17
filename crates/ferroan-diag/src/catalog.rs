@@ -60,6 +60,19 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
+/// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
+/// circuit seat does, and `SetInTransit`'s per-agent refusal is its nearest
+/// bound.
+pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen home reads in flight (Q482c). A command drained
+/// into a read leaves the seat queue while the read runs, so the queue's
+/// bound does not bound the reads; this is the concurrent-read bound, the
+/// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
+/// and has no matching cap.
+pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
@@ -282,6 +295,29 @@ pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
+/// Access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
+/// appends to the live list (Q651). The pin places no cap on this path:
+/// `LandObject.UpdateAccessList` (`LandObject.cs` 1155-1165) appends every
+/// entry of the packet to a copy of `LandData.ParcelAccessList`, and the
+/// module's gates (683-730) read the `0x1B` mask, the estate's `TaxFree`, the
+/// powers the flags ask for and `CanEditParcelProperties` and nothing else.
+/// The only bounds the path is subject to are the wire's — the entry count is
+/// one byte, so one update carries at most 255 entries, and the 4096-byte
+/// `UDPPacketBuffer` the pin receives straight into without comparing `nbytes`
+/// against it (`OpenSimUDPBase.cs` 298-311) caps a non-compressible update near
+/// 167 — and neither bounds what a parcel
+/// accumulates across updates, because a resend of a transaction id inside its
+/// 30 s window appends again with no dedup (1126-1152). Ferroan bounds **one
+/// parcel's** stored list at the 65,536 the region load (`region.parcel-access`)
+/// and the archive load (`oar.parcel-access`) also use: the three share the
+/// value and not the reach, those two counting a region's rows on load and one
+/// load's parcel files while this counts a single parcel, so the aggregate
+/// across parcels grown by updates is bounded by none of them. It counts live
+/// rows — an update the cap refuses first drops, on the work copy, the rows
+/// `LandObject.ExpireAccessList` (2126-2129) would have taken — and it records
+/// no transaction id, so the next packet of a refused transaction is a first
+/// packet and clears again.
+pub const REGION_PARCEL_ACCESS_UPDATE: &str = "region.parcel-access-update";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
 /// one parcel id's snapshot of the land, its parsed x/y and the region access
@@ -935,3 +971,16 @@ pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The LSL script seeds one agent-inventory rez may start
+/// (`region.rez-script-seeds`, Q450b). The pin's door starts every LSL item
+/// the rezzed object's task inventory carries (`CreateScriptInstances`,
+/// `InventoryAccessModule.cs` 1114) and caps nothing: `object.task-items`
+/// allows 10,000 items per part and one rez can build a linkset, so one rez
+/// packet can otherwise drive one asset fetch and one script session per
+/// item on the region's single rez worker. Ferroan starts the seeds in the
+/// object's inventory order past 256 — the count `inventory.fetch-items`
+/// puts on one inventory answer's items — and refuses the rest under this
+/// id; the rez itself and the consumed item's delete are not the bound's to
+/// refuse. Charged before the first fetch, under the route `rez-seeds`.
+pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
