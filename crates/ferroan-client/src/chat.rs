@@ -2628,6 +2628,78 @@ mod tests {
         spoken
     }
 
+    /// The one wire divergence this row's conversion leaves, pinned from
+    /// Ferroan's side so it cannot drift under the decision that records it. A
+    /// lone UTF-16 unit reaches the scene call as the engine's three-byte form,
+    /// `strict_utf8_text` writes the pin's encoder's three bytes for it and the
+    /// lossy read keeps that one character, so the line's message is U+FFFD and
+    /// the packet's field carries its bytes and the terminator. The pin's field
+    /// for the same message is empty: `LLClientView.SendChatMessage` writes the
+    /// two zero bytes and no payload when `Util.StringToBytes1024` returns
+    /// nothing for a string holding an unpaired unit (`LLClientView.cs`
+    /// 1137-1148 at Pin10), and the mid-string case arrives as `a` and its
+    /// terminator, length 2, where Ferroan carries all five content bytes. The
+    /// walk behind the pin's field is libopenmetaverse's and not the pin's, and
+    /// Ferroan's lossy read has replaced the unit before any field writer sees
+    /// it, so `docs/decisions/D-Q364-the-unpaired-unit-packet-field.md` records
+    /// both sides and names the row that closes the gap. This test is the
+    /// tripwire on Ferroan's side of it: if the field's bytes ever move, the
+    /// divergence stops being the one the decision records.
+    #[tokio::test]
+    async fn the_unpaired_units_message_field_is_pinned_from_ferroans_side() {
+        // The engine's three-byte form of one unpaired unit and of the same unit
+        // between two ASCII bytes — the set's first and fourth lone cases — and
+        // the text the frame's conversion and lossy read leave from each.
+        let converted = ferroan_scripting::strict_utf8_text(b"\xED\xA0\xBD");
+        let text = String::from_utf8_lossy(&converted).into_owned();
+        assert_eq!(text, "\u{FFFD}");
+        let mixed =
+            String::from_utf8_lossy(&ferroan_scripting::strict_utf8_text(b"a\xED\xA0\xBDb"))
+                .into_owned();
+        assert_eq!(mixed, "a\u{FFFD}b");
+
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let near_id = Uuid::from_u128(0x3333);
+        let prim_at = [12.5, 40.0, 23.0];
+        let at = [12.5, 45.0, 23.0]; // 5 m out, inside the whisper's ten
+        let hub = RegionChat::new();
+        let mut near_seat = hub.seat(near_id, "Near".to_owned());
+        let here = places(&[(near_id, at), (source, prim_at)]);
+        let audience = hub.audience();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+
+        for (message, field) in [
+            (text, vec![0xEF, 0xBF, 0xBD, 0x00]),
+            (mixed, vec![0x61, 0xEF, 0xBF, 0xBD, 0x62, 0x00]),
+        ] {
+            let chat = ferroan_scene::chat::ScriptChat {
+                kind: ferroan_scripting::CHAT_WHISPER,
+                channel: 0,
+                message: message.clone(),
+                speaker: source,
+                name: "Prim".to_owned(),
+                position: prim_at,
+                owner,
+            };
+            let packet = deliver_object_chat(&audience, &here, &mut router, &chat)
+                .expect("channel 0 builds a viewer packet");
+            assert_eq!(
+                packet.chat_data.message.as_slice(),
+                field.as_slice(),
+                "the message field for {message:?}, which the pin leaves empty"
+            );
+            assert_eq!(
+                chat_of(&take(&mut near_seat.rx)).len(),
+                1,
+                "the viewer in range received the line for {message:?}"
+            );
+        }
+    }
+
     /// Q364's UTF-16 unit cases end to end through Ferroan's own bindings. The
     /// scripts are the ones the pin compiled: the set persists them beside the
     /// recording as `whisper-say-shout-units.lsl`,
