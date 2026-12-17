@@ -528,6 +528,30 @@ mod tests {
         assert_eq!(line[2], sha256_hex(&body));
     }
 
+    /// The recording names the pin that answered it and the size and SHA-256
+    /// of every committed input; `the_body_is_the_pattern_it_claims_to_be`
+    /// holds the body to its own line. This holds the rest to theirs, so an
+    /// input swapped after the commit reddens here and not only in the
+    /// oracle's verify, and a recording regenerated at another pin reddens
+    /// here too.
+    #[test]
+    fn the_inputs_are_the_bytes_the_recording_names() {
+        let cases = cases();
+        let line = recorded(&cases, "pin ");
+        assert_eq!(line[1], "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
+        for (name, len) in [("trim", 257 * 257 * CELL), ("short", 100), ("empty", 0)] {
+            let bytes = input(&format!("{name}.raw"));
+            assert_eq!(bytes.len(), len, "{name}.raw is not the size above");
+            let line = recorded(&cases, &format!("{name} "));
+            assert_eq!(line[1], len.to_string(), "{name}.raw's recorded size");
+            assert_eq!(
+                line[2],
+                sha256_hex(&bytes),
+                "{name}.raw is not the recorded bytes"
+            );
+        }
+    }
+
     #[test]
     fn the_body_loads_to_the_pins_channel() {
         let map = load_llraw(&input("body.raw")).unwrap();
@@ -608,6 +632,17 @@ mod tests {
             first_bytes_hex(&saved, 16),
             "the head is not the save's first bytes"
         );
+        // The map the pin saved is the map the port tiles: its size and the
+        // digest of every cell's float bits, so the save comparison above runs
+        // over the recorded input and not merely over bytes that agree.
+        let line = recorded(&cases, "map ladder ");
+        assert_eq!(line[2], "16");
+        assert_eq!(line[3], "16");
+        assert_eq!(
+            channel_digest(&map),
+            line[4],
+            "the port tiles a different map than the pin saved"
+        );
     }
 
     fn first_bytes_hex(bytes: &[u8], count: usize) -> String {
@@ -641,6 +676,11 @@ mod tests {
                 "the table is not sorted at {k}"
             );
         }
+        // What the recording says about the table itself, read beside the
+        // facts asserted above: the built row count and its sorted answer.
+        let line = recorded(&cases(), "table built ");
+        assert_eq!(line[2], TABLE_LEN.to_string());
+        assert_eq!(line[4], "true");
         let mut arrangement = Vec::with_capacity(TABLE_LEN * 2);
         for entry in table {
             arrangement.extend_from_slice(&entry.index.to_le_bytes());
@@ -724,13 +764,23 @@ mod tests {
         // `SaveToStream` over a real scene (440-448, 562-580): the channel the
         // scene answers after the body load, and the bytes the module's save
         // writes from that channel. The port has no module and no `Merge` —
-        // those are Q733's — but the two lines the module measured are
+        // those are Q733's — but the lines the module measured are
         // compositions this row can answer: `load_llraw` over the body against
         // the channel the viewer received, and `save_llraw` over that channel
         // against the module's own save, which is the found-case arrangement
-        // over a real region-size map with the body's ties in it.
+        // over a real region-size map with the body's ties in it. The load's
+        // verdict and the gate's silence are read as the recorded answers they
+        // are; the gate branch itself is Q733's and the port deliberately has
+        // no counterpart.
         let cases = cases();
         let map = load_llraw(&input("body.raw")).unwrap();
+
+        let line = recorded(&cases, "module load .raw ");
+        assert_eq!(
+            fields_after(&line, ".raw")[0],
+            "loaded",
+            "the module did not load the body"
+        );
 
         let line = recorded(&cases, "module channel after .raw load ");
         assert_eq!(
@@ -750,6 +800,16 @@ mod tests {
             sha256_hex(&saved),
             "the module's save of the loaded body is not the port's composition"
         );
+
+        // The gate over the 5000 m scene: `SupportedHeight` (4096) at or below
+        // `MaxHeight()`, so the branch at 568 selects no loader and the save
+        // writes nothing, silently.
+        let line = recorded(&cases, "module save .raw gate ");
+        assert_eq!(
+            fields_after(&line, "gate").join(" "),
+            "wrote nothing",
+            "the gate branch is not the recorded silence"
+        );
     }
 
     #[test]
@@ -760,6 +820,72 @@ mod tests {
         assert!(!is_llraw_name("terrain.RAW"), "the match is ordinal");
         assert!(!is_llraw_name("raw"));
         assert!(!is_llraw_name("terrain.raw "));
+    }
+
+    #[test]
+    fn the_loader_facts_are_the_tables_row() {
+        // `loader LLRAW`: the identity the pin's own class publishes — what
+        // the loader table's `.raw` row (738) registers and the gate and the
+        // message paths read. The port's counterpart of the extension is the
+        // predicate, and of `SupportedHeight` the cap `check_edge` enforces;
+        // the table row itself, the gate and the message are Q733's.
+        let line = recorded(&cases(), "loader LLRAW ");
+        assert_eq!(line[1], "LLRAW");
+        assert_eq!(fields_after(&line, "type")[0], "LLRAW");
+        let extension = fields_after(&line, "extension")[0].clone();
+        assert!(
+            is_llraw_name(&extension),
+            "the predicate refuses the loader's own extension"
+        );
+        assert_eq!(
+            fields_after(&line, "supported-height")[0],
+            crate::height::MAX_EDGE.to_string(),
+            "the cap is not the loader's SupportedHeight"
+        );
+        assert_eq!(fields_after(&line, "tile-save")[0], "false");
+        assert_eq!(fields_after(&line, "extended-tile-save")[0], "false");
+        assert_eq!(fields_after(&line, "tostring").join(" "), "LL/SL RAW");
+    }
+
+    #[test]
+    fn the_crosschecks_are_the_ports_search() {
+        // Every `crosscheck` line the oracle recorded: the thirteen bytes the
+        // pin's own save wrote for one cell at the target, and whether the
+        // pin's reflected table predicted them. The port answers the same
+        // thirteen bytes from its table and its search, so each line is read
+        // and the reflection agreement stands with the bytes, not beside
+        // them. The eight targets carry the clamp (−1), the found cases
+        // (0, 1, 0.5, 100, the table's maximum), the above-maximum case (511)
+        // and a gap (0.3).
+        let cases = cases();
+        let table = lookup_table();
+        let mut seen = 0;
+        for line in cases.lines().filter(|l| l.starts_with("crosscheck ")) {
+            let fields: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+            let target_text = fields[1]
+                .strip_prefix("t=")
+                .unwrap_or_else(|| panic!("a crosscheck line has no target: {line}"));
+            let target: f32 = target_text
+                .parse()
+                .unwrap_or_else(|error| panic!("target {target_text}: {error}"));
+            assert_eq!(
+                fields_after(&fields, "match")[0],
+                "true",
+                "the pin's own reflection crosscheck did not match"
+            );
+            let bytes = &fields_after(&fields, "bytes")[0];
+            let index = chosen_index(table, target);
+            let red = u8::try_from(index & 0xFF).unwrap_or_default();
+            let green = u8::try_from((index >> 8) & 0xFF).unwrap_or_default();
+            let cell = [red, green, 20, 0, 0, 0, 0, 255, 255, 255, 255, red, green];
+            assert_eq!(
+                hex(&cell),
+                *bytes,
+                "the port's search wrote different bytes for {target_text}"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 8, "the recording carries eight crosschecks");
     }
 
     #[test]
