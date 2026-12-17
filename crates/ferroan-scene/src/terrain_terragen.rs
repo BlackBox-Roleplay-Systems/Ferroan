@@ -267,7 +267,7 @@ fn dummy_channel() -> Heightmap {
 /// the clamp's comparisons are false too and `Convert.ToInt16(NaN)` throws at
 /// the pin. [`TerrainError::TerragenRange`] is that throw, and the two
 /// overflow maps the fixture records are its other faces. A NaN at the seed
-/// cell `[0, 0]` poisons both bounds, so the scale conversion at ALTW (265) is
+/// cell `[0, 0]` poisons both bounds, so the scale conversion at ALTW (279) is
 /// the first to throw and the refusal names the scale; a NaN off the seed cell
 /// throws at that cell's elevation instead (`save Terragen nan-seed` and
 /// `save Terragen nan`). An empty map seeds both bounds from 0 - the pin reads
@@ -1174,7 +1174,7 @@ mod tests {
             &flat_map(100.5),
         );
         // The factor map settles the save's one `double`: `double factor =
-        // 65536.0 / horizontalScale` (285), against a base of 127 and a scale
+        // 65536.0 / horizontalScale` (282), against a base of 127 and a scale
         // of 255 its (0,0) cell's exact product -127 * 65536/255 lands just
         // under the half, where a float factor's product lands just over it,
         // and `Convert.ToInt16` answers -32639 for one and -32640 for the
@@ -1435,7 +1435,7 @@ mod tests {
     fn a_nan_at_the_seed_cell_refuses_naming_the_scale() {
         // The scan seeds both bounds from `map[0, 0]` (`Terragen.cs` 228-229),
         // so a NaN there moves neither and both stay NaN: the scale conversion
-        // at ALTW (265) is the first to throw and Ferroan's refusal names the
+        // at ALTW (279) is the first to throw and Ferroan's refusal names the
         // scale. The fixture's `save Terragen nan-seed` is the measurement that
         // tells a [0, 0]-seeded scan apart from a sentinel-seeded one - sentinels
         // skip the NaN, find finite bounds from the rest of the map and refuse at

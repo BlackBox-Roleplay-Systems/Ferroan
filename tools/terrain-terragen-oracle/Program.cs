@@ -253,7 +253,7 @@ if (nanOutcome.Bytes is not null)
 }
 // The seed-cell NaN. `SaveStream` reads `map[0, 0]` first (Terragen.cs 228)
 // and seeds both bounds from it, so a NaN there moves neither bound (228-241)
-// and both stay NaN; the scale conversion at ALTW (265) is then the first to
+// and both stay NaN; the scale conversion at ALTW (279) is then the first to
 // throw and the refusal names the scale. This is the map that tells a
 // [0, 0]-seeded scan apart from a sentinel-seeded one: sentinels skip the NaN,
 // find finite bounds from the rest of the map and throw at an elevation
