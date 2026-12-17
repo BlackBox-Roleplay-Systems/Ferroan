@@ -901,18 +901,38 @@ impl UuidGatherer {
     /// `RecordMaterialsUuids` (711–766): the normal and specular maps a part's
     /// `DynAttrs` carry as legacy materials.
     ///
-    /// The pin reads the `OpenSim` namespace's `Materials` store, takes its
-    /// `Materials` array and walks each element's `Material` map for `NormMap`
-    /// and `SpecMap`, each inside its own `try`/`catch` that logs a warning and
-    /// moves to the next element (733, 759–762). Ferroan's `DynAttrs` is the
-    /// parsed LLSD, so a value of the wrong shape is a missing key rather than
-    /// a throw, and the walk answers nothing for it; the `lock` (717) has no
-    /// counterpart because the frame thread is the only writer.
+    /// The pin's read is two steps and three levels. `TryGetStore("OpenSim",
+    /// "Materials", out materialsStore)` (717) is the namespace map's `Materials`
+    /// *store* — `DAMap.TryGetStore` (`DAMap.cs` 275–294) and its `SetStore`
+    /// counterpart (230–247) index `m_map[namespace][storeName]`, and
+    /// `MaterialsModule.GetLegacyStoredMaterialsInPart` (`MaterialsModule.cs`
+    /// 280–286) reaches the same store the same way — and only then does
+    /// `materialsStore.TryGetValue("Materials", out osdMaterials)` (721) take the
+    /// store's own `Materials` key, which is the array (723). The walk then
+    /// reads each element's `Material` map for `NormMap` and `SpecMap`, each
+    /// inside its own `try`/`catch` that logs a warning and moves to the next
+    /// element (733, 759–762).
+    ///
+    /// Ferroan's `DynAttrs` is the parsed LLSD and keeps that shape level for
+    /// level: `dyn_attrs_from_llsd` (`crates/ferroan-scene/src/payloads.rs`
+    /// 315–326) retains a namespace value that is a map and, inside each
+    /// namespace, a store value that is a map, so a parsed part is
+    /// `namespaces["OpenSim"] = Map { "Materials": Map { "Materials":
+    /// Array[..] } }` — the namespace map, then the store map, then the array.
+    /// Reading the namespace map as the store, as this function did before the
+    /// review round of 16 December, finds the store map where it wants the
+    /// array and gathers nothing. Ferroan's `DynAttrs` is the parsed LLSD, so a
+    /// value of the wrong shape is a missing key rather than a throw, and the
+    /// walk answers nothing for it; the `lock` (717) has no counterpart because
+    /// the frame thread is the only writer.
     fn record_materials_uuids(&mut self, part: &ObjectPart) {
         let Some(dyn_attrs) = part.dyn_attrs.as_ref() else {
             return;
         };
-        let Some(ferroan_llsd::Llsd::Map(store)) = dyn_attrs.namespaces.get("OpenSim") else {
+        let Some(ferroan_llsd::Llsd::Map(namespace)) = dyn_attrs.namespaces.get("OpenSim") else {
+            return;
+        };
+        let Some(ferroan_llsd::Llsd::Map(store)) = namespace.get("Materials") else {
             return;
         };
         let Some(ferroan_llsd::Llsd::Array(materials)) = store.get("Materials") else {
@@ -2016,6 +2036,7 @@ mod tests {
         let embedded = id(0xe4);
         let norm = id(0xe5);
         let spec = id(0xe6);
+        let decoy = id(0xe7);
 
         // The blob is assembled through the same ported reader the viewer's
         // update path runs (`apply_extra_param`: `ReadInUpdateExtraParam` then
@@ -2052,9 +2073,20 @@ mod tests {
             }]),
         });
 
-        // `RecordMaterialsUuids` (711–766): the OpenSim store's Materials
-        // array, one element's Material map and its two keys, one as a string
-        // and one as a UUID.
+        // `RecordMaterialsUuids` (711–766): the namespace map, the store map
+        // inside it and the array that store's own `Materials` key holds — the
+        // three levels the pin reads through `DAMap.TryGetStore` (DAMap.cs
+        // 275–294) — one element's `Material` map and its two keys, one as a
+        // string and one as a UUID, which `AsUUID` (736, 745) takes alike. A
+        // second store under another name holds an array under the same key and
+        // an id the pin must not gather, so a walk that took any `Materials`
+        // array it met rather than the named store would gather one too.
+        //
+        // The values go through `dyn_attrs_from_llsd`, the parser the DynAttrs
+        // column and the OAR object reader use, and not into `DynAttrs`
+        // directly: this test built the array under the namespace map before the
+        // review round of 16 December and stayed green while the gather read one
+        // level too high, because that is not a shape the parser keeps.
         let mut material_map = ferroan_llsd::Map::new();
         material_map.insert(
             "NormMap".to_string(),
@@ -2066,14 +2098,35 @@ mod tests {
             "Material".to_string(),
             ferroan_llsd::Llsd::Map(material_map),
         );
+        let mut decoy_material = ferroan_llsd::Map::new();
+        decoy_material.insert("NormMap".to_string(), ferroan_llsd::Llsd::Uuid(decoy));
+        let mut decoy_element = ferroan_llsd::Map::new();
+        decoy_element.insert(
+            "Material".to_string(),
+            ferroan_llsd::Llsd::Map(decoy_material),
+        );
         let mut store = ferroan_llsd::Map::new();
         store.insert(
             "Materials".to_string(),
             ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Map(element)]),
         );
+        let mut decoy_store = ferroan_llsd::Map::new();
+        decoy_store.insert(
+            "Materials".to_string(),
+            ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Map(decoy_element)]),
+        );
+        let mut namespace = ferroan_llsd::Map::new();
+        namespace.insert("Materials".to_string(), ferroan_llsd::Llsd::Map(store));
+        namespace.insert(
+            "MaterialsDecoy".to_string(),
+            ferroan_llsd::Llsd::Map(decoy_store),
+        );
         let mut namespaces = ferroan_llsd::Map::new();
-        namespaces.insert("OpenSim".to_string(), ferroan_llsd::Llsd::Map(store));
-        part.dyn_attrs = Some(crate::payloads::DynAttrs { namespaces });
+        namespaces.insert("OpenSim".to_string(), ferroan_llsd::Llsd::Map(namespace));
+        part.dyn_attrs = Some(
+            crate::payloads::dyn_attrs_from_llsd(ferroan_llsd::Llsd::Map(namespaces))
+                .expect("the namespace, store and array the parser keeps"),
+        );
 
         let mut gatherer = UuidGatherer::new();
         gatherer.add_for_scene_object(&crate::objects::ObjectGroup {
@@ -2121,6 +2174,75 @@ mod tests {
         assert_eq!(gatherer.error_count(), 0);
         // The embedded id's uncertain mark (702–721) clears with its fetch.
         assert!(!gatherer.uncertain.contains(&embedded));
+        // The other store's id is in neither the gather nor the fetch: the pin
+        // opens the store by name (717), and so does this walk.
+        assert!(
+            !gatherer.gathered().iter().any(|(found, _)| *found == decoy),
+            "the decoy store was gathered: {:?}",
+            gatherer.gathered()
+        );
+    }
+
+    /// An array where the store belongs is not a shape a part carries, and the
+    /// gather answers nothing for it.
+    ///
+    /// `dyn_attrs_from_llsd` (`crates/ferroan-scene/src/payloads.rs` 315–326)
+    /// keeps a namespace value that is a map and, inside each namespace, a store
+    /// value that is a map, so a document whose `OpenSim` namespace holds the
+    /// `Materials` array directly comes back with an empty namespace and the id
+    /// nowhere in it. The pin deletes the same entry: `DAMap.SanitiseMap`
+    /// (`DAMap.cs` 152–171) removes a namespace entry whose value is not an
+    /// `OSDMap` and then a store entry whose value is not one either, and
+    /// `RecordMaterialsUuids` reads through `TryGetStore` (717), which casts the
+    /// store to an `OSDMap`. This is the shape the gather read before the review
+    /// round of 16 December, and the test that built it directly stayed green
+    /// while the walk missed the real one.
+    #[test]
+    fn a_materials_array_where_the_store_belongs_gathers_nothing() {
+        let norm = id(0xf1);
+        let mut material = ferroan_llsd::Map::new();
+        material.insert("NormMap".to_string(), ferroan_llsd::Llsd::Uuid(norm));
+        let mut element = ferroan_llsd::Map::new();
+        element.insert("Material".to_string(), ferroan_llsd::Llsd::Map(material));
+        let mut namespace = ferroan_llsd::Map::new();
+        namespace.insert(
+            "Materials".to_string(),
+            ferroan_llsd::Llsd::Array(vec![ferroan_llsd::Llsd::Map(element)]),
+        );
+        let mut namespaces = ferroan_llsd::Map::new();
+        namespaces.insert("OpenSim".to_string(), ferroan_llsd::Llsd::Map(namespace));
+
+        let mut part = crate::xml::blank_part();
+        part.dyn_attrs = Some(
+            crate::payloads::dyn_attrs_from_llsd(ferroan_llsd::Llsd::Map(namespaces))
+                .expect("a map namespace is kept"),
+        );
+        let kept = part
+            .dyn_attrs
+            .as_ref()
+            .unwrap()
+            .namespaces
+            .get("OpenSim")
+            .and_then(ferroan_llsd::Llsd::as_map)
+            .unwrap();
+        assert!(
+            kept.is_empty(),
+            "the parser kept the array where the store belongs: {kept:?}"
+        );
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_scene_object(&crate::objects::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        });
+        let mut source = |_: Uuid| None;
+        gatherer.gather_all(&mut source);
+        assert!(
+            !gatherer.gathered().iter().any(|(found, _)| *found == norm),
+            "the gather read an array where the store belongs: {:?}",
+            gatherer.gathered()
+        );
     }
 
     /// `GetAssetUuids` (538–642): a fetched asset is gathered with the type the
