@@ -54,6 +54,7 @@ use ferroan_scene::{
     EngineLayout, INV_TYPE_LSL, InventoryItem, ObjectGroup, ObjectPart, RegionNote,
     RegionScriptItem, RegionScriptOutcome, RegionSink, TerrainFrame, blank_part,
 };
+use ferroan_scripting::RanEvent;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -685,17 +686,22 @@ fn wire_transport(transport: Transport) -> impl FnMut(HttpWire) -> HttpWireResul
 
 // ── The sink and its collection ──────────────────────────────────────────────
 
-/// Everything the sink handed over, in order.
+/// Everything the sink handed over, in order. The ran list is the drives'
+/// completion notes: the delivered `http_response` appears in it under its
+/// decoded ran code (the self-review's check 4 at this row's tip named the
+/// emitted code 19 the row first shipped undecoded, and
+/// [`docs/found/Q372.md`](../../../docs/found/Q372.md) carries the round).
 #[derive(Default)]
 struct Notes {
     says: Vec<ferroan_scene::HostSay>,
+    ran: Vec<RanEvent>,
 }
 
 impl Notes {
     fn push(&mut self, note: RegionNote) {
         match note {
             RegionNote::Says(more) => self.says.extend(more),
-            RegionNote::Ran(_) => {}
+            RegionNote::Ran(more) => self.ran.extend(more),
             RegionNote::Fault(fault) => panic!("the session faulted: {fault}"),
             RegionNote::Killed { message } => panic!("the script was killed: {message}"),
         }
@@ -1013,8 +1019,15 @@ fn the_normal_section_matches_the_pin_recording() {
     let door = replay_door(NORMAL_PORT, transport);
 
     let (frame, item) = replay_section(NORMAL_PART, NORMAL_ITEM, NORMAL_ASSET);
+    // The collection also waits for the completion note: the drive that ran
+    // the `http_response` handler says its lines and hands its ran list over
+    // right after (`thread.rs`'s `hand_says` before `hand_ran`), so the
+    // delivered response appears in `RegionNote::Ran` under the decoded ran
+    // code 19 — a delivery whose code decoded to nothing stalls here and the
+    // section fails on the stall, which is the assertion the self-review's
+    // check 4 asked for.
     let run = run_section(&frame, item, Some(as_door(door)), &source, |notes| {
-        notes.says.len() >= section.lines.len()
+        notes.says.len() >= section.lines.len() && notes.ran.contains(&RanEvent::HttpResponse)
     });
     let wires = seen.lock().unwrap().clone();
     assert_eq!(

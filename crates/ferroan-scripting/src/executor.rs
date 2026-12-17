@@ -341,6 +341,15 @@ pub enum RanEvent {
     /// dropped post — no handler, or a state change took it — leaves no ran
     /// entry, as the pin's trace never runs a dropped event.
     OnRez,
+    /// A posted `http_response` event ran to completion (Q372): the
+    /// completed request the frame's pump posted from the module's drained
+    /// queue, the script's handler reading the request id, the status, the
+    /// metadata list and the body it carries
+    /// (`AsyncCommand/Plugins/HttpRequest.cs` 58-115 at Pin10). The pin runs
+    /// it through the same posted-event pipeline as the dataserver and email
+    /// events, and the engine reports its completion with the ran code this
+    /// row's shim writes for it (`executor.cpp` 9460-9462).
+    HttpResponse,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -375,12 +384,13 @@ impl RanEvent {
             | Self::RemoteData
             | Self::Dataserver
             | Self::Email
-            | Self::OnRez => return None,
+            | Self::OnRez
+            | Self::HttpResponse => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these eighteen). The
+    /// (the drive's own completion list only carries these nineteen). The
     /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -402,6 +412,7 @@ impl RanEvent {
             16 => Some(Self::Dataserver),
             17 => Some(Self::Email),
             18 => Some(Self::OnRez),
+            19 => Some(Self::HttpResponse),
             _ => None,
         }
     }
@@ -428,6 +439,7 @@ impl fmt::Display for RanEvent {
             Self::Dataserver => "DATASERVER",
             Self::Email => "EMAIL",
             Self::OnRez => "ON_REZ",
+            Self::HttpResponse => "HTTP_RESPONSE",
         })
     }
 }
