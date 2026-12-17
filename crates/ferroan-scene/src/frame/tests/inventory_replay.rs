@@ -1065,7 +1065,7 @@ fn the_live_part_answers_the_key_and_mask_rules() {
                 &frame,
                 SCENE_GET_INVENTORY_PERM_MASK,
                 part,
-                text_int_args("Q447Mask", index as i32)
+                text_int_args("Q447Mask", index)
             ),
             SceneAnswer::Value(SceneValue::Int(word as i32)),
             "mask index {index} is not the item's own word"

@@ -85,9 +85,13 @@
 //! - The pin compares UTF-16 code units (`string`'s `char`); this port
 //!   compares Unicode scalars. For every character but a lone surrogate they
 //!   order alike — a surrogate pair's units order as its code point does, and
-//!   no valid Rust `char` is a lone surrogate — and an upper-case mapping
-//!   never sends a non-ASCII character into the ASCII-only table, so the
-//!   table lookup is exact for both.
+//!   no valid Rust `char` is a lone surrogate. The table lookup is exact for
+//!   both as well, because exactly one non-ASCII character's invariant
+//!   upper-case form is ASCII and this port reads it at its mapped place:
+//!   U+017F (ſ) to 'S', place 57, measured over the whole code point space at
+//!   .NET 10.0.114 ([`order_place`]). The sixteen unassigned supplementary
+//!   code points .NET also answers 'S' for are a table artifact this port
+//!   does not reproduce, and the record is there.
 
 use std::cmp::Ordering;
 
@@ -116,15 +120,34 @@ const ORDER_LSL: [Option<u8>; 128] = {
 
 /// The place of one character in `OrderLSL` after upper-casing it, the pin's
 /// `OrderLSL.IndexOf(char.ToUpperInvariant(c))` — `None` where the pin's
-/// `IndexOf` answers -1. No upper-case mapping sends a non-ASCII character to
-/// an ASCII one, so a non-ASCII character's place is always `None`.
+/// `IndexOf` answers -1.
+///
+/// The non-ASCII arm is measured, not reasoned. `char.ToUpperInvariant` at
+/// .NET 10.0.114 over every code point but the surrogates leaves 1,089,981
+/// non-ASCII characters alone and sends 19,890 to a non-ASCII character, and
+/// exactly **one** character's upper-case form is ASCII: U+017F (ſ, the long
+/// s), which .NET sends to 'S' — Unicode's own simple upper-case mapping for
+/// that code point, place 57 in the table. The characters a reading of the
+/// rule would have named are not among them: U+0131 (ı) upper-cases to itself,
+/// U+00DF (ß) to itself and not to "SS", and U+212A (K) to itself, so all
+/// three read -1 at the pin as they do here. The measurement is
+/// `.scratch/casemap`'s whole-space scan, recorded in docs/found/Q447.md.
+///
+/// .NET also answers 'S' for the sixteen supplementary code points whose low
+/// sixteen bits are 0x017F (U+1017F through U+10017F), all of them unassigned,
+/// which is a table-stride artifact rather than a mapping; this port does not
+/// reproduce it, as no item name a viewer can carry reaches one and following
+/// it would be following a bug (AGENTS.md 1).
 fn order_place(c: char) -> Option<u8> {
     if c.is_ascii() {
         // An ASCII character upper-cases to an ASCII character, so the cast
         // to the table's index is exact.
         ORDER_LSL[c.to_ascii_uppercase() as usize]
     } else {
-        None
+        match c {
+            '\u{017F}' => ORDER_LSL['S' as usize],
+            _ => None,
+        }
     }
 }
 
@@ -198,6 +221,58 @@ mod tests {
         assert_eq!(order_place('ß'), None, "sharp s is out");
         assert_eq!(order_place('\t'), None, "tab is out");
         assert_eq!(order_place('\0'), None, "nul is out");
+    }
+
+    /// The one non-ASCII character the pin's `char.ToUpperInvariant` sends
+    /// into the table, and the three a reading of the rule would have named
+    /// but the whole-space measurement at .NET 10.0.114 does not: ſ
+    /// (U+017F) reads 'S's place 57, while ı (U+0131), ß (U+00DF) and the
+    /// Kelvin sign (U+212A) each upper-case to themselves and read -1 here as
+    /// at the pin. The last assertion is the one that fails without the arm:
+    /// the long s then reads `None` and sorts after `zz` and after `é` alike.
+    #[test]
+    fn the_long_s_reads_the_pins_place_and_the_others_do_not() {
+        assert_eq!(ORDER_LSL['S' as usize], Some(57), "the table holds S at 57");
+        assert_eq!(
+            order_place('\u{017F}'),
+            Some(57),
+            "the long s reads S's place"
+        );
+        assert_eq!(
+            order_place('\u{0131}'),
+            None,
+            "the dotless i upper-cases to itself"
+        );
+        assert_eq!(
+            order_place('\u{00DF}'),
+            None,
+            "sharp s upper-cases to itself, not to SS"
+        );
+        assert_eq!(
+            order_place('\u{212A}'),
+            None,
+            "the Kelvin sign upper-cases to itself"
+        );
+        assert_eq!(
+            order_place('\u{1017F}'),
+            None,
+            "the supplementary alias is a .NET table artifact, not reproduced"
+        );
+        assert_eq!(
+            lsl_name_order("\u{017F}", "zz"),
+            Ordering::Less,
+            "with the S's, so before Z"
+        );
+        assert_eq!(
+            lsl_name_order("\u{017F}", "é"),
+            Ordering::Less,
+            "and so before an out-of-table name"
+        );
+        assert_eq!(
+            lsl_name_order("\u{017F}a", "Se"),
+            Ordering::Less,
+            "the mapped place decides the first character and the second decides the rest"
+        );
     }
 
     /// The letters fold case and the punctuation and digits order by their
