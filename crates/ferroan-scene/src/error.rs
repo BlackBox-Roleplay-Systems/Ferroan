@@ -9,6 +9,15 @@ pub enum TerrainError {
     Edge,
     #[error("terrain blob exceeds the byte cap")]
     Blob,
+    /// A `link_message` post's `str` is longer than
+    /// [`ferroan_scripting::POST_LINK_TEXT_BYTES`]. Refused before the frame
+    /// walks the targeted prim's items, because the script thread enforces the
+    /// same cap only after the walk has handed it a post per item; reporting on
+    /// `script.link-message-bytes` once here keeps one oversized fan-out from
+    /// reading as one refusal per item. A post that reaches the script thread
+    /// from elsewhere is still refused there, under the same limit id.
+    #[error("link message text exceeds the byte cap")]
+    LinkMessageText,
     #[error("terrain revision {0} is not Variable2D (22) or Variable2DGzip (23)")]
     Revision(i32),
     #[error("terrain blob is truncated or not gzip")]
