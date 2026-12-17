@@ -184,6 +184,7 @@ mod walk_capture;
 mod water;
 pub mod wind;
 pub mod wind_volumes;
+pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
