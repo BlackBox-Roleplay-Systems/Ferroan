@@ -1777,6 +1777,12 @@ static class Program
                     Endpoint = "127.0.0.8:9001",
                 });
             });
+        // The pin's predicate is `!= 0`, not "above 0": a negative limit
+        // refuses every create, the zero scene count included.
+        yield return Spec("a negative limit refuses every create",
+            BaseMembers(),
+            ["create_region_public=false", "create_region_enable_voice=false",
+             "region_limit=-1"]);
         yield return Spec("the limit is read before the name collision",
             BaseMembers().Replace(Str("region_name", "NewRegion"), "")
             + Str("region_name", SeededName),
