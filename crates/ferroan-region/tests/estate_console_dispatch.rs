@@ -149,9 +149,6 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         read.text().await.unwrap()
     }
 
-    // The session opens with the help tree, and all five commands are in it: the
-    // tree `CommandConsole.ProcessTreeLevel` (545-589) writes for the module's
-    // registrations (51-84).
     let start = client
         .post(format!("{base}/StartSession/"))
         .body(format!("USER={USER}&PASS={PASS}"))
@@ -160,7 +157,39 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         .unwrap();
     assert_eq!(start.status(), reqwest::StatusCode::OK);
     let start = start.text().await.unwrap();
-    assert!(start.contains(ESTATE_CONSOLE_HELP), "{start}");
+    // The session opens with the help tree and all five commands are in it, each
+    // exactly once: the tree `CommandConsole.ProcessTreeLevel` (545-589) writes
+    // for the module's five registrations (51-84). `command_help` concatenates
+    // every registration's fragment
+    // onto the console's built-in tree (`crates/ferroan-log/src/console.rs`
+    // 169-180), so a module that handed the console its whole tree at each of
+    // its five registrations would serve the tree five times over and a
+    // `contains` would still say yes. The count is the assertion.
+    for help in ESTATE_CONSOLE_HELP {
+        assert_eq!(
+            start.matches(help).count(),
+            1,
+            "{help} is not served exactly once"
+        );
+    }
+    for text in [
+        "set terrain texture",
+        "set terrain pbr",
+        "set terrain heights",
+        "set water height",
+        "estate show",
+    ] {
+        assert_eq!(
+            start
+                .matches(&format!("<HelpText>{text}</HelpText>"))
+                .count(),
+            1,
+            "the payload carries `{text}` more than once"
+        );
+    }
+    // The console's four built-in commands (`help_tree`, `console.rs` 495-589)
+    // and this module's five, and nothing between them.
+    assert_eq!(start.matches("<Command>").count(), 9, "{start}");
     let id = start
         .split("<SessionID>")
         .nth(1)

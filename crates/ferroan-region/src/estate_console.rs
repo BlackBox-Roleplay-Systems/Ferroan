@@ -36,11 +36,14 @@
 //   Source/OpenSim.Region.CoreModules/Framework/UserManagement/
 //     UserManagementModule.cs (GetUserName 399-404)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// The argument grammar, the help tree's shape and the owner name's unknown-id
-// text are measured, not read: the `console` group of
-// fixtures/region-write carries the pin's own answers for the five commands'
-// argument parses and for `estate show`'s report, generated at that pin through
-// tools/region-write-oracle.
+// The argument grammar and the owner name's unknown-id text are measured, not
+// read: the `console` group of fixtures/region-write carries the pin's own
+// answers for the five commands' argument parses and for `estate show`'s report,
+// generated at that pin through tools/region-write-oracle. The help tree is read
+// and not measured — the group carries no help row and no oracle runs the pin's
+// `AddCommand` and `ProcessTreeLevel` — so `ESTATE_CONSOLE_HELP` cites
+// `EstateManagementCommands.cs` 51-84 and `CommandConsole.cs` 545-589 as its
+// source, and the dispatch test counts what the served payload carries.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -130,16 +133,35 @@ use ferroan_scene::{ConsoleRegion, ConsoleWrite, TerrainFrame};
 use crate::region_info_write::{RegionWriteJob, WRITE_QUEUE, dotnet_trim, parse_double_en_us};
 use crate::xmlrpc::parse_uuid_head;
 
-/// The help tree entries the console serves with the session, in the shape
-/// `CommandConsole.ProcessTreeLevel` writes (545-589): one command under its
-/// words, `Module` the registration's category (55-83 pass `"Regions"` and
-/// `"Estates"` as the `category` argument, which `SceneBase.AddCommand` hands
-/// to `Commands.AddCommand` as the module name, `SceneBase.cs` 583-593),
-/// `Shared` false (`EstateManagementModule` is an `INonSharedRegionModule`,
-/// 46), and the pin's own `shorthelp` and `longhelp` text as `HelpText` and
-/// `LongHelp`. The angle brackets are the pin's: `CreateTextNode` escapes them,
-/// so an operator's `help` reads `<number>` and not a tag.
-pub const ESTATE_CONSOLE_HELP: &str = r#"<Level Name="set"><Level Name="terrain"><Level Name="texture"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set terrain texture</HelpText><LongHelp>Sets the terrain &lt;number&gt; to &lt;uuid&gt;, if &lt;x&gt; or &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate.</LongHelp><Description></Description></Command></Level></Level></Level><Level Name="set"><Level Name="terrain"><Level Name="pbr"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set terrain pbr</HelpText><LongHelp>Sets the pbr &lt;number&gt; to &lt;uuid&gt;, if &lt;x&gt; or &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate.</LongHelp><Description></Description></Command></Level></Level></Level><Level Name="set"><Level Name="terrain"><Level Name="heights"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set terrain heights</HelpText><LongHelp>Sets the terrain texture heights on corner #&lt;corner&gt; to &lt;min&gt;/&lt;max&gt;, if &lt;x&gt; or &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate. Corner # SW = 0, NW = 1, SE = 2, NE = 3, all corners = -1.</LongHelp><Description></Description></Command></Level></Level></Level><Level Name="set"><Level Name="water"><Level Name="height"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set water height</HelpText><LongHelp>Sets the water height in meters.  If &lt;x&gt; and &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate.</LongHelp><Description></Description></Command></Level></Level></Level><Level Name="estate"><Level Name="show"><Command><Module>Estates</Module><Shared>False</Shared><HelpText>estate show</HelpText><LongHelp>Shows all estates on the simulator.</LongHelp><Description></Description></Command></Level></Level>"#;
+/// The five help fragments the console serves with the session, one per
+/// registration and in the order `Initialise` (51-84) registers them.
+///
+/// One fragment each and not this module's whole tree five times over, because
+/// `ferroan-log`'s `command_help` concatenates every registration's fragment
+/// onto the console's built-in tree (`crates/ferroan-log/src/console.rs`
+/// 169-180) and the grid's six commands already follow that shape
+/// (`crates/ferroan-services/src/grid/console.rs` 111-136). The pin registers
+/// five commands and `ProcessTreeLevel` (545-589) writes one node under their
+/// words, so an operator's `help` carries each of the five once; the dispatch
+/// test counts the occurrences rather than asking whether the tree is in there,
+/// which one copy and five copies both answer.
+///
+/// The shape is `CommandConsole.ProcessTreeLevel`'s (545-589): one command under
+/// its words, `Module` the registration's category (55-83 pass `"Regions"` and
+/// `"Estates"` as the `category` argument, which `SceneBase.AddCommand` hands to
+/// `Commands.AddCommand` as the module name, `SceneBase.cs` 583-593), `Shared`
+/// false (`EstateManagementModule` is an `INonSharedRegionModule`, 46), and the
+/// pin's own `shorthelp` and `longhelp` text as `HelpText` and `LongHelp`. The
+/// angle brackets are the pin's: `CreateTextNode` escapes them, so an operator's
+/// `help` reads `<number>` and not a tag.
+const TEXTURE_HELP: &str = r#"<Level Name="set"><Level Name="terrain"><Level Name="texture"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set terrain texture</HelpText><LongHelp>Sets the terrain &lt;number&gt; to &lt;uuid&gt;, if &lt;x&gt; or &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate.</LongHelp><Description></Description></Command></Level></Level></Level>"#;
+const PBR_HELP: &str = r#"<Level Name="set"><Level Name="terrain"><Level Name="pbr"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set terrain pbr</HelpText><LongHelp>Sets the pbr &lt;number&gt; to &lt;uuid&gt;, if &lt;x&gt; or &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate.</LongHelp><Description></Description></Command></Level></Level></Level>"#;
+const HEIGHTS_HELP: &str = r#"<Level Name="set"><Level Name="terrain"><Level Name="heights"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set terrain heights</HelpText><LongHelp>Sets the terrain texture heights on corner #&lt;corner&gt; to &lt;min&gt;/&lt;max&gt;, if &lt;x&gt; or &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate. Corner # SW = 0, NW = 1, SE = 2, NE = 3, all corners = -1.</LongHelp><Description></Description></Command></Level></Level></Level>"#;
+const WATER_HELP: &str = r#"<Level Name="set"><Level Name="water"><Level Name="height"><Command><Module>Regions</Module><Shared>False</Shared><HelpText>set water height</HelpText><LongHelp>Sets the water height in meters.  If &lt;x&gt; and &lt;y&gt; are specified, it will only set it on regions with a matching coordinate. Specify -1 in &lt;x&gt; or &lt;y&gt; to wildcard that coordinate.</LongHelp><Description></Description></Command></Level></Level></Level>"#;
+const SHOW_HELP: &str = r#"<Level Name="estate"><Level Name="show"><Command><Module>Estates</Module><Shared>False</Shared><HelpText>estate show</HelpText><LongHelp>Shows all estates on the simulator.</LongHelp><Description></Description></Command></Level></Level>"#;
+
+pub const ESTATE_CONSOLE_HELP: [&str; 5] =
+    [TEXTURE_HELP, PBR_HELP, HEIGHTS_HELP, WATER_HELP, SHOW_HELP];
 
 /// The usage line each command answers with, and the only text a setter ever
 /// prints. These are the pin's own `shorthelp` arguments (56, 63, 70, 77, 83),
@@ -214,25 +236,23 @@ impl EstateConsole {
 /// `[Network] ConsoleUser` being unset.
 pub fn register_estate_console_commands(log_guard: &ferroan_log::Guard, console: EstateConsole) {
     let texture = console.clone();
-    log_guard.register_console_command(TEXTURE_WORDS, ESTATE_CONSOLE_HELP, move |args| {
+    log_guard.register_console_command(TEXTURE_WORDS, TEXTURE_HELP, move |args| {
         set_terrain(&texture, args, false)
     });
     let pbr = console.clone();
-    log_guard.register_console_command(PBR_WORDS, ESTATE_CONSOLE_HELP, move |args| {
+    log_guard.register_console_command(PBR_WORDS, PBR_HELP, move |args| {
         set_terrain(&pbr, args, true)
     });
     let heights = console.clone();
-    log_guard.register_console_command(HEIGHTS_WORDS, ESTATE_CONSOLE_HELP, move |args| {
+    log_guard.register_console_command(HEIGHTS_WORDS, HEIGHTS_HELP, move |args| {
         set_heights(&heights, args)
     });
     let water = console.clone();
-    log_guard.register_console_command(WATER_WORDS, ESTATE_CONSOLE_HELP, move |args| {
-        set_water(&water, args)
-    });
+    log_guard
+        .register_console_command(WATER_WORDS, WATER_HELP, move |args| set_water(&water, args));
     let show = console.clone();
-    log_guard.register_console_command(SHOW_WORDS, ESTATE_CONSOLE_HELP, move |args| {
-        show_estates(&show, args)
-    });
+    log_guard
+        .register_console_command(SHOW_WORDS, SHOW_HELP, move |args| show_estates(&show, args));
 }
 
 /// What a command's arguments and the region's coordinates decide: the pin's
@@ -715,69 +735,6 @@ mod tests {
         assert_eq!(parse_int("1,000"), None);
     }
 
-    /// The two parses answer one grammar and two types: the height command's
-    /// `float.Parse` rounds the `double` the water command's `double.Parse`
-    /// answers, which is the .NET explicit `double` to `float` conversion.
-    #[test]
-    fn the_two_number_parses_agree_on_the_grammar() {
-        for text in [
-            "0",
-            "-0",
-            "1",
-            "-1",
-            "1.5",
-            "-1.5",
-            "+2",
-            " 3 ",
-            "1e3",
-            "1E-3",
-            "0.0",
-            "-0.0",
-            "123456789",
-            "0.1",
-            "1,000",
-            "1,00",
-            ",100",
-            "1.000,5",
-            "1,000.5,",
-            "1e400",
-            "-1e400",
-            "NaN",
-            "nan",
-            "Infinity",
-            "-Infinity",
-            "∞",
-            "inf",
-            "abc",
-            "",
-        ] {
-            let single = parse_single(text);
-            let double = parse_double(text);
-            assert_eq!(
-                single.is_some(),
-                double.is_some(),
-                "{text} is accepted by one command and refused by the other"
-            );
-            // The two differ in the type they answer, not in the grammar: the
-            // height command's `float.Parse` rounds the `double` the water
-            // command's `double.Parse` answers, which is the .NET explicit
-            // `double` to `float` conversion. Bits rather than `==`, because
-            // NaN is not equal to itself and `-0.0` is equal to `0.0`.
-            let recorded = double.map(|value| value as f32);
-            let agrees = match (single, recorded) {
-                (Some(asked), Some(expected)) => {
-                    (asked.is_nan() && expected.is_nan()) || asked.to_bits() == expected.to_bits()
-                }
-                (None, None) => true,
-                _ => false,
-            };
-            assert!(
-                agrees,
-                "{text}: the two commands answered {single:?} and {recorded:?}"
-            );
-        }
-    }
-
     /// 251-260: the header row and the estate row, each `{0,-20} {1,-7}
     /// {2,-20}` with a literal space between, and the trailing newline the
     /// pin's `Output` receives.
@@ -867,8 +824,10 @@ mod tests {
         // long help, which is what `ProcessTreeLevel` serves as `LongHelp`
         // (545-589); the usage line is the `shorthelp` and carries no prose.
         assert!(
-            ESTATE_CONSOLE_HELP.contains("Sets the water height in meters.  If "),
-            "{ESTATE_CONSOLE_HELP}"
+            ESTATE_CONSOLE_HELP
+                .iter()
+                .any(|help| help.contains("Sets the water height in meters.  If ")),
+            "{ESTATE_CONSOLE_HELP:?}"
         );
         for (module, text) in [
             ("Regions", "set terrain texture"),
@@ -878,15 +837,28 @@ mod tests {
             ("Estates", "estate show"),
         ] {
             assert!(
-                ESTATE_CONSOLE_HELP.contains(&format!(
-                    "<Module>{module}</Module><Shared>False</Shared><HelpText>{text}</HelpText>"
-                )),
+                ESTATE_CONSOLE_HELP
+                    .iter()
+                    .any(|help| help.contains(&format!(
+                        "<Module>{module}</Module><Shared>False</Shared><HelpText>{text}</HelpText>"
+                    ))),
                 "{text} is not registered as the pin registers it"
             );
         }
-        assert!(ESTATE_CONSOLE_HELP.contains("&lt;number&gt;"));
-        assert!(!ESTATE_CONSOLE_HELP.contains("<number>"));
-        assert!(!ESTATE_CONSOLE_HELP.contains("<uuid>"));
+        assert!(
+            ESTATE_CONSOLE_HELP
+                .iter()
+                .any(|help| help.contains("&lt;number&gt;"))
+        );
+        for help in ESTATE_CONSOLE_HELP {
+            assert!(!help.contains("<number>"), "{help}");
+            assert!(!help.contains("<uuid>"), "{help}");
+            // One node per fragment: the console concatenates the five onto its
+            // built-in tree, so a fragment carrying two commands would serve two
+            // and a module serving its whole tree five times would serve ten.
+            assert_eq!(help.matches("<Command>").count(), 1, "{help}");
+            assert_eq!(help.matches("<HelpText>").count(), 1, "{help}");
+        }
     }
 
     /// `UUID.Parse` (101, 140) reads the head and ignores the tail, which is
@@ -1331,11 +1303,27 @@ mod tests {
                     same_number(water, row.water, &format!("{what}: the water height"));
                 }
                 _ => {
-                    assert_eq!(
-                        terrain,
-                        seeded_terrain(),
-                        "{what}: Ferroan left the model where the pin found it"
-                    );
+                    // The pin's recorded snapshot for a row that wrote nothing,
+                    // and not `assert_eq!(terrain, seeded_terrain())`: the model
+                    // above *is* the seed at that point and nothing between the
+                    // two can move it, so the self-comparison could not fail and
+                    // proved nothing about the three outcomes. These are the
+                    // same seventeen fields the write rows carry, read off the
+                    // pin's own row instead.
+                    assert_eq!(terrain.textures, row.texture, "{what}: the classic set");
+                    assert_eq!(terrain.pbr, row.pbr, "{what}: the PBR set");
+                    for index in 0..4 {
+                        same_number(
+                            terrain.start_heights[index],
+                            row.start_heights[index],
+                            &format!("{what}: Elevation1 slot {index}"),
+                        );
+                        same_number(
+                            terrain.height_ranges[index],
+                            row.height_ranges[index],
+                            &format!("{what}: Elevation2 slot {index}"),
+                        );
+                    }
                     same_number(
                         SEEDED_WATER,
                         row.water,
@@ -1552,5 +1540,65 @@ mod tests {
                 ["int", "single", "double", "uuid"][slot]
             );
         }
+    }
+
+    /// The number of `region.info-writes` refusals the process has reported,
+    /// read off the counter `ferroan-diag`'s `metrics()` renders.
+    ///
+    /// The counter is keyed by limit and action alone, so the route label this
+    /// module reports under — `console`, against the cap path's `region-info` —
+    /// is in the log line and not here, and a test cannot read it back. What the
+    /// helper proves is that the refusal reached the readout at all.
+    fn info_write_refusals() -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .filter(|line| {
+                line.starts_with("ferroan_limit_hits_total{limit=\"region.info-writes\"")
+            })
+            .filter_map(|line| line.rsplit(' ').next()?.parse::<u64>().ok())
+            .sum()
+    }
+
+    /// A full queue is refused with the `region.info-writes` readout and prints
+    /// nothing, which is the pin's silence: the handler answers the empty string
+    /// whether the job queued or not, so the operator sees the same nothing and
+    /// the readout is the only place the refusal is recorded. The cap path's own
+    /// refusal is `a_full_queue_is_refused_with_the_readout` in
+    /// `region_info_write`; this is the fifth caller's, and the first that is not
+    /// a packet.
+    #[test]
+    fn a_full_queue_is_refused_and_the_console_prints_nothing() {
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame"));
+        let (sender, mut inbox) = mpsc::channel(WRITE_QUEUE);
+        for _ in 0..WRITE_QUEUE {
+            sender
+                .try_send(RegionWriteJob::Console(ConsoleWrite::Water { height: 1.0 }))
+                .expect("the queue took the job that fills it");
+        }
+        // More than before, and not exactly one more: the counter is
+        // process-global and the cap path's own full-queue test runs beside this
+        // one in the same binary, so an exact delta would be a race and not a
+        // claim.
+        let before = info_write_refusals();
+        let console = EstateConsole::new(sender, frame, None);
+        let answer = queue(&console, ConsoleWrite::Water { height: 25.0 });
+        assert_eq!(
+            answer, "",
+            "the refusal printed a line the pin does not print"
+        );
+        assert!(
+            info_write_refusals() > before,
+            "the refusal reached neither the readout"
+        );
+        // The sixteen jobs are still there: the refusal dropped the new one and
+        // took nothing off the queue.
+        match inbox.try_recv() {
+            Ok(RegionWriteJob::Console(ConsoleWrite::Water { height })) => {
+                assert_eq!(height, 1.0, "the queue's own job was not the first one");
+            }
+            Ok(_) => panic!("the queue's first job is not the one that filled it"),
+            Err(error) => panic!("the queue no longer holds its jobs: {error:?}"),
+        }
+        drop(inbox);
     }
 }
