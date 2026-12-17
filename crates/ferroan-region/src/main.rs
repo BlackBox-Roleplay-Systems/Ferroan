@@ -51,7 +51,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
@@ -2688,6 +2688,66 @@ fn queue_terrain_writes(
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
+/// The (260) `estatechangecovenantid` write (Q724): the gate, the stamp and
+/// the queue (`LLClientView.cs` 11137-11146,
+/// `EstateManagementModule.cs` 787-796). A gate failure is the pin's silent
+/// return at 11138, before the `foreach`: no alert, no write, and the
+/// connection lives. The stamp is the pin's `Util.UnixTimeSinceEpoch()`
+/// (`Util.cs` 1143-1147), taken once here — the instant the pin's walk would
+/// have run — because the worker's per-block saves all carry it (the pin's
+/// per-block stamps fall inside this one instant; docs/found/Q724.md). The
+/// ids are cut to `region.covenant-blocks` before the job is built, so one
+/// packet cannot put more than that many saves on this worker. A full queue
+/// drops the job as the pin's packet queue drops one when it is full
+/// (`JobEngine.cs` 206-214) and reports the bound under the id the region-info
+/// write already reports (`region.info-writes`, `docs/LIMITS.md`): the four
+/// jobs and the five paths share one queue and one worker, so one bound covers them.
+fn change_estate_covenant(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    agent: Uuid,
+    ids: Vec<Uuid>,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let ids = ferroan_region::region_info_write::cut_covenant_ids(ids);
+    let job = ferroan_region::region_info_write::RegionWriteJob::Covenant(
+        ferroan_region::region_info_write::CovenantWriteJob {
+            ids,
+            at: unix_seconds(),
+        },
+    );
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "covenant",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region write worker is gone; a covenant write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// `Util.UnixTimeSinceEpoch()` (`Util.cs` 1143-1147): `(int)` of the seconds
+/// past the Unix epoch, the stamp the covenant write carries. A clock before
+/// the epoch reads as 0, and the `as i32` narrows as C#'s unchecked cast does.
+fn unix_seconds() -> i32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i32
+}
+
 /// `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0`
 /// (`EstateManagementModule.cs` 640) for one viewer, and
 /// `SupportTerrainPBR` (`LLClientView.cs` 972) for the handshake that viewer
@@ -3122,6 +3182,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // installed, and there is no write to answer.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::ChangeEstateCovenant(_) => {
+            // The same routing again (Q724): `estatechangecovenantid` goes
+            // through the region's write queue behind the estate gate, which
+            // the login-scene closure installs before the frame sees the call.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        // `HandleEstateCovenantRequest` (EstateManagementModule.cs
+        // 1922-1924) answers the (203) request with the reply the frame builds
+        // from the live model (Q724). No gate: the pin's case reads no
+        // permission.
+        SceneCall::EstateCovenantRequest => queued(frame.estate_covenant_request(agent)),
         SceneCall::SetRegionTerrain(_) => {
             // The same routing again for Q622's `setregionterrain`: the water
             // write mutates the one `RegionSettings` object the other three
@@ -3369,6 +3440,18 @@ async fn dispatch_circuits(
                     estate_gate.clone(),
                     agent,
                     heights,
+                );
+            }
+            // Q724: `estatechangecovenantid` joins the same queue and worker.
+            // The gate is the pin's `CanIssueEstateCommand` at 11138, before
+            // the `foreach`, and the stamp is the pin's
+            // `Util.UnixTimeSinceEpoch()` taken once for the packet.
+            if let SceneCall::ChangeEstateCovenant(ids) = call {
+                return change_estate_covenant(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    ids,
                 );
             }
             // Q622: `setregionterrain` joins the same queue and worker. The
@@ -4297,6 +4380,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::RegionInfo(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
                 }
+                // The frame already built this one from the live model too
+                // (Q724). It carries no `AgentData`, so unlike `RegionInfo`
+                // above there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
+                }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
                 // behind. It carries no `AgentData`, so unlike `RegionInfo`
@@ -4594,6 +4683,38 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 mod tests {
     use super::*;
 
+    /// The `region.info-writes` `refuse` counter's serialization lock. The
+    /// three write helpers' full-queue sections each report it, and libtest
+    /// runs their bodies in parallel against one process-global diagnostics
+    /// state, so every test that snapshots the counter around a full-queue
+    /// call holds this mutex: an increment from one landing between another's
+    /// `before` snapshot and its re-read would satisfy the delta even when
+    /// that read's own call never reported. The hit's route is not a metrics
+    /// label — `ferroan_limit_hits_total` keys on limit and action alone —
+    /// so what the assertion proves is that the funnel's own `refuse` ran;
+    /// the route stays the readout's own text.
+    static INFO_WRITES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_info_writes_serial() -> std::sync::MutexGuard<'static, ()> {
+        INFO_WRITES_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The `region.info-writes` `refuse` count, read the way the crate's
+    /// other counter tests read theirs: the metrics text's one line per
+    /// (limit, action) pair.
+    fn info_writes_refuses() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::REGION_INFO_WRITES
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// A gate whose estate owner is the given agent, for the (260) write
     /// helper's tests: the shipped configuration enforces, so the owner is
     /// estate staff and nobody else is.
@@ -4723,7 +4844,9 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied.
+        // Applied. The counter is snapshotted around the call under the
+        // serialization lock, so a funnel that stopped reporting fails here
+        // instead of leaving the suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Info(RegionInfoWriteJob {
             write: ferroan_scene::RegionInfoWrite::default(),
@@ -4731,7 +4854,14 @@ mod tests {
             reply: None,
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -5125,7 +5255,9 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied, behind the gate.
+        // Applied, behind the gate. The counter is snapshotted around the
+        // call under the serialization lock, so a funnel that stopped
+        // reporting fails here instead of leaving the suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
             writes: vec![TerrainWrite::Heights {
@@ -5135,7 +5267,126 @@ mod tests {
             }],
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+    }
+
+    /// The (260) `estatechangecovenantid` helper (Q724): the gate's silent
+    /// return at `LLClientView.cs` 11138, the cut of the walk's prefix and
+    /// the queue with one stamp per packet. A refused agent queues nothing
+    /// and the circuit still gets its Applied — the pin's `if` leaves no
+    /// alert — and a full queue drops the job with the `region.info-writes`
+    /// readout under the `covenant` route, again behind an Applied, as the
+    /// pin's packet queue drops one (`JobEngine.cs` 206-214). The cut's own
+    /// readout is proven in `region_info_write.rs`; this one proves the
+    /// production funnel runs it and stamps once, where the pin's per-block
+    /// re-read (`EstateManagementModule.cs` 794) differs only when a second
+    /// boundary falls between blocks (docs/found/Q724.md).
+    #[test]
+    fn the_estate_covenant_write_helper_gates_cuts_and_queues() {
+        use ferroan_region::region_info_write::{
+            COVENANT_BLOCKS_PER_PACKET, CovenantWriteJob, RegionWriteJob,
+        };
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let gate = estate_gate(owner);
+        let first = Uuid::from_u128(0xd2);
+        let second = Uuid::from_u128(0xd3);
+        let ids = vec![first, second];
+
+        // The gate failure queues nothing. The helper takes its sender by
+        // value and drops it, so a clone keeps the channel open: an empty
+        // receive is then the proof, not the disconnected answer an empty
+        // buffer with no sender also gives.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let keep_alive = jobs.clone();
+        let answer = change_estate_covenant(jobs, gate.clone(), stranger, ids.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(keep_alive);
+
+        // The owner's packet queues the walk's prefix in the packet's own
+        // order under one stamp taken here, inside this call.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let before = unix_seconds();
+        let answer = change_estate_covenant(jobs, gate.clone(), owner, ids);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let after = unix_seconds();
+        let Ok(RegionWriteJob::Covenant(CovenantWriteJob { ids, at })) = inbox.try_recv() else {
+            panic!("the owner's packet queued");
+        };
+        assert_eq!(
+            ids,
+            vec![first, second],
+            "the packet's own prefix in its own order"
+        );
+        assert!(
+            (before..=after).contains(&at),
+            "one stamp taken inside the call, {at} not in {before}..={after}"
+        );
+
+        // A packet past the bound queues the bound's worth of ids in the
+        // packet's own order: a funnel that forgot the cut fails here.
+        let many: Vec<Uuid> = (0..(COVENANT_BLOCKS_PER_PACKET as u128 + 36))
+            .map(Uuid::from_u128)
+            .collect();
+        let (jobs, mut inbox) = mpsc::channel(4);
+        change_estate_covenant(jobs, gate.clone(), owner, many);
+        let Ok(RegionWriteJob::Covenant(CovenantWriteJob { ids, .. })) = inbox.try_recv() else {
+            panic!("the oversized packet queued");
+        };
+        assert_eq!(
+            ids.len(),
+            COVENANT_BLOCKS_PER_PACKET,
+            "the bound's ids, not the packet's"
+        );
+        assert_eq!(
+            ids,
+            (0..COVENANT_BLOCKS_PER_PACKET as u128)
+                .map(Uuid::from_u128)
+                .collect::<Vec<_>>(),
+            "the prefix in the packet's own order"
+        );
+
+        // A full queue drops the job with the readout; the answer is still
+        // Applied. The counter is snapshotted around the call under the
+        // serialization lock, so deleting the funnel's `refuse` — or its
+        // reporting under any other id — fails here instead of leaving the
+        // suite green.
+        let (jobs, _inbox) = mpsc::channel(1);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![first],
+            at: 0,
+        }))
+        .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
+        let answer = change_estate_covenant(jobs, gate, owner, vec![second]);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
