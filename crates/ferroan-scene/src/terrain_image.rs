@@ -1037,7 +1037,11 @@ mod tests {
     // `cargo xtask terrain-image generate`, and `tiff-save.png`, `tiff-body.bin`,
     // `translucent-body.png`, `defaultstripe.png`, `gif-body.gif` and
     // `bmp-ferroan-save.bmp` are its inputs. Every assertion below compares
-    // Ferroan with that recording; none compares Ferroan with Ferroan.
+    // Ferroan with that recording, with two Ferroan snapshots as change
+    // detectors, each anchored by the pin's recorded answer in the same test:
+    // the BMP save's bytes against the committed body the pin's BMP decoder
+    // reads back to the recorded channel, and the GIF saver's equality with
+    // the PNG saver's, mirroring the pin's three savers writing one body.
     // -----------------------------------------------------------------------
 
     fn fixture(name: &str) -> std::path::PathBuf {
