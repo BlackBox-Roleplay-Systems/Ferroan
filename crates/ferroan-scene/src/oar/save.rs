@@ -154,9 +154,14 @@ pub(super) const MAX_SAVE_ASSET_MEMBERS: u64 = 262_144;
 /// under `oar.save-asset-bytes`.
 const MAX_SAVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// The bytes one fetch pass retains, under `oar.save-asset-bytes`. The same
-/// budget as [`MAX_SAVE_BYTES`] at the earlier of the two points where a
-/// save's bytes are charged, so the fetch refuses exactly the saves the stream
-/// would refuse and only before the bodies are held rather than after.
+/// figure as [`MAX_SAVE_BYTES`] at the earlier of the two points where a save's
+/// bytes are charged, and a narrower quantity: this counts the asset bodies one
+/// fetch pass holds, that counts every member body of one archive, so neither
+/// implies the other — a save carrying 3.9 GiB of assets and 1 GiB of terrain
+/// passes this and is refused at the write. What the shared figure buys is that
+/// this never refuses a save the stream would accept, the bytes it counts being
+/// part of the archive's total so a pass over the cap carries the archive over
+/// its own too, and that it refuses where the memory is taken rather than after.
 pub(super) const MAX_SAVE_ASSET_BYTES: u64 = MAX_SAVE_BYTES;
 
 pub(super) const OAR_ROUTE: &str = "oar";

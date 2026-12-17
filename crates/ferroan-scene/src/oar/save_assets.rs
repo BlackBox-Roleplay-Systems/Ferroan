@@ -419,24 +419,26 @@ pub struct AssetData {
     pub data: Vec<u8>,
 }
 
-/// What one save's asset pass recorded.
+/// What the **gather** of one save's asset pass recorded.
 ///
-/// The pin keeps these in three places and logs each: `UuidGatherer`'s
-/// `GatheredUuids`, `FailedUUIDs` and its three counters (233–238), and
-/// `AssetsRequest`'s `m_foundAssetUuids` and `m_notFoundAssetUuids` (74–79),
-/// whose totals are the log lines at AssetsRequest.cs 188–194. A missing asset
-/// is recorded here and not in the archive: the pin writes no member for it
-/// (146–150) and does not stop the save.
+/// The pin keeps these in `UuidGatherer`: `GatheredUuids`, `FailedUUIDs` and
+/// its three counters (233–238). What the **fetch** recorded is
+/// [`AssetWrite`], a separate record [`request_assets`] produces, and it is
+/// deliberately not duplicated here. An earlier shape of this struct carried
+/// the fetch's four fields as well — `m_foundAssetUuids`,
+/// `m_notFoundAssetUuids`, `AssetsArchiver.m_assetsWritten` and the
+/// unrecognized-type record — and [`UuidGatherer::report`], the only place the
+/// struct is built, could fill all four empty because the gatherer has fetched
+/// nothing; nothing in the crate read them, and a caller outside it reading
+/// `report().found` was told zero assets were written by a struct whose own
+/// doc named them the pin's. The citations now live on the fields that carry
+/// the values.
 #[derive(Clone, Debug, Default)]
 pub struct AssetReport {
     /// `GatheredUuids`, in the order the pin's dictionary enumerates an
     /// add-only one: first insertion, and a re-assignment replaces the type in
     /// place. [`request_assets`] plans the members in this order.
     pub gathered: Vec<(Uuid, i8)>,
-    /// `m_foundAssetUuids`: the ids a member was written for.
-    pub found: Vec<Uuid>,
-    /// `m_notFoundAssetUuids`: the ids the asset service answered with null.
-    pub not_found: Vec<Uuid>,
     /// `FailedUUIDs`, in the order they were added. The pin's is a
     /// `HashSet<UUID>` whose order nothing reads — `GatherAll`'s report of it
     /// (509–521) runs only for its `report` argument, which
@@ -448,11 +450,6 @@ pub struct AssetReport {
     pub possible_not_asset_count: u64,
     /// `UuidGatherer.AssetGetCount`: the assets the gatherer fetched.
     pub asset_get_count: u64,
-    /// `AssetsArchiver.m_assetsWritten` (51, 136): the members written.
-    pub assets_written: u64,
-    /// The ids whose type `ArchiveConstants.ASSET_TYPE_TO_EXTENSION` does not
-    /// know, which `AssetsArchiver.WriteData` logs and still writes.
-    pub unrecognized: Vec<Uuid>,
 }
 
 impl AssetReport {
@@ -548,18 +545,16 @@ impl UuidGatherer {
         self.failed.len()
     }
 
-    /// What the gather recorded, for [`request_assets`] to add its own counts to.
+    /// What the gather recorded. [`request_assets`] takes the `gathered` list
+    /// rather than this struct, and the fetch's own counts land in
+    /// [`AssetWrite`]; every field here is one the gatherer holds.
     pub fn report(&self) -> AssetReport {
         AssetReport {
             gathered: self.gathered.clone(),
-            found: Vec::new(),
-            not_found: Vec::new(),
             failed: self.failed_order.clone(),
             error_count: self.error_count,
             possible_not_asset_count: self.possible_not_asset_count,
             asset_get_count: self.asset_get_count,
-            assets_written: 0,
-            unrecognized: Vec::new(),
         }
     }
 
@@ -1491,8 +1486,14 @@ where
     F: FnMut(Uuid) -> Option<AssetData>,
 {
     let mut members = Vec::new();
-    let mut write = AssetWrite::default();
-    write.previous_errors = previous_errors;
+    // One struct expression rather than a default-built value and a
+    // reassignment: the count the pin's constructor takes (`AssetsRequest.cs`
+    // 102) goes in where it is handed, and `retained_bytes` is the one field
+    // filled after the loop, from the total the loop charged.
+    let mut write = AssetWrite {
+        previous_errors,
+        ..AssetWrite::default()
+    };
     // The running total `oar.save-asset-bytes` charges against, and the figure
     // the pass reports back as [`AssetWrite::retained_bytes`].
     let mut retained = 0u64;
@@ -1553,7 +1554,10 @@ where
             data: asset.data,
         });
         write.assets_written += 1;
-        if write.assets_written % LOG_ASSET_LOAD_NOTIFICATION_INTERVAL == 0 {
+        if write
+            .assets_written
+            .is_multiple_of(LOG_ASSET_LOAD_NOTIFICATION_INTERVAL)
+        {
             tracing::info!(
                 "[ARCHIVER]: Added {} assets to archive",
                 write.assets_written
@@ -1663,13 +1667,15 @@ pub struct SavedAsset {
 /// `AssetsArchiver`'s counter (51).
 #[derive(Clone, Debug, Default)]
 pub struct AssetWrite {
-    /// `m_foundAssetUuids`.
+    /// `m_foundAssetUuids` (74–79): the ids a member was written for.
     pub found: Vec<Uuid>,
-    /// `m_notFoundAssetUuids`.
+    /// `m_notFoundAssetUuids`: the ids the asset service answered with null.
+    /// The pin writes no member for one (146–150) and does not stop the save.
     pub not_found: Vec<Uuid>,
-    /// `m_assetsWritten`.
+    /// `AssetsArchiver.m_assetsWritten` (51, 136): the members written.
     pub assets_written: u64,
-    /// The ids whose type has no extension.
+    /// The ids whose type `ArchiveConstants.ASSET_TYPE_TO_EXTENSION` does not
+    /// know, which `AssetsArchiver.WriteData` (125) logs and still writes.
     pub unrecognized: Vec<Uuid>,
     /// `failedIDs.Count`, which `ArchiveWriteRequest.Save` passes in (192) and
     /// `Execute` adds to its own not-found count (186).
@@ -1829,6 +1835,52 @@ mod tests {
         assert_eq!(gatherer.gathered(), &[(fresh, TEXTURE)][..]);
     }
 
+    /// The whole 166-literal skip list, which the refusal test above samples at
+    /// three ids — the pin's first (55), its 166th (220) and
+    /// `Constants.DefaultMaterialID` (221). `skip_set` parses each literal with
+    /// `if let Ok` and drops the ones that do not parse, so a typo that leaves a
+    /// literal malformed removes that id from the set with no failure and no
+    /// signal, and the gatherer then gathers an id the pin refuses; the list's
+    /// own comment says it is read off the pin's text so a typo cannot pass for
+    /// the list, and only a test over every literal makes that true of the
+    /// Rust side. What this does **not** prove is that each literal is the pin's
+    /// — a typo that yields another valid UUID parses here and is missed — and
+    /// that is checked by diffing the list against `UuidGatherer.cs` 53–222 at
+    /// the pin, recorded in `docs/found/Q679.md`; making it a test needs the
+    /// pin's literals in a fixture, which the save oracle does not record.
+    #[test]
+    fn every_skip_literal_parses_and_reaches_the_set() {
+        assert_eq!(
+            TO_SKIP.len(),
+            166,
+            "the pin's list has 166 literals (53–222)"
+        );
+        let mut parsed = Vec::with_capacity(TO_SKIP.len() + 1);
+        for text in TO_SKIP.iter().chain([DEFAULT_MATERIAL_ID].iter()) {
+            let Some(id) = Uuid::parse_str(text).ok() else {
+                panic!("the pin's literal {text} does not parse");
+            };
+            parsed.push(id);
+        }
+        let unique: HashSet<Uuid> = parsed.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            parsed.len(),
+            "the list holds a repeated id, so the set is smaller than the list"
+        );
+        // The set is what the gatherer refuses with, so its size against the
+        // list's is the whole claim: a literal `skip_set` dropped would leave
+        // the set one short and the gatherer one id permissive.
+        let gatherer = UuidGatherer::new();
+        assert_eq!(gatherer.skip.len(), TO_SKIP.len() + 1);
+        for id in &parsed {
+            assert!(
+                gatherer.skip.contains(id),
+                "{id} is in the list and not in the set"
+            );
+        }
+    }
+
     /// `AddForInspection(uuid, type)` (644–687): the nine types that need a
     /// fetch are queued, every other type is gathered as it is.
     #[test]
@@ -1880,6 +1932,19 @@ mod tests {
         assert!(!gatherer.add_gathered(failed, TEXTURE));
         assert_eq!(gatherer.error_count(), 2);
         assert_eq!(gatherer.failed_count(), 2);
+
+        // What `report` carries, on the two fields whose gatherer value is not
+        // the default: a `report` that dropped a field would leave its
+        // `Default` behind, which reads the same as a copy only where the
+        // gatherer's own value is the default. `asset_get_count` and the
+        // non-empty `gathered` are witnessed in
+        // `the_gather_records_what_the_source_answers_and_fails_what_it_does_not`,
+        // and between the two every field has a value that is not zero.
+        let report = gatherer.report();
+        assert_eq!(report.error_count, 2);
+        assert_eq!(report.possible_not_asset_count, 1);
+        assert_eq!(report.failed.len(), 2);
+        assert!(report.gathered.is_empty());
     }
 
     /// `AddForInspection(sceneObject)` (361–476) over the fields Ferroan's part
@@ -2091,8 +2156,19 @@ mod tests {
         // The null asset (569–578) and the empty one (586–592) are both errors.
         assert_eq!(gatherer.error_count(), 2);
         assert_eq!(gatherer.failed_count(), 2);
+        // The rest of what `report` carries, on the two fields the test above
+        // leaves at their default. `AssetReport` is the gather's record only:
+        // the fetch's four — `m_foundAssetUuids`, `m_notFoundAssetUuids`,
+        // `m_assetsWritten` and the unrecognized-type record — are
+        // `AssetWrite`'s, and an earlier shape of this struct carried them too
+        // with `report` the only place they were built, filling all four empty
+        // while the doc named them the pin's.
         let report = gatherer.report();
         assert_eq!(report.failed.len(), 2);
+        assert_eq!(report.gathered, vec![(found, TEXTURE)]);
+        assert_eq!(report.error_count, 2);
+        assert_eq!(report.asset_get_count, 2);
+        assert_eq!(report.possible_not_asset_count, 0);
     }
 
     /// `RecordEmbeddedAssetDataUuids` (790–815): a UUID written inside text is
