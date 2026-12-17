@@ -53,6 +53,8 @@ const RECORDING: &str = include_str!("../../../fixtures/script-oracle/phlox-enve
 /// The recording's script — the one the pin's run rezzed, and the source this
 /// binary's starts carry.
 const SCRIPT: &str = include_str!("../../../fixtures/script-oracle/phlox-envelope.lsl");
+/// The recording's own digest file, as the sibling replay tests carry it.
+const RECORDING_SHA256: &str = include_str!("../../../fixtures/script-oracle/phlox-envelope.sha256");
 /// The Pin10 revision in `docs/REFERENCES.md`, which the recording names.
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
@@ -126,6 +128,11 @@ fn envelope() -> String {
 
 /// The recorded shape facts the gate and the worker must agree with.
 fn recorded_shape() {
+    assert_eq!(
+        RECORDING_SHA256.trim(),
+        sha256_hex(RECORDING.as_bytes()),
+        "phlox-envelope.sha256 is not the digest of phlox-envelope.txt"
+    );
     assert_eq!(
         RECORDING
             .lines()
