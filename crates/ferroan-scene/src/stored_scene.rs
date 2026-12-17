@@ -1162,6 +1162,98 @@ pub(crate) struct PartFacts {
     pub attachment: bool,
 }
 
+/// The pose facts Q497's position and rotation scene calls read: the addressed
+/// part and its group's root, resolved through the same layers — runtime, then
+/// the posed overlay, then the admitted snapshot — as [`Self::part_scale`] and
+/// [`Self::script_part`], so a pose the part's own script wrote reads back. A
+/// hidden or unknown part is absent, and the null host answers for it (Q432c).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PartPose {
+    /// The addressed part's `AbsolutePosition` (`SceneObjectPart.cs` 1367): a
+    /// root's group position, a child's group position plus its offset turned
+    /// by the root's rotation.
+    pub world_position: [f32; 3],
+    /// The addressed part's `PartLocalPos` (`LSLSystemAPI.cs` 7606): a root's
+    /// region position — an attachment's, its `AttachedPos` — a child's
+    /// offset.
+    pub local_position: [f32; 3],
+    /// The addressed part's `GetWorldRotation` (`SceneObjectPart.cs` 2760): a
+    /// root's own rotation, a child's the root's times its own.
+    pub world_rotation: [f32; 4],
+    /// The addressed part's `RotationOffset` (`SceneObjectPart.cs` 997): its
+    /// local rotation, a child's relative to the root.
+    pub local_rotation: [f32; 4],
+    /// The group's region position, `ParentGroup.AbsolutePosition` — the root's
+    /// `GroupPosition`.
+    pub root_position: [f32; 3],
+    /// The root's `GetWorldRotation`, the root's own rotation.
+    pub root_rotation: [f32; 4],
+    /// Whether the addressed part is the group's root.
+    pub is_root: bool,
+    /// `SceneObjectGroup.IsAttachment` (`m_isAttachment`).
+    pub attachment: bool,
+    /// The root's `AttachedPos` (`SceneObjectPart.cs` 302), an attachment's
+    /// offset from the attach point.
+    pub attached_pos: [f32; 3],
+    /// The group's owner id, which `CanRezObject` matches the parcel against.
+    pub owner_id: Uuid,
+}
+
+/// The [`PartPose`] one part and its root report. `part` is the addressed
+/// part, `root` its group's root, and the two are the same part for a root.
+fn part_pose_of(part: &ObjectPart, root: &ObjectPart, attachment: bool) -> PartPose {
+    let is_root = part.local_id == root.local_id;
+    // `AbsolutePosition` (1367): a root stands at its group position, a member
+    // at the root's group position plus its offset turned by the root's
+    // rotation. The turn is `OffsetPosition * RootPart.RotationOffset`
+    // (`Vector3.cs` 1557-1583, the matrix form `obb::rotate_vec` transcribes
+    // bit for bit), not the `v + 2w(q×v) + 2(q×(q×v))` rewrite `rotate_offset`
+    // makes: the two are equal in exact arithmetic and round differently in
+    // float, and `rotate_vec` is the one the pin's operator produces.
+    let world_position = if is_root {
+        root.group_position
+    } else {
+        let turned = crate::obb::rotate_vec(part.offset, root.rotation);
+        [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ]
+    };
+    // `GetWorldRotation` (2760): a root's own, a member's the root's times its
+    // own.
+    let world_rotation = if is_root {
+        part.rotation
+    } else {
+        crate::obb::quat_mul(root.rotation, part.rotation)
+    };
+    // `PartLocalPos` (7606): a root's region position — an attachment's, its
+    // `AttachedPos` — a member's offset.
+    let local_position = if is_root {
+        if attachment {
+            root.attached_pos
+        } else {
+            world_position
+        }
+    } else {
+        part.offset
+    };
+    PartPose {
+        world_position,
+        local_position,
+        world_rotation,
+        // `RotationOffset` (997): the part's own local rotation, a member's
+        // relative to the root.
+        local_rotation: part.rotation,
+        root_position: root.group_position,
+        root_rotation: root.rotation,
+        is_root,
+        attachment,
+        attached_pos: root.attached_pos,
+        owner_id: root.owner_id,
+    }
+}
+
 /// What the NPC sit paths read from the part a sit names (Q629): the columns
 /// of `SceneObjectPart` and of its group that `FindNextAvailableSitTarget`
 /// (`ScenePresence.cs` 3438–3481), `PhysicsSit` (3672–3701),
@@ -3312,6 +3404,51 @@ impl StoredScene {
         // `group_parts` beside it do.
         let view = self.view(root.local_id)?;
         Some(view.part.flags & bit != 0)
+    }
+
+    /// The pose the addressed part and its group's root report to their own
+    /// scripts (Q497's position and rotation reads). The part resolves through
+    /// the same layers as [`Self::part_scale`] — runtime, then the posed
+    /// overlay, then the admitted snapshot — and the root through
+    /// [`Self::view`], the view the edit authority writes, so a pose the part's
+    /// own script wrote reads back. A hidden or unknown part is absent, and the
+    /// null host answers for it (Q432c).
+    pub(crate) fn part_pose(&self, local_id: u32) -> Option<PartPose> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                // A member reports its live part against its live root; a solo
+                // runtime prim is its own root (Q71). The attachment fact is
+                // read under the lock already held, as `describe` reads it —
+                // `is_attachment` takes this same mutex and is not reentrant.
+                let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
+                let root = runtime.parts.get(&root_id)?;
+                let attachment = runtime.attachments.contains_key(&root_id);
+                return Some(part_pose_of(&prim.part, &root.part, attachment));
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        let part = self
+            .runtime()
+            .posed
+            .get(&local_id)
+            .map(|posed| Arc::clone(&posed.part))
+            .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+        // The root resolves through the view the edit authority writes, as
+        // `root_uses_physics` reads it: a stored group's root edit lands in the
+        // posed overlay, not the admitted snapshot. The attachment fact is read
+        // after the view's lock is dropped, for the same reentrance reason.
+        let root = {
+            let group = self.groups.get(entry.group)?;
+            let root = group.parts.first()?;
+            self.view(root.local_id)?.part
+        };
+        let attachment = self.is_attachment(root.local_id);
+        Some(part_pose_of(&part, &root, attachment))
     }
 
     /// The local id a media read or write resolves its uuid to: the admitted
