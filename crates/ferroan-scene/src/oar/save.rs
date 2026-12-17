@@ -705,6 +705,15 @@ pub struct SaveReport {
     /// records them and goes on rather than stopping. Empty under `--noassets`,
     /// where nothing was gathered.
     pub assets_missing: Vec<Uuid>,
+    /// The bytes this archive charged against `oar.save-bytes`: the control
+    /// file's own length plus every member body the writer wrote. Ferroan's own
+    /// number rather than the pin's — the pin counts nothing — and on the write
+    /// side what [`crate::oar::save_assets::AssetWrite::retained_bytes`] is on
+    /// the fetch side: the witness that the charge happens in the write loop
+    /// and not only in its helper. A writer that charged nothing would leave
+    /// the field at 0, and one that charged only some of the members would
+    /// leave it short by exactly those.
+    pub bytes: u64,
 }
 
 /// Why a save did not write an archive.
@@ -803,7 +812,39 @@ pub fn save_oar<W, F>(
     regions: &[SaveRegion],
     created: i64,
     assets: &[(Uuid, i8)],
+    body_of: F,
+) -> Result<SaveReport, SaveError>
+where
+    W: Write,
+    F: FnMut(&SaveMember) -> Option<Vec<u8>>,
+{
+    save_oar_at_cap(
+        out,
+        options,
+        regions,
+        created,
+        assets,
+        body_of,
+        MAX_SAVE_BYTES,
+    )
+}
+
+/// [`save_oar`]'s write loop, with the `oar.save-bytes` cap as a parameter.
+///
+/// Production passes [`MAX_SAVE_BYTES`] and nothing else reaches this. The
+/// figure is a parameter for the same reason [`super::save_assets::charge_asset_bytes`]'s
+/// is: the cap is 4 GiB, no test allocates one, and the test that drives the
+/// real write loop past the cap — the loop `save_oar` runs, and not a copy of
+/// it — needs a cap it can reach. A test that reddens in that loop reddens on
+/// the production path.
+fn save_oar_at_cap<W, F>(
+    out: W,
+    options: &SaveOarOptions,
+    regions: &[SaveRegion],
+    created: i64,
+    assets: &[(Uuid, i8)],
     mut body_of: F,
+    cap: u64,
 ) -> Result<SaveReport, SaveError>
 where
     W: Write,
@@ -844,13 +885,15 @@ where
     let mut written = Vec::new();
     let mut assets_missing = Vec::new();
     // `oar.save-bytes`, charged as each body is written. The control file is
-    // the first member and is charged here with the rest.
+    // the first member and is charged here with the rest. The running total is
+    // the figure the report carries back as [`SaveReport::bytes`], so the loop
+    // is witnessed as the place the charge happens and not only the helper.
     let mut total_bytes = 0u64;
 
     // `archive.xml` is written first, "so that it will be found ASAP when
     // loading the file", and its body is the control file itself.
     check_body(control.len())?;
-    charge_bytes(&mut total_bytes, control.len() as u64)?;
+    charge_bytes(&mut total_bytes, control.len() as u64, cap)?;
     tar.write_file(CONTROL_FILE_PATH, control.as_bytes())?;
     written.push(plan.first().cloned().ok_or(SaveError::NoRegion)?);
 
@@ -868,7 +911,7 @@ where
             continue;
         };
         check_body(body.len())?;
-        charge_bytes(&mut total_bytes, body.len() as u64)?;
+        charge_bytes(&mut total_bytes, body.len() as u64, cap)?;
         tar.write_file(&member.path, &body)?;
         written.push(member.clone());
     }
@@ -880,6 +923,7 @@ where
         written,
         control_file: control,
         assets_missing,
+        bytes: total_bytes,
     })
 }
 
@@ -890,17 +934,18 @@ where
 /// It is charged after `check_body`, which refuses a single body over
 /// `oar.save-member-bytes` first, so the more specific limit is the one that
 /// reports.
-fn charge_bytes(total: &mut u64, added: u64) -> Result<(), SaveError> {
+///
+/// The cap is a parameter so a test can trip the refusal without a 4 GiB
+/// archive, which is the shape [`super::save_assets::charge_asset_bytes`] takes
+/// for `oar.save-asset-bytes`; [`save_oar_at_cap`] passes [`MAX_SAVE_BYTES`].
+/// What the running total is reported back as is [`SaveReport::bytes`], and the
+/// test that drives the write loop is
+/// `a_write_past_the_cap_is_refused_by_the_writer`.
+fn charge_bytes(total: &mut u64, added: u64, cap: u64) -> Result<(), SaveError> {
     let observed = total.saturating_add(added);
     *total = observed;
-    if observed > MAX_SAVE_BYTES {
-        ferroan_diag::refuse(
-            OAR_SAVE_BYTES,
-            Kind::Hard,
-            MAX_SAVE_BYTES,
-            observed,
-            OAR_ROUTE,
-        );
+    if observed > cap {
+        ferroan_diag::refuse(OAR_SAVE_BYTES, Kind::Hard, cap, observed, OAR_ROUTE);
         return Err(SaveError::SaveBytes { observed });
     }
     Ok(())
@@ -3263,18 +3308,29 @@ mod tests {
 
     /// `oar.save-bytes`, the bound `oar.save-member-bytes` waits for. A 4 GiB
     /// archive is not built here; the charge itself is, and with it the
-    /// refusal and its readout.
+    /// refusal and its readout. The cap is a parameter — the shape
+    /// `charge_asset_bytes` takes for `oar.save-asset-bytes` — and this drives
+    /// it at the production figure, which is pure arithmetic and costs no
+    /// allocation. What the *writer* does with the refusal is
+    /// `a_write_past_the_cap_is_refused_by_the_writer`'s, and what the loop
+    /// charges is `the_write_charges_every_body_it_writes`'s.
     #[test]
     fn the_archive_byte_total_is_refused_at_its_cap() {
         let mut total = 0u64;
-        charge_bytes(&mut total, MAX_SAVE_BYTES).unwrap();
+        charge_bytes(&mut total, MAX_SAVE_BYTES, MAX_SAVE_BYTES).unwrap();
         assert_eq!(total, MAX_SAVE_BYTES);
-        let error = charge_bytes(&mut total, 1).unwrap_err();
+        let error = charge_bytes(&mut total, 1, MAX_SAVE_BYTES).unwrap_err();
         assert!(
             matches!(error, SaveError::SaveBytes { observed } if observed == MAX_SAVE_BYTES + 1),
             "{error}"
         );
-        assert!(ferroan_diag::metrics().contains("oar.save-bytes"));
+        // The message names this bound and not `oar.save-asset-bytes`, which is
+        // charged at the fetch for the same bytes.
+        assert!(error.to_string().contains(OAR_SAVE_BYTES), "{error}");
+        assert!(ferroan_diag::metrics().contains(OAR_SAVE_BYTES));
+        // The refused figure is the one the total carries, so a readout and a
+        // later charge agree.
+        assert_eq!(total, MAX_SAVE_BYTES + 1);
         // One member past its own cap is reported as that cap, not as the
         // total: `check_body` runs first.
         let body_error = check_body(MAX_SAVE_MEMBER_BYTES as usize + 1).unwrap_err();
@@ -3282,5 +3338,148 @@ mod tests {
             matches!(body_error, SaveError::MemberBytes { .. }),
             "{body_error}"
         );
+    }
+
+    /// `oar.save-bytes`, and the half of it a test can reach on the write side:
+    /// the loop charges the control file and every member body it writes, and
+    /// reports the figure it charged. `bytes` is the witness that the charge
+    /// happens in the loop and not only in the helper — a writer that charged
+    /// nothing would leave the field at 0, and one that charged only some of
+    /// the members would leave it short by exactly those. This is the write
+    /// side's `the_fetch_charges_every_body_it_retains`.
+    #[test]
+    fn the_write_charges_every_body_it_writes() {
+        let mut scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
+        scene.parcels = vec![Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").unwrap()];
+        let options = SaveOarOptions {
+            path: "region.oar".to_owned(),
+            home: None,
+            no_assets: true,
+            wipe_owners: None,
+            check_permissions: None,
+            all: false,
+            notices: Vec::new(),
+        };
+        // Three different lengths, so a charge that added one body twice, or
+        // only some of them, reads differently from one that added each.
+        let mut out = Vec::new();
+        let report =
+            save_oar(
+                &mut out,
+                &options,
+                &[scene],
+                1_700_000_000,
+                &[],
+                |member| match member.kind {
+                    MemberKind::Settings => Some(vec![b's'; 7]),
+                    MemberKind::LandData => Some(vec![b'l'; 19]),
+                    MemberKind::Terrain => Some(vec![b't'; 23]),
+                    _ => None,
+                },
+            )
+            .expect("three small bodies are under every cap");
+
+        assert_eq!(report.written.len(), 4, "the control file plus three");
+        // The control file's own length plus the three bodies. The control
+        // figure is the text the report carries, which is the same string the
+        // loop charged, so a charge that skipped the control file leaves
+        // `bytes` short by exactly this and reddens.
+        let expected = report.control_file.len() as u64 + 7 + 19 + 23;
+        assert_eq!(
+            report.bytes, expected,
+            "the archive carries {expected} bytes but charged {}",
+            report.bytes
+        );
+        // Not zero by default: a writer that never charged would leave the
+        // field at 0 and the assertion above is the one that reddens.
+        assert_ne!(report.bytes, 0);
+    }
+
+    /// The refusal itself, from the writer and not from the helper: at a cap a
+    /// test can reach, the real write loop — the one `save_oar` runs, and not a
+    /// copy of it — answers `SaveError::SaveBytes`. It is driven twice, once
+    /// under the control file so the control-file charge is the one that bites
+    /// and once at the control file so the loop's per-member charge is, because
+    /// the two are separate calls in separate places and either one deleted
+    /// would otherwise leave the bound unenforced by the writer. The production
+    /// cap is 4 GiB and no test allocates one, which is why [`save_oar_at_cap`]
+    /// takes the figure as a parameter.
+    #[test]
+    fn a_write_past_the_cap_is_refused_by_the_writer() {
+        let scenes = [region(
+            "11111111-1111-1111-1111-111111111111",
+            "Home",
+            0,
+            0,
+            256,
+        )];
+        let options = SaveOarOptions {
+            path: "region.oar".to_owned(),
+            home: None,
+            no_assets: true,
+            wipe_owners: None,
+            check_permissions: None,
+            all: false,
+            notices: Vec::new(),
+        };
+        // The control file's own length, which is what the first charge adds.
+        // Read from a save that is not refused, so the figure is the writer's
+        // and not a constant of this test.
+        let control_len = save_oar_at_cap(
+            Vec::new(),
+            &options,
+            &scenes,
+            0,
+            &[],
+            |_| None,
+            MAX_SAVE_BYTES,
+        )
+        .expect("the production cap admits an archive this small")
+        .control_file
+        .len() as u64;
+        assert!(control_len > 1, "the control file is the first member");
+
+        // Under the control file: the control-file charge is the one that
+        // bites, and the observed figure is the control file's own length.
+        let error = save_oar_at_cap(
+            Vec::new(),
+            &options,
+            &scenes,
+            0,
+            &[],
+            |_| None,
+            control_len - 1,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SaveError::SaveBytes { observed } if observed == control_len),
+            "{error}"
+        );
+        assert!(error.to_string().contains(OAR_SAVE_BYTES), "{error}");
+
+        // At the control file: it passes, and the first member body's charge is
+        // the one that bites, so the loop's per-member call is witnessed too.
+        let error = save_oar_at_cap(
+            Vec::new(),
+            &options,
+            &scenes,
+            0,
+            &[],
+            |member| match member.kind {
+                MemberKind::Settings => Some(vec![b'x'; 5]),
+                _ => None,
+            },
+            control_len,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, SaveError::SaveBytes { observed } if observed == control_len + 5),
+            "{error}"
+        );
+        assert!(error.to_string().contains(OAR_SAVE_BYTES), "{error}");
+        // The refusals reached the readout and not only the error. Another test
+        // of the same id may run beside this one, so this is a presence check
+        // and the figures above are the exact ones.
+        assert!(ferroan_diag::metrics().contains(OAR_SAVE_BYTES));
     }
 }
