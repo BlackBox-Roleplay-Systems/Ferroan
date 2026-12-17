@@ -26,7 +26,7 @@
 //! to the one commit that moved the run,
 //! `83becf414210cffdb4c595c7585e70114d731774`, and refuses any other: the
 //! run's bounds `RUN_START`/`RUN_END` are line numbers in that commit's
-//! parent, and no later image — the branch tip after the four merge rounds,
+//! parent, and no later image — the branch tip after the five merge rounds,
 //! where main's additions grew the run to 567 lines and moved it — has them.
 //!
 //! `verify-sort <commit>` re-proves the sort the same way: every
@@ -37,7 +37,7 @@
 //! lists must be in name order afterwards. It is pinned to the one commit
 //! that wrote the sort, `8c579463738415842f7831e7780cc3694b109c4d`, and
 //! refuses any other: `VARIANTS`, `ARMS` and `SORTED_LINES` are that
-//! commit's counts, and the merged images hold 148 variants and 147 arms,
+//! commit's counts, and the merged images hold 149 variants and 148 arms,
 //! so a later commit would report failures that mean nothing.
 //!
 //! None of the three is part of `cargo xtask check`; the record names the
