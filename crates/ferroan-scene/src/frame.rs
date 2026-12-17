@@ -17161,11 +17161,15 @@ impl Scene {
     /// row does not reproduce it.
     ///
     /// The offer half is the viewer-edit path's own shape, `apply_appearance`
-    /// under `if effect.full`, and nothing in this row observes it: the
-    /// recording's replay builds its frame with no viewer, so what those tests
-    /// prove is the stored entry and the say lines and not the update a viewer
-    /// receives. Killing this call would take a viewer-bearing replay beside
-    /// it.
+    /// under `if effect.full`. The recording's replay builds its frame with no
+    /// viewer, so what those tests prove is the stored entry and the say lines
+    /// and not the update a viewer receives;
+    /// `a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not`
+    /// in this file's `colour_replay` module is the one that logs a viewer in
+    /// and reads the feed, and killing this call reddens that test and no other
+    /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
+    /// pin sends on a write that stores nothing and why this row does not
+    /// reproduce it.
     fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
         let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
             // The part is gone or hidden: as the pin's null part, nothing runs.
