@@ -537,6 +537,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask parcel-media generate|verify
        cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
@@ -728,6 +729,12 @@ fn main() -> ExitCode {
         }
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
+        }
+        ["parcel-media", "generate"] => {
+            access_oracle::run("parcel-media", "ParcelMediaOracle", true)
+        }
+        ["parcel-media", "verify"] => {
+            access_oracle::run("parcel-media", "ParcelMediaOracle", false)
         }
         ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
         ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
