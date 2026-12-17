@@ -9,6 +9,12 @@
 // state the body takes after each advance. The clock is injected (t0 = 2000-01-01
 // UTC), so a stepped case is reproducible.
 //
+// The Q162 / P3.20c cases extend it over the angular half of StepCore: the signed
+// angular motor and its held value in both behaviours, zero input and decay, the
+// angular friction, InWorldz's banking turn (the direction the roll asks for, its
+// LIMIT_MOTOR_UP air fade, the roll flip between Updates at two collision steps),
+// the LimitRollOnly tenth of pitch righting, and the cited parameter keys.
+//
 // Sources followed (OpenSim-Tranquillity at the Jolt pin, REFERENCES.md):
 //   VehicleStepSplitTests.cs 24-156   the seven test methods and their sequences
 //   VehicleBehaviourRig.cs 19-137     the body and rig the tests run on
@@ -40,9 +46,27 @@
 //                                     documented step, InWorldz's halcyon motor and its
 //                                     banking turn, and ChangeToWorld
 //   VehicleController.cs 3438-3540    mouselook: MouselookMotor and SimulateMouselookInput
-//   HalcyonVehicleLaws.cs 79-102 536-578 623-647
-//                                     the motors-off-above-height rule, InWorldz's hover
-//                                     law and BoatLeadingEdgeOnGround
+//   VehicleController.cs 513-578      the float param clamps Q162 cites (the deflection
+//                                     pair, the motor times and decay, the banking
+//                                     keys, the azimuth and the inverted modifier)
+//   VehicleController.cs 777-792      HeldAngularMotor: InWorldz holds each axis,
+//                                     Second Life scales the magnitude
+//   VehicleController.cs 1546-1635    MoveAngular, the angular rate limiter, MotorDecayStart
+//                                     and the documented MotorStep
+//   VehicleController.cs 2557-2626    the attractor's strength, the LimitRollOnly pitch
+//                                     share and InWorldz's attractor
+//   VehicleController.cs 2841-2869    the halcyon motor clock and StepsDue
+//   VehicleProperties.cs 1-65 83-104  the header the row cites and the float key enum
+//                                     the banking and motor cases read
+//   VehicleDynamicsState.cs 1-65 82-117
+//                                     the header the row cites and the state fields
+//                                     the shows read
+//   VehicleLimits.cs 80-130           the constants the new cases act on
+//   HalcyonVehicleLaws.cs 79-102 141-196 342-369 504-616 623-647
+//                                     the motors-off-above-height rule, the grip and
+//                                     growth laws, the attractor push and damping,
+//                                     the tilt angle, the hover law and the banking
+//                                     turn, and BoatLeadingEdgeOnGround
 //   VehicleSpring.cs 12-82            the damped spring the hover cases ride on
 //   Harness.cs 385-389 599-603         the course's own Course.Ground 25 m and
 //                                     Course.Water 20 m, the unequal water and land
@@ -104,8 +128,11 @@ static class VehicleStepOracle
 
         text.Append("format 1\n");
         text.Append("byte_order little-endian\n");
-        text.Append("source VehicleController.cs 1-65 184 232-273 292-301 307 312 328 375-382 388-391 394-430 462-505 822-874 875-901 906-1010 1018-1249 1251-1343 1357-1520 1636-1698 1817-1875 2032-2078 2122-2383 2407-2543 2659-2756 2966-2977 3040-3115 3122-3413 3438-3540\n");
-        text.Append("source HalcyonVehicleLaws.cs 79-102 536-578 623-647\n");
+        text.Append("source VehicleController.cs 1-65 184 232-273 292-301 307 312 328 375-382 388-391 394-430 462-505 513-578 777-792 822-874 875-901 906-1010 1018-1249 1251-1343 1357-1520 1546-1635 1636-1698 1817-1875 2032-2078 2122-2383 2407-2543 2557-2626 2659-2756 2841-2869 2966-2977 3040-3115 3122-3413 3438-3540\n");
+        text.Append("source HalcyonVehicleLaws.cs 79-102 141-196 342-369 504-616 623-647\n");
+        text.Append("source VehicleProperties.cs 1-65 83-104\n");
+        text.Append("source VehicleDynamicsState.cs 1-65 82-117\n");
+        text.Append("source VehicleLimits.cs 80-130\n");
         text.Append("source VehicleSpring.cs 12-82\n");
         text.Append("source VehicleStepProvider.cs 30-160\n");
         text.Append("source JoltPrim.cs 944-958 2536 2663-2678\n");
@@ -1237,6 +1264,459 @@ static class VehicleStepOracle
                 });
         }
 
+        // ---- 29-40. Q162 / P3.20c: the signed angular motor and its held value in
+        // both behaviours, zero input and decay, the angular friction, InWorldz's
+        // banking turn (the direction it asks for, its air fade, the roll flip
+        // between Updates at two collision steps), the LimitRollOnly tenth of pitch
+        // righting, and the cited parameter keys (VehicleController.cs 513-578). ----
+
+        // ---- 29. A signed angular motor under Second Life's behaviour: the negative
+        // yaw direction, the motor's own show words, and the rate the body takes. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, -0.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 12; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "angular-motor-signed-sl",
+                "rig car documented secondlife gravity=false; ANGULAR_MOTOR_DIRECTION=(0,0,-0.5); 12x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "motor_param " + Fx3(rig.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "motor_age " + Fx(Internal(rig.Car, "AngularMotorAge")),
+                    "target_z " + Fx(Dynamics(rig.Car).AngularTargetVelocity.Z),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                });
+        }
+
+        // ---- 30. The same signed motor under InWorldz: the halcyon motor on its
+        // 15 ms clock, the ramp's target held in the dynamics state. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, -0.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 12; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "angular-motor-signed-inworldz",
+                "rig car inworldz gravity=false; ANGULAR_MOTOR_DIRECTION=(0,0,-0.5); 12x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "motor_param " + Fx3(rig.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "motor_age " + Fx(Internal(rig.Car, "AngularMotorAge")),
+                    "target_z " + Fx(Dynamics(rig.Car).AngularTargetVelocity.Z),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                });
+        }
+
+        // ---- 31. The held direction over the cap, Second Life: (9,0,-12) has the
+        // 15 m length the 4 pi cap bounds, so it is scaled down with its direction
+        // and sign kept; the script's vector is kept as the scaled one. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(9f, 0f, -12f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 3; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "angular-motor-held-sl",
+                "rig car documented secondlife gravity=false; ANGULAR_MOTOR_DIRECTION=(9,0,-12) (length 15 over the 4 pi cap, scaled keeping direction); 3x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "motor_param " + Fx3(rig.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "motor_age " + Fx(Internal(rig.Car, "AngularMotorAge")),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                });
+        }
+
+        // ---- 32. The held direction over the cap, InWorldz: each axis is held on
+        // its own ((20,0,-20) to +-4 pi, the diagonal past the cap), and the angular
+        // rate limiter scales the direction by the deflection settings at the set
+        // (0.0156 s and efficiency 1 give a share under the 0.1 floor). ----
+        {
+            var held = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            held.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(20f, 0f, -20f));
+            held.Body.Log = true;
+            for (int i = 0; i < 3; i++)
+                held.StepUpdate(Update, 1);
+            held.Body.Log = false;
+            var limited = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            limited.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_DEFLECTION_EFFICIENCY, 1f);
+            limited.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_DEFLECTION_TIMESCALE, 0.0156f);
+            limited.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, -0.6f));
+            Case(
+                "angular-motor-held-inworldz",
+                "rig car inworldz gravity=false; held rig ANGULAR_MOTOR_DIRECTION=(20,0,-20) (each axis under the 4 pi cap is kept as set), 3x StepUpdate(Update,1); "
+                    + "limited rig ANGULAR_DEFLECTION_EFFICIENCY=1, ANGULAR_DEFLECTION_TIMESCALE=0.0156, then ANGULAR_MOTOR_DIRECTION=(0,0,-0.6): "
+                    + "the rate limiter scales by max((0.0156+0.001)/(1+0.00001), 0.1) at the set",
+                held.Body.Logs,
+                Final12(held.Body),
+                new[]
+                {
+                    "motor_param " + Fx3(held.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(held.Car, "AngularMotorDirectionInEffect")),
+                    "final_angular_z " + Fx(held.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(held.Body.ViewAngularVelocity.Length()),
+                    "limited_motor_param " + Fx3(limited.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "limited_direction_in_effect " + Fx3(InternalVec(limited.Car, "AngularMotorDirectionInEffect")),
+                    "limited_deflection_eff " + Fx(limited.Car.GetFloatParam(VehFloatParam.AngularDeflectionEfficiency)),
+                    "limited_deflection_ts " + Fx(limited.Car.GetFloatParam(VehFloatParam.AngularDeflectionTimescale)),
+                });
+        }
+
+        // ---- 33. Zero input and decay under InWorldz: the motor spins up, the
+        // direction is zeroed (the grip restarts, the target is not scaled while the
+        // clock is under the engaged threshold), and the ramp runs the velocity back
+        // toward zero on the decaying grip. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 0.6f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 5; i++)
+                rig.StepUpdate(Update, 1);
+            float ageAfterSpin = Internal(rig.Car, "AngularMotorAge");
+            float targetAfterSpin = Dynamics(rig.Car).AngularTargetVelocity.Z;
+            float zAfterSpin = rig.Body.ViewAngularVelocity.Z;
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 0f));
+            for (int i = 0; i < 10; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "angular-motor-zero-inworldz",
+                "rig car inworldz gravity=false; ANGULAR_MOTOR_DIRECTION=(0,0,0.6); 5x StepUpdate(Update,1); "
+                    + "ANGULAR_MOTOR_DIRECTION=(0,0,0) (zero input); 10x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "age_after_spin " + Fx(ageAfterSpin),
+                    "target_z_after_spin " + Fx(targetAfterSpin),
+                    "angular_z_after_spin " + Fx(zAfterSpin),
+                    "motor_param " + Fx3(rig.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "age_after_zero " + Fx(Internal(rig.Car, "AngularMotorAge")),
+                    "target_z_after_zero " + Fx(Dynamics(rig.Car).AngularTargetVelocity.Z),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 34. The same zero input and decay under Second Life's behaviour: the
+        // documented motor step decays the velocity toward the zeroed direction. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 0.5f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 5; i++)
+                rig.StepUpdate(Update, 1);
+            float ageAfterSpin = Internal(rig.Car, "AngularMotorAge");
+            float zAfterSpin = rig.Body.ViewAngularVelocity.Z;
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 0f));
+            for (int i = 0; i < 10; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "angular-motor-zero-sl",
+                "rig car documented secondlife gravity=false; ANGULAR_MOTOR_DIRECTION=(0,0,0.5); 5x StepUpdate(Update,1); "
+                    + "ANGULAR_MOTOR_DIRECTION=(0,0,0) (zero input); 10x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "age_after_spin " + Fx(ageAfterSpin),
+                    "angular_z_after_spin " + Fx(zAfterSpin),
+                    "motor_param " + Fx3(rig.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "age_after_zero " + Fx(Internal(rig.Car, "AngularMotorAge")),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 35. The angular friction's decay: with no motor set (its clock past
+        // any decay) the friction alone takes the velocity's share each step; with
+        // the motor pulling, InWorldz adds the friction change on top and the
+        // friction does not hold the motor down. ----
+        {
+            var coast = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            coast.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_FRICTION_TIMESCALE, new Vector3(0.3f, 0.3f, 0.3f));
+            coast.Body.AngularVelocity = new Vector3(0f, 0f, 0.8f);
+            coast.Body.Log = true;
+            for (int i = 0; i < 12; i++)
+                coast.StepUpdate(Update, 1);
+            coast.Body.Log = false;
+            var driven = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            driven.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_FRICTION_TIMESCALE, new Vector3(0.3f, 0.3f, 0.3f));
+            driven.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 0.6f));
+            driven.Body.Log = true;
+            for (int i = 0; i < 12; i++)
+                driven.StepUpdate(Update, 1);
+            driven.Body.Log = false;
+            Case(
+                "angular-friction-decay-inworldz",
+                "rig car inworldz gravity=false ANGULAR_FRICTION_TIMESCALE=(0.3,0.3,0.3); coast rig engine-side angular=(0,0,0.8), no motor, 12x StepUpdate(Update,1); "
+                    + "driven rig the same friction with ANGULAR_MOTOR_DIRECTION=(0,0,0.6), 12x StepUpdate(Update,1)",
+                coast.Body.Logs,
+                Final12(coast.Body),
+                new[]
+                {
+                    "friction_ts " + Fx3(coast.Car.GetVecParam(VehVectorParam.AngularFrictionTimescale)),
+                    "coast_angular_z " + Fx(coast.Body.ViewAngularVelocity.Z),
+                    "driven_angular_z " + Fx(driven.Body.ViewAngularVelocity.Z),
+                    "driven_target_z " + Fx(Dynamics(driven.Car).AngularTargetVelocity.Z),
+                    "driven_motor_age " + Fx(Internal(driven.Car, "AngularMotorAge")),
+                });
+        }
+
+        // ---- 36. InWorldz's banking: the roll asks for a yaw rate (BankingDirection),
+        // and the banking turn motor ramps the body's yaw toward it on Halcyon's
+        // clock, a tenth of the step at a time, from rest. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_MIX, 0f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 0.5f);
+            rig.Tilt(20, 0);
+            rig.Body.Log = true;
+            for (int i = 0; i < 12; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "banking-inworldz",
+                "rig car inworldz gravity=false; BANKING_EFFICIENCY=0.5; BANKING_MIX=0; BANKING_TIMESCALE=0.5; Tilt(20,0) roll; 12x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "banking_efficiency " + Fx(rig.Car.GetFloatParam(VehFloatParam.BankingEfficiency)),
+                    "banking_azimuth " + Fx(rig.Car.GetFloatParam(VehFloatParam.BankingAzimuth)),
+                    "banking_direction " + Fx(Dynamics(rig.Car).BankingDirection),
+                    "banking_target_velocity " + Fx(Dynamics(rig.Car).BankingTargetVelocity),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                });
+        }
+
+        // ---- 37. The banking command order and its cadence: LIMIT_MOTOR_UP back on,
+        // the strength fades with the time in the air, which accumulates in every
+        // collision step (two per Update here); the roll flips between Updates, and
+        // the motor's clock reads the direction the same StepCore set. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags(64, false);   // LIMIT_MOTOR_UP: the banking strength fades in the air
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_MIX, 0f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 0.5f);
+            rig.Tilt(20, 0);
+            rig.Body.Log = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            float directionBeforeFlip = Dynamics(rig.Car).BankingDirection;
+            rig.Tilt(-20, 0);
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 2);
+            rig.Body.Log = false;
+            Case(
+                "banking-order-inworldz",
+                "rig car inworldz gravity=false; LIMIT_MOTOR_UP set; BANKING_EFFICIENCY=0.5; BANKING_MIX=0; BANKING_TIMESCALE=0.5; Tilt(20,0); "
+                    + "4x StepUpdate(Update,1); Tilt(-20,0) (the roll flips between Updates); 4x StepUpdate(Update,2)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "direction_before_flip " + Fx(directionBeforeFlip),
+                    "banking_direction " + Fx(Dynamics(rig.Car).BankingDirection),
+                    "banking_target_velocity " + Fx(Dynamics(rig.Car).BankingTargetVelocity),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                });
+        }
+
+        // ---- 38. The LimitRollOnly tenth: the same pitch of 15 degrees nose down,
+        // the car keeps a tenth of the pitch righting under the flag, the whole of
+        // it without the flag, and an airplane keeps none of it. ----
+        {
+            var tenth = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            tenth.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_EFFICIENCY, 0.6f);
+            tenth.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_TIMESCALE, 2f);
+            tenth.Tilt(0, 15);
+            var full = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            full.Car.ProcessVehicleFlags(2, true);   // LIMIT_ROLL_ONLY off
+            full.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_EFFICIENCY, 0.6f);
+            full.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_TIMESCALE, 2f);
+            full.Tilt(0, 15);
+            var plane = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_AIRPLANE, gravity: false);
+            plane.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_EFFICIENCY, 0.6f);
+            plane.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_TIMESCALE, 2f);
+            plane.Tilt(0, 15);
+            tenth.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+            {
+                tenth.StepUpdate(Update, 1);
+                full.StepUpdate(Update, 1);
+                plane.StepUpdate(Update, 1);
+            }
+            tenth.Body.Log = false;
+            Case(
+                "rollonly-pitch-tenth-inworldz",
+                "rig car inworldz gravity=false with the preset's LIMIT_ROLL_ONLY, VERTICAL_ATTRACTION_EFFICIENCY=0.6, VERTICAL_ATTRACTION_TIMESCALE=2, "
+                    + "Tilt(0,15) nose down, 8x StepUpdate(Update,1); the same rig with LIMIT_ROLL_ONLY removed; the same rig TYPE_AIRPLANE (TorqueWorldZ|LimitRollOnly)",
+                tenth.Body.Logs,
+                Final12(tenth.Body),
+                new[]
+                {
+                    "tenth_angular_y " + Fx(tenth.Body.ViewAngularVelocity.Y),
+                    "full_angular_y " + Fx(full.Body.ViewAngularVelocity.Y),
+                    "airplane_angular_y " + Fx(plane.Body.ViewAngularVelocity.Y),
+                    "tenth_angular_length " + Fx(tenth.Body.ViewAngularVelocity.Length()),
+                    "full_angular_length " + Fx(full.Body.ViewAngularVelocity.Length()),
+                    "tenth_flags " + FlagsOf(tenth.Car).ToString("X8", CultureInfo.InvariantCulture),
+                    "full_flags " + FlagsOf(full.Car).ToString("X8", CultureInfo.InvariantCulture),
+                    "airplane_flags " + FlagsOf(plane.Car).ToString("X8", CultureInfo.InvariantCulture),
+                });
+        }
+
+        // ---- 39. Banking's zero input and off configurations: efficiency 0, the
+        // timescale at the 500 s off value, and the roll under the pi/128 threshold
+        // all leave the yaw alone; a roll just over the threshold asks for a rate,
+        // and the banking turn's own stiction and dead-band show in the yaw it gets. ----
+        {
+            var zeroEff = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            zeroEff.Tilt(20, 0);
+            var offTs = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            offTs.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            offTs.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 500f);
+            offTs.Tilt(20, 0);
+            var under = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            under.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            under.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 0.5f);
+            under.Tilt(1, 0);
+            var over = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            over.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            over.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 0.5f);
+            over.Tilt(1.5, 0);
+            zeroEff.Body.Log = true;
+            for (int i = 0; i < 6; i++)
+            {
+                zeroEff.StepUpdate(Update, 1);
+                offTs.StepUpdate(Update, 1);
+                under.StepUpdate(Update, 1);
+                over.StepUpdate(Update, 1);
+            }
+            zeroEff.Body.Log = false;
+            Case(
+                "banking-zero-and-off-inworldz",
+                "rig car inworldz gravity=false; A BANKING_EFFICIENCY=0 (the rig's own) Tilt(20,0); B BANKING_EFFICIENCY=0.5 BANKING_TIMESCALE=500 Tilt(20,0); "
+                    + "C BANKING_EFFICIENCY=0.5 BANKING_TIMESCALE=0.5 Tilt(1,0) (sin 1 degree under the pi/128 threshold); "
+                    + "D the same Tilt(1.5,0) (over it); 6x StepUpdate(Update,1) each",
+                zeroEff.Body.Logs,
+                Final12(zeroEff.Body),
+                new[]
+                {
+                    "zero_eff_direction " + Fx(Dynamics(zeroEff.Car).BankingDirection),
+                    "off_timescale_direction " + Fx(Dynamics(offTs.Car).BankingDirection),
+                    "under_threshold_direction " + Fx(Dynamics(under.Car).BankingDirection),
+                    "over_threshold_direction " + Fx(Dynamics(over.Car).BankingDirection),
+                    "zero_eff_angular_z " + Fx(zeroEff.Body.ViewAngularVelocity.Z),
+                    "off_timescale_angular_z " + Fx(offTs.Body.ViewAngularVelocity.Z),
+                    "under_threshold_angular_z " + Fx(under.Body.ViewAngularVelocity.Z),
+                    "over_threshold_angular_z " + Fx(over.Body.ViewAngularVelocity.Z),
+                    "over_threshold_target " + Fx(Dynamics(over.Car).BankingTargetVelocity),
+                    "off_timescale_param " + Fx(offTs.Car.GetFloatParam(VehFloatParam.BankingTimescale)),
+                });
+        }
+
+        // ---- 40. The cited parameter keys (VehicleController.cs 513-578) under
+        // InWorldz: an out-of-range value is clamped, a non-finite one is ignored and
+        // the stored value stands, a zero is stored as the range allows; the motor
+        // direction set as a float routes to the motor (the logged KeepAwake) and a
+        // non-finite component leaves the stored vector. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Body.Log = true;
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, 0.5f);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(float.NaN, 0f, 0f));
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_DEFLECTION_EFFICIENCY, 5f);
+            float defEff = rig.Car.GetFloatParam(VehFloatParam.AngularDeflectionEfficiency);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_DEFLECTION_EFFICIENCY, float.NaN);
+            float defEffNan = rig.Car.GetFloatParam(VehFloatParam.AngularDeflectionEfficiency);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_DEFLECTION_TIMESCALE, 0f);
+            float defTsFloor = rig.Car.GetFloatParam(VehFloatParam.AngularDeflectionTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_DEFLECTION_TIMESCALE, 5000f);
+            float defTs = rig.Car.GetFloatParam(VehFloatParam.AngularDeflectionTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_MOTOR_TIMESCALE, 0f);
+            Vector3 motorTsFloor = rig.Car.GetVecParam(VehVectorParam.AngularMotorTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_MOTOR_DECAY_TIMESCALE, -1f);
+            Vector3 decayFloor = rig.Car.GetVecParam(VehVectorParam.AngularMotorDecayTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_MOTOR_DECAY_TIMESCALE, 2000f);
+            Vector3 decayCeil = rig.Car.GetVecParam(VehVectorParam.AngularMotorDecayTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.ANGULAR_MOTOR_DECAY_TIMESCALE, float.PositiveInfinity);
+            Vector3 decayInf = rig.Car.GetVecParam(VehVectorParam.AngularMotorDecayTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, -2f);
+            float bankEffClamped = rig.Car.GetFloatParam(VehFloatParam.BankingEfficiency);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0f);
+            float bankEffZero = rig.Car.GetFloatParam(VehFloatParam.BankingEfficiency);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_MIX, 2f);
+            float bankMixClamped = rig.Car.GetFloatParam(VehFloatParam.BankingMix);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_MIX, 0f);
+            float bankMixZero = rig.Car.GetFloatParam(VehFloatParam.BankingMix);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_TIMESCALE, 0f);
+            float bankTsFloor = rig.Car.GetFloatParam(VehFloatParam.BankingTimescale);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_AZIMUTH, 0.001f);
+            float bankAzFloor = rig.Car.GetFloatParam(VehFloatParam.BankingAzimuth);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_AZIMUTH, 7f);
+            float bankAz = rig.Car.GetFloatParam(VehFloatParam.BankingAzimuth);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.INVERTED_BANKING_MODIFIER, 11f);
+            float invBank = rig.Car.GetFloatParam(VehFloatParam.InvertedBankingModifier);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.INVERTED_BANKING_MODIFIER, float.NaN);
+            float invBankNan = rig.Car.GetFloatParam(VehFloatParam.InvertedBankingModifier);
+            rig.Body.Log = false;
+            Case(
+                "angular-banking-param-clamps",
+                "rig car inworldz gravity=false, no steps: float codes set in order ANGULAR_MOTOR_DIRECTION=0.5 (routed to the motor), "
+                    + "ANGULAR_MOTOR_DIRECTION vector (NaN,0,0) ignored, ANGULAR_DEFLECTION_EFFICIENCY 5 then NaN, ANGULAR_DEFLECTION_TIMESCALE 0 then 5000, "
+                    + "ANGULAR_MOTOR_TIMESCALE 0, ANGULAR_MOTOR_DECAY_TIMESCALE -1 then 2000 then +inf, BANKING_EFFICIENCY -2 then 0, BANKING_MIX 2 then 0, "
+                    + "BANKING_TIMESCALE 0, BANKING_AZIMUTH 0.001 then 7, INVERTED_BANKING_MODIFIER 11 then NaN; each read back",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "motor_param " + Fx3(rig.Car.GetVecParam(VehVectorParam.AngularMotorDirection)),
+                    "direction_in_effect " + Fx3(InternalVec(rig.Car, "AngularMotorDirectionInEffect")),
+                    "ang_def_eff " + Fx(defEff),
+                    "ang_def_eff_nan " + Fx(defEffNan),
+                    "ang_def_ts_floor " + Fx(defTsFloor),
+                    "ang_def_ts " + Fx(defTs),
+                    "ang_motor_ts_floor " + Fx3(motorTsFloor),
+                    "ang_motor_decay_floor " + Fx3(decayFloor),
+                    "ang_motor_decay " + Fx3(decayCeil),
+                    "ang_motor_decay_inf " + Fx3(decayInf),
+                    "bank_eff " + Fx(bankEffClamped),
+                    "bank_eff_zero " + Fx(bankEffZero),
+                    "bank_mix " + Fx(bankMixClamped),
+                    "bank_mix_zero " + Fx(bankMixZero),
+                    "bank_ts_floor " + Fx(bankTsFloor),
+                    "bank_az_floor " + Fx(bankAzFloor),
+                    "bank_az " + Fx(bankAz),
+                    "inv_bank " + Fx(invBank),
+                    "inv_bank_nan " + Fx(invBankNan),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
@@ -1401,6 +1881,29 @@ static class VehicleStepOracle
         PropertyInfo p = target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
             ?? throw new InvalidOperationException("missing " + name);
         return (float)p.GetValue(target)!;
+    }
+
+    // An internal Vector3 property (AngularMotorDirectionInEffect), read the way
+    // Internal reads the internal floats.
+    static Vector3 InternalVec(object target, string name)
+    {
+        PropertyInfo p = target.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            ?? throw new InvalidOperationException("missing " + name);
+        return (Vector3)p.GetValue(target)!;
+    }
+
+    // The live dynamics state the Q162 shows read (the banking direction and target,
+    // the motor's target and clock): _props is private and this assembly is not on
+    // the pin's InternalsVisibleTo list, so it goes through reflection, as FlagsOf
+    // does. _sp.Dynamics is the one shared object.
+    static VehicleDynamicsState Dynamics(VehicleController car)
+    {
+        FieldInfo props = typeof(VehicleController).GetField("_props", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("missing _props");
+        object value = props.GetValue(car)!;
+        FieldInfo dyn = value.GetType().GetField("Dynamics")
+            ?? throw new InvalidOperationException("missing Dynamics");
+        return (VehicleDynamicsState)dyn.GetValue(value)!;
     }
 
     static string Fx(float value) => BitConverter.SingleToInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture);

@@ -531,6 +531,13 @@ impl RegionScene {
                 marker_id = id;
                 self.register_handle(id);
                 marker_slot = self.handles.get(&id).copied().unwrap_or(0);
+                // Q162 (P3.20c): the record `CreateCharacter` makes for the
+                // marker (`JoltPhysicsBackend.cs` 3116, Pin9) is a marker's:
+                // `PushContact`'s stamp skips its pairs (1621), as it skips
+                // an avatar marker's in C#.
+                if let Some(law) = self.sink.law() {
+                    law.carry_marker(id);
+                }
             }
             handle = self.char_slots.add();
             marker = marker_id;
@@ -1005,6 +1012,12 @@ impl RegionScene {
         }
         if entry.marker != 0 {
             self.release_handle(entry.marker);
+            // Q162 (P3.20c): the marker's record dies with the body, as
+            // `RemoveBody` removes one (`JoltPhysicsBackend.cs` 2241, Pin9),
+            // so a recycled id never inherits the marker flag.
+            if let Some(law) = self.sink.law() {
+                law.retire_stamp(entry.marker);
+            }
         }
         self.char_slots.remove(handle);
         self.note(format!("RemoveCharacter handle={handle}"));
