@@ -3542,9 +3542,13 @@ public static class Program
         SetHeights("order_not_checked", "3", "90", "10");
         SetHeights("low_nan", "0", "NaN", "10");
         SetHeights("high_infinite", "1", "10", "1e400");
-        // 202-203 run `float.Parse` under a provider, whose styles carry no
-        // `AllowThousands`: a group comma throws here where 177's `double.Parse`
-        // takes it. That is the difference the water rows below measure.
+        // The group comma splits this command's own three conversions. 201 is
+        // `int.Parse` under `NumberStyles.Integer`, which carries no
+        // `AllowThousands` and so throws on `1,000` in the corner; 202-203's
+        // `float.Parse(text, Culture.NumberFormatInfo)` and 177's
+        // `double.Parse(text)` both take it, which the two rows below and the
+        // water rows below measure. `console parse int|single|double [1,000]`
+        // records the three answers.
         SetHeights("min_group_comma", "0", "1,000", "10");
         SetHeights("max_group_comma", "0", "10", "1,000");
         SetHeights("bad_min", "0", "abc", "10");
@@ -3647,11 +3651,26 @@ public static class Program
         settings.WaterHeight = 33;
         world.Scene.RegionInfo.RegionSettings = settings;
 
+        // The tail in order and not only counted. The row's close names three
+        // steps and their sequence — "save, region-info change, handshake"
+        // (122-124, 160-162, 183-185, 238-240) — and three counts would leave a
+        // handler that fanned out before it saved matching every row, which is
+        // the one thing that tells this path apart from the (260) water one's
+        // 753-before-754.
+        var tail = new List<string>();
         int saves = 0;
-        RegionSettings.SaveDelegate onSave = _ => saves++;
+        RegionSettings.SaveDelegate onSave = _ =>
+        {
+            saves++;
+            tail.Add("save");
+        };
         settings.OnSave += onSave;
         int changes = 0;
-        ChangeDelegate onChange = _ => changes++;
+        ChangeDelegate onChange = _ =>
+        {
+            changes++;
+            tail.Add("trigger");
+        };
         world.Estate.OnRegionInfoChange += onChange;
 
         // One client in the scene's manager, so `sendRegionHandshakeToAll`'s
@@ -3671,6 +3690,7 @@ public static class Program
                     return clientEndPoint;
                 case "SendRegionHandshake":
                     handshakes++;
+                    tail.Add("handshake");
                     return null;
                 default:
                     // `ClientManager.Add` and `Remove` read the two properties
@@ -3709,6 +3729,7 @@ public static class Program
         string args = string.Join("|", command.Skip(3).Select(Arg));
         cases.Add($"console {group} {name} -> {outcome} {snapshot(settings)} " +
             $"saves={saves} changes={changes} handshakes={handshakes} " +
+            $"tail={string.Join(",", tail)} " +
             $"args={args}");
     }
 

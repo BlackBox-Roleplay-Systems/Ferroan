@@ -19,11 +19,13 @@
 //! at all, that the four setters answer with **nothing** the way the pin's do
 //! (`EstateManagementCommands.cs` 89-243 never call `Output`), that a throw
 //! answers the usage line question 19 decided instead of taking the console
-//! down, and that the coordinate filter runs against the region the frame
-//! reports rather than against a hand-built one. The report's exact text is
-//! transcribed here from the pin's format string and cross-checked against the
-//! pin's own answer in the `console` fixture group, which
-//! `crates/ferroan-region`'s `estate_console` replay test reads.
+//! down, that the coordinate filter runs against the region the frame
+//! reports rather than against a hand-built one, and that a command body past
+//! the console's own bound is refused before the module is reached (phase 9,
+//! the byte bound the five commands ride and add no copy of their own). The
+//! report's exact text is transcribed here from the pin's format string and
+//! cross-checked against the pin's own answer in the `console` fixture group,
+//! which `crates/ferroan-region`'s `estate_console` replay test reads.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -327,4 +329,38 @@ async fn the_estate_console_commands_answer_through_the_console_router() {
         NOTHING_NEW,
         "the session closed after a throw"
     );
+
+    // ---- phase 9: the command text is bounded before any handler sees it ----
+    // The five handlers take `body: String`, and `DefaultBodyLimit` applies to
+    // exactly the `Bytes` and `String` extractors and no other
+    // (`crates/ferroan-services/src/asset/http.rs` 85-86 records that), so the
+    // console's own default bound — 2 MiB — is the whole of what stops a command
+    // body, and it is measured here rather than quoted. The estate commands add
+    // no copy of their own: the arguments are splits of this text, and every
+    // parse bounds the value it answers (`parse_int` to `i32`, the two number
+    // grammars to what the type holds, `parse_uuid_head` to 16 bytes).
+    let huge = "a".repeat(2 * 1024 * 1024 + 1024);
+    let over = client
+        .post(format!("{base}/SessionCommand/"))
+        .body(format!("ID={id}&COMMAND=set water height {huge}"))
+        .send()
+        .await
+        .expect("the oversized request answered");
+    assert_eq!(
+        over.status(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+        "the console took a command body past its bound"
+    );
+    // The refusal is the bound and not a handler that ran and failed: nothing
+    // reached the queue, which is what separates a 413 from the usage line the
+    // throws of phases 2, 5 and 6 answer.
+    assert!(
+        matches!(queued.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "a refused body still reached the module"
+    );
+    // And the session is still up, which is the half that matters: a refused
+    // body must not cost the operator their session, the way the throws of
+    // phases 2, 5 and 6 did not.
+    let answer = say(&client, &base, &id, "set%20water%20height%2025").await;
+    assert!(answer.contains("<Result>OK</Result>"), "{answer}");
 }

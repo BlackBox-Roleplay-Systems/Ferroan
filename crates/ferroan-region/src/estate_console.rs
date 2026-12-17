@@ -81,8 +81,11 @@
 //!   an error there.
 //!
 //! `set terrain heights` is the one that shows both: `<min>` and `<max>` are
-//! read as strings at 192-193 and parsed at 202-203, so `1,000` is a usage line
-//! on this region and nothing at all on another.
+//! read as strings at 192-193 and parsed at 202-203, inside the filter, so `abc`
+//! is a usage line on this region and nothing at all on another. The pair of rows
+//! is `console heights bad_min -> EX:FormatException … tail=` and
+//! `console heights bad_min_off_region -> ok … tail=`, the same `0|abc|10` at x
+//! 1000 and at x 1001.
 //!
 //! # What the four setters print
 //!
@@ -1042,7 +1045,29 @@ mod tests {
         saves: u32,
         changes: u32,
         handshakes: u32,
+        /// The three tail steps in the order the pin ran them, empty for a row
+        /// whose handler threw or whose command named another region.
+        tail: Vec<String>,
         args: Vec<String>,
+    }
+
+    /// The row's `tail=` field. The three words are the oracle's own names for
+    /// the three events it subscribes to, and an unknown word is a panic rather
+    /// than a mismatch, because a rename there would leave the order compare
+    /// reading two equal empty lists.
+    fn split_tail(text: &str) -> Vec<String> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        text.split(',')
+            .map(|step| {
+                assert!(
+                    matches!(step, "save" | "trigger" | "handshake"),
+                    "the row's tail carries an unknown step {step:?} in {text:?}"
+                );
+                step.to_owned()
+            })
+            .collect()
     }
 
     fn write_row(line: &str) -> WriteRow {
@@ -1094,7 +1119,8 @@ mod tests {
             water: recorded_number(&field(line, " water=", " saves=")),
             saves: count(" saves=", " changes="),
             changes: count(" changes=", " handshakes="),
-            handshakes: count(" handshakes=", " args="),
+            handshakes: count(" handshakes=", " tail="),
+            tail: split_tail(&field(line, " tail=", " args=")),
             args: split_args(&field(line, " args=", "")),
             group,
             name,
@@ -1136,11 +1162,13 @@ mod tests {
     ///
     /// The three outcomes are told apart by what the row records, because the
     /// pin's handler answers only with "it returned" or with an exception. A
-    /// throw is `EX:` and the tail never ran, so all three counts are zero; a
-    /// coordinate miss is `ok` with the same three zeros and the same untouched
-    /// snapshot; and a write is `ok` with all three counts at least one, because
-    /// the console switches carry no `default: return;` and so a corner they
-    /// have no case for still saves and still resends the handshake (122-124).
+    /// throw is `EX:` and the tail never ran, so all three counts are zero and
+    /// the row's `tail` is empty; a coordinate miss is `ok` with the same three
+    /// zeros, the same empty tail and the same untouched snapshot; and a write is
+    /// `ok` with all three counts at least one **and** the tail reading
+    /// `save,trigger,handshake` in that order, because the console switches carry
+    /// no `default: return;` and so a corner they have no case for still saves,
+    /// still fires the trigger and still resends the handshake (122-124).
     #[test]
     fn the_console_setters_replay() {
         let group = console_group();
@@ -1149,6 +1177,10 @@ mod tests {
         let mut writes = 0;
         let mut skipped = 0;
         let mut threw = 0;
+        // The tail the pin's four handlers run, in the order they run it: the
+        // save, the region-info trigger and the handshake (122-124, 160-162,
+        // 183-185, 238-240).
+        let ran = ["save", "trigger", "handshake"].map(String::from);
         for line in &group {
             // The group's four kinds of row: the scene's coordinates, the five
             // handlers' runs, `estate show`'s report and the four conversions.
@@ -1177,24 +1209,48 @@ mod tests {
                 _ => water_decision(&args, location),
             };
             let what = format!("console {} {}", row.group, row.name);
-            let tail = (row.saves, row.changes, row.handshakes);
+            let counts = (row.saves, row.changes, row.handshakes);
             match (&decision, row.outcome.as_str()) {
                 (Decision::Usage(_), outcome) => {
                     assert!(
                         outcome.starts_with("EX:"),
                         "{what}: Ferroan answers a usage line where the pin threw nothing ({outcome})"
                     );
-                    assert_eq!(tail, (0, 0, 0), "{what}: the throw ran the tail");
+                    assert_eq!(counts, (0, 0, 0), "{what}: the throw ran the tail");
+                    assert!(
+                        row.tail.is_empty(),
+                        "{what}: the throw ran {:?} of the tail",
+                        row.tail
+                    );
                     threw += 1;
                 }
                 (Decision::Skipped, "ok") => {
-                    assert_eq!(tail, (0, 0, 0), "{what}: the miss ran the tail");
+                    assert_eq!(counts, (0, 0, 0), "{what}: the miss ran the tail");
+                    assert!(
+                        row.tail.is_empty(),
+                        "{what}: the miss ran {:?} of the tail",
+                        row.tail
+                    );
                     skipped += 1;
                 }
                 (Decision::Write(_), "ok") => {
                     assert!(
-                        tail.0 >= 1 && tail.1 >= 1 && tail.2 >= 1,
-                        "{what}: the write did not run to the end ({tail:?})"
+                        counts.0 >= 1 && counts.1 >= 1 && counts.2 >= 1,
+                        "{what}: the write did not run to the end ({counts:?})"
+                    );
+                    // The order and not only the three counts, and the order is
+                    // what the region's write worker follows for the two steps it
+                    // runs: the save at 122 and the fan-out at 124,
+                    // against the (260) water path's packet at 753 and its save
+                    // at 754. The `trigger` between them is
+                    // `TriggerRegionInfoChange`, whose only subscriber is
+                    // covenant-only, and the worker omits it for the reason Q616
+                    // records — so this compare is the recording's order and not
+                    // a claim that the worker runs all three.
+                    assert_eq!(
+                        row.tail, ran,
+                        "{what}: the pin ran the tail out of order ({:?})",
+                        row.tail
                     );
                     writes += 1;
                 }
@@ -1252,8 +1308,6 @@ mod tests {
                 }
             }
         }
-        // Every group carried rows, or a rename in the oracle would leave this
-        // test reading nothing and passing.
         // Every group carried rows, or a rename in the oracle would leave this
         // test reading nothing and passing.
         for (slot, name) in seen.iter().enumerate() {
