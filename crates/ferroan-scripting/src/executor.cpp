@@ -3616,10 +3616,10 @@ void register_intconv(lua_State *L, const char *table) {
 // `register_numeric` carries their two keys. Q432d's need 4 adds the two
 // scene reads of P4.G27.1 and P4.G27.2 — `iwGetLinkInventoryKey` (Q557) and
 // `iwGetLinkInventoryCreator` (Q558) (D181: scene calls the frame answers) —
-// each under the same two-key pair,
-// through `scene_set` lines beside the pure entries; the `ll` table carries
-// the generated registration's copies of the two names as well.
-// `register_numeric` carries their two keys. Q375's four notecard readers
+// each under the same two-key pair, through `scene_set` lines beside the pure
+// entries; the `ll` table carries the generated registration's copies of the
+// two names as well.
+// Q375's four notecard readers
 // carry their full names in the generated `register_scene(L, "iw")` — which
 // runs after this function, the table it fills being the one made here — and
 // bind their cut names in the block below.
