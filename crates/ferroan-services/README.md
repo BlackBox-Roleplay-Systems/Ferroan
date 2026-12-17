@@ -276,6 +276,8 @@ The port keeps the pin's bugs where the wire shows them. `ParentIsTrashOrLost`'s
 
 The oracle records every write's reply and the rows it leaves — 288 steps, the final rows, and a no-delete record of Agent G's tree under a second service with `AllowDelete = false` whose rows the final snapshot deliberately excludes (`docs/found/Q28e.md`). The generated `CreateUserInventory` folders carry random ids and record as content-assigned placeholders in canonical id order; the Rust replay applies the same rules to its own snapshots.
 
+A deterministic bounded fuzz (`tests/inventory_fuzz.rs`, Q576) drives the connector and the stores' row decoding over the same fixture and seed discipline: the recorded read prefix replays byte for byte through the router, 215 edge bodies and 1024 seeded random bodies must each answer one of the connector's structured documents with the canaries proving the seeded rows survive every body, 64 clean, junk and hostile store rounds run the whole read matrix, 48 rounds cut random text through the pin's `Substring` and `Util.TruncateUtf16` write rules, and the uuid and integer parsers are swept against the pin's probed rules stated independently of the port. The MySQL and PostgreSQL rounds run when `FERROAN_MYSQL_URL` and `FERROAN_POSTGRES_URL` name their stores. It found no crash, panic, hang or unbounded allocation: every hostile input answered a structured document or a structured refusal ([found record](../../docs/found/Q576.md)).
+
 ### Asset stores
 
 FSAssets publishes content through a spool. A bounded writer moves it into the hash tree. File reads can fall back to the base copy while the spool needs repair (D76).
