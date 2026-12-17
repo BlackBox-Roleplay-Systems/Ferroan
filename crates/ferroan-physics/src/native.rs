@@ -48355,6 +48355,18 @@ mod tests {
     /// keep the zero factor and never fall again. The reads are the body's
     /// live factor on each side of the two transitions, with no step between
     /// them, so neither the controller's share nor the rest rule stands in.
+    ///
+    /// The expected factor is the pin's own answer for this prim and not a
+    /// read of this crate's create path: `ScriptGravityFactor` (`JoltPrim.cs`
+    /// 1813-1819) is `(1 - buoyancy) * gravity modifier` clamped to the speed
+    /// one 1 ms step reaches - `BodyMaxLinearSpeed` 500 (`JoltConfig.cs` 97,
+    /// `IPhysicsBackend.cs` 1113) times `MaxPhysicsStepRate` 1000 (`JoltConfig.cs`
+    /// 191) over the gravity's length - and the prim carries buoyancy 0 and
+    /// modifier 1, so the factor is 1.0 with the clamp near 51,000 far above
+    /// it. Both the create and the restore compute it through the same ported
+    /// `script_gravity_factor`, so a shared mistake would leave a
+    /// `restored == before` compare green; the literal is what witnesses it,
+    /// and the compare stays only as the secondary cross-check.
     #[test]
     fn the_vehicle_body_params_follow_the_type_on_and_off() {
         let _hold = hold_jolt();
@@ -48391,17 +48403,21 @@ mod tests {
             let restored = scene.prim_read(9201).expect("the read").gravity_factor;
             Ok((before, applied, restored))
         });
-        assert!(
-            before > 0.0,
-            "the placed prim carries its own factor, not a zero to begin with"
+        assert_eq!(
+            before, 1.0,
+            "the placed prim carries the script's factor, (1 - 0) * 1 (1813-1819)"
         );
         assert_eq!(
             applied, 0.0,
             "the registration zeroes the body's factor (2761)"
         );
         assert_eq!(
+            restored, 1.0,
+            "the clear gives the script's factor back, (1 - 0) * 1 (2807)"
+        );
+        assert_eq!(
             restored, before,
-            "the clear gives the prim's own factor back (2807)"
+            "the clear restores what the create wrote - the secondary cross-check"
         );
     }
 
