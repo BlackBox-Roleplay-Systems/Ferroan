@@ -46599,14 +46599,22 @@ mod tests {
         );
 
         // Every sample within the row's own envelope read per sample: 3 percent
-        // of the distance this one has travelled from the start, with a quarter
-        // of a metre under it, on every position axis; 2 percent of the steady
-        // speed plus 3 percent of the recorded speed on every velocity axis; and
-        // on the angular velocity the same shape with the turn's own scale - 2
-        // percent of the largest per-sample angular magnitude the recording
-        // carries, plus 3 percent of the recorded angular velocity on every
-        // axis. The linear steady speed is a metre figure and sets no angular
-        // band of its own.
+        // of the distance the recording has travelled from the start, with a
+        // quarter of a metre under it, on every position axis; 2 percent of the
+        // steady speed plus 3 percent of the recorded speed on every velocity
+        // axis; and on the angular velocity the same shape with the turn's own
+        // scale - 2 percent of the largest per-sample angular magnitude the
+        // recording carries, plus 3 percent of the recorded angular velocity on
+        // every axis. The linear steady speed is a metre figure and sets no
+        // angular band of its own.
+        //
+        // Every band's scale is read off the capture and none off the replay:
+        // the distance the recording itself covered, the recording's steady
+        // speed, the recording's per-sample speed and its largest angular
+        // magnitude. A band scaled by the run under test widens with that run's
+        // own drift, so a replay that crept further than the pin would be
+        // judged by a looser ruler than the pin's, and the envelope would stop
+        // being the row's.
         let speed_room = 0.02 * run.steady_speed;
         let turn_rate = run
             .samples
@@ -46621,8 +46629,8 @@ mod tests {
         for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
             if index > 0 {
                 travelled += crate::vehicle_math::len(crate::vehicle_math::sub(
-                    got.position,
-                    samples[index - 1].position,
+                    want.position,
+                    run.samples[index - 1].position,
                 ));
             }
             let room = 0.03 * travelled + 0.25;
