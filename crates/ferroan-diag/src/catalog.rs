@@ -60,6 +60,19 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
+/// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
+/// circuit seat does, and `SetInTransit`'s per-agent refusal is its nearest
+/// bound.
+pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen home reads in flight (Q482c). A command drained
+/// into a read leaves the seat queue while the read runs, so the queue's
+/// bound does not bound the reads; this is the concurrent-read bound, the
+/// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
+/// and has no matching cap.
+pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";

@@ -25,7 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs
-//     (GetRegionRange 425-474)
+//     (GetRegionRange 425-474, GetRegionByUUID 219-249)
 //   Source/OpenSim.Services.Interfaces/IGridService.cs
 //     (GridRegion.ToKeyValuePairs 411-439, the dictionary constructor 326-409)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
@@ -34,12 +34,14 @@
 //   and Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs
 //   Source/OpenSim.Services.Connectors/Presence/PresenceServicesConnector.cs
 //   Source/OpenSim.Services.Connectors/GridUser/GridUserServicesConnector.cs
+//     (GetGridUserInfo 150-161)
 //   Source/OpenSim.Framework/GridInfo.cs (OSHHTPHost URI normalization)
 //   Source/OpenSim.Framework/WebUtil.cs (SynchronousRestFormsRequester)
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Presence/PresenceDetector.cs
 //   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/GridUser/ActivityDetector.cs
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (VerifyUserPresence)
-//   Source/OpenSim.Services.Interfaces/IGridUserService.cs (GridUserInfo)
+//   Source/OpenSim.Services.Interfaces/IGridUserService.cs (GridUserInfo,
+//     the Home* fields at 39-41 and their read at 58-63)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.LoginArrivals.cs
 //   Source/OpenSim.Services.Connectors/UserAccounts/UserAccountServicesConnector.cs (GetUserAccount)
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
@@ -48,7 +50,10 @@
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // The grid range read and the dictionary constructor it mirrors follow
 // OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// (Pin10, docs/REFERENCES.md).
+// (Pin10, docs/REFERENCES.md). The home read behind [`GridHomeSource`] follows
+// the same revision's
+// Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
+// (TeleportHome 1679-1757) and the zero-scope region lookup it makes.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -66,9 +71,10 @@ pub use neighbours::{VisibleNeighbour, VisibleNeighbours};
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
 use std::time::Duration;
 
-use ferroan_client::{MapBlockRow, REGION_SIZE};
+use ferroan_client::{HomeInfo, HomeOutcome, HomeSource, MapBlockRow, REGION_SIZE};
 use ferroan_diag::{Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT};
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::simulator_data::NeighbourRegion;
@@ -225,6 +231,18 @@ pub struct GridUserLocation {
     pub look_at: [f32; 3],
 }
 
+/// `GridUserInfo`'s three home fields (IGridUserService.cs 39-41): the stored
+/// home region and the position and look-at
+/// `EntityTransferModule.TeleportHome` passes to `Teleport` (1753-1754).
+/// The zero uuid is "no home set" — the pin tests `HomeRegionID.IsZero()`
+/// (1732) — and a zero vector is a cell the pin's `TryParse` refused, not a
+/// home at the grid's origin.
+pub struct GridUserHome {
+    pub region_id: Uuid,
+    pub position: [f32; 3],
+    pub look_at: [f32; 3],
+}
+
 impl GridUserClient {
     pub fn new(base_uri: &str) -> Self {
         Self {
@@ -272,6 +290,36 @@ impl GridUserClient {
             region_id: text("LastRegionID").parse().unwrap_or(Uuid::nil()),
             position: parse_vector(text("LastPosition")).unwrap_or([0.; 3]),
             look_at: parse_vector(text("LastLookAt")).unwrap_or([0.; 3]),
+        }))
+    }
+
+    /// `GetGridUserInfo`'s `Home*` fields, the read
+    /// `EntityTransferModule.TeleportHome` makes (1722) with
+    /// `GridUserServicesConnector.GetGridUserInfo` (150-161). The request
+    /// is the one [`Self::location`] makes, and a reply with no `result`
+    /// map is the connector's null, which the module answers "Your home
+    /// region not found" (1728). A cell the pin's `TryParse` refuses
+    /// (IGridUserService.cs 58-63) leaves the field at zero. The region
+    /// cell reads through [`ferroan_scene::omv_uuid`], the acceptance of
+    /// the `UUID.TryParse` the constructor calls on it (58-59): ASCII
+    /// space padding reads with its id, and a tab, braced or `urn:uuid:`
+    /// spelling stays at zero — the rule [`image`] reads the sibling
+    /// texture cells through.
+    pub async fn home(&self, agent_id: Uuid) -> Result<Option<GridUserHome>, GridError> {
+        let mut fields = service_fields("getgriduserinfo");
+        fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
+        let reply = service_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(info)) = reply.get("result") else {
+            return Ok(None);
+        };
+        let text = |key: &str| match info.get(key) {
+            Some(Field::Str(value)) => value.as_str(),
+            _ => "",
+        };
+        Ok(Some(GridUserHome {
+            region_id: ferroan_scene::omv_uuid(text("HomeRegionID")),
+            position: parse_vector(text("HomePosition")).unwrap_or([0.; 3]),
+            look_at: parse_vector(text("HomeLookAt")).unwrap_or([0.; 3]),
         }))
     }
 
@@ -556,6 +604,45 @@ impl GridClient {
         Ok(Some(located))
     }
 
+    /// `GetRegionByUUID` (GridServicesConnector.cs 219-249), the read
+    /// `EntityTransferModule.TeleportHome` makes for the home region (1742).
+    /// The pin passes `UUID.Zero` as the scope, and the grid store reads a
+    /// zero scope as "any scope" (`MySQLRegionData.cs` 147-151 drops the
+    /// filter), so the caller passes [`Uuid::nil`] as the pin does.
+    ///
+    /// The handle is not a reply field: `GridRegion.RegionHandle` is
+    /// `Util.UIntsToLong(RegionLocX, RegionLocY)` (IGridService.cs 496-499),
+    /// so the reply's `locX`/`locY` pack into it — `Convert.ToInt32` on the
+    /// cell (331-336), the `(uint)` cast wrapping a negative one as it does
+    /// there. A missing result map, an empty reply or a cell that throws is
+    /// the connector's null (232-248), which TeleportHome answers "Home
+    /// region not found" (1749). Only the handle is read: the rest of the
+    /// map describes the home region's server, which the teleport's own hop
+    /// resolves from the handle when the destination turns out to be far.
+    pub async fn region_handle_by_uuid(
+        &self,
+        scope: Uuid,
+        region_id: Uuid,
+    ) -> Result<Option<u64>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("REGIONID", region_id.to_string()),
+            ("METHOD", "get_region_by_uuid".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let Some(Field::Map(region)) = reply.get("result") else {
+            return Ok(None);
+        };
+        let (Some(x), Some(y)) = (taken_i32(region, "locX", 0), taken_i32(region, "locY", 0))
+        else {
+            return Ok(None);
+        };
+        Ok(Some((((x as u32) as u64) << 32) | ((y as u32) as u64)))
+    }
+
     /// `GetRegionByName` (GridServicesConnector.cs 293-327): the region the
     /// grid knows under `name` within `scope`, or `None` — the grid's "no
     /// such region", which `llRequestSimulatorData` (Q460) answers with the
@@ -661,6 +748,76 @@ impl GridClient {
             rows.push(row);
         }
         Ok(rows)
+    }
+}
+
+/// The region's [`HomeSource`]: `GridUserServicesConnector.GetGridUserInfo`
+/// for the `Home*` fields, then `GridServicesConnector.GetRegionByUUID` for
+/// the home region's handle — the two reads `EntityTransferModule.TeleportHome`
+/// makes (1722, 1742), in the pin's order, with the pin's three refusals
+/// (1728, 1738, 1749). A transport failure is [`HomeOutcome::Failed`]: C#
+/// lets the connector's exception kill the script and sends no packet, so
+/// the circuit drops the command without one either. The failed read is
+/// logged at `warn` naming the agent and the read, the way the lane
+/// simulator's region-by-name catch below logs its own, so an outage leaves
+/// a server-log line even though the command carries no packet.
+pub struct GridHomeSource {
+    grid_user: GridUserClient,
+    grid: GridClient,
+}
+
+impl GridHomeSource {
+    pub fn new(config: &RegionConfig) -> Self {
+        Self {
+            grid_user: GridUserClient::new(&config.grid_user_server_uri),
+            grid: GridClient::new(config),
+        }
+    }
+}
+
+impl HomeSource for GridHomeSource {
+    fn home(&self, agent: Uuid) -> Pin<Box<dyn Future<Output = HomeOutcome> + Send + '_>> {
+        Box::pin(async move {
+            let info = match self.grid_user.home(agent).await {
+                Ok(Some(info)) => info,
+                // `uinfo == null` (1723-1729).
+                Ok(None) => return HomeOutcome::NoUser,
+                Err(error) => {
+                    // The connector's exception surfaces where the script
+                    // engine logs it in C#, so name the agent and the read
+                    // here too; the outcome still carries no packet.
+                    tracing::warn!(agent = %agent, "grid user home read failed: {error}");
+                    return HomeOutcome::Failed;
+                }
+            };
+            // `uinfo.HomeRegionID.IsZero()` (1732-1739): the pin's own
+            // missing-object sentence, kept verbatim by the circuit.
+            if info.region_id.is_nil() {
+                return HomeOutcome::NoHomeSet;
+            }
+            let handle = match self
+                .grid
+                .region_handle_by_uuid(Uuid::nil(), info.region_id)
+                .await
+            {
+                // `regionInfo == null` (1742-1750).
+                Ok(Some(handle)) => handle,
+                Ok(None) => return HomeOutcome::NoRegion,
+                Err(error) => {
+                    tracing::warn!(
+                        agent = %agent,
+                        region = %info.region_id,
+                        "grid region-handle read failed: {error}"
+                    );
+                    return HomeOutcome::Failed;
+                }
+            };
+            HomeOutcome::Found(HomeInfo {
+                handle,
+                position: info.position,
+                look_at: info.look_at,
+            })
+        })
     }
 }
 
@@ -2460,6 +2617,371 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        serving.abort();
+    }
+
+    /// `GetGridUserInfo`'s `Home*` read behind `TeleportHome` (1722): the
+    /// form the connector posts, the fields read back out of the map the
+    /// pin's `TryParse` reads (IGridUserService.cs 58-63), and the null leg
+    /// the module answers "Your home region not found" (1728).
+    #[tokio::test]
+    async fn home_reads_the_stored_fields_and_a_miss_is_none() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let mut info = FieldMap::new();
+        info.insert(
+            "HomeRegionID".to_owned(),
+            Field::Str("00000000-0000-4000-8000-000000000003".to_owned()),
+        );
+        info.insert(
+            "HomePosition".to_owned(),
+            Field::Str("<128, 256, 30>".to_owned()),
+        );
+        info.insert("HomeLookAt".to_owned(), Field::Str("<0, 0, 0>".to_owned()));
+        let mut ok = FieldMap::new();
+        ok.insert("result".to_owned(), Field::Map(info));
+        let ok_xml = ferroan_http::build_xml_response(&ok).unwrap();
+        let mut missing = FieldMap::new();
+        missing.insert("result".to_owned(), Field::Str("null".to_owned()));
+        let missing_xml = ferroan_http::build_xml_response(&missing).unwrap();
+        // The `HomeRegionID` cell under the pin's `UUID.TryParse`
+        // (IGridUserService.cs 58-59) in the three spellings that tell the
+        // rule apart: the braced and `urn:uuid:` cells are ones it refuses,
+        // and ASCII space padding is one it trims — the tab probe in
+        // tools/grid-oracle/MysqlCross.cs measures the padding, and a tab
+        // fails like the garbage cell. The same acceptance `image()` reads
+        // the sibling texture cells through.
+        let row_xml = |home_region_id: &str| {
+            let mut info = FieldMap::new();
+            info.insert(
+                "HomeRegionID".to_owned(),
+                Field::Str(home_region_id.to_owned()),
+            );
+            let mut map = FieldMap::new();
+            map.insert("result".to_owned(), Field::Map(info));
+            ferroan_http::build_xml_response(&map).unwrap()
+        };
+        let bodies = Arc::new(Mutex::new(vec![
+            ok_xml,
+            row_xml("{00000000-0000-4000-8000-000000000003}"),
+            row_xml("urn:uuid:00000000-0000-4000-8000-000000000003"),
+            row_xml("  00000000-0000-4000-8000-000000000003  "),
+            missing_xml,
+        ]));
+        let queued = Arc::clone(&bodies);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *recorded.lock().unwrap() = format!("{} {body}", uri.path());
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridUserClient {
+            endpoint: format!("{base}/griduser"),
+        };
+        let agent = Uuid::from_u128(11);
+        let home = client.home(agent).await.unwrap();
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("/griduser "), "{request}");
+        assert!(request.contains(&format!("UserID={agent}")), "{request}");
+        assert!(request.contains("METHOD=getgriduserinfo"), "{request}");
+        let home = home.expect("a home row");
+        assert_eq!(
+            home.region_id,
+            "00000000-0000-4000-8000-000000000003"
+                .parse::<Uuid>()
+                .unwrap()
+        );
+        assert_eq!(home.position, [128., 256., 30.]);
+        assert_eq!(home.look_at, [0.; 3]);
+        // The refused spellings leave the cell at zero — the "Home set not"
+        // leg the module answers (1738).
+        assert_eq!(
+            client.home(agent).await.unwrap().unwrap().region_id,
+            Uuid::nil(),
+            "a braced cell reads zero"
+        );
+        assert_eq!(
+            client.home(agent).await.unwrap().unwrap().region_id,
+            Uuid::nil(),
+            "a `urn:uuid:` cell reads zero"
+        );
+        // The padding is what `UUID.TryParse` trims and what a bare
+        // `Uuid::parse_str` refuses: the padded cell reads with its real
+        // id, and that is the difference between the two rules.
+        assert_eq!(
+            client.home(agent).await.unwrap().unwrap().region_id,
+            "00000000-0000-4000-8000-000000000003"
+                .parse::<Uuid>()
+                .unwrap()
+        );
+        assert!(client.home(agent).await.unwrap().is_none());
+        serving.abort();
+    }
+
+    /// `GetRegionByUUID` behind `TeleportHome`'s home lookup (1742): the form
+    /// the connector posts with the pin's `UUID.Zero` scope, the handle
+    /// packed from `locX`/`locY` (`UIntsToLong`, IGridService.cs 496-499),
+    /// and the miss leg the module answers "Home region not found" (1749). A
+    /// `locX` the constructor's `Convert.ToInt32` throws on is the same miss.
+    #[tokio::test]
+    async fn region_handle_by_uuid_packs_the_handle_and_ignores_a_miss() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let region_id = Uuid::from_u128(7);
+        let mut region = FieldMap::new();
+        region.insert("uuid".to_owned(), Field::Str(region_id.to_string()));
+        region.insert("locX".to_owned(), Field::Str("256".to_owned()));
+        region.insert("locY".to_owned(), Field::Str("512".to_owned()));
+        let mut ok = FieldMap::new();
+        ok.insert("result".to_owned(), Field::Map(region));
+        let ok_xml = ferroan_http::build_xml_response(&ok).unwrap();
+        let mut missing = FieldMap::new();
+        missing.insert("result".to_owned(), Field::Str("null".to_owned()));
+        let missing_xml = ferroan_http::build_xml_response(&missing).unwrap();
+        let mut bad = FieldMap::new();
+        let mut bad_region = FieldMap::new();
+        bad_region.insert("uuid".to_owned(), Field::Str(region_id.to_string()));
+        bad_region.insert("locX".to_owned(), Field::Str("nope".to_owned()));
+        bad.insert("result".to_owned(), Field::Map(bad_region));
+        let bad_xml = ferroan_http::build_xml_response(&bad).unwrap();
+        let bodies = Arc::new(Mutex::new(vec![ok_xml, missing_xml, bad_xml]));
+        let queued = Arc::clone(&bodies);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *recorded.lock().unwrap() = format!("{} {body}", uri.path());
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridClient {
+            endpoint: format!("{base}/grid"),
+        };
+        let scope = Uuid::nil();
+        let handle = client
+            .region_handle_by_uuid(scope, region_id)
+            .await
+            .unwrap();
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("/grid "), "{request}");
+        assert!(request.contains(&format!("SCOPEID={scope}")), "{request}");
+        assert!(
+            request.contains(&format!("REGIONID={region_id}")),
+            "{request}"
+        );
+        assert!(request.contains("METHOD=get_region_by_uuid"), "{request}");
+        let scope_at = request.find("SCOPEID=").unwrap();
+        let region_at = request.find("REGIONID=").unwrap();
+        let method_at = request.find("METHOD=").unwrap();
+        assert!(scope_at < region_at && region_at < method_at);
+        assert_eq!(handle, Some((256u64 << 32) | 512));
+        assert!(
+            client
+                .region_handle_by_uuid(scope, region_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .region_handle_by_uuid(scope, region_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        serving.abort();
+    }
+
+    /// A `MakeWriter` collecting everything the subscriber formats, as
+    /// `terrain_save`'s capture does, so the failed home read's line is an
+    /// observed fact rather than a timing claim.
+    #[derive(Clone)]
+    struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// The pin's three `TeleportHome` refusals and its found answer, mapped
+    /// from the two connector reads (1722-1753): a null user, a zero home
+    /// region, a missing home region, the packed handle, and a failed read —
+    /// the case where C#'s exception kills the script and sends no packet,
+    /// and the one the home read logs.
+    #[tokio::test]
+    async fn grid_home_source_maps_the_pins_three_refusals() {
+        use std::sync::{Arc, Mutex};
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let queued = Arc::clone(&bodies);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *recorded.lock().unwrap() = format!("{} {body}", uri.path());
+            let next = queued.lock().unwrap().remove(0);
+            // The failed read is a non-2xx: `MakeRequest`'s
+            // `EnsureSuccessStatusCode` throws on it, which is the exception
+            // TeleportHome lets kill the script (WebUtil.cs, and this module's
+            // `service_form` note).
+            let status = if next == "error" {
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                axum::http::StatusCode::OK
+            };
+            async move {
+                (
+                    status,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let source = GridHomeSource {
+            grid_user: GridUserClient {
+                endpoint: format!("{base}/griduser"),
+            },
+            grid: GridClient {
+                endpoint: format!("{base}/grid"),
+            },
+        };
+        // This thread's default subscriber, set before the reads run: the
+        // current-thread runtime polls `home` here, so the failed read's
+        // warn! reaches this capture. A thread-local install rather than a
+        // global one, so it stays out of the binary's other tests.
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let capture = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(capture);
+        let agent = Uuid::from_u128(11);
+        let home_id = Uuid::from_u128(3);
+        let user_row = |region: Uuid| {
+            let mut info = FieldMap::new();
+            info.insert("HomeRegionID".to_owned(), Field::Str(region.to_string()));
+            info.insert(
+                "HomePosition".to_owned(),
+                Field::Str("<128, 256, 30>".to_owned()),
+            );
+            info.insert("HomeLookAt".to_owned(), Field::Str("<1, 0, 0>".to_owned()));
+            let mut row = FieldMap::new();
+            row.insert("result".to_owned(), Field::Map(info));
+            ferroan_http::build_xml_response(&row).unwrap()
+        };
+        let null_xml = {
+            let mut null = FieldMap::new();
+            null.insert("result".to_owned(), Field::Str("null".to_owned()));
+            ferroan_http::build_xml_response(&null).unwrap()
+        };
+
+        // No GridUser row: "Your home region not found" (1728).
+        bodies.lock().unwrap().push(null_xml.clone());
+        assert_eq!(source.home(agent).await, HomeOutcome::NoUser);
+
+        // `HomeRegionID.IsZero()`: "Home set not" (1738).
+        bodies.lock().unwrap().push(user_row(Uuid::nil()));
+        assert_eq!(source.home(agent).await, HomeOutcome::NoHomeSet);
+
+        // The home region is not on the grid: "Home region not found" (1749).
+        bodies.lock().unwrap().push(user_row(home_id));
+        bodies.lock().unwrap().push(null_xml);
+        assert_eq!(source.home(agent).await, HomeOutcome::NoRegion);
+
+        // Both reads answer: the packed handle and the stored pose (1753-1754).
+        bodies.lock().unwrap().push(user_row(home_id));
+        let mut region = FieldMap::new();
+        region.insert("locX".to_owned(), Field::Str("256".to_owned()));
+        region.insert("locY".to_owned(), Field::Str("512".to_owned()));
+        let mut row = FieldMap::new();
+        row.insert("result".to_owned(), Field::Map(region));
+        bodies
+            .lock()
+            .unwrap()
+            .push(ferroan_http::build_xml_response(&row).unwrap());
+        assert_eq!(
+            source.home(agent).await,
+            HomeOutcome::Found(HomeInfo {
+                handle: (256u64 << 32) | 512,
+                position: [128., 256., 30.],
+                look_at: [1., 0., 0.],
+            })
+        );
+
+        // A failed read: C# lets the exception kill the script and sends no
+        // packet, so this is the outcome the circuit drops on. The read's
+        // error is logged the way the pin's connector exception surfaces
+        // where the script engine logs it, so an operator-triggered home
+        // teleport that cannot reach the grid leaves this line naming the
+        // agent and the read even though the command carries no packet.
+        bodies.lock().unwrap().push("error".to_owned());
+        assert_eq!(source.home(agent).await, HomeOutcome::Failed);
+        let logged = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            logged.contains("grid user home read failed"),
+            "the failed GridUser home read is logged; captured:\n{logged}"
+        );
+        assert!(
+            logged.contains(&agent.to_string()),
+            "the log line names the agent; captured:\n{logged}"
+        );
+
+        // The second read's transport failure logs its own line: the home
+        // user resolves, the region-handle read does not.
+        bodies.lock().unwrap().push(user_row(home_id));
+        bodies.lock().unwrap().push("error".to_owned());
+        assert_eq!(source.home(agent).await, HomeOutcome::Failed);
+        let logged = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            logged.contains("grid region-handle read failed"),
+            "the failed region-handle read is logged; captured:\n{logged}"
+        );
+
         serving.abort();
     }
 
