@@ -25600,6 +25600,7 @@ mod tests {
     mod health_damage;
     mod http_flag_grammar;
     mod http_post_bound;
+    mod http_post_fanout;
     mod http_pressure;
     mod http_queue_pressure;
     mod http_refusal_pauses;

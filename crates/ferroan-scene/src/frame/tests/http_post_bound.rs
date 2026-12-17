@@ -7,12 +7,17 @@
 //!
 //! The check exists so one over-bound answer reports once for the prim and not
 //! once per script, the shape `script.dataserver-post-bytes`' row states for
-//! the notecard fan-out. **What this test does not reach is that shape.** The
-//! fan-out runs inside `pump_http_response`, which needs a scene holding a
-//! door, a script thread and a prim whose inventory carries LSL items, and no
-//! test in this crate drives one; the once-per-prim property is therefore
-//! argued from the loop's shape and the notecard fan-out's precedent, not
-//! measured. The two caps' own readings are covered at
+//! the notecard fan-out. **This run does not reach that shape**, and the
+//! self-review's check 4 named what followed from the gap: with the once-per-prim
+//! property argued from the loop's shape and the notecard fan-out's precedent and
+//! measured nowhere, a mutant that moved the `refuse` inside the per-item loop or
+//! dropped the check passed the workspace. `http_post_fanout.rs` is the
+//! measurement now — it drives the fan-out through the frame's own pump with a
+//! part whose inventory carries two LSL items, one of them running a script that
+//! says it heard, and counts the readouts: one for the over-bound post, and the
+//! script's say for the post under both caps, which is what keeps the over-bound
+//! post's silence a measurement rather than a rig that never delivers. The two
+//! caps' own readings are covered at
 //! `crates/ferroan-scripting/src/thread.rs`'s tests, which post an id and a
 //! body one byte past each.
 
