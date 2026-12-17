@@ -1156,12 +1156,12 @@ mod tests {
         /// so a loaded host loses a settle rather than the run.
         fn waited_for(
             order: &Arc<Mutex<Vec<&'static str>>>,
-            marker: &str,
+            marker: &'static str,
             bound: Duration,
         ) -> bool {
             let start = Instant::now();
             loop {
-                if lock(order).iter().any(|seen| *seen == marker) {
+                if lock(order).contains(&marker) {
                     return true;
                 }
                 if start.elapsed() >= bound {
