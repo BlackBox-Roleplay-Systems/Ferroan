@@ -7390,10 +7390,24 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
 
+        // A distinct baseline goes back in before the stranger's packet: the
+        // owner's bake leaves the baseline as the live map's copy (flat 18),
+        // so a wrongly admitted stranger bake would install the very same
+        // cells and the hold below would read an admission as a refusal.
+        // With the distinct row installed, an admitted stranger bake replaces
+        // 20.0 with the live map's 18.0 and the hold reddens.
+        let distinct = ferroan_scene::Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]);
+        frame
+            .set_baked_terrain(distinct)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
         // A stranger's packet under the same words: the packet's gate
-        // refuses it (11236) and the baseline stands. Held across a window
-        // rather than read once, as `region_debug_held` holds: the refused
-        // packet could otherwise land behind this read.
+        // refuses it (11236) and the installed row stands. Held across a
+        // window rather than read once, as `region_debug_held` holds: the
+        // refused packet could otherwise land behind this read.
         let stranger = harness.admit_other().await;
         let other = open(&harness, stranger).await;
         movement(&other, stranger, 2).await;
@@ -7412,8 +7426,9 @@ mod tests {
                 .expect("the refused bake leaves the baseline standing");
             assert_eq!(
                 baked.cells(),
-                [18.0; 32 * 32].as_slice(),
-                "a refused bake moves nothing"
+                [20.0; 32 * 32].as_slice(),
+                "a refused bake moves nothing: an admitted stranger's bake \
+                 would replace the installed row with the live map's copy"
             );
             if tokio::time::Instant::now() >= deadline {
                 break;
