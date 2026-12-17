@@ -14,6 +14,14 @@
 // crates/ferroan-scene/src/frame.rs resolves the owner against the stored
 // scene, reads that prim's rows and runs the pin's rule.
 //
+// The marker carries `gate=none`: the body is ungated — it reaches neither
+// the gate nor a helper that does, the pin's comment at 14227 marking the
+// whole inventory family "ungated upstream" — so the generator must not put
+// the bare master-switch test in front of this arm the way it does every
+// other `ossl`-table scene marker (Q530's shape): under `AllowOSFunctions =
+// false` the pin answers the owner, and this row's recording is the pin's
+// side of that stance.
+//
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, scene_text and
@@ -23,7 +31,7 @@
 // binding's row edits no shared Rust file at all: the answer is the frame's
 // handler.
 
-// ferroan-binding id=53500 name=OS_GET_INVENTORY_LAST_OWNER args=s result=key lsl=osGetInventoryLastOwner cfn=os_get_inventory_last_owner tables=ossl scene=read
+// ferroan-binding id=53500 name=OS_GET_INVENTORY_LAST_OWNER args=s result=key lsl=osGetInventoryLastOwner cfn=os_get_inventory_last_owner tables=ossl scene=read gate=none
 
 int os_get_inventory_last_owner(lua_State *L) {
     FerroanSceneArgs args{};

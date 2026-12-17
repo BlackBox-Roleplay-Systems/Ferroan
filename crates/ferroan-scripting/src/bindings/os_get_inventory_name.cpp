@@ -18,6 +18,14 @@
 // 818-853 carries and tests). The task inventory is the script's own prim's
 // (P2.4a2). The frame thread answers this call (D39).
 //
+// The marker carries `gate=none`: the body is ungated — it reaches neither
+// the gate nor a helper that does, the pin's comment at 14227 marking the
+// whole inventory family "ungated upstream" — so the generator must not put
+// the bare master-switch test in front of this arm the way it does every
+// other `ossl`-table scene marker (Q530's shape): under `AllowOSFunctions =
+// false` the pin answers the name, and this row's recording is the pin's
+// side of that stance.
+//
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure and
 // register_scene site in executor.cpp, where FerroanSceneArgs, SceneArena,
@@ -28,7 +36,7 @@
 // binding's row edits no shared Rust file at all: the answer is the frame's
 // handler.
 
-// ferroan-binding id=53502 name=OS_GET_INVENTORY_NAME args=k result=text lsl=osGetInventoryName cfn=os_get_inventory_name tables=ossl scene=read
+// ferroan-binding id=53502 name=OS_GET_INVENTORY_NAME args=k result=text lsl=osGetInventoryName cfn=os_get_inventory_name tables=ossl scene=read gate=none
 
 int os_get_inventory_name(lua_State *L) {
     // The key argument crosses through the arena `scene_key` renders into:
