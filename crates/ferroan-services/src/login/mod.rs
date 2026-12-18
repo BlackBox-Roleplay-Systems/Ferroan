@@ -42,6 +42,13 @@
 //!   (48–77, 84–114) with `Constants.cs` (88–89): the god-kill's POST and its
 //!   `grid_instant_message` field list, which [`god_kill`] writes
 //!   (P1.13b, Q36b).
+//! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (524–628,
+//!   699–914) with `Constants.cs` (109–154), `Culture.cs` (86–89) and
+//!   `Util.cs` (450–453): the inventory gate, the HG suitcase (recorded only,
+//!   P1.14's), the skeleton fetch, the presence `LoginAgent`, the home region
+//!   and the fabricated record, the destination call and its null path, the
+//!   `Godlike` join, `URIRegex`, `FindDestination` and `FindAlternativeRegion`,
+//!   which [`native`]'s continuation holds (P1.13c, Q36c).
 //!
 //! Every reply class the row names is recorded from the pinned classes by
 //! `cargo xtask login generate` into `fixtures/login` and compared here
@@ -58,11 +65,21 @@
 //! against `flow/god-kill-request.xml`, the pin's own POST, and byte for byte
 //! against `flow/god-kill.json`, the same POSTs as the writer emitted them —
 //! the file that fixes the escaping, because a rendering read through a
-//! document decodes a character reference back to the character it names. The row's
-//! admission stops at `LLLoginService.cs` 522 and the pin's does not, so the
-//! nine recorded cases that reach the inventory service are compared against
-//! the recording's prefix and answered with [`Admitted`]; the boundary is
-//! named in `docs/found/Q36b.md` with the rest of what the recording found.
+//! document decodes a character reference back to the character it names.
+//! Q36c moved the admission's boundary from 522 to the launch: [`native`]'s
+//! `admit_inner` now runs the pin's whole `try` block through the `Godlike`
+//! join at 628 and stops there, before the launch (P1.13d's) and the reply
+//! (P1.13f's), so every case the admission answers is compared against the
+//! recording's whole call sequence and reply and not against a prefix. The one
+//! case the pin runs past 628 — `godlike-flag`, whose launch the row does not
+//! port — answers a constructed `LLFailedLoginResponse` with no static name, is
+//! skipped by that comparison and checked in
+//! `the_godlike_join_reaches_the_launch`, which reads the joined flags off the
+//! recording's `CreateAgent` line. The destination decision no `Login` reply
+//! carries is recorded on its own under `fixtures/login/flow/destination.json`
+//! by driving the pin's private `FindDestination` by reflection;
+//! `docs/found/Q36c.md` names the boundary and the rest of what the recording
+//! found.
 //!
 //! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
 //! constructor leaves in the reply object, in the order it fills them, and
@@ -108,8 +125,9 @@ pub use handlers::{Appended, LLLoginHandlers};
 pub use http::LoginHttp;
 pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_osd_map};
 pub use native::{
-    AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Failure, GridUserInfoRow,
-    LLLoginService, LoginStores, RegionRow,
+    AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Decision, Failure, GridUserInfoRow,
+    LLLoginService, LoginStores, RegionRow, TELEPORT_GODLIKE, TELEPORT_VIA_HOME,
+    TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, URI_REGEX,
 };
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};
