@@ -2,10 +2,14 @@
 
 The recording of the Q140 (P3.10b) sculpt JPEG 2000 compare: what the pin's
 CoreJ2K decodes, what `pnj2k` decodes from the same bytes, and the verdict each
-stream draws under the rule [D-Q140](../../docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md)
-records. Both files are recordings and not inputs — no command reads anything
-here to produce a measurement, so a fixture cannot be regenerated against bytes
-the run invented.
+stream draws against the criterion the P3.10b row itself states — the decoded
+samples must match, and a difference blocks the row. No tolerance is applied, so
+a stream that differs is recorded `divergent` with its counts and its maximum as
+the blocking evidence it is, and the summary ends `verdict blocked`;
+[D-Q140](../../docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md) records why
+this item grants no tolerance and what a separate item would need. Both files
+are recordings and not inputs — no command reads anything here to produce a
+measurement, so a fixture cannot be regenerated against bytes the run invented.
 
 Regenerate with:
 
@@ -45,7 +49,7 @@ field may hold a separator. The columns are:
 | `all_match`, `diffs`, `max_abs_delta` | whether the two planes are equal, how many samples differ, and the largest difference |
 | `histogram` | the delta counts, `-1x297 +1x608`, or `-` when nothing differs |
 | `first_diff` | the first differing sample with its pixel, channel, both values and its delta, or `-` |
-| `verdict` | `exact`, `within-tolerance`, or `fails-the-rule` |
+| `verdict` | `exact` when every compared sample matches and `divergent` when any differs — a statement of the row's criterion, not a grade. The signed side counts are not columns: `histogram` already carries them per delta |
 
 ## summary.txt
 
@@ -54,7 +58,9 @@ the `csproj` (so a version bump fails `verify` until it is re-recorded), the
 pattern digest both sides checked before comparing anything, one line per preset
 carrying the oracle's own `plane_equals_raw` and `diff_from_source` readings, the
 stock totals with their denominators, the strict-parse, warning and reach counts
-over all 54 streams, and the verdict.
+over all 54 streams, the criterion the row states and the absence of any
+tolerance, the divergent-stream count, and the verdict, which is `blocked` for as
+long as any stream diverges and `exact` only when none does.
 
 ## What is not here
 

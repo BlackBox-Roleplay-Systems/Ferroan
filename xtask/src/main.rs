@@ -249,8 +249,11 @@
 //! (P3.10b). It builds `tools/sculpt-j2k-oracle`, which cold-decodes with the
 //! pin's CoreJ2K through the `Meshmerizer.cs` 669-684 path, decodes the same
 //! bytes here with `pnj2k`, and compares the two full RGB planes sample for
-//! sample under the rule D-Q140 records: lossless exact, lossy every sample
-//! within plus or minus 1, with the measured maximum recorded. The three preset
+//! sample against the criterion the P3.10b row itself states: the decoded
+//! samples must match, and a difference blocks the row. No tolerance is applied.
+//! A stream that differs on any sample is recorded as divergent with its signed
+//! counts and its measured maximum, which is the blocking evidence, and the
+//! summary's last line says `blocked` rather than grading it. The three preset
 //! codestreams are the oracle's encode of the repository's standard 64x64
 //! sculpt pattern; the other set is the pin's 51 stock `TexturesAssetSet`
 //! textures, read from the checkout and never copied. It writes or checks

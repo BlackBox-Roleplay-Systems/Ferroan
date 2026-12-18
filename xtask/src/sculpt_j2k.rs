@@ -8,13 +8,16 @@
 //! own CoreJ2K through the `Meshmerizer.cs` 669-684 cold-cache path, and decodes
 //! the same bytes here with `pnj2k` 0.3.0, the codec D159 chose
 //! (`docs/decisions/D159-the-jpeg-2000-codec.md`). It compares the two full RGB
-//! planes sample for sample and judges them by the rule D-Q140 records
-//! (`docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md`): a lossless
-//! (reversible 5/3) stream passes only on zero differing samples, and a lossy
-//! (irreversible 9/7) stream passes when every decoded sample differs by at most
-//! [`TOLERANCE`], with the measured maximum recorded beside it. A stream that
-//! breaks the rule fails the command, so `verify` cannot pass on a measurement
-//! the decision does not cover.
+//! planes sample for sample against the criterion the P3.10b row itself states:
+//! the decoded samples must match, and a difference blocks the row until a
+//! decoder matches. No tolerance is applied here. A stream whose samples differ
+//! is recorded as divergent with its signed counts, its histogram and its
+//! maximum, so the recording carries the blocking evidence instead of a verdict
+//! this item could not grant itself, and the summary says `blocked`. Whether a
+//! measured divergence of one sample is tolerable is a change to that criterion
+//! and belongs to a separate item, approved separately, with a committed artifact
+//! of the approval;
+//! `docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md` records what it needs.
 //!
 //! Two stream sets are compared. The three preset codestreams are not in the
 //! pin: the oracle encodes the repository's standard 64x64 sculpt pattern under
@@ -90,10 +93,13 @@ const MAX_STOCK_FILES: usize = 512;
 /// bounded: a 1x16,777,216 declaration allocates what 4096x4096 does.
 const MAX_CANVAS_SAMPLES: u64 = 4096 * 4096;
 
-/// The tolerance D-Q140 records for a lossy stream: no decoded sample may
-/// differ from CoreJ2K's by more than this. A lossless stream allows no
-/// difference at all, whatever the measurement says.
-const TOLERANCE: i64 = 1;
+// No tolerance is applied. The P3.10b row's own criterion is that the decoded
+// pixels match, and "if the pixels differ, the row blocks until a decoder
+// matches"; whether a measured divergence of one sample is tolerable is a
+// change to that criterion, and a change to a row's criterion is not this
+// item's to make from inside the item. The measurement is recorded as the
+// blocking evidence it is, and docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md
+// records what a separate, separately approved item would need.
 
 const RESULTS: &str = "results.tsv";
 const SUMMARY: &str = "summary.txt";
@@ -108,10 +114,10 @@ macro_rules! record {
     };
 }
 
-/// The three verdicts a row can carry.
+/// The two verdicts a row can carry. A row whose samples differ is divergent,
+/// which is what the P3.10b row blocks on; nothing here grades it as a pass.
 const VERDICT_EXACT: &str = "exact";
-const VERDICT_TOLERATED: &str = "within-tolerance";
-const VERDICT_FAILS: &str = "fails-the-rule";
+const VERDICT_DIVERGENT: &str = "divergent";
 
 pub fn generate() -> ExitCode {
     run(true)
@@ -185,14 +191,15 @@ fn inner(writing: bool) -> Result<(), String> {
     }
 
     // The preset's class is cross-checked against the encoder preset that wrote
-    // it, which comes from the C# side and not from `pnj2k`: D-Q140 reserves
-    // exactness for a lossless stream, so a decoder reading a reversible
-    // transform as irreversible would have to fail here rather than score that
-    // stream under the tolerance. The stock textures have no encoder name to
-    // check against; their class is pinned by the fixture's own `lossless`
-    // column, so a decoder change fails `verify`, and the direction that risk
-    // runs in is the strict one — a lossy stream read as lossless has to match
-    // on every sample, which cannot pass.
+    // it, which comes from the C# side and not from `pnj2k`: the row compares one
+    // lossless and one lossy sculpt, so a stream carrying the wrong class would
+    // be recorded against the wrong expectation, and a decoder reading a
+    // reversible transform as irreversible fails here rather than in the fixture.
+    // The stock textures have no encoder name to check against; their class is
+    // pinned by the fixture's own `lossless` column, so a decoder change fails
+    // `verify`. The direction that risk runs in is the strict one: a stream read
+    // as the wrong class keeps its measured counts and moves in verdict, because
+    // only zero differing samples is exact.
     for row in rows.iter().filter(|row| row.set == "preset") {
         let named_lossless = row.name == "lossless";
         if row.lossless != named_lossless {
@@ -242,30 +249,14 @@ fn inner(writing: bool) -> Result<(), String> {
         ));
     }
 
-    // The rule first: a measurement the decision does not cover is a failure,
-    // and `generate` refuses to record one.
-    let mut failures = Vec::new();
-    for row in &rows {
-        if row.verdict == VERDICT_FAILS {
-            failures.push(format!(
-                "{}: {} differing samples, maximum {}",
-                row.name, row.diffs, row.max_abs_delta
-            ));
-        }
-    }
-    if !failures.is_empty() {
-        return Err(format!(
-            "{} of {} streams break the D-Q140 rule ({}): {}",
-            failures.len(),
-            rows.len(),
-            if TOLERANCE == 1 {
-                "a lossy stream passes at plus or minus 1 per sample"
-            } else {
-                "see D-Q140"
-            },
-            failures.join("; ")
-        ));
-    }
+    // There is no rule gate here any more, and that is the point rather than an
+    // omission: the row's criterion is that the pixels match, a measured
+    // divergence does not meet it, and what a divergence means for the row is
+    // for the row's owner to decide. So a divergent stream is recorded, with
+    // its counts and its maximum, as the blocking evidence, and the summary
+    // says `blocked` instead of grading it. What still refuses a recording is
+    // anything that would make the measurement itself wrong: a stream that did
+    // not decode to a complete reach, above, and the size ceilings before it.
 
     let results = results_tsv(&rows)?;
     let summary = summary_text(&revision, &root, &presets_text, &own_sha, &rows)?;
@@ -417,6 +408,12 @@ struct Row {
     diffs: usize,
     max_abs_delta: i64,
     histogram: String,
+    /// The signed sides of [`Self::histogram`], carried as numbers from
+    /// [`measure`] because the headline totals are built from them. They are
+    /// not columns: [`Self::histogram`] already records the same counts per
+    /// delta, and the fixture's shape stays as the recording's readers know it.
+    negative: usize,
+    positive: usize,
     first_diff: String,
     verdict: String,
 }
@@ -495,11 +492,7 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
     }
 
     let measurement = measure(&pj_rgb, &cs_rgb, info.width);
-    let verdict = rule_verdict(
-        measurement.diffs,
-        info.reversible,
-        measurement.max_abs_delta,
-    );
+    let verdict = pixel_verdict(measurement.diffs);
 
     Ok(Row {
         set,
@@ -521,6 +514,8 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         all_match: measurement.diffs == 0,
         diffs: measurement.diffs,
         max_abs_delta: measurement.max_abs_delta,
+        negative: measurement.negative,
+        positive: measurement.positive,
         histogram: measurement.histogram,
         first_diff: measurement.first_diff,
         verdict: verdict.to_owned(),
@@ -533,6 +528,15 @@ struct Measurement {
     diffs: usize,
     max_abs_delta: i64,
     histogram: String,
+    /// How many differing samples `pnj2k` read below and above CoreJ2K's.
+    /// Numbers carried out of the walk rather than read back out of
+    /// [`Self::histogram`]: the headline totals the recording quotes are built
+    /// from them, and a histogram string that stopped parsing would otherwise
+    /// drop those samples from a total silently and then reproduce the wrong
+    /// total byte for byte, because `verify` re-runs this same code. A sample
+    /// counts on exactly one side, so the two sum to [`Self::diffs`].
+    negative: usize,
+    positive: usize,
     first_diff: String,
 }
 
@@ -587,30 +591,44 @@ fn measure(pj_rgb: &[u8], cs_rgb: &[u8], width: u32) -> Measurement {
         }
     };
 
+    // The signed sides of the same histogram, as numbers. `delta` is only ever
+    // recorded for a pair of samples that differ, so it is never zero and the
+    // two counts partition `diffs`.
+    let negative = hist
+        .iter()
+        .filter(|(delta, _)| **delta < 0)
+        .map(|(_, count)| *count)
+        .sum();
+    let positive = hist
+        .iter()
+        .filter(|(delta, _)| **delta > 0)
+        .map(|(_, count)| *count)
+        .sum();
+
     Measurement {
         diffs,
         max_abs_delta,
         histogram,
+        negative,
+        positive,
         first_diff,
     }
 }
 
-/// D-Q140's rule as a function of the measurement, and pure so the rule the row
-/// closes on is tested where the test suite runs. `cargo xtask sculpt-j2k
-/// verify` needs the .NET SDK and the pinned checkout and is not part of
-/// `cargo xtask check`, so without this the rule would have no witness in CI:
-/// raising [`TOLERANCE`], or reading a lossless stream as lossy, would leave
-/// `cargo test` green while every recorded verdict changed.
-fn rule_verdict(diffs: usize, lossless: bool, max_abs_delta: i64) -> &'static str {
+/// The verdict one stream's measurement carries, as a pure function of the
+/// differing-sample count so the criterion the row states is tested where the
+/// test suite runs: `cargo xtask sculpt-j2k verify` needs the .NET SDK and the
+/// pinned checkout and is not part of `cargo xtask check`, so without this a
+/// change to the criterion would leave `cargo test` green while every recorded
+/// verdict changed. The row's criterion is that the decoded samples match, so a
+/// stream that differs is divergent whatever the lossless flag or the maximum
+/// says, and both ride along in the row as the measurement of how far it
+/// diverges.
+fn pixel_verdict(diffs: usize) -> &'static str {
     if diffs == 0 {
         VERDICT_EXACT
-    } else if lossless {
-        // A lossless stream is exact or it fails; no tolerance reaches it.
-        VERDICT_FAILS
-    } else if max_abs_delta <= TOLERANCE {
-        VERDICT_TOLERATED
     } else {
-        VERDICT_FAILS
+        VERDICT_DIVERGENT
     }
 }
 
@@ -857,17 +875,19 @@ fn summary_text(
     let lossy_diffs: usize = lossy.iter().map(|row| row.diffs).sum();
     let lossy_samples: usize = lossy.iter().map(|row| row.samples).sum();
     let max_delta = rows.iter().map(|row| row.max_abs_delta).max().unwrap_or(0);
-    let negative = rows
+    // The signed totals come from the numbers `measure` carried out, not from a
+    // re-read of the histogram strings: a part that stopped parsing would
+    // otherwise drop samples from a total silently and `verify` would then
+    // reproduce the wrong total byte for byte.
+    let negative = rows.iter().map(|row| row.negative).sum::<usize>();
+    let positive = rows.iter().map(|row| row.positive).sum::<usize>();
+    let divergent = rows
         .iter()
-        .map(|row| count_of(&row.histogram, '-'))
-        .sum::<usize>();
-    let positive = rows
-        .iter()
-        .map(|row| count_of(&row.histogram, '+'))
-        .sum::<usize>();
+        .filter(|row| row.verdict == VERDICT_DIVERGENT)
+        .count();
 
     let mut out = String::new();
-    record!(out, "format 1\n")?;
+    record!(out, "format 2\n")?;
     record!(out, "revision {revision}\n")?;
     record!(
         out,
@@ -879,7 +899,11 @@ fn summary_text(
     )?;
     record!(
         out,
-        "rule D-Q140: lossless exact, lossy every sample within {TOLERANCE}\n"
+        "criterion P3.10b: the decoded samples must match, and a difference blocks the row\n"
+    )?;
+    record!(
+        out,
+        "tolerance none: a separate item must land one with a committed approval artifact\n"
     )?;
     record!(
         out,
@@ -976,7 +1000,16 @@ fn summary_text(
         "reach_incomplete {}\n",
         rows.iter().filter(|row| !row.reach_complete).count()
     )?;
-    record!(out, "verdict pass\n")?;
+    record!(out, "divergent_streams {divergent} of {}\n", rows.len())?;
+    if divergent == 0 {
+        record!(out, "verdict exact\n")?;
+    } else {
+        // The row's own criterion: the pixels differ, so the row blocks until a
+        // decoder matches. The per-stream counts, the histogram and the maximum
+        // recorded above are the evidence it blocks on, and no line here grades
+        // that divergence as a pass.
+        record!(out, "verdict blocked\n")?;
+    }
     Ok(out)
 }
 
@@ -1001,25 +1034,6 @@ fn preset_field(text: &str, case: &str, key: &str) -> Result<String, String> {
     Err(format!(
         "the oracle's summary holds no {key} line for case {case}"
     ))
-}
-
-/// Count how many samples a histogram's `+` or `-` side holds.
-fn count_of(histogram: &str, sign: char) -> usize {
-    let mut total = 0;
-    for part in histogram.split(' ') {
-        if part == "-" {
-            continue;
-        }
-        let Some((delta, count)) = part.split_once('x') else {
-            continue;
-        };
-        if delta.starts_with(sign)
-            && let Ok(count) = count.parse::<usize>()
-        {
-            total += count;
-        }
-    }
-    total
 }
 
 /// The package version the project file names, so the fixture records the
@@ -1111,29 +1125,25 @@ mod tests {
         assert_eq!(canvas(4096, 4096, "edge.j2c").unwrap(), MAX_CANVAS_SAMPLES);
     }
 
-    /// D-Q140's rule at the three boundaries the closure turns on. The counts are
-    /// the recorded set's own — the lossless preset's 0, `ForBalanced`'s 1223,
-    /// `ForHighQuality`'s 1582 and the stock set's 905 — so the rule is tested
-    /// against the measurement the fixture commits and not against a made-up one.
-    /// Raising [`TOLERANCE`] reddens the delta-2 cases and inverting the lossless
-    /// class reddens the one-differing-sample case, which is the pair of changes
+    /// The verdict one stream's measurement carries, at the boundary the row's
+    /// criterion turns on: zero differing samples is exact and any other count is
+    /// divergent, on either class. The counts are the recorded set's own — the
+    /// lossless preset's 0, `ForBalanced`'s 1223, `ForHighQuality`'s 1582 and the
+    /// stock set's 905 — so the criterion is tested against the measurement the
+    /// fixture commits and not against a made-up one. A lossy stream that differs
+    /// by one sample diverges like any other, which is the change
     /// `cargo xtask sculpt-j2k verify` cannot show, because it needs the .NET SDK
     /// and the pin and is not part of `cargo xtask check`.
     #[test]
-    fn the_rule_is_exact_lossless_and_one_sample_lossy() {
-        // Exact: zero differing samples, on either class.
-        assert_eq!(rule_verdict(0, true, 0), VERDICT_EXACT);
-        assert_eq!(rule_verdict(0, false, 0), VERDICT_EXACT);
-        // A lossless stream is exact or it fails, however small the difference.
-        assert_eq!(rule_verdict(1, true, 1), VERDICT_FAILS);
-        assert_eq!(rule_verdict(1223, true, 1), VERDICT_FAILS);
-        // A lossy stream passes at plus or minus one.
-        assert_eq!(rule_verdict(1223, false, 1), VERDICT_TOLERATED);
-        assert_eq!(rule_verdict(1582, false, 1), VERDICT_TOLERATED);
-        assert_eq!(rule_verdict(905, false, 1), VERDICT_TOLERATED);
-        // And fails one sample past the tolerance.
-        assert_eq!(rule_verdict(1, false, 2), VERDICT_FAILS);
-        assert_eq!(rule_verdict(905, false, 2), VERDICT_FAILS);
+    fn the_verdict_is_exact_only_at_zero_differing_samples() {
+        assert_eq!(pixel_verdict(0), VERDICT_EXACT);
+        // One differing sample diverges, however small the difference is.
+        assert_eq!(pixel_verdict(1), VERDICT_DIVERGENT);
+        assert_eq!(pixel_verdict(2), VERDICT_DIVERGENT);
+        // The recorded set's own counts.
+        assert_eq!(pixel_verdict(905), VERDICT_DIVERGENT);
+        assert_eq!(pixel_verdict(1223), VERDICT_DIVERGENT);
+        assert_eq!(pixel_verdict(1582), VERDICT_DIVERGENT);
     }
 
     /// `drop_alpha` keeps three of every four samples for a four-component plane
@@ -1207,13 +1217,18 @@ mod tests {
         // pixel 6, x 2, y 1, R, one below.
         corej2k[23] = 200;
         pnj2k[23] = 198;
-        // pixel 7, x 3, y 1, B, two below — past the tolerance.
+        // pixel 7, x 3, y 1, B, two below — the widest difference in the set.
 
         let measured = measure(&pnj2k, &corej2k, 4);
         assert_eq!(measured.diffs, 4);
         assert_eq!(measured.max_abs_delta, 2);
         // Grouped by delta and ordered by it: -2 once, -1 twice, +1 once.
         assert_eq!(measured.histogram, "-2x1 -1x2 +1x1");
+        // The same counts as numbers, which is what the headline totals are built
+        // from: three below and one above, partitioning the four differences.
+        assert_eq!(measured.negative, 3);
+        assert_eq!(measured.positive, 1);
+        assert_eq!(measured.negative + measured.positive, measured.diffs);
         assert_eq!(
             measured.first_diff,
             "sample 13 (x 0, y 1, G): CoreJ2K 0 pnj2k 1 delta +1"
@@ -1238,5 +1253,51 @@ mod tests {
         assert_eq!(same.max_abs_delta, 0);
         assert_eq!(same.histogram, "-");
         assert_eq!(same.first_diff, "-");
+        assert_eq!(same.negative, 0);
+        assert_eq!(same.positive, 0);
+    }
+
+    /// The signed counts the headline totals are built from, over the histogram
+    /// shapes the committed fixture records. The totals used to be re-read out of
+    /// the histogram string, so a part that stopped parsing was skipped and the
+    /// total came out low with nothing left to show it — and `verify`, re-running
+    /// the same walk, would have reproduced the low total byte for byte. These
+    /// are the recorded shapes measured as numbers, and the two sides must
+    /// partition the differences.
+    #[test]
+    fn the_signed_counts_partition_the_differences() {
+        // The recorded set's own shape, `ForBalanced`'s "-1x632 +1x591".
+        let corej2k = vec![100u8; 12_288];
+        let mut pnj2k = corej2k.clone();
+        for value in pnj2k.iter_mut().take(632) {
+            *value = 99;
+        }
+        for value in pnj2k.iter_mut().skip(632).take(1_223 - 632) {
+            *value = 101;
+        }
+        let balanced = measure(&pnj2k, &corej2k, 64);
+        assert_eq!(balanced.histogram, "-1x632 +1x591");
+        assert_eq!(balanced.diffs, 1_223);
+        assert_eq!(balanced.max_abs_delta, 1);
+        assert_eq!(balanced.negative, 632);
+        assert_eq!(balanced.positive, 591);
+        assert_eq!(balanced.negative + balanced.positive, balanced.diffs);
+
+        // One side only, where a re-parse keyed on a sign could drop the other.
+        let mut below = vec![100u8; 24];
+        let source = below.clone();
+        below[7] = 98;
+        let one_side = measure(&below, &source, 4);
+        assert_eq!(one_side.histogram, "-2x1");
+        assert_eq!(one_side.negative, 1);
+        assert_eq!(one_side.positive, 0);
+        assert_eq!(one_side.negative + one_side.positive, one_side.diffs);
+
+        // The shape a stream that matches on every sample records.
+        let same = measure(&corej2k, &corej2k, 64);
+        assert_eq!(same.histogram, "-");
+        assert_eq!(same.negative, 0);
+        assert_eq!(same.positive, 0);
+        assert_eq!(same.negative + same.positive, same.diffs);
     }
 }

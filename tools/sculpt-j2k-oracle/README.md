@@ -105,15 +105,19 @@ file.
 
 ## The verdict
 
-The rule is [D-Q140](../../docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md),
-which amends D159's comparison rule for lossy sculpt streams: a lossless
-(reversible 5/3) stream passes only on zero differing samples, and a lossy
-(irreversible 9/7) stream passes when every decoded sample differs by at most 1,
-with the measured maximum recorded beside it. Which of the two a stream is comes
-from the codestream itself (`pnj2k`'s `Info::reversible`, the SPCod
-transformation), never from the preset's name. A stream that breaks the rule
-fails the command, so `verify` cannot pass on a measurement the decision does not
-cover, and `generate` refuses to record one.
+The criterion is the one the P3.10b row itself states: the decoded samples must
+match, and "if the pixels differ, the row blocks until a decoder matches". No
+tolerance is applied by this tool, on either class. A stream that matches on
+every sample is recorded `exact`; a stream that differs on any sample is
+recorded `divergent` together with its differing-sample count, its signed
+histogram and its measured maximum, and the summary's last line says `blocked`
+rather than grading the divergence. Which class a stream is comes from the
+codestream itself (`pnj2k`'s `Info::reversible`, the SPCod transformation), never
+from the preset's name, and the class rides in the row's own `lossless` column.
+Whether a measured divergence of one sample is tolerable is a change to that
+criterion, and [D-Q140](../../docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md)
+records why this item does not make it and what a separate, separately approved
+item would need to.
 
 ## What it does not settle
 
