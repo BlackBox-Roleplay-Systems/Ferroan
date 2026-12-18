@@ -1689,6 +1689,21 @@ impl State {
                     }
                     encode_payload(&stamped)?
                 }
+                // `SendParcelMediaUpdate` (Q661) writes the packet with
+                // `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 13096), and the template marks 420
+                // `Unencoded` (`message_template.msg` 8991). The pin's own
+                // packet class sets `Header.Reliable` and leaves `Zerocoded`
+                // clear, so `encode_payload`'s two rules give the wire's bytes
+                // as they do for `EstateCovenantReply` above; the captured
+                // datagram in `fixtures/parcel-media` carries the `0x40`
+                // reliable flag and no zero coding. Neither packet carries an
+                // `AgentData`, so there is no session to stamp.
+                AvatarPacket::ParcelMediaUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendParcelMediaCommand` (Q661) is the same shape: the `Task`
+                // category (13078), 419 marked `Unencoded` (8978), the packet
+                // class reliable and not zero-coded.
+                AvatarPacket::ParcelMediaCommandMessage(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {

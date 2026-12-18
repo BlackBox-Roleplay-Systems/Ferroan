@@ -67,6 +67,30 @@ pub enum TerrainError {
     /// failure here is Ferroan's own and has no counterpart at the pin.
     #[error("terrain image could not be encoded: {0}")]
     ImageEncode(String),
+    /// A `.ter` body that ended mid-chunk, mid-`ALTW` or with no `ALTW` at
+    /// all. The pin's `BinaryReader` throws `EndOfStreamException` there
+    /// (`Terragen.cs` 194-205: the typed reads throw, and the loop at a true
+    /// end of file reads a zero-byte tag that falls to the default arm's
+    /// `ReadInt32`), and the fixture records both throws.
+    #[error("terrain Terragen body ended before the loader did")]
+    TerragenTruncated,
+    /// An edge a `.ter` body declares outside 16..=4096, refused before the
+    /// cell buffer is allocated and reported through `terrain.terragen-edge`.
+    /// The pin answers these bodies with its own throws — an edge under the
+    /// floor throws `IndexOutOfRangeException` on the first cell, because
+    /// `TerrainData` sizes its taint array `SizeX / 16 * SizeY / 16` words and
+    /// answers zero under the floor, and a negative edge throws
+    /// `OverflowException` in the array construction — or, for a zero edge,
+    /// with an empty channel; the fixture records which.
+    #[error("terrain Terragen edge is outside 16..=4096")]
+    TerragenEdge,
+    /// A value the pin's `Convert.ToInt16` refuses in `SaveStream`
+    /// (`Terragen.cs` 279, 280 and 296): a scale, a base, a width or a
+    /// non-finite elevation outside `Int16` after its half-to-even rounding.
+    /// The pin throws `OverflowException` there, measured on net10.0 for NaN,
+    /// both infinities and 40000; the payload names the value that crossed.
+    #[error("terrain Terragen save: {0} is outside Int16")]
+    TerragenRange(String),
     /// The region ini's OSSL gate could not be read: `AllowOSFunctions` or
     /// `PermissionErrorToOwner` is neither `true` nor `false`. The pin's
     /// `PhloxEngine.Initialise` throws there, and the region does not start.
