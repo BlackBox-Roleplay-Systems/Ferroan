@@ -990,7 +990,10 @@ fn parse_ipv4_legacy(text: &str) -> Option<Ipv4Addr> {
 
 /// `Path.GetFullPath` (791, 793): the absolute path with `.` dropped and `..`
 /// resolved lexically, clamped at the root — the probes confirmed `/..` is `/`
-/// and a relative path resolves against the working directory. One difference
+/// and a relative path resolves against the working directory. The Windows
+/// drive and UNC prefix survives the walk: a first port here rebuilt the path
+/// from the root separator alone, which turned `D:\a\b` into `\a\b` and failed
+/// the working-directory join on the windows-latest CI job. One difference
 /// the probes recorded and this does not carry: .NET keeps a single trailing
 /// separator (`/base/` stays `/base/`), which no comparison in this flow reads.
 fn get_full_path(path: &Path) -> PathBuf {
@@ -1000,10 +1003,15 @@ fn get_full_path(path: &Path) -> PathBuf {
         std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
     };
     let mut parts: Vec<std::ffi::OsString> = Vec::new();
+    let mut prefix: Option<std::ffi::OsString> = None;
     let mut rooted = false;
     for component in absolute.components() {
         match component {
-            Component::RootDir | Component::Prefix(_) => rooted = true,
+            Component::Prefix(component) => {
+                prefix = Some(component.as_os_str().to_os_string());
+                rooted = true;
+            }
+            Component::RootDir => rooted = true,
             Component::CurDir => {}
             Component::ParentDir => {
                 parts.pop();
@@ -1011,10 +1019,21 @@ fn get_full_path(path: &Path) -> PathBuf {
             other => parts.push(other.as_os_str().to_owned()),
         }
     }
-    let mut out = PathBuf::new();
-    if rooted {
-        out.push(Component::RootDir.as_os_str());
-    }
+    // As `normalize_dots` in `crates/ferroan-config/src/load.rs`: the root
+    // separator joins the prefix as text, because pushing it with
+    // `PathBuf::push` does not sit well against a drive prefix on Windows —
+    // this keeps `C:\foo\..\bar` on `C:`.
+    let mut out = if let Some(prefix) = prefix {
+        let mut text = prefix;
+        if rooted {
+            text.push(std::path::MAIN_SEPARATOR_STR);
+        }
+        PathBuf::from(text)
+    } else if rooted {
+        PathBuf::from(std::path::MAIN_SEPARATOR_STR)
+    } else {
+        PathBuf::new()
+    };
     for part in &parts {
         out.push(part);
     }
@@ -1364,6 +1383,21 @@ mod tests {
         assert_eq!(get_full_path(Path::new("/base")), Path::new("/base"));
         let cwd = std::env::current_dir().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(get_full_path(Path::new("a/b/../..")), cwd);
+    }
+
+    /// The drive prefix survives the lexical walk and the clamp: `D:\a\b`
+    /// resolves on `D:`, not on the bare root the first port rebuilt. These
+    /// paths only exist on Windows, where `Component::Prefix` does; on the
+    /// other two targets this test compiles to nothing.
+    #[cfg(windows)]
+    #[test]
+    fn the_full_path_keeps_the_drive_prefix_and_clamps_at_it() {
+        assert_eq!(
+            get_full_path(Path::new("D:\\a\\b\\..\\c.ini")),
+            Path::new("D:\\a\\c.ini")
+        );
+        assert_eq!(get_full_path(Path::new("D:\\base")), Path::new("D:\\base"));
+        assert_eq!(get_full_path(Path::new("D:\\..")), Path::new("D:\\"));
     }
 
     /// The `region_file` branch: inside passes, an escape fails, the sibling
