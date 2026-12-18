@@ -805,6 +805,7 @@ pub(crate) mod bound_series {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lane::{Lane, LaneClock, LaneCore, LaneMode, LanePark};
 
     /// A door over fixed answers, for the body tests.
     struct FixedDoor {
@@ -1304,6 +1305,356 @@ mod tests {
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
         assert!(door.taken().is_empty());
         assert_eq!(asks(&ask), 1, "resolved once, sent nothing");
+    }
+
+    /// The lane entries the marker scan generated for the C side, read off the
+    /// shipped include and not retyped: `(table, LSL name, short name)` per
+    /// `register_lane` line of the `FERROAN_LANE_ENTRIES` list. The list is the
+    /// only thing that puts the three calls in a script's table, the name it
+    /// writes is the closure's upvalue, and the upvalue is the name
+    /// [`Lane::defer`](crate::lane) looks a body up by on the script thread.
+    fn generated_lane_entries() -> Vec<(String, String, String)> {
+        let include = std::fs::read_to_string(format!("{}/ferroan_bindings.inc", env!("OUT_DIR")))
+            .unwrap_or_else(|error| panic!("the build wrote no ferroan_bindings.inc: {error}"));
+        let mut entries = Vec::new();
+        let mut inside = false;
+        for line in include.lines() {
+            let line = line.strip_suffix('\\').unwrap_or(line).trim();
+            if line.starts_with("#define FERROAN_LANE_ENTRIES(L)") {
+                inside = true;
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some(call) = line.strip_prefix("register_lane((L), ") else {
+                break;
+            };
+            // `"table", "lsl name", "short"`: every other field is the separator.
+            let quoted: Vec<&str> = call.split('"').skip(1).step_by(2).collect();
+            assert_eq!(
+                quoted.len(),
+                3,
+                "a generated lane line does not carry its table, its LSL name and its \
+                 short name: {line}"
+            );
+            entries.push((
+                quoted[0].to_owned(),
+                quoted[1].to_owned(),
+                quoted[2].to_owned(),
+            ));
+        }
+        entries
+    }
+
+    /// The `(id, LSL name, lane, arguments)` the shipped binding files declare,
+    /// in id order, read off the disk beside the include above.
+    fn shipped_lane_markers() -> Vec<(i64, String, String, String)> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bindings");
+        let reading = std::fs::read_dir(&dir)
+            .unwrap_or_else(|error| panic!("cannot read the bindings directory: {error}"));
+        let mut paths: Vec<std::path::PathBuf> = reading
+            .map(|entry| {
+                entry
+                    .map(|found| found.path())
+                    .unwrap_or_else(|error| panic!("the bindings directory lists badly: {error}"))
+            })
+            .collect();
+        paths.sort();
+        let mut found = Vec::new();
+        for path in paths {
+            if path.extension().and_then(|ext| ext.to_str()) != Some("cpp") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+            for line in text.lines() {
+                let Some(rest) = line.trim_start().strip_prefix("// ferroan-binding id=") else {
+                    continue;
+                };
+                let mut fields = rest.split_whitespace();
+                let id: i64 = fields
+                    .next()
+                    .and_then(|token| token.parse().ok())
+                    .unwrap_or_else(|| panic!("a binding marker's id is not a number: {line}"));
+                let mut lsl = None;
+                let mut lane = None;
+                let mut args = None;
+                for field in fields {
+                    if let Some(value) = field.strip_prefix("lsl=") {
+                        lsl = Some(value.to_owned());
+                    }
+                    if let Some(value) = field.strip_prefix("lane=") {
+                        lane = Some(value.to_owned());
+                    }
+                    if let Some(value) = field.strip_prefix("args=") {
+                        args = Some(value.to_owned());
+                    }
+                }
+                // A lane marker and nothing else: the scene and pure markers carry
+                // no `lane=` key, and the parser refuses one that does.
+                let Some(lane) = lane else { continue };
+                found.push((
+                    id,
+                    lsl.unwrap_or_else(|| panic!("the lane marker {id} names no LSL function")),
+                    lane,
+                    args.unwrap_or_else(|| panic!("the lane marker {id} declares no arguments")),
+                ));
+            }
+        }
+        found.sort_by_key(|(id, _, _, _)| *id);
+        found
+    }
+
+    /// The three calls the scan generates are the three a session registers: by
+    /// name, on both tables, at the lane each marker declares, and with the
+    /// short name the hand-written lane lines use.
+    ///
+    /// The two sides are written in two languages and meet in one string. A
+    /// marker's `lsl` gains an `ll` in the generator and becomes the closure's
+    /// upvalue; the upvalue is the key [`Lane::defer`] looks a body up by; and
+    /// `email_registrations` is what installs the body under that key. Nothing
+    /// else in the tree compares the three. A marker renamed `lsl=Mail` would
+    /// generate `llMail`, compile, link and register cleanly, and fault every
+    /// script that called `llEmail` with the lane's own "no service body is
+    /// registered" — as would a key renamed here, a `lane=` moved off the shim
+    /// the registration's kind cites, or a short name that no longer matches the
+    /// table field the script calls.
+    #[test]
+    fn the_generated_lane_entries_are_the_names_and_kinds_the_registrations_use() {
+        let generated = generated_lane_entries();
+        assert!(
+            !generated.is_empty(),
+            "the scan generated no lane entry, so this test would compare nothing"
+        );
+        let mut names: Vec<&str> = generated.iter().map(|(_, name, _)| name.as_str()).collect();
+        names.sort();
+        names.dedup();
+
+        let registrations = email_registrations(
+            SendDoor::new(true) as Arc<dyn ServiceDoor>,
+            Some(Arc::new(FixedAsk(Some(facts()))) as Arc<dyn PartFactsAsk>),
+        );
+        let mut keys: Vec<&str> = registrations.iter().map(|(key, _)| key.as_str()).collect();
+        keys.sort();
+        assert_eq!(
+            names,
+            keys,
+            "the scan generates {} and a session registers {}, so a call to the difference \
+             resolves no body",
+            names.join(", "),
+            keys.join(", ")
+        );
+
+        // Both tables carry every entry, and the short name is the LSL name less
+        // its `ll` — the form the hand-written lane lines in `executor.cpp` use,
+        // and the field a script's `ll.` lookup reads.
+        for table in ["ll", "llcompat"] {
+            let mut carried: Vec<&str> = generated
+                .iter()
+                .filter(|(found, _, _)| found == table)
+                .map(|(_, name, _)| name.as_str())
+                .collect();
+            carried.sort();
+            assert_eq!(
+                carried,
+                names,
+                "the {table} table carries {} and the scan generated {} for the other",
+                carried.join(", "),
+                names.join(", ")
+            );
+        }
+        for (_, name, short) in &generated {
+            assert_eq!(
+                short,
+                name.strip_prefix("ll").unwrap_or_else(|| panic!(
+                    "a generated lane name carries no `ll` prefix: {name}"
+                )),
+                "{name} is installed in the table under {short}"
+            );
+        }
+
+        // The markers behind them: the generator's `ll` prefix rule, and the lane
+        // each marker declares against the kind each registration carries.
+        let markers = shipped_lane_markers();
+        assert_eq!(
+            markers.len(),
+            3,
+            "the bindings directory ships {} lane markers and this row adds three",
+            markers.len()
+        );
+        for (id, lsl, _, _) in &markers {
+            let generated_name = format!("ll{lsl}");
+            assert!(
+                names.contains(&generated_name.as_str()),
+                "marker {id} declares lsl={lsl} and the scan generated no {generated_name}"
+            );
+        }
+        for (key, registration) in &registrations {
+            let (_, _, lane, _) = markers
+                .iter()
+                .find(|(_, lsl, _, _)| format!("ll{lsl}") == *key)
+                .unwrap_or_else(|| panic!("no marker declares {key}, which a session registers"));
+            let want = match lane.as_str() {
+                "async" => LaneKind::Async,
+                "service" => LaneKind::Service,
+                other => panic!("the marker for {key} declares lane={other}, which is no lane"),
+            };
+            assert_eq!(
+                registration.kind, want,
+                "{key} is registered on one lane and its marker declares the {lane}"
+            );
+        }
+    }
+
+    /// The wire one marker's `args` spelling declares. The lane's alphabet
+    /// carries text and integer for these three and nothing else, and the values
+    /// are the ones the recording's sending sections use: 2 is the target and
+    /// the type that mails, and the texts are only ever counted and carried.
+    fn wire_for(args: &str) -> Vec<LaneArg> {
+        args.chars()
+            .map(|letter| match letter {
+                'i' => LaneArg::Int(2),
+                's' => LaneArg::String(b"Q370 text".to_vec()),
+                other => panic!("`{other}` is not an argument of a lane call's wire"),
+            })
+            .collect()
+    }
+
+    /// How long the wire one marker declares sleeps, in sleeps. The
+    /// four-argument form's type 2 calls `llEmail`, whose own `finally` has
+    /// already added the first 20000, so it carries 40000 (TB173, and the
+    /// recording's `targeted4-type2` section); the other two carry one each.
+    fn sleeps_for(args: &str) -> u32 {
+        if args.starts_with('i') && args.matches('s').count() == 3 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The generated name reaches the body through the lane's own lookup, on the
+    /// wire the marker declares.
+    ///
+    /// The test above holds the two strings equal. This holds the equality is
+    /// the one that matters: it puts the generated name into `Lane::defer` — the
+    /// lookup the host function's upvalue is read for — and watches the body run
+    /// and the door take the send. The wire is built from the marker's own `args`
+    /// spelling rather than typed here, so a marker whose arity moved off the
+    /// signature the pin declares faults the session in this test and not in a
+    /// region, and the two `llTargetedEmail` overloads are each driven because
+    /// one registration serves both and the body reads the arity off the wire.
+    /// The last defer is the control: a name the scan did not generate faults
+    /// with the lane's own message, so the answers above are the lookup and not
+    /// something else installed under a name that happens to match.
+    #[test]
+    fn the_lane_resolves_the_generated_names_on_the_wire_their_markers_declare() {
+        let item = Uuid::from_u128(0x370_0009);
+        let generated = generated_lane_entries();
+        let markers = shipped_lane_markers();
+        for (id, lsl, lane, args) in &markers {
+            let door = SendDoor::new(true);
+            let mut lane_handle = Lane::new(
+                LaneCore::new(Arc::new(|| true)),
+                LaneMode::Never,
+                LaneClock::Injected {
+                    cell: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                },
+            );
+            for (function, registration) in email_registrations(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts()))) as Arc<dyn PartFactsAsk>),
+            ) {
+                lane_handle.register_for(item, function, registration);
+            }
+            // The name the scan generated for this marker, and not the marker's
+            // own spelling of it.
+            let name = format!("ll{lsl}");
+            assert!(
+                generated.iter().any(|(_, found, _)| *found == name),
+                "marker {id} declares lsl={lsl} and the scan generated no {name}"
+            );
+            let parked = lane_handle.defer(item, &name, wire_for(args));
+            let want_kind = match lane.as_str() {
+                "async" => LaneKind::Async,
+                "service" => LaneKind::Service,
+                other => panic!("the marker for {lsl} declares lane={other}"),
+            };
+            if want_kind == LaneKind::Service {
+                match parked {
+                    Ok(LanePark::Inline(Ok(outcome))) => {
+                        assert_eq!(
+                            outcome.delay_ms,
+                            EMAIL_SLEEP_MS * sleeps_for(args),
+                            "the {name} call on the {args} wire woke the wrong number of \
+                             milliseconds"
+                        );
+                        assert_eq!(
+                            door.taken().len(),
+                            1,
+                            "the {name} body on the {args} wire sent {} times",
+                            door.taken().len()
+                        );
+                    }
+                    Ok(LanePark::Inline(Err(fault))) => {
+                        panic!(
+                            "the {name} body faulted on the {args} wire: {}",
+                            fault.message
+                        )
+                    }
+                    Ok(LanePark::Handed) => panic!(
+                        "the {name} defer on the {} lane went to a worker under LaneMode::Never",
+                        lane
+                    ),
+                    Err(fault) => panic!(
+                        "the {name} defer faulted though a session registered it: {}",
+                        fault.message
+                    ),
+                }
+            } else {
+                // The async lane always hands, as the pin's `RunAsync` does. The
+                // hand is the lookup's answer; the send is the body's, and the
+                // worker runs it, so the wait is for that and not for the hand.
+                assert!(
+                    matches!(parked, Ok(LanePark::Handed)),
+                    "the {name} defer on the async lane answered something but a hand"
+                );
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while door.taken().is_empty() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(
+                    door.taken().len(),
+                    1,
+                    "the {name} body on the {args} wire sent {} times within the wait",
+                    door.taken().len()
+                );
+            }
+        }
+        // The control.
+        let door = SendDoor::new(true);
+        let mut lane_handle = Lane::new(
+            LaneCore::new(Arc::new(|| true)),
+            LaneMode::Never,
+            LaneClock::Injected {
+                cell: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            },
+        );
+        for (function, registration) in email_registrations(
+            Arc::clone(&door) as Arc<dyn ServiceDoor>,
+            Some(Arc::new(FixedAsk(Some(facts()))) as Arc<dyn PartFactsAsk>),
+        ) {
+            lane_handle.register_for(item, function, registration);
+        }
+        match lane_handle.defer(item, "llNotOneOfTheThree", vec![LaneArg::Int(1)]) {
+            Err(fault) => assert!(
+                fault.message.contains("no service body is registered"),
+                "the control faulted with something else: {}",
+                fault.message
+            ),
+            Ok(_) => panic!("the lane resolved a name no session registered"),
+        }
+        assert!(door.taken().is_empty());
     }
 
     /// The three-argument form's four returns before the send, each carrying
