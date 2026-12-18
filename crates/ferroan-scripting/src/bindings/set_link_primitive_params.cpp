@@ -19,7 +19,10 @@
 // scene's write paths. The pin's ScriptSleep(200) is the anti-abuse pause
 // Q497's pose writes also close with and which changes no recorded value;
 // the bridge answers the walk without it (docs/found/Q497.md,
-// docs/found/Q501.md).
+// docs/found/Q501.md). The walk also counts its rule × prim applications
+// over the selection, and the frame refuses the call on
+// script.prim-params-set-applies before a rule that would carry the walk
+// past the cap runs (Q501's review round; the rules before it stay applied).
 //
 // The list argument crosses through `scene_list` under the arena (D181's
 // registry): the charged walk bounds the list's bytes and depth under

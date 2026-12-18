@@ -21959,37 +21959,59 @@ impl Scene {
     /// void, so the shout rides `ValueDelayed`, spoken before the answer the
     /// way Q432d's inventory reads ride it; the sleep the pin closes the two
     /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
-    /// is zero.
+    /// is zero. A walk that stops on the application cap — Ferroan's guard,
+    /// `script.prim-params-set-applies`, which the pin has none of — refuses
+    /// the call: the frame thread answers the scene call (D39), so the cap
+    /// bounds one call's scene work, and the rules before it stay applied as
+    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
-        let stop = crate::prim_params::set_walk(
+        let end = crate::prim_params::set_walk(
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
             &mut |part, code, values| self.prim_param_write(part, code, values),
         );
-        match stop {
-            None => SceneAnswer::Value(SceneValue::Void),
-            Some(stop) => SceneAnswer::ValueDelayed {
+        match end {
+            crate::prim_params::SetWalkEnd::Done => SceneAnswer::Value(SceneValue::Void),
+            crate::prim_params::SetWalkEnd::Shouted(stop) => SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
                 sleep_ms: 0,
                 shout: Some(script_error_shout(&stop.body())),
             },
+            crate::prim_params::SetWalkEnd::Capped { observed } => {
+                ferroan_diag::refuse(
+                    ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+                    ferroan_diag::Kind::Hard,
+                    crate::prim_params::SET_WALK_APPLY_CAP,
+                    observed,
+                    "script.scene",
+                );
+                SceneAnswer::Failed("prim-params setter walk past its application cap".into())
+            }
         }
     }
 
     /// The getter walk over the caller's selection, and the answers list —
     /// every rule for every prim before the next rule, the `PRIM_LINK_TARGET`
     /// re-points the rules after it, and nothing for a rule the reader does
-    /// not answer (the getter walk never shouts, 8573-8615).
+    /// not answer (the getter walk never shouts, 8573-8615). The walk charges
+    /// what it appends under `script.scene-list-bytes` as it appends it, with
+    /// the encoder's own accounting, so an answer past the budget is refused
+    /// before the frame builds it, with the encoder's own refusal text riding
+    /// the call (Q501's review round, docs/found/Q501.md).
     fn prim_params_get(&self, host: u32, parts: &[u32], list: &[ListValue]) -> SceneAnswer {
-        let out = crate::prim_params::get_walk(
+        match crate::prim_params::get_walk(
             list,
             parts,
             &|link| self.objects.link_parts(host, link),
             &mut |part, slice, out| self.prim_param_read(part, slice, out),
-        );
-        SceneAnswer::Value(SceneValue::List(out))
+        ) {
+            crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
+            crate::prim_params::GetWalkEnd::Refused => {
+                SceneAnswer::Failed("scene list answer is past its budget".into())
+            }
+        }
     }
 
     /// `llSetPrimitiveParams` (7009-7014): the setter walk over the host

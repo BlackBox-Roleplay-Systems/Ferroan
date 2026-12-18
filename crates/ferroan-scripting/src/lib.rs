@@ -247,6 +247,7 @@ pub use routing::{
 pub use runtime::{ScriptTotals, SharedRuntime};
 pub use scene::{
     ListValue, SceneAnswer, SceneArgs, SceneBridge, SceneCall, SceneOwner, SceneValue, SessionId,
+    charge_answer_items,
 };
 /// The scene-call function ids (Q432c), generated from the binding markers
 /// by build.rs from the one scan the pure ids and the shim's enums come

@@ -20,8 +20,12 @@
 // the parts through the stored scene's own read authority.
 //
 // The list argument crosses through `scene_list` under the arena (D181's
-// registry) and the answer is the frame's list value, which the bridge's
-// encoder charges under the same two bounds before it pushes.
+// registry); the answer is the frame's list value, which the frame's walk
+// charges under the same two bounds as it appends the answers — an answer
+// past the budget is refused before the frame builds it, on
+// script.scene-list-bytes, with the encoder's own refusal text riding the
+// call (Q501's review round) — and which the bridge's encoder charges again
+// before it pushes.
 //
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure and

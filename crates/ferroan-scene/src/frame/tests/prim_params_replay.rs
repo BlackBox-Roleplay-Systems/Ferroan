@@ -62,6 +62,10 @@ const PP_ITEM_BOX: u128 = 0x5010_0011;
 const PP_ITEM_ROOT: u128 = 0x5010_0012;
 const PP_ITEM_CHILD: u128 = 0x5010_0013;
 
+/// The bound tests' 20-prim group's UUID base, distinct from every recorded
+/// id above and from the position replay's ids.
+const PP_BOUND_UUID_BASE: u128 = 0x5010_0200;
+
 /// The placements (PrimParams.cs `PPAt`, `PPRootRot` and `PPChildOffset`):
 /// the box and the linkset root at a region-centre position the case moves
 /// stay inside, the root turned 180 degrees about Z — exact, and the same
@@ -916,6 +920,166 @@ fn a_gone_host_answers_the_pins_null_host() {
         pp_state(&frame, live).name.as_deref(),
         Some("PPPrim".as_bytes()),
         "the gone host's calls touched the live part"
+    );
+}
+
+/// The bound tests' linkset: a 20-prim group, the root and 19 children, all
+/// over the flat terrain at the replay's own position. The group exists to
+/// give the walks a selection wide enough to charge; no case reads a value
+/// the placement decides.
+fn pp_bound_group() -> Vec<ObjectPart> {
+    (0..20)
+        .map(|index| {
+            pp_part(
+                Uuid::from_u128(PP_BOUND_UUID_BASE + index as u128),
+                "PPBound",
+                PP_AT,
+                PP_IDENTITY,
+                if index == 0 {
+                    [0.0; 3]
+                } else {
+                    PP_CHILD_OFFSET
+                },
+                PP_UNIT_SCALE,
+                index as i32 + 1,
+                None,
+            )
+        })
+        .collect()
+}
+
+/// The setter walk's application cap through the frame's own answer (Q501's
+/// review round): the walk counts its rule × prim applications and the rule
+/// that would carry it past `script.prim-params-set-applies` does not run —
+/// the call is refused on that id with the count it would have taken, and
+/// the rules before it stay applied as the walk's stop leaves them. The
+/// harness cannot reach the cap from a recording: no captured script applies
+/// fifty-two thousand rules, and the pin caps no walk (docs/found/Q501.md).
+#[test]
+fn the_setter_answer_refuses_past_the_application_cap() {
+    // 52,429 rules over the 20-prim group: the first names every part, the
+    // 52,428 skip it (a PRIM_SIZE whose value is no vector, so the frame's
+    // writer answers nothing and the test measures the walk's own count),
+    // and the 52,429th would take the walk to 1,048,580 applications — past
+    // the 2^20 cap — so it does not run.
+    let mut rules: Vec<ListValue> = vec![
+        ListValue::Int(crate::prim_params::PRIM_NAME),
+        ListValue::Text(b"Capped".to_vec()),
+    ];
+    rules.extend((0..52_428).flat_map(|_| {
+        [
+            ListValue::Int(crate::prim_params::PRIM_SIZE),
+            ListValue::Int(0),
+        ]
+    }));
+    let frame = pp_frame(pp_bound_group());
+    let host = Uuid::from_u128(PP_BOUND_UUID_BASE);
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+    );
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LINK_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(host),
+            item: None,
+            args: SceneArgs {
+                ints: vec![-1],
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("prim-params setter walk past its application cap".into()),
+        "the capped setter is not the frame's refusal"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES
+        ) - before,
+        1,
+        "the capped setter did not report the refusal on its id"
+    );
+    assert_eq!(
+        pp_state(&frame, host).name.as_deref(),
+        Some("Capped".as_bytes()),
+        "the capped setter did not keep the rules before it applied"
+    );
+}
+
+/// The getter walk's answer-side charge through the frame's own answer (Q501's
+/// review round): the walk charges the answers it appends under
+/// `script.scene-list-bytes` with the encoder's own accounting as it
+/// appends them, so a rule list whose answers would pass the budget is
+/// refused before the frame builds the rest, with the encoder's own refusal
+/// text riding the call. The harness cannot reach the budget from a
+/// recording: the widest captured selection answers under the budget.
+#[test]
+fn the_getter_answer_refuses_past_the_list_budget() {
+    // 900 position rules over the 20-prim group: 18,000 answers of one entry
+    // each, and the charge passes the 1,048,576-byte budget at answer 16,385.
+    let rules: Vec<ListValue> = (0..900)
+        .map(|_| ListValue::Int(crate::prim_params::PRIM_POSITION))
+        .collect();
+    let frame = pp_frame(pp_bound_group());
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_LINK_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(Uuid::from_u128(PP_BOUND_UUID_BASE)),
+            item: None,
+            args: SceneArgs {
+                ints: vec![-1],
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("scene list answer is past its budget".into()),
+        "the over-budget getter is not the encoder's refusal"
+    );
+}
+
+/// The refusal's control: the same walk one rule-short of the budget answers
+/// in full — 800 position rules over the 20-prim group, 16,000 answers of
+/// one entry each, every one the prim's world position. A charge that
+/// refused everything, or a walk that built the whole list before charging,
+/// fails one of the two bound tests.
+#[test]
+fn the_getter_answer_answers_under_the_list_budget() {
+    let rules: Vec<ListValue> = (0..800)
+        .map(|_| ListValue::Int(crate::prim_params::PRIM_POSITION))
+        .collect();
+    let frame = pp_frame(pp_bound_group());
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_LINK_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(Uuid::from_u128(PP_BOUND_UUID_BASE)),
+            item: None,
+            args: SceneArgs {
+                ints: vec![-1],
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    let SceneAnswer::Value(SceneValue::List(out)) = answer else {
+        panic!("the under-budget getter did not answer its list: {answer:?}");
+    };
+    assert_eq!(out.len(), 16_000, "the getter answered the wrong count");
+    assert!(
+        out.iter().all(|item| matches!(item, ListValue::Vector(_))),
+        "the getter answered a shape the position rule does not give"
     );
 }
 

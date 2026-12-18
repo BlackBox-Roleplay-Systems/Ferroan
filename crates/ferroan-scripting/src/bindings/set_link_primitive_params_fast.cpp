@@ -16,7 +16,10 @@
 // crates/ferroan-scene/src/frame.rs resolves the link number through the
 // stored scene's own resolver (Q499's `link_parts`, the two orders apart) and
 // runs the same walk in crates/ferroan-scene/src/prim_params.rs as the
-// sibling, over the stored scene's write paths.
+// sibling, over the stored scene's write paths. The walk counts its rule ×
+// prim applications over the selection and the frame refuses the call on
+// script.prim-params-set-applies before a rule that would carry the walk
+// past the cap runs (Q501's review round; the rules before it stay applied).
 //
 // The list argument crosses through `scene_list` under the arena (D181's
 // registry): the charged walk bounds the list's bytes and depth under

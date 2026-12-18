@@ -76,7 +76,7 @@
 //! numbers and no script-writable sitter pose. docs/found/Q501.md records the
 //! gap and what closing it would take.
 
-use ferroan_scripting::{ListValue, float_text, try_parse_double};
+use ferroan_scripting::{ListValue, charge_answer_items, float_text, try_parse_double};
 use uuid::Uuid;
 
 // ── The rule codes (SlConst.cs at Pin10) ─────────────────────────────────────
@@ -285,6 +285,33 @@ impl SetWalkStop {
     }
 }
 
+/// The rule × prim applications one setter walk runs
+/// (docs/LIMITS.md, `script.prim-params-set-applies`): the cap is the
+/// Ferroan guard the pin has none of — the frame thread answers the scene
+/// call (D39), so one call's scene work is bounded here, and a rule whose
+/// applications would carry the walk past the cap does not run. The value is
+/// 2^20, an order of magnitude above the largest product a sane script
+/// reaches (docs/found/Q501.md records the review round that set it).
+pub(crate) const SET_WALK_APPLY_CAP: u64 = 1_048_576;
+
+/// Where the setter walk ended: at the end of the list, with one of the
+/// pin's two shouts, or on the application cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SetWalkEnd {
+    /// The walk ran to the end of the list, or ended silently as the pin's
+    /// own silent stops do; no shout rides it.
+    Done,
+    /// The walk stopped with one of the pin's two shouts; the rules before
+    /// it have applied.
+    Shouted(SetWalkStop),
+    /// The walk stopped on the application cap — Ferroan's guard, not the
+    /// pin's: the rule that would carry the walk past [`SET_WALK_APPLY_CAP`]
+    /// does not run, the rules before it have applied, and `observed` is the
+    /// count that would have been taken. The frame refuses the call on
+    /// `script.prim-params-set-applies` with it.
+    Capped { observed: u64 },
+}
+
 /// The setter walk: each rule in turn, on every prim the caller's list holds.
 ///
 /// Every rule is read by SL's value count ([`set_rule_length`]), so a rule the
@@ -304,29 +331,36 @@ impl SetWalkStop {
 /// `parts` is the caller's resolved selection and the walk re-points it at
 /// every `PRIM_LINK_TARGET`; `apply` runs per rule per prim, in the pin's
 /// order, over the list's remainder from the rule's first value.
+///
+/// The walk counts its applications and stops on [`SET_WALK_APPLY_CAP`] —
+/// Ferroan's guard the pin has none of (docs/found/Q501.md): a rule whose
+/// applications would carry the walk past the cap does not run, and the
+/// [`SetWalkEnd::Capped`] answer carries the count that would have been
+/// taken for the frame's refusal.
 pub(crate) fn set_walk(
     rules: &[ListValue],
     parts: &mut Vec<u32>,
     resolve_link: &dyn Fn(i32) -> Vec<u32>,
     apply: &mut dyn FnMut(u32, i32, &[ListValue]),
-) -> Option<SetWalkStop> {
+) -> SetWalkEnd {
     let mut idx = 0usize;
     let mut rule = 0usize;
+    let mut applies: u64 = 0;
 
     while idx < rules.len() {
         rule += 1;
         let Some(&ListValue::Int(code)) = rules.get(idx) else {
-            return Some(SetWalkStop::NonIntegerRule(rule));
+            return SetWalkEnd::Shouted(SetWalkStop::NonIntegerRule(rule));
         };
         let length = set_rule_length(rules, idx, code);
         if length < 0 {
-            return Some(SetWalkStop::UnknownRule(rule));
+            return SetWalkEnd::Shouted(SetWalkStop::UnknownRule(rule));
         }
         let length = length as usize;
         if idx + length > rules.len() {
             // The values run past the end of the list: the walk ends, and no
             // shout rides it (7824).
-            return None;
+            return SetWalkEnd::Done;
         }
         let values = idx + 1;
         idx += length;
@@ -335,20 +369,30 @@ pub(crate) fn set_walk(
             let Some(&ListValue::Int(link)) = rules.get(values) else {
                 // A link that is not an integer ends the walk silently
                 // (7830).
-                return None;
+                return SetWalkEnd::Done;
             };
             *parts = resolve_link(link);
             continue;
         }
 
+        let need = parts.len() as u64;
+        if applies.saturating_add(need) > SET_WALK_APPLY_CAP {
+            // The rule's applications would carry the walk past the cap: the
+            // rule does not run, and the count it would have taken is the
+            // refusal's observed value.
+            return SetWalkEnd::Capped {
+                observed: applies.saturating_add(need),
+            };
+        }
         for &part in parts.iter() {
+            applies += 1;
             apply(part, code, &rules[values..]);
         }
         // The pin's `LogUnimplementedPrimRule` for a list the prims are on and
         // no prim acted on: a server-log line (7859-7865), no counterpart.
     }
 
-    None
+    SetWalkEnd::Done
 }
 
 // ── The getter walk (GetPrimParams, LSLSystemAPI.cs 8573-8615) ──────────────
@@ -374,13 +418,30 @@ pub(crate) fn set_walk(
 /// default consumes the rule's getter value counts, 9400-9402).
 pub(crate) type PartReader<'a> = &'a mut (dyn FnMut(u32, &[ListValue], &mut Vec<ListValue>) + 'a);
 
+/// Where the getter walk ended: at the end of its rules with the answer, or
+/// on the answer's byte charge.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum GetWalkEnd {
+    /// The walk ran its rules to their ends; the list is the answer.
+    Done(Vec<ListValue>),
+    /// The walk stopped on the answer's charge: an appended batch carried the
+    /// list past `script.scene-list-bytes`, the charge reported the refusal
+    /// on that id, and the frame refuses the call with the encoder's own
+    /// text. An answer past the budget is refused before the frame builds it
+    /// (Q501's review round), where the bridge's encoder would have refused
+    /// it after building the whole list.
+    Refused,
+}
+
 pub(crate) fn get_walk(
     rules: &[ListValue],
     parts: &[u32],
     resolve_link: &dyn Fn(i32) -> Vec<u32>,
     read: PartReader<'_>,
-) -> Vec<ListValue> {
+) -> GetWalkEnd {
     let mut result: Vec<ListValue> = Vec::new();
+    let mut entries: u64 = 0;
+    let mut text: u64 = 0;
     let mut current: Vec<u32> = parts.to_vec();
     let mut start = 0usize;
 
@@ -411,7 +472,15 @@ pub(crate) fn get_walk(
             let len = if r + len > end { end - r } else { len };
             let one = &rules[r..r + len];
             for &part in current.iter() {
+                let before = result.len();
                 read(part, one, &mut result);
+                // The answer's charge, run with the encoder's own accounting
+                // before the frame builds any more of it (Q501's review
+                // round): a batch past `script.scene-list-bytes` stops the
+                // walk, and the charge has reported the refusal on that id.
+                if !charge_answer_items(&result[before..], &mut entries, &mut text, 0) {
+                    return GetWalkEnd::Refused;
+                }
             }
             r += len;
         }
@@ -431,7 +500,7 @@ pub(crate) fn get_walk(
         start = target + 2;
     }
 
-    result
+    GetWalkEnd::Done(result)
 }
 
 // ── The element conversions the rule bodies run ─────────────────────────────
@@ -663,7 +732,7 @@ mod tests {
         let mut parts = vec![7u32, 8];
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
-        assert_eq!(stop, None);
+        assert_eq!(stop, SetWalkEnd::Done);
         // Each rule for every prim, the setter's order (7837-7838).
         assert_eq!(
             log,
@@ -689,11 +758,14 @@ mod tests {
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
         // The rule counter counts rules, and the vector is rule #2.
-        assert_eq!(stop, Some(SetWalkStop::NonIntegerRule(2)));
-        assert_eq!(
-            stop.as_ref().unwrap().body(),
-            "llSetPrimitiveParams error running rule #2: non-integer rule."
-        );
+        assert_eq!(stop, SetWalkEnd::Shouted(SetWalkStop::NonIntegerRule(2)));
+        match stop {
+            SetWalkEnd::Shouted(stop) => assert_eq!(
+                stop.body(),
+                "llSetPrimitiveParams error running rule #2: non-integer rule."
+            ),
+            other => panic!("the walk ended {other:?}"),
+        }
         // The rules before it have applied.
         assert_eq!(log, vec![(7, PRIM_SIZE)]);
     }
@@ -712,11 +784,14 @@ mod tests {
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
         // Rule #2 is the unknown one, not the list position: the size rule ran
         // as rule #1 and applied.
-        assert_eq!(stop, Some(SetWalkStop::UnknownRule(2)));
-        assert_eq!(
-            stop.as_ref().unwrap().body(),
-            "llSetPrimitiveParams error running rule #2: unknown rule."
-        );
+        assert_eq!(stop, SetWalkEnd::Shouted(SetWalkStop::UnknownRule(2)));
+        match stop {
+            SetWalkEnd::Shouted(stop) => assert_eq!(
+                stop.body(),
+                "llSetPrimitiveParams error running rule #2: unknown rule."
+            ),
+            other => panic!("the walk ended {other:?}"),
+        }
         assert_eq!(log, vec![(7, PRIM_SIZE)]);
     }
 
@@ -727,7 +802,7 @@ mod tests {
         let mut parts = vec![7u32];
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
-        assert_eq!(stop, None);
+        assert_eq!(stop, SetWalkEnd::Done);
         assert_eq!(log, vec![(7, PRIM_NAME)]);
     }
 
@@ -749,7 +824,7 @@ mod tests {
             &|link| vec![90 + link as u32],
             &mut recorder(&mut log),
         );
-        assert_eq!(stop, None);
+        assert_eq!(stop, SetWalkEnd::Done);
         // The size rule ran on the caller's prim; the target re-pointed the
         // rules after it at link 2's prim.
         assert_eq!(log, vec![(7, PRIM_SIZE), (92, PRIM_NAME)]);
@@ -769,7 +844,7 @@ mod tests {
         let mut parts = vec![7u32];
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| vec![99], &mut recorder(&mut log));
-        assert_eq!(stop, None);
+        assert_eq!(stop, SetWalkEnd::Done);
         assert_eq!(log, vec![(7, PRIM_NAME)]);
         // The walk ended before the re-point: the selection is the caller's.
         assert_eq!(parts, vec![7]);
@@ -791,7 +866,7 @@ mod tests {
         let mut parts = vec![7u32];
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
-        assert_eq!(stop, None);
+        assert_eq!(stop, SetWalkEnd::Done);
         assert_eq!(log, vec![(7, PRIM_OMEGA), (7, PRIM_NAME)]);
     }
 
@@ -814,7 +889,11 @@ mod tests {
     fn each_rule_reads_every_prim_before_the_next_rule() {
         let rules = [int(PRIM_SIZE), int(PRIM_NAME)];
         let mut log = Vec::new();
-        let out = get_walk(&rules, &[7, 8], &|_| Vec::new(), &mut reader(&mut log));
+        let GetWalkEnd::Done(out) =
+            get_walk(&rules, &[7, 8], &|_| Vec::new(), &mut reader(&mut log))
+        else {
+            panic!("the walk refused");
+        };
         assert_eq!(
             log,
             vec![
@@ -846,12 +925,14 @@ mod tests {
             int(PRIM_POSITION),
         ];
         let mut log = Vec::new();
-        let out = get_walk(
+        let GetWalkEnd::Done(out) = get_walk(
             &rules,
             &[7],
             &|link| vec![200 + link as u32],
             &mut reader(&mut log),
-        );
+        ) else {
+            panic!("the walk refused");
+        };
         assert_eq!(log, vec![(7, PRIM_SIZE), (202, PRIM_POSITION)]);
         assert_eq!(out, vec![int(PRIM_SIZE), int(PRIM_POSITION)]);
     }
@@ -868,7 +949,10 @@ mod tests {
             int(PRIM_POSITION),
         ];
         let mut log = Vec::new();
-        get_walk(&rules, &[7], &|_| vec![202], &mut reader(&mut log));
+        let GetWalkEnd::Done(_) = get_walk(&rules, &[7], &|_| vec![202], &mut reader(&mut log))
+        else {
+            panic!("the walk refused");
+        };
         assert_eq!(log, vec![(7, PRIM_COLOR), (202, PRIM_POSITION)]);
     }
 
@@ -879,7 +963,10 @@ mod tests {
         // frame's reader stops at the vector, answering nothing).
         let rules = [ListValue::Vector([1.0, 0.0, 0.0]), int(PRIM_SIZE)];
         let mut log = Vec::new();
-        get_walk(&rules, &[7], &|_| Vec::new(), &mut reader(&mut log));
+        let GetWalkEnd::Done(_) = get_walk(&rules, &[7], &|_| Vec::new(), &mut reader(&mut log))
+        else {
+            panic!("the walk refused");
+        };
         assert_eq!(log, vec![(7, -2)]);
     }
 
@@ -887,10 +974,126 @@ mod tests {
     fn a_trailing_link_target_with_no_link_after_it_ends_the_walk() {
         let rules = [int(PRIM_SIZE), int(PRIM_LINK_TARGET)];
         let mut log = Vec::new();
-        let out = get_walk(&rules, &[7], &|_| vec![99], &mut reader(&mut log));
+        let GetWalkEnd::Done(out) = get_walk(&rules, &[7], &|_| vec![99], &mut reader(&mut log))
+        else {
+            panic!("the walk refused");
+        };
         // The size rule reads; the bare target re-points nothing.
         assert_eq!(log, vec![(7, PRIM_SIZE)]);
         assert_eq!(out, vec![int(PRIM_SIZE)]);
+    }
+
+    // ── The walks' bounds (Q501's review round) ─────────────────────────────
+
+    #[test]
+    fn the_setter_walk_runs_to_exactly_the_application_cap() {
+        // Two rules over cap/2 prims: the applications land on the cap and
+        // the walk runs to its end.
+        let rules = [
+            int(PRIM_NAME),
+            text("AtCap"),
+            int(PRIM_SIZE),
+            ListValue::Vector([1.0, 1.0, 1.0]),
+        ];
+        let mut parts = vec![0u32; (SET_WALK_APPLY_CAP / 2) as usize];
+        let mut applied: u64 = 0;
+        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |_, _, _| {
+            applied += 1
+        });
+        assert_eq!(end, SetWalkEnd::Done);
+        assert_eq!(applied, SET_WALK_APPLY_CAP);
+    }
+
+    #[test]
+    fn the_setter_walk_stops_on_the_application_cap() {
+        // Two rules over cap/2 + 1 prims: the first applies in full, the
+        // second would carry the walk past the cap and does not run, and the
+        // observed value is the count that would have been taken.
+        let rules = [
+            int(PRIM_NAME),
+            text("Capped"),
+            int(PRIM_SIZE),
+            ListValue::Vector([1.0, 1.0, 1.0]),
+        ];
+        let mut parts = vec![0u32; (SET_WALK_APPLY_CAP / 2 + 1) as usize];
+        let mut log = Vec::new();
+        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
+        assert_eq!(
+            end,
+            SetWalkEnd::Capped {
+                observed: SET_WALK_APPLY_CAP + 2,
+            }
+        );
+        assert_eq!(log.len(), (SET_WALK_APPLY_CAP / 2 + 1) as usize);
+    }
+
+    #[test]
+    fn the_first_rule_past_the_cap_runs_nothing() {
+        // A selection larger than the cap refuses on the first rule: nothing
+        // applies, and the observed value is the selection's size.
+        let rules = [int(PRIM_NAME), text("Never")];
+        let mut parts = vec![0u32; (SET_WALK_APPLY_CAP + 1) as usize];
+        let mut log = Vec::new();
+        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
+        assert_eq!(
+            end,
+            SetWalkEnd::Capped {
+                observed: SET_WALK_APPLY_CAP + 1,
+            }
+        );
+        assert!(log.is_empty());
+    }
+
+    #[test]
+    fn the_getter_walk_refuses_an_answer_past_the_byte_budget() {
+        // 17,000 prims × 2 rules = 34,000 answers: the charge passes
+        // script.scene-list-bytes' budget at 16,385 elements and the walk
+        // stops there, before the frame has built the rest.
+        let rules = [int(PRIM_SIZE), int(PRIM_NAME)];
+        let parts: Vec<u32> = (0..17_000).collect();
+        let mut log = Vec::new();
+        let end = get_walk(&rules, &parts, &|_| Vec::new(), &mut reader(&mut log));
+        assert_eq!(end, GetWalkEnd::Refused);
+        assert_eq!(log.len(), 16_385);
+    }
+
+    #[test]
+    fn the_getter_walk_answers_under_the_byte_budget() {
+        // The same shape one rule-short of the refusal point answers in full.
+        let rules: Vec<ListValue> = (0..800).map(|_| int(PRIM_SIZE)).collect();
+        let parts: Vec<u32> = (0..20).collect();
+        let mut log = Vec::new();
+        let GetWalkEnd::Done(out) =
+            get_walk(&rules, &parts, &|_| Vec::new(), &mut reader(&mut log))
+        else {
+            panic!("the walk refused");
+        };
+        assert_eq!(log.len(), 800 * 20);
+        assert_eq!(out.len(), 800 * 20);
+    }
+
+    #[test]
+    fn the_getter_walk_charges_the_answers_text_like_the_encoder() {
+        // Ten thousand answers of 48 text bytes each: the element charge alone
+        // stays under the budget (640,000 of 1,048,576) and the text carries
+        // the walk past it, as the encoder's charge does; at 32 bytes the same
+        // walk answers in full.
+        let rules: Vec<ListValue> = (0..10_000).map(|_| int(PRIM_SIZE)).collect();
+        let parts: Vec<u32> = (0..1).collect();
+        let end = get_walk(&rules, &parts, &|_| Vec::new(), &mut |_,
+                                                                  _,
+                                                                  out: &mut Vec<
+            ListValue,
+        >| {
+            out.push(ListValue::Text(vec![7u8; 48]));
+        });
+        assert_eq!(end, GetWalkEnd::Refused);
+        let GetWalkEnd::Done(out) = get_walk(&rules, &parts, &|_| Vec::new(), &mut |_, _, out| {
+            out.push(ListValue::Text(vec![7u8; 32]));
+        }) else {
+            panic!("the walk refused");
+        };
+        assert_eq!(out.len(), 10_000);
     }
 
     // ── The conversions ─────────────────────────────────────────────────────
