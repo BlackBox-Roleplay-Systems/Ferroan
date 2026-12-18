@@ -317,6 +317,119 @@ fn the_denied_run_matches_the_phlox_recording() {
     worker.stop().unwrap();
 }
 
+/// Every one of the eight gated forms stops on the master switch, not only the
+/// one the recording's `denied` section drives.
+///
+/// The recording reaches one gated name, `osStringStartsWith`, because a
+/// section is one script and the first gated call stops it. The other seven
+/// are gated at the pin exactly the same way — `OsslCheck()` is each body's
+/// first statement, `LSLSystemAPI.cs` 12481, 12489, 12497, 12505, 12515, 12523,
+/// 12551 and 12560 — and a form that lost its test would answer with the switch
+/// off where the pin stops. This drives all eight through the same region start
+/// the recording's two stopped sections use, one script per form, and requires
+/// each to stop with the text the recording carries: the gate's wording is read
+/// off the `denied` section's `terminated=` and not written here, so the
+/// expected text is the pin's and not Ferroan's.
+///
+/// It is a wiring test and not a recording replay, and the difference is
+/// recorded rather than hidden: the recording cannot reach the other seven
+/// without a fourth section, and cutting one is a regenerate of every set the
+/// tool records. What makes it non-vacuous is that dropping the gate from any
+/// one entry turns that form's run red — the script would say its `after` line
+/// and the start would answer `Ok` instead of the pin's stop — which is the
+/// mutation this test exists for.
+#[test]
+fn every_gated_form_stops_on_the_switch() {
+    let recording = recording();
+    let section = &recording["denied"];
+    let status = section.status.as_deref().expect("a status line");
+    let terminated = status
+        .split_once("terminated=")
+        .map(|(_, message)| message.to_owned())
+        .expect("the status records the termination reason");
+    let asset = Uuid::parse_str(section.asset.as_deref().expect("an asset line")).unwrap();
+
+    let mut worker = ScriptThread::start().unwrap();
+    worker
+        .set_ossl_gate(std::sync::Arc::new(gate(
+            "[OSSL]\nAllowOSFunctions = false\n",
+        )))
+        .unwrap();
+
+    // One script per gated form, each on arguments that answer rather than
+    // throw: a form whose window throw fired would stop the script for the
+    // row's other kill and hide a missing gate behind it.
+    let forms = [
+        (
+            "osStringStartsWith",
+            "integer",
+            "osStringStartsWith(\"abc\", \"ab\", 0)",
+        ),
+        (
+            "osStringEndsWith",
+            "integer",
+            "osStringEndsWith(\"abc\", \"bc\", 0)",
+        ),
+        (
+            "osStringIndexOf",
+            "integer",
+            "osStringIndexOf(\"abcabc\", \"bc\", 0)",
+        ),
+        (
+            "osStringIndexOf of five arguments",
+            "integer",
+            "osStringIndexOf(\"abcabc\", \"bc\", 3, 2, 0)",
+        ),
+        (
+            "osStringLastIndexOf",
+            "integer",
+            "osStringLastIndexOf(\"abcabc\", \"bc\", 0)",
+        ),
+        (
+            "osStringLastIndexOf of five arguments",
+            "integer",
+            "osStringLastIndexOf(\"abcabc\", \"bc\", 3, 2, 0)",
+        ),
+        (
+            "osStringSubString of two arguments",
+            "string",
+            "osStringSubString(\"abcdef\", 2)",
+        ),
+        (
+            "osStringSubString of three arguments",
+            "string",
+            "osStringSubString(\"abcdef\", 2, 2)",
+        ),
+    ];
+    for (index, (name, kind, call)) in forms.iter().enumerate() {
+        let source = format!(
+            "default {{\n    state_entry() {{\n        llSay(0, \"before\");\n        \
+             {kind} r = {call};\n        llSay(0, \"after|\" + (string)r);\n    }}\n}}\n"
+        );
+        let item = Uuid::from_u128(0x346_0100 + index as u128);
+        let (result, notes) = start(&worker, item.as_u128(), asset, source.as_bytes());
+        assert_eq!(
+            result,
+            Err(ScheduleError::Engine(terminated.clone())),
+            "{name} did not stop on the master switch the way the pin does"
+        );
+        let spoken: Vec<Vec<u8>> = says(&notes).into_iter().map(|say| say.message).collect();
+        assert!(
+            !spoken.iter().any(|text| text.starts_with(b"after")),
+            "{name} said past the gated call: {spoken:?}"
+        );
+        assert!(
+            matches!(notes.last(), Some(RegionNote::Killed { message }) if *message == terminated),
+            "{name}'s last note is not the pin's stop: {notes:?}"
+        );
+        assert!(
+            worker.region_state(item).unwrap().is_none(),
+            "{name}'s stopped script is still held"
+        );
+    }
+    worker.stop().unwrap();
+}
+
 /// The kill section against the pin: the say before, the shout carrying the
 /// probed count message, the stop's reason and the kill note — the region
 /// path's whole kill for TB167, the way Q336's modulus-zero kill is

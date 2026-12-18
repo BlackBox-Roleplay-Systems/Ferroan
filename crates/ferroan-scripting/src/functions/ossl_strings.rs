@@ -476,6 +476,14 @@ pub(crate) fn os_string_last_index_of_range(
 /// it as this thread's kill and raises with the same text — the `osAES`
 /// decryptor's kill (Q353) taking the same route — and the region path's shout
 /// carries it byte for byte; the replay is the referee.
+///
+/// The name is gated like the other seven: the pin's `OsslCheck()` opens the
+/// five-argument body too (`LSLSystemAPI.cs` 12523), so the entry makes the
+/// master-switch test before it searches and a denial leaves as a kill. This
+/// is the one gated entry whose trampoline used to stop on the switch before
+/// the merge, and the one the recording's `denied` section does not reach —
+/// it drives `osStringStartsWith` — so `every_gated_form_stops_on_the_switch`
+/// in `tests/plain_strings.rs` is what holds all eight.
 pub(crate) fn os_string_last_index_of_range_entry(
     src: &[u8],
     value: &[u8],
@@ -483,6 +491,9 @@ pub(crate) fn os_string_last_index_of_range_entry(
     count: i32,
     ignorecase: i32,
 ) -> Outcome {
+    if let Err(text) = ossl_pure_gate_check() {
+        return Outcome::Kill(text.into());
+    }
     match os_string_last_index_of_range(src, value, offset, count, ignorecase) {
         Ok(at) => Outcome::Int(at),
         Err(WindowThrow) => {
