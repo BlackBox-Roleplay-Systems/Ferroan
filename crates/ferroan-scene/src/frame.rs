@@ -20642,11 +20642,13 @@ impl Scene {
     /// recording carries the miss's silence beside its answer. This body has no
     /// null arm of its own, though: it returns `kvp.Value.Description` as it
     /// stands (6263) where `llGetInventoryDesc` defaults the same field at
-    /// 5476, and `TaskInventoryItem` leaves the field null unless a caller set
+    /// 5477, and `TaskInventoryItem` leaves the field null unless a caller set
     /// it (112), so an item the add path never gave a description pushes a
     /// null operand and stops the script. Ferroan's stored row is never null
-    /// and answers the stored text; the divergence `docs/found/Q557.md` and
-    /// `docs/tranquillity-bugs/` record, and no recorded case reaches it
+    /// and answers the stored text; the divergence is recorded in
+    /// `D-Q557-the-link-inventory-desc-null-divergence` under
+    /// `docs/decisions/`, the bug shape in TB397 under `docs/tranquillity-bugs/`
+    /// and the run in `docs/found/Q557.md`, and no recorded case reaches it
     /// because the pin's own run does not survive it.
     fn scene_get_link_inventory_desc(&self, call: &SceneCall) -> SceneAnswer {
         let Some(link) = call.args.ints.first() else {
