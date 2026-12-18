@@ -1386,6 +1386,26 @@ pub fn terrain_height_writes(heights: &[TerrainHeightsMessage]) -> Vec<TerrainWr
         .collect()
 }
 
+/// The mutex the two tests that move the `region.info-writes` refusal counter
+/// share. `ferroan-diag`'s counter is keyed by limit and action alone, so the
+/// route label that tells the cap path (`region-info`) from the estate console
+/// (`console`) is in the log line and not readable back from `metrics()`; both
+/// refuse under `("region.info-writes", "refuse")`. The two full-queue tests —
+/// `a_full_queue_is_refused_with_the_readout` here and
+/// `a_full_queue_is_refused_and_the_console_prints_nothing` in `estate_console`
+/// — are the only ones in this crate's lib-test binary that move it, and libtest
+/// runs their bodies in parallel against one process-global counter, so a
+/// refusal from one landing between the other's `before` snapshot and its
+/// re-read would satisfy an exact delta even when that read never reported. Each
+/// holds this guard for its whole body, as the terrain and covenant bound
+/// tests' guards do, which makes the console test's `before + 1` a claim about
+/// its own refusal and not about whichever test happened to report last. It is
+/// `tokio`'s mutex and not `std`'s because the cap test holds it across an
+/// `.await`, where a `std` guard would trip `clippy::await_holding_lock`.
+#[cfg(test)]
+pub(crate) static INFO_WRITES_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3933,6 +3953,11 @@ mod tests {
     /// and has no such bound; this is Ferroan's (docs/LIMITS.md).
     #[tokio::test]
     async fn a_full_queue_is_refused_with_the_readout() {
+        // Holds the `region.info-writes` refusal mutex for the whole body: the
+        // console's full-queue test reads this counter exactly under the same
+        // guard, and a refusal from either landing in the other's window would
+        // satisfy that delta. See `INFO_WRITES_SERIAL`.
+        let _serial = INFO_WRITES_SERIAL.lock().await;
         let agent = Uuid::from_u128(AGENT);
         let frame = present_frame(agent).await;
         let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);

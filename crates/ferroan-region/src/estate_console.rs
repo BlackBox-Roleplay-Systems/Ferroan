@@ -630,6 +630,7 @@ fn parse_double(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::region_info_write::INFO_WRITES_SERIAL;
     use ferroan_scene::{RegionInfoSettings, TerrainSettings};
 
     fn region(x: u32, y: u32) -> ConsoleRegion {
@@ -1547,8 +1548,11 @@ mod tests {
     ///
     /// The counter is keyed by limit and action alone, so the route label this
     /// module reports under — `console`, against the cap path's `region-info` —
-    /// is in the log line and not here, and a test cannot read it back. What the
-    /// helper proves is that the refusal reached the readout at all.
+    /// is in the log line and not here, and a test cannot read it back. The
+    /// caller holds `INFO_WRITES_SERIAL` for its whole body, which makes the cap
+    /// path's own full-queue test the only other mover of this counter and keeps
+    /// it out of this one's window, so the delta the caller reads is this
+    /// refusal's alone and not "whichever test reported last".
     fn info_write_refusals() -> u64 {
         ferroan_diag::metrics()
             .lines()
@@ -1566,8 +1570,16 @@ mod tests {
     /// refusal is `a_full_queue_is_refused_with_the_readout` in
     /// `region_info_write`; this is the fifth caller's, and the first that is not
     /// a packet.
+    ///
+    /// The counter is keyed by limit and action alone, so this test holds
+    /// `INFO_WRITES_SERIAL` for its whole body — the same guard the cap path's
+    /// full-queue test holds — which makes the `before + 1` delta below a claim
+    /// about this refusal and not about whichever test reported last. The
+    /// witness is the `refuse` call in `queue`: removing it leaves the counter at
+    /// `before` and reddens here, and answering a line reddens the empty answer.
     #[test]
     fn a_full_queue_is_refused_and_the_console_prints_nothing() {
+        let _serial = INFO_WRITES_SERIAL.blocking_lock();
         let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame"));
         let (sender, mut inbox) = mpsc::channel(WRITE_QUEUE);
         for _ in 0..WRITE_QUEUE {
@@ -1575,10 +1587,6 @@ mod tests {
                 .try_send(RegionWriteJob::Console(ConsoleWrite::Water { height: 1.0 }))
                 .expect("the queue took the job that fills it");
         }
-        // More than before, and not exactly one more: the counter is
-        // process-global and the cap path's own full-queue test runs beside this
-        // one in the same binary, so an exact delta would be a race and not a
-        // claim.
         let before = info_write_refusals();
         let console = EstateConsole::new(sender, frame, None);
         let answer = queue(&console, ConsoleWrite::Water { height: 25.0 });
@@ -1586,9 +1594,14 @@ mod tests {
             answer, "",
             "the refusal printed a line the pin does not print"
         );
-        assert!(
-            info_write_refusals() > before,
-            "the refusal reached neither the readout"
+        // Exactly one more, and the guard is what makes that exact: the counter
+        // is process-global and the cap path's full-queue test moves it too, but
+        // neither runs in the other's window, so this is this refusal's alone.
+        // Removing the `refuse` call in `queue` leaves it at `before`.
+        assert_eq!(
+            info_write_refusals(),
+            before + 1,
+            "the console refusal did not reach the readout exactly once"
         );
         // The sixteen jobs are still there: the refusal dropped the new one and
         // took nothing off the queue.
