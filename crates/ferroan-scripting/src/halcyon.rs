@@ -1470,7 +1470,11 @@ const CODEC_NO_SLEEP: i32 = -1;
 /// the engine's chat throttle is on (`LSLSystemAPI.cs` 258-261 at Pin10
 /// `7dbaf74dd6`), the switch `EngineHost::ls_error` reads off the script thread
 /// before writing the number. The recording runs with the throttle on, as the
-/// pin's own golden tests do, so the number is the one a region records.
+/// pin's own golden tests do — `Tests/InWorldz.Phlox.Tests/IwStringCodecGoldenTests.cs`
+/// 191 builds its rig with no key off — so the number is the one a region
+/// records. The pin's own codec golden test holds the switch-off face too: the
+/// same unknown-codec call answers 0 ms with the throttle off, and a 1,000-unit
+/// input's 50 ms size sleep stays (256-267).
 const CHAT_SLEEP_MS: i32 = 15;
 
 /// The text of [`CodecError::Untranscodable`], the one refusal the binding

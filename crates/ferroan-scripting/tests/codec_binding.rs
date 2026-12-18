@@ -577,28 +577,48 @@ fn run_under(
 /// codec shout pauses only under that switch. The switch is the region's, read
 /// once where the pin reads it (`PhloxEngine.cs` 304, default `true` at 185).
 ///
-/// The three numbers below are the pin's, captured, and the middle one is the
-/// review's FIX:
+/// The three numbers below are the pin's, and the two switch-off ones are
+/// captured by the pin's own codec golden test and not only read off its code.
+/// `Tests/InWorldz.Phlox.Tests/IwStringCodecGoldenTests.cs` 256-267,
+/// `WithChatThrottleOffAnErrorDoesNotSleep`, builds its rig with `ChatThrottle`
+/// set to `false` (59-62) and makes the unknown-codec call `SHORT_SHOUT` makes —
+/// codec `rot13`, operation 1, no parameters, and `"Hello"` where this file says
+/// `"hi"`, five units against two and neither reaching a length threshold —
+/// asserting the empty result, the one DEBUG_CHANNEL line `UNKNOWN_CODEC_SHOUT`
+/// holds (264), `Assert.Equal(0, sleep)` (265) and, for a 1,000-unit input,
+/// `Assert.Equal(50, …)` under the comment "Halcyon's size sleep stays:
+/// (1000 / 100) * 5" (266). Its `Call` (86-99) returns the wake the call leaves,
+/// which is the quantity `HostScriptRun::sleep_ms` reports here: the pin's
+/// `ScriptSleep` replaces an earlier wake rather than adding to it
+/// (`LSLSystemAPI.cs` 241-250), so the last write is the wake. The middle number
+/// is the review's FIX:
 ///
 /// - 15 ms with the switch on, for a 1,000-unit input that both arms a length
 ///   sleep and shouts: `stringcodec.txt` case 27, `length-sleep-then-shout`,
 ///   records `sleep 15` — the pause replacing the length sleep, a later
-///   `ScriptSleep` overwriting `NextWakeup` (241-250).
-/// - 50 ms with the switch off, for that same call: `ChatSleep` returns without
-///   calling `ScriptSleep`, so the length sleep the input arms stands, and 50 is
-///   the number `stringcodec.txt` case 25 records for the same 1,000-unit input
-///   and `codec-binding.txt`'s `sleepcase 1 length-1000 50 Sleeping` records
-///   through this very binding.
-/// - 0 ms with the switch off and no length sleep armed: no `ScriptSleep` runs at
-///   all, which is what `stringcodec.txt` records for 34 of its 44 cases. Of the ten
-///   that record a pause, five shout with no length sleep and record 15, four arm a
-///   length sleep and record 50, 800, 3200 and 13100 — the three arms of
-///   `HalcyonStringCodec.cs` 99-101, `(length / 100) * 5` from 1000 units, `* 10` from
-///   8000 and `* 20` from 16000 — and case 27 does both and records the pause in place
-///   of the sleep.
+///   `ScriptSleep` overwriting `NextWakeup` (241-250). The pin's
+///   `ErrorPauseTests.cs` holds the same 15 for the same refusal with no length
+///   sleep in the way: its case `iwStringCodec bad codec` (213) takes the
+///   default `Later: 0` (141), so `AnErrorHalcyonPausedOnPauses15Ms` (245-251)
+///   asserts `c.Later + 15`.
+/// - 50 ms with the switch off, for a 1,000-unit input: the pin asserts it at
+///   `IwStringCodecGoldenTests.cs` 266, and `stringcodec.txt` case 25 records
+///   the same 50 for the same input where no shout competes with the length
+///   sleep, as does `codec-binding.txt`'s `sleepcase 1 length-1000 50 Sleeping`
+///   through this very binding. `ChatSleep` returning without calling
+///   `ScriptSleep` is why the length sleep stands.
+/// - 0 ms with the switch off and no length sleep armed: the pin asserts it at
+///   `IwStringCodecGoldenTests.cs` 265. `stringcodec.txt` records the same 0 for
+///   the 34 of its 44 cases that write no sleep at all, the ten that record a
+///   pause being five shout-only cases at 15, four length-sleep cases at 50,
+///   800, 3200 and 13100 — the three arms of `HalcyonStringCodec.cs` 99-101,
+///   `(length / 100) * 5` from 1000 units, `* 10` from 8000 and `* 20` from
+///   16000 — and case 27, which does both and records the pause in place.
 ///
 /// The shout itself is unchanged by the switch, so each drive also asserts the
-/// DEBUG_CHANNEL line the pin recorded for it.
+/// DEBUG_CHANNEL line the pin recorded for it. The pin asserts the same
+/// invariance across its whole paused-error table in `ErrorPauseTests.cs`
+/// 263-274, and the text at 264 above is the one captured with the switch off.
 #[test]
 fn the_chat_pause_is_written_only_under_the_chat_throttle() {
     let on = EngineThrottles::defaults();
