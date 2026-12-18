@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AssemblyName>SingleOracle</AssemblyName>
+    <RootNamespace>Ferroan.SingleOracle</RootNamespace>
+    <Description>The .NET invariant parse-and-spell surface behind Q448's landmark text, re-run against three committed tables and the scientific-notation boundary rule.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+
+  <!-- No package: the measurement is the runtime's own float and ulong parsing
+       and its float formatting, read through BCL under
+       CultureInfo.InvariantCulture, and the pin consumes that surface at
+       Source/Phlox.ScriptEngine/LSLSystemAPI.cs 5931-5938 and 5946 (Pin10
+       7dbaf74dd6d4c520d31875b7e37a31fade29323a). What can move the answers
+       is the .NET runtime, so the header line names the runtime every run
+       took. -->
+</Project>

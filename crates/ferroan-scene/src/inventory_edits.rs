@@ -677,6 +677,17 @@ mod tests {
     /// digit. Every line below is a `value -> printed` pair the probe printed.
     #[test]
     fn the_position_spells_the_way_net_spells_a_single() {
+        // The token the probe fed .NET, parsed here rather than written as a
+        // literal: `clippy::excessive_precision` reads the nine significant
+        // digits as more than an `f32` carries in either spelling, and the
+        // measurement is the point of the case — .NET printed `12345.679` for
+        // it, which is what caught this port's inverted integer and fraction
+        // split. Parsing the same string is the closer expression of the
+        // measurement anyway, since the probe handed `float.Parse` a string and
+        // not a binary32.
+        let rounded = "12345.6789"
+            .parse::<f32>()
+            .expect("the measured token parses");
         let cases: &[(f32, &str)] = &[
             (0.0001, "0.0001"),
             (0.00001, "1E-05"),
@@ -692,13 +703,7 @@ mod tests {
             (1.4e-45, "1E-45"),
             (-0.0001234, "-0.0001234"),
             (0.1, "0.1"),
-            // The same value the probe was fed, in the exponent form the two
-            // cases above and below already use: `clippy::excessive_precision`
-            // reads four decimal places on a five-digit integer part as more
-            // precision than an `f32` carries, and the measurement is the
-            // point of the case — .NET printed `12345.679` for it, which is
-            // what caught this port's inverted integer and fraction split.
-            (1.23456789e4, "12345.679"),
+            (rounded, "12345.679"),
             (256.0, "256"),
             (1.5, "1.5"),
             (-2.25, "-2.25"),

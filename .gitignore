@@ -105,3 +105,5 @@ tools/lookat-oracle/bin/
 tools/lookat-oracle/obj/
 tools/casemap-oracle/bin/
 tools/casemap-oracle/obj/
+tools/single-oracle/bin/
+tools/single-oracle/obj/

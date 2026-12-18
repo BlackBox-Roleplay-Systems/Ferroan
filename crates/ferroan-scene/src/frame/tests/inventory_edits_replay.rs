@@ -871,52 +871,27 @@ fn the_gone_part_answers_uuid_zero() {
     );
 }
 
-/// The worker's answer path, all three of its shapes: a null asset posts the
-/// empty text (5916-5917), a token .NET's parser would have refused posts it
-/// too (5948, the `catch` around the walk), and a readable one posts the fold
-/// (5941-5946). The fan-out itself is `PostDataserverToPrim`'s port and Q375's
-/// replay holds it; what is new here is the text the fan-out carries, which the
-/// region start below reads out of a running script.
-#[test]
-fn the_workers_answer_runs_all_three_fetch_shapes() {
-    let frame = edits_frame(false, false);
-    let job = crate::inventory_edits::LandmarkJob {
-        asset: Uuid::from_u128(EDITS_LANDMARK_ASSET),
-        asker: Uuid::from_u128(EDITS_SCRIPT_ITEM),
-        asker_part: edits_local(&frame),
-        query: [0u8; 16],
-        name: "Q448Landmark".to_owned(),
-    };
-    for fetch in [
-        crate::inventory_edits::LandmarkFetch::Missing,
-        crate::inventory_edits::LandmarkFetch::Data(
-            b"Landmark version 2\nlocal_pos not-a-number 2 3\n".to_vec(),
-        ),
-        crate::inventory_edits::LandmarkFetch::Data(LANDMARK_TEXT.as_bytes().to_vec()),
-    ] {
-        frame
-            .landmark_fetched(job.clone(), fetch)
-            .expect("the frame is running");
-    }
-}
-
-/// The full path — Q375's shape in one test, and the row's end-to-end: a
-/// region start asks for the landmark, the call answers the query key and
-/// leaves the pin's second, the job reaches the frame's inbox, the worker's
-/// answer posts through the fan-out, and the running script's own `dataserver`
-/// handler says the text the fold gives. The pause is the call's, so the start
-/// comes back parked and the wake runs the handler's rest and then the event.
-#[test]
-fn the_region_start_asks_and_the_worker_answers_through_the_fanout() {
-    let frame = edits_frame(false, false);
-    let source = br#"key gQuery;
+/// The asker's source: one `llRequestInventoryData` in the start, and a
+/// `dataserver` handler that brackets what the answer carried, so an empty
+/// answer is visibly empty and the fold's is visibly the fold's.
+const ASKER: &[u8] = br#"key gQuery;
 default {
     state_entry() { gQuery = llRequestInventoryData("Q448Landmark"); }
     dataserver(key query_id, string data) {
-        if (query_id == gQuery) llSay(0, "asked " + (string)data);
+        if (query_id == gQuery) llSay(0, "asked [" + data + "]");
     }
 }
 "#;
+
+/// One full ask-and-answer through the production path — Q375's shape in one
+/// test, and the row's end to end: a region start asks for the landmark, the
+/// call answers the query key and parks for the pin's second, the job reaches
+/// the frame's inbox, the given fetch is posted back through the fan-out, and
+/// the running script's own `dataserver` handler says what the answer carried.
+/// What comes back is the run's lines as `channel:message`, the start's park,
+/// and whether the start's `state_entry` and its handler completed.
+fn ask_and_answer(fetch: crate::inventory_edits::LandmarkFetch) -> (Vec<String>, f64, bool, bool) {
+    let frame = edits_frame(false, false);
     let item = crate::region_start::RegionScriptItem {
         item_id: Uuid::from_u128(EDITS_SCRIPT_ITEM),
         part_id: part_uuid(),
@@ -927,7 +902,7 @@ default {
         let _ = tx.send(note);
     });
     let outcome = frame
-        .start_region_script(item, source, true, sink, shipped_layout())
+        .start_region_script(item, ASKER, true, sink, shipped_layout())
         .expect("the frame is running")
         .blocking_wait()
         .expect("the region start answered");
@@ -940,30 +915,14 @@ default {
     else {
         panic!("the asker did not start: {outcome:?}");
     };
-    assert!(
-        !*ran_state_entry,
-        "the paused start's state_entry completed: the pin suspends the handler in the pause"
-    );
-    assert!(
-        !*finished,
-        "the paused handler ran to its end: the pin suspends it in the pause"
-    );
-    assert!(
-        (*sleep - 1.0).abs() < 1e-6,
-        "the call did not leave the pin's thousand milliseconds: {sleep}"
-    );
 
     // The job the call queued, and the answer the frame posts for it.
     let job = edits_job(&frame);
     frame
-        .landmark_fetched(
-            job,
-            crate::inventory_edits::LandmarkFetch::Data(LANDMARK_TEXT.as_bytes().to_vec()),
-        )
+        .landmark_fetched(job, fetch)
         .expect("the answer posts");
 
-    // The call's own second, then the event: the handler's say carries the
-    // fold's spelling, which is the whole path's product.
+    // The call's own second, then the event.
     let mut heard: Vec<String> = Vec::new();
     let deadline = std::time::Instant::now() + WAIT;
     while heard.is_empty() && std::time::Instant::now() < deadline {
@@ -982,10 +941,39 @@ default {
             Err(error) => panic!("the sink went quiet: {error}"),
         }
     }
+    (heard, *sleep, *ran_state_entry, *finished)
+}
+
+/// The whole path, and the worker's three answers each observed in what a
+/// running script heard. The park is the call's own: `ScriptSleep(1000)` on the
+/// hit (5951), so the start comes back with `state_entry` and the handler both
+/// incomplete and the sleep the body left. The three answers are the pin's — a
+/// null asset posts the empty text (5916-5917), a token .NET's parser would
+/// have refused posts it too (5948, the `catch` around the walk), and a
+/// readable one posts the fold (5941-5945) inside OpenMetaverse's brackets.
+/// The fan-out itself is `PostDataserverToPrim`'s port and Q375's replay holds
+/// it; what is new here is the text it carries, and the brackets are what make
+/// an empty answer visible rather than merely absent.
+#[test]
+fn the_region_start_parks_for_the_pins_second_and_the_answer_carries_what_the_pin_posts() {
+    let (heard, sleep, ran_state_entry, finished) = ask_and_answer(
+        crate::inventory_edits::LandmarkFetch::Data(LANDMARK_TEXT.as_bytes().to_vec()),
+    );
     assert!(
-        heard
-            .iter()
-            .any(|line| line == &format!("0:asked {LANDMARK_ANSWER}")),
+        !ran_state_entry,
+        "the paused start's state_entry completed: the pin suspends the handler in the pause"
+    );
+    assert!(
+        !finished,
+        "the paused handler ran to its end: the pin suspends it in the pause"
+    );
+    assert!(
+        (sleep - 1.0).abs() < 1e-6,
+        "the call did not leave the pin's thousand milliseconds: {sleep}"
+    );
+    assert_eq!(
+        heard,
+        vec![format!("0:asked [{LANDMARK_ANSWER}]")],
         "the dataserver event never carried the fold's text: {heard:?}"
     );
     assert!(
@@ -994,4 +982,22 @@ default {
             .any(|line| line.starts_with(&format!("{DEBUG_CHANNEL}:"))),
         "a hit shouts nothing: {heard:?}"
     );
+
+    // The two arms that answer the empty text: a null asset, and a landmark
+    // whose `local_pos` token .NET's parser would have refused. Both post the
+    // text the pin's own null-asset branch and `catch` post, so both are the
+    // empty bracket and neither is a wrong position.
+    for fetch in [
+        crate::inventory_edits::LandmarkFetch::Missing,
+        crate::inventory_edits::LandmarkFetch::Data(
+            b"Landmark version 2\nlocal_pos not-a-number 2 3\n".to_vec(),
+        ),
+    ] {
+        let (heard, ..) = ask_and_answer(fetch);
+        assert_eq!(
+            heard,
+            vec!["0:asked []".to_owned()],
+            "a null asset and a refused token both post the empty text"
+        );
+    }
 }
