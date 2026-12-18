@@ -29350,6 +29350,8 @@ mod tests {
     mod make_notecard_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
+    mod notecard_sync_oracle_replay;
+    mod notecard_sync_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod onrez_replay;

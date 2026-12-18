@@ -260,7 +260,8 @@ fn script_row(item_id: u128, name: &str) -> InventoryItem {
     row
 }
 
-fn card_row(item_id: u128, asset_id: u128, name: &str) -> InventoryItem {
+/// `pub(super)` because Q376's value replay builds the same inventory rows.
+pub(super) fn card_row(item_id: u128, asset_id: u128, name: &str) -> InventoryItem {
     let mut row = crate::xml::blank_item(1);
     row.item_id = Uuid::from_u128(item_id);
     row.asset_type = ASSET_TYPE_NOTECARD;

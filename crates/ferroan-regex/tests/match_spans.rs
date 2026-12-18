@@ -18,8 +18,14 @@ fn every_match_is_reported_with_its_own_span() {
     assert_eq!(match_spans("o", "foo bar").unwrap(), vec![(1, 2), (2, 3)]);
     // A pattern that matches twice in one run does not overlap: `Regex.Matches`
     // never re-reads a unit, so `aa` against `a` is two matches and not one.
-    assert_eq!(match_spans("a", "aaa").unwrap(), vec![(0, 1), (1, 2), (2, 3)]);
-    assert_eq!(match_spans("z", "abc").unwrap(), Vec::<(usize, usize)>::new());
+    assert_eq!(
+        match_spans("a", "aaa").unwrap(),
+        vec![(0, 1), (1, 2), (2, 3)]
+    );
+    assert_eq!(
+        match_spans("z", "abc").unwrap(),
+        Vec::<(usize, usize)>::new()
+    );
     assert_eq!(match_spans("", "abc").unwrap().len(), 4, "the empty match");
 }
 
