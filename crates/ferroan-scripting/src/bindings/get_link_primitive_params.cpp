@@ -25,7 +25,10 @@
 // past the budget is refused before the frame builds it, on
 // script.scene-list-bytes, with the encoder's own refusal text riding the
 // call (Q501's review round) — and which the bridge's encoder charges again
-// before it pushes.
+// before it pushes. The walk also counts the reads it performs, because a
+// rule the reader does not answer builds no entry for that charge to trip
+// on: the frame refuses the call on script.prim-params-get-reads before a
+// rule that would carry the walk past the cap runs (Q501's review round).
 //
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure and

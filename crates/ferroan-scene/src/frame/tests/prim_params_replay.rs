@@ -36,9 +36,13 @@
 //!
 //! The rules the recording cannot carry are tested beside the replay — the
 //! gone host's null-host answers (D181), which a recording cannot drive
-//! because a part derezzed before its script rezzes never runs it at all —
-//! and the walk's own shapes (the rule counter, the stops, the re-point, the
-//! count tables and the conversions) by the module's unit tests beside
+//! because a part derezzed before its script rezzes never runs it at all, and
+//! the walks' bounds (Q501's review round: the setter's application cap, the
+//! getter's answer charge and its read cap), which no recording reaches
+//! because the widest captured selection answers under the budget and no
+//! captured script applies or reads fifty-two thousand rules — and the walk's
+//! own shapes (the rule counter, the stops, the re-point, the count tables
+//! and the conversions) by the module's unit tests beside
 //! [`crate::prim_params`].
 
 use super::*;
@@ -1080,6 +1084,61 @@ fn the_getter_answer_answers_under_the_list_budget() {
     assert!(
         out.iter().all(|item| matches!(item, ListValue::Vector(_))),
         "the getter answered a shape the position rule does not give"
+    );
+}
+
+/// The getter walk's read cap through the frame's own answer (Q501's review
+/// round): the byte charge bounds the answers built, and a rule the reader
+/// does not answer builds none — a per-face rule like `PRIM_COLOR` contributes
+/// no entry — so the walk counts its reads and stops on
+/// `script.prim-params-get-reads`: the call is refused on that id with the
+/// count it would have taken. The harness cannot reach the cap from a
+/// recording: no captured script reads fifty-two thousand non-answering rules.
+#[test]
+fn the_getter_answer_refuses_past_the_read_cap() {
+    // 52,429 PRIM_COLOR rules over the 20-prim group: the first 52,428 rules
+    // read the group's 1,048,560 reads and the byte charge never trips, and
+    // the 52,429th would take the reads to 1,048,580, past the 2^20 cap, so
+    // it does not run.
+    let rules: Vec<ListValue> = (0..52_429)
+        .flat_map(|_| {
+            [
+                ListValue::Int(crate::prim_params::PRIM_COLOR),
+                ListValue::Int(0),
+            ]
+        })
+        .collect();
+    let frame = pp_frame(pp_bound_group());
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_PRIM_PARAMS_GET_READS,
+    );
+    let answer = pp_scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_LINK_PRIMITIVE_PARAMS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(Uuid::from_u128(PP_BOUND_UUID_BASE)),
+            item: None,
+            args: SceneArgs {
+                ints: vec![-1],
+                lists: vec![rules],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("prim-params getter walk past its read cap".into()),
+        "the capped getter is not the frame's refusal"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_PRIM_PARAMS_GET_READS
+        ) - before,
+        1,
+        "the capped getter did not report the refusal on its id"
     );
 }
 

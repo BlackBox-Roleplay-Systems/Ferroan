@@ -21999,7 +21999,11 @@ impl Scene {
     /// what it appends under `script.scene-list-bytes` as it appends it, with
     /// the encoder's own accounting, so an answer past the budget is refused
     /// before the frame builds it, with the encoder's own refusal text riding
-    /// the call (Q501's review round, docs/found/Q501.md).
+    /// the call (Q501's review round, docs/found/Q501.md). A walk that stops
+    /// on the read cap — Ferroan's guard, `script.prim-params-get-reads`,
+    /// which the pin has none of — refuses the call as well: a rule the
+    /// reader does not answer builds no entry for the byte charge to trip
+    /// on, so the cap is what bounds the reads the frame thread runs.
     fn prim_params_get(&self, host: u32, parts: &[u32], list: &[ListValue]) -> SceneAnswer {
         match crate::prim_params::get_walk(
             list,
@@ -22010,6 +22014,16 @@ impl Scene {
             crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
             crate::prim_params::GetWalkEnd::Refused => {
                 SceneAnswer::Failed("scene list answer is past its budget".into())
+            }
+            crate::prim_params::GetWalkEnd::Capped { observed } => {
+                ferroan_diag::refuse(
+                    ferroan_diag::SCRIPT_PRIM_PARAMS_GET_READS,
+                    ferroan_diag::Kind::Hard,
+                    crate::prim_params::GET_WALK_READ_CAP,
+                    observed,
+                    "script.scene",
+                );
+                SceneAnswer::Failed("prim-params getter walk past its read cap".into())
             }
         }
     }

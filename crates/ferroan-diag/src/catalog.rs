@@ -889,6 +889,11 @@ pub const SCRIPT_SCENE_KEY_BYTES: &str = "script.scene-key-bytes";
 /// call, so the walk counts its applications and a rule whose applications
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies";
+/// The rule × prim reads one prim-params getter walk performs (Q501): a rule
+/// the frame's reader does not answer contributes no entry for the answer's
+/// byte charge to trip on, so the walk counts its reads and a rule whose reads
+/// would carry it past the cap does not run.
+pub const SCRIPT_PRIM_PARAMS_GET_READS: &str = "script.prim-params-get-reads";
 /// The memory limit one restored payload may carry: the engine default,
 /// 131,072 bytes (`kDefaultMemoryLimit` at the pinned slua).
 pub const SCRIPT_RESTORED_MEMORY: &str = "script.restored-memory";

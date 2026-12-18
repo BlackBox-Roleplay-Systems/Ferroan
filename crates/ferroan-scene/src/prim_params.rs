@@ -416,10 +416,26 @@ pub(crate) fn set_walk(
 /// answers the slice's rules give for the part, in the pin's per-part walk's
 /// shape (its rule-code conversion at 9044 is [`get_code`], and its unknown-code
 /// default consumes the rule's getter value counts, 9400-9402).
+///
+/// The walk counts its rule × prim reads and stops on [`GET_WALK_READ_CAP`] —
+/// Ferroan's guard the pin has none of (Q501's review round): the byte charge
+/// bounds the answers built and a rule the reader does not answer builds
+/// none, so the reads are the workload the cap reaches; a rule whose reads
+/// would carry the walk past the cap does not run, and the
+/// [`GetWalkEnd::Capped`] answer carries the count that would have been taken
+/// for the frame's refusal.
 pub(crate) type PartReader<'a> = &'a mut (dyn FnMut(u32, &[ListValue], &mut Vec<ListValue>) + 'a);
 
-/// Where the getter walk ended: at the end of its rules with the answer, or
-/// on the answer's byte charge.
+/// The rule × prim reads one getter walk performs (docs/LIMITS.md,
+/// `script.prim-params-get-reads`): the answer's byte charge bounds the
+/// answers built, and a rule the reader does not answer builds none — so the
+/// walk counts its reads the way [`set_walk`] counts its applications, and
+/// the cap is the setter's, the same order of frame-thread work per read as
+/// per application (Q501's review round; docs/found/Q501.md records it).
+pub(crate) const GET_WALK_READ_CAP: u64 = 1_048_576;
+
+/// Where the getter walk ended: at the end of its rules with the answer, on
+/// the answer's byte charge, or on the read cap.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum GetWalkEnd {
     /// The walk ran its rules to their ends; the list is the answer.
@@ -431,6 +447,11 @@ pub(crate) enum GetWalkEnd {
     /// (Q501's review round), where the bridge's encoder would have refused
     /// it after building the whole list.
     Refused,
+    /// The walk stopped on the read cap — Ferroan's guard, not the pin's: the
+    /// rule that would carry the walk past [`GET_WALK_READ_CAP`] does not run,
+    /// and `observed` is the count that would have been taken. The frame
+    /// refuses the call on `script.prim-params-get-reads` with it.
+    Capped { observed: u64 },
 }
 
 pub(crate) fn get_walk(
@@ -442,6 +463,7 @@ pub(crate) fn get_walk(
     let mut result: Vec<ListValue> = Vec::new();
     let mut entries: u64 = 0;
     let mut text: u64 = 0;
+    let mut reads: u64 = 0;
     let mut current: Vec<u32> = parts.to_vec();
     let mut start = 0usize;
 
@@ -471,7 +493,17 @@ pub(crate) fn get_walk(
             };
             let len = if r + len > end { end - r } else { len };
             let one = &rules[r..r + len];
+            let need = current.len() as u64;
+            if reads.saturating_add(need) > GET_WALK_READ_CAP {
+                // The rule's reads would carry the walk past the cap: the
+                // rule does not run, and the count it would have taken is the
+                // refusal's observed value (Q501's review round).
+                return GetWalkEnd::Capped {
+                    observed: reads.saturating_add(need),
+                };
+            }
             for &part in current.iter() {
+                reads += 1;
                 let before = result.len();
                 read(part, one, &mut result);
                 // The answer's charge, run with the encoder's own accounting
@@ -1094,6 +1126,54 @@ mod tests {
             panic!("the walk refused");
         };
         assert_eq!(out.len(), 10_000);
+    }
+
+    #[test]
+    fn the_getter_walk_runs_to_exactly_the_read_cap() {
+        // Two rules over cap/2 prims whose answers nothing: the reads land on
+        // the cap and the walk runs to its end — the byte charge never trips
+        // because the reader appends nothing.
+        let rules = [int(PRIM_COLOR), int(0), int(PRIM_COLOR), int(0)];
+        let parts: Vec<u32> = (0..(GET_WALK_READ_CAP / 2) as u32).collect();
+        let mut reads = 0u64;
+        let end = get_walk(&rules, &parts, &|_| Vec::new(), &mut |_, _, _| reads += 1);
+        assert_eq!(end, GetWalkEnd::Done(Vec::new()));
+        assert_eq!(reads, GET_WALK_READ_CAP);
+    }
+
+    #[test]
+    fn the_getter_walk_stops_on_the_read_cap() {
+        // Two rules over cap/2 + 1 prims: the first reads in full, the second
+        // would carry the walk past the cap and does not run, and the
+        // observed value is the count that would have been taken.
+        let rules = [int(PRIM_COLOR), int(0), int(PRIM_COLOR), int(0)];
+        let parts: Vec<u32> = (0..(GET_WALK_READ_CAP / 2 + 1) as u32).collect();
+        let mut reads = 0u64;
+        let end = get_walk(&rules, &parts, &|_| Vec::new(), &mut |_, _, _| reads += 1);
+        assert_eq!(
+            end,
+            GetWalkEnd::Capped {
+                observed: GET_WALK_READ_CAP + 2,
+            }
+        );
+        assert_eq!(reads, GET_WALK_READ_CAP / 2 + 1);
+    }
+
+    #[test]
+    fn the_first_rule_past_the_read_cap_runs_nothing() {
+        // A selection larger than the cap refuses on the first rule: nothing
+        // reads, and the observed value is the selection's size.
+        let rules = [int(PRIM_COLOR), int(0)];
+        let parts: Vec<u32> = (0..(GET_WALK_READ_CAP + 1) as u32).collect();
+        let mut reads = 0u64;
+        let end = get_walk(&rules, &parts, &|_| Vec::new(), &mut |_, _, _| reads += 1);
+        assert_eq!(
+            end,
+            GetWalkEnd::Capped {
+                observed: GET_WALK_READ_CAP + 1,
+            }
+        );
+        assert_eq!(reads, 0);
     }
 
     // ── The conversions ─────────────────────────────────────────────────────
