@@ -845,14 +845,16 @@ impl EstateHandler {
 /// One XML answer: the bytes, the closed connection (59), and no content
 /// type — the pin's handler sets none, and `RawBuffer` goes out under
 /// whatever the server's default is, which the connector reads for its
-/// `IndexOf("true")` and nothing else (`EstateConnector.cs` 205–215).
+/// `IndexOf("true")` and nothing else (`EstateConnector.cs` 205–215). The
+/// body rides as an `axum::body::Body`: the byte-slice `IntoResponse` would
+/// stamp `application/octet-stream`, and the pin stamps nothing.
 fn xml_answer(body: &'static [u8]) -> Response {
     let mut headers = axum::http::HeaderMap::new();
     headers.insert(
         header::CONNECTION,
         header::HeaderValue::from_static("close"),
     );
-    (StatusCode::OK, headers, body).into_response()
+    (StatusCode::OK, headers, axum::body::Body::from(body)).into_response()
 }
 
 /// One status answer with no body: the pin's 404 returns at 63 before any
@@ -864,4 +866,1068 @@ fn closed(status: StatusCode) -> Response {
         header::HeaderValue::from_static("close"),
     );
     (status, headers).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_scene::AvatarLook;
+    use ferroan_scene::AvatarPacket;
+    use ferroan_scene::DeleteRights;
+    use ferroan_scene::Presence;
+    use ferroan_scene::ServerTeleportSender;
+    use ferroan_scene::ViewerLink;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    /// The configured token these tests post with.
+    const TOKEN: &str = "secret";
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    // ---------- the decision layer ----------
+
+    /// `parse_call` reads each of the five methods with the pin's own field
+    /// semantics: `UUID.TryParse` is [`omv_uuid_parsed`] (32 or 36 characters,
+    /// spaces trimmed) and `Int32.TryParse` is [`parse_i32`], and the two text
+    /// fields of `estate_message` arrive as written, `+` decoded to a space.
+    #[test]
+    fn parse_call_reads_the_five_methods_with_the_pins_field_semantics() {
+        let covenant = id(0xc0);
+        let from = id(0xb1);
+        let prey = id(0xb2);
+        for (body, want) in [
+            (
+                format!("METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={covenant}&EstateID=120"),
+                EstateFields::UpdateCovenant {
+                    covenant_id: covenant,
+                    estate_id: 120,
+                },
+            ),
+            (
+                format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=121"),
+                EstateFields::UpdateEstate { estate_id: 121 },
+            ),
+            (
+                format!(
+                    "METHOD=estate_message&TOKEN={TOKEN}&FromID={from}&FromName=Bob&Message=the+estate+meeting&EstateID=122"
+                ),
+                EstateFields::EstateMessage {
+                    from_id: from,
+                    from_name: "Bob".to_owned(),
+                    message: "the estate meeting".to_owned(),
+                    estate_id: 122,
+                },
+            ),
+            (
+                format!("METHOD=teleport_home_one_user&TOKEN={TOKEN}&PreyID={prey}&EstateID=123"),
+                EstateFields::TeleportHomeOneUser {
+                    prey,
+                    estate_id: 123,
+                },
+            ),
+            (
+                format!("METHOD=teleport_home_all_users&TOKEN={TOKEN}&EstateID=124"),
+                EstateFields::TeleportHomeAllUsers { estate_id: 124 },
+            ),
+        ] {
+            assert_eq!(
+                parse_call(&body, Some(TOKEN)),
+                EstateCall::Parsed(want),
+                "{body}"
+            );
+        }
+        // A negative `EstateID` parses — the comparison rules below are where
+        // it bites — and the body's own surrounding whitespace trims (76).
+        assert_eq!(
+            parse_call(
+                "  METHOD=update_estate&TOKEN=secret&EstateID=-1\r\n",
+                Some(TOKEN)
+            ),
+            EstateCall::Parsed(EstateFields::UpdateEstate { estate_id: -1 })
+        );
+    }
+
+    /// The refusals before dispatch: `METHOD` or `TOKEN` missing (84–88), the
+    /// token unequal (90–93), an unknown method (111–128), and the no-token
+    /// configuration — `None` refuses every request, the empty `TOKEN=` field
+    /// included, because the published default is not shipped.
+    #[test]
+    fn parse_call_refuses_a_missing_or_stranger_token_and_an_unknown_method() {
+        let good = format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=120");
+        for body in [
+            String::new(),
+            "   \n ".to_owned(),
+            "METHOD=update_estate&EstateID=120".to_owned(),
+            format!("TOKEN={TOKEN}&EstateID=120"),
+            good.clone(),
+        ] {
+            // No configured token at all.
+            assert_eq!(parse_call(&body, None), EstateCall::Refused, "{body:?}");
+        }
+        // A configured token that is not the request's.
+        assert_eq!(parse_call(&good, Some("wrong")), EstateCall::Refused);
+        // The empty configured token matches the empty field only.
+        let empty_field = "METHOD=update_estate&TOKEN=&EstateID=120".to_owned();
+        assert_eq!(
+            parse_call(&empty_field, Some("")),
+            EstateCall::Parsed(EstateFields::UpdateEstate { estate_id: 120 })
+        );
+        assert_eq!(parse_call(&empty_field, Some(TOKEN)), EstateCall::Refused);
+        assert_eq!(parse_call(&good, Some("")), EstateCall::Refused);
+        // An unknown method falls out of the switch to the 141 failure.
+        assert_eq!(
+            parse_call(
+                "METHOD=teleport_home&TOKEN=secret&EstateID=120",
+                Some(TOKEN)
+            ),
+            EstateCall::Refused
+        );
+        // A list-valued `METHOD` or `TOKEN` carries the .NET type name into
+        // the comparison, so it matches no method and no ordinary token — and
+        // matches the token an operator configured to that exact string, as
+        // the pin's ordinal equality does too.
+        let listed = "METHOD=update_estate&TOKEN[]=a&TOKEN[]=b&EstateID=120".to_owned();
+        assert_eq!(parse_call(&listed, Some(TOKEN)), EstateCall::Refused);
+        assert_eq!(
+            parse_call(&listed, Some(LIST_TO_STRING)),
+            EstateCall::Parsed(EstateFields::UpdateEstate { estate_id: 120 })
+        );
+        let listed_method = "METHOD[]=update_estate&TOKEN=secret&EstateID=120".to_owned();
+        assert_eq!(parse_call(&listed_method, Some(TOKEN)), EstateCall::Refused);
+    }
+
+    /// Each method's required fields, missing or unparsable, refuse the way
+    /// the method body's `TryParse` failures do: the `Contains` guard first,
+    /// then the parses in the source's order.
+    #[test]
+    fn parse_call_refuses_a_methods_missing_or_unparsable_fields() {
+        let covenant = id(0xc0);
+        // update_covenant (251–258)
+        for body in [
+            "METHOD=update_covenant&TOKEN=secret&EstateID=120".to_owned(),
+            format!("METHOD=update_covenant&TOKEN=secret&CovenantID={covenant}"),
+            "METHOD=update_covenant&TOKEN=secret&CovenantID=not-a-uuid&EstateID=120".to_owned(),
+            format!("METHOD=update_covenant&TOKEN=secret&CovenantID={covenant}&EstateID="),
+            format!("METHOD=update_covenant&TOKEN=secret&CovenantID={covenant}&EstateID=5.0"),
+            format!("METHOD=update_covenant&TOKEN=secret&CovenantID={covenant}&EstateID=abc"),
+        ] {
+            assert_eq!(
+                parse_call(&body, Some(TOKEN)),
+                EstateCall::Refused,
+                "{body}"
+            );
+        }
+        // update_estate (269–272)
+        for body in [
+            "METHOD=update_estate&TOKEN=secret".to_owned(),
+            "METHOD=update_estate&TOKEN=secret&EstateID=".to_owned(),
+            "METHOD=update_estate&TOKEN=secret&EstateID=5.0".to_owned(),
+        ] {
+            assert_eq!(
+                parse_call(&body, Some(TOKEN)),
+                EstateCall::Refused,
+                "{body}"
+            );
+        }
+        // estate_message (212–227): all four keys, then FromID, then EstateID.
+        for body in [
+            "METHOD=estate_message&TOKEN=secret&FromName=Bob&Message=hi&EstateID=120".to_owned(),
+            "METHOD=estate_message&TOKEN=secret&FromID=not-a-uuid&FromName=Bob&Message=hi&EstateID=120".to_owned(),
+            "METHOD=estate_message&TOKEN=secret&FromID=00000000-0000-0000-0000-0000000000b1&Message=hi&EstateID=120".to_owned(),
+            "METHOD=estate_message&TOKEN=secret&FromID=00000000-0000-0000-0000-0000000000b1&FromName=Bob&EstateID=120".to_owned(),
+            "METHOD=estate_message&TOKEN=secret&FromID=00000000-0000-0000-0000-0000000000b1&FromName=Bob&Message=hi".to_owned(),
+            "METHOD=estate_message&TOKEN=secret&FromID=00000000-0000-0000-0000-0000000000b1&FromName=Bob&Message=hi&EstateID=".to_owned(),
+        ] {
+            assert_eq!(parse_call(&body, Some(TOKEN)), EstateCall::Refused, "{body}");
+        }
+        // teleport_home_one_user (177–187) and teleport_home_all_users (149–153)
+        for body in [
+            "METHOD=teleport_home_one_user&TOKEN=secret&EstateID=120".to_owned(),
+            "METHOD=teleport_home_one_user&TOKEN=secret&PreyID=not-a-uuid&EstateID=120".to_owned(),
+            "METHOD=teleport_home_one_user&TOKEN=secret&PreyID=00000000-0000-0000-0000-0000000000b2".to_owned(),
+            "METHOD=teleport_home_all_users&TOKEN=secret".to_owned(),
+            "METHOD=teleport_home_all_users&TOKEN=secret&EstateID=abc".to_owned(),
+        ] {
+            assert_eq!(parse_call(&body, Some(TOKEN)), EstateCall::Refused, "{body}");
+        }
+        // A list-valued field carries the type name into every parse and
+        // refuses all of them.
+        assert_eq!(
+            parse_call(
+                &format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID[]=120"),
+                Some(TOKEN)
+            ),
+            EstateCall::Refused
+        );
+    }
+
+    /// `decide` runs each method's comparison the way its loop does: the
+    /// `(uint)` cast for `update_covenant` (260, whose write filter is
+    /// `uint == uint` at `EstateModule.cs` 196) and `update_estate` (276),
+    /// the `uint == int` long promotion for the other three (157, 191, 231).
+    /// A negative request never matches under the promotion and wraps to a
+    /// large `uint` under the cast; `live` of `None` is the empty scene list,
+    /// where every loop runs zero times and the answer is still True.
+    #[test]
+    fn decide_compares_each_method_the_ways_the_pin_compares() {
+        let covenant = id(0xc0);
+        let prey = id(0xb2);
+        // update_covenant: the cast value and the write flag, never NoMatch.
+        assert_eq!(
+            decide(
+                &EstateCall::Parsed(EstateFields::UpdateCovenant {
+                    covenant_id: covenant,
+                    estate_id: 120,
+                }),
+                Some(120)
+            ),
+            EstateOutcome::Ran(EstateAction::SetLocalCovenant {
+                estate_id: 120,
+                covenant,
+                wrote: true,
+            })
+        );
+        assert_eq!(
+            decide(
+                &EstateCall::Parsed(EstateFields::UpdateCovenant {
+                    covenant_id: covenant,
+                    estate_id: -1,
+                }),
+                Some(u32::MAX)
+            ),
+            EstateOutcome::Ran(EstateAction::SetLocalCovenant {
+                estate_id: u32::MAX,
+                covenant,
+                wrote: true,
+            }),
+            "the cast wraps -1 to the top uint, and the pin's uint == uint matches"
+        );
+        assert_eq!(
+            decide(
+                &EstateCall::Parsed(EstateFields::UpdateCovenant {
+                    covenant_id: covenant,
+                    estate_id: -1,
+                }),
+                Some(120)
+            ),
+            EstateOutcome::Ran(EstateAction::SetLocalCovenant {
+                estate_id: u32::MAX,
+                covenant,
+                wrote: false,
+            }),
+            "a stranger's id still calls SetLocalCovenant; its filter refuses the write"
+        );
+        assert_eq!(
+            decide(
+                &EstateCall::Parsed(EstateFields::UpdateCovenant {
+                    covenant_id: covenant,
+                    estate_id: 120,
+                }),
+                None
+            ),
+            EstateOutcome::Ran(EstateAction::SetLocalCovenant {
+                estate_id: 120,
+                covenant,
+                wrote: false,
+            })
+        );
+        // update_estate: the cast rule, reload on a match.
+        let update = || EstateCall::Parsed(EstateFields::UpdateEstate { estate_id: 120 });
+        assert_eq!(
+            decide(&update(), Some(120)),
+            EstateOutcome::Ran(EstateAction::ReloadEstate)
+        );
+        assert_eq!(
+            decide(&update(), Some(121)),
+            EstateOutcome::Ran(EstateAction::NoMatch)
+        );
+        assert_eq!(
+            decide(&update(), None),
+            EstateOutcome::Ran(EstateAction::NoMatch)
+        );
+        assert_eq!(
+            decide(
+                &EstateCall::Parsed(EstateFields::UpdateEstate { estate_id: -1 }),
+                Some(u32::MAX)
+            ),
+            EstateOutcome::Ran(EstateAction::ReloadEstate),
+            "the cast rule wraps -1 and the pin's == (uint)EstateID matches"
+        );
+        // estate_message: the long rule, the alert on a match.
+        let message = EstateCall::Parsed(EstateFields::EstateMessage {
+            from_id: id(0xb1),
+            from_name: "Bob".to_owned(),
+            message: "hi".to_owned(),
+            estate_id: 120,
+        });
+        assert_eq!(
+            decide(&message, Some(120)),
+            EstateOutcome::Ran(EstateAction::Alert {
+                message: "hi".to_owned()
+            })
+        );
+        assert_eq!(
+            decide(&message, Some(121)),
+            EstateOutcome::Ran(EstateAction::NoMatch)
+        );
+        assert_eq!(
+            decide(
+                &EstateCall::Parsed(EstateFields::EstateMessage {
+                    from_id: id(0xb1),
+                    from_name: "Bob".to_owned(),
+                    message: "hi".to_owned(),
+                    estate_id: -1,
+                }),
+                Some(u32::MAX)
+            ),
+            EstateOutcome::Ran(EstateAction::NoMatch),
+            "the promotion never matches a negative request"
+        );
+        // The two teleports: the long rule.
+        let one = || {
+            EstateCall::Parsed(EstateFields::TeleportHomeOneUser {
+                prey,
+                estate_id: 120,
+            })
+        };
+        assert_eq!(
+            decide(&one(), Some(120)),
+            EstateOutcome::Ran(EstateAction::TeleportHomeOne { prey })
+        );
+        assert_eq!(
+            decide(&one(), Some(121)),
+            EstateOutcome::Ran(EstateAction::NoMatch)
+        );
+        let all = || EstateCall::Parsed(EstateFields::TeleportHomeAllUsers { estate_id: 120 });
+        assert_eq!(
+            decide(&all(), Some(120)),
+            EstateOutcome::Ran(EstateAction::TeleportHomeAll)
+        );
+        assert_eq!(
+            decide(&all(), None),
+            EstateOutcome::Ran(EstateAction::NoMatch)
+        );
+        // A refused call answers False, whatever the live model holds.
+        assert_eq!(
+            decide(&EstateCall::Refused, Some(120)),
+            EstateOutcome::Refused
+        );
+        assert_eq!(decide(&EstateCall::Refused, None), EstateOutcome::Refused);
+    }
+
+    /// The two comparison helpers as tables: the promotion (157, 191, 231)
+    /// and the cast (260, 276).
+    #[test]
+    fn the_comparison_helpers_take_the_pins_tables() {
+        for (live, request, want) in [
+            (Some(5), 5, true),
+            (Some(0), 0, true),
+            (Some(u32::MAX), i32::MAX, false),
+            (Some(5), -1, false),
+            (Some(u32::MAX), -1, false),
+            (None, 0, false),
+            (None, -1, false),
+        ] {
+            assert_eq!(
+                matches_long(live, request),
+                want,
+                "long {live:?} vs {request}"
+            );
+        }
+        for (live, request, want) in [
+            (Some(5), 5, true),
+            (Some(0), 0, true),
+            (Some(u32::MAX), -1, true),
+            (Some(5), -1, false),
+            (Some(5), 6, false),
+            (None, 0, false),
+        ] {
+            assert_eq!(
+                matches_cast(live, request),
+                want,
+                "cast {live:?} vs {request}"
+            );
+        }
+    }
+
+    /// The reply bytes: the pin's two documents under the 200 it sets at 66.
+    #[test]
+    fn the_reply_bytes_are_the_pins_two_documents() {
+        assert_eq!(response_bytes(&EstateOutcome::Refused), FAILURE_XML);
+        assert_eq!(
+            response_bytes(&EstateOutcome::Ran(EstateAction::NoMatch)),
+            SUCCESS_XML,
+            "the loop matching no scene still answers True"
+        );
+        assert_eq!(
+            response_bytes(&EstateOutcome::Ran(EstateAction::TeleportHomeAll)),
+            SUCCESS_XML
+        );
+    }
+
+    // ---------- the transport layer ----------
+
+    /// One region over the shipped defaults with the `[Estates]` section the
+    /// caller chooses, the shape `config.rs`'s own tests build.
+    fn region_config(estates: &str) -> RegionConfig {
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:9000\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:9000\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:9000\n\
+             [Map]\nGenerateMaptiles=false\n{estates}"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Fixture Region]\nRegionUUID=00000000-0000-0000-0000-000000000663\n\
+             Location=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// A serving task that stops with the test that started it, the guard
+    /// `currency.rs`'s tests carry under the same name.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    /// The wiring `serve` calls, driven over a real listener: `attach`'s
+    /// route plus the estate router, and the base URL to post to.
+    async fn serving(config: &RegionConfig, frame: Option<Arc<TerrainFrame>>) -> (String, Server) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hub = ServerTeleportHub::new();
+        let app = attach(Router::new(), config, frame.as_ref(), &hub);
+        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (base, Server(handle))
+    }
+
+    /// The enabled config these tests post with.
+    fn enabled_config() -> RegionConfig {
+        region_config("[Estates]\nToken=secret\n")
+    }
+
+    /// A frame holding the model with one live estate id, installed before
+    /// any request reads it.
+    async fn frame_with_estate(estate_id: u32, covenant: Uuid) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let model = ferroan_scene::region_info::RegionInfoModel {
+            estate: EstateInfo {
+                estate_id,
+                ..Default::default()
+            },
+            settings: ferroan_scene::region_info::RegionInfoSettings {
+                covenant,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// One seated root viewer: attached and arrived — the arrival is what
+    /// makes the presence a root (`arrive_at_rest` holds no actor until it
+    /// runs, and `is_child` reads the hold), and the handler's gate and the
+    /// alert walk both read it. The answer is the viewer's feed.
+    async fn seat(frame: &TerrainFrame, agent: Uuid) -> Arc<ferroan_scene::terse::ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Estate".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1, 2, 3],
+                texture: vec![4, 5],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(
+                agent,
+                Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        feed
+    }
+
+    /// The agent alerts a feed holds, in queue order.
+    fn alerts(feed: &ferroan_scene::terse::ViewerFeed) -> Vec<String> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AgentAlert(message) => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A recording teleport sink installed on the frame: every `(agent, spec)`
+    /// the handler's door call reaches, in order.
+    async fn recording_sink(frame: &TerrainFrame) -> Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> {
+        let recorded: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink: ServerTeleportSender = {
+            let recorded = Arc::clone(&recorded);
+            Arc::new(move |agent: Uuid, spec: ServerTeleport| {
+                recorded
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((agent, spec));
+                true
+            })
+        };
+        frame
+            .set_server_teleport_sender(sink)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        recorded
+    }
+
+    /// The five methods over the real route with no scene behind it: the pin
+    /// registers the handler before any `AddRegion` (`Initialise` 94–95), and
+    /// every loop over an empty scene list runs zero times, so each parsed
+    /// method answers the True document — bytes for bytes — under the 200 set
+    /// at 66, with the connection closed (59) and no content type.
+    #[tokio::test]
+    async fn the_five_methods_answer_the_pins_documents_over_the_real_route() {
+        let config = enabled_config();
+        let (base, _server) = serving(&config, None).await;
+        let client = reqwest::Client::new();
+        for body in [
+            format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=120",
+                id(0xc0)
+            ),
+            format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=120"),
+            format!(
+                "METHOD=estate_message&TOKEN={TOKEN}&FromID={}&FromName=Bob&Message=hi&EstateID=120",
+                id(0xb1)
+            ),
+            format!(
+                "METHOD=teleport_home_one_user&TOKEN={TOKEN}&PreyID={}&EstateID=120",
+                id(0xb2)
+            ),
+            format!("METHOD=teleport_home_all_users&TOKEN={TOKEN}&EstateID=120"),
+        ] {
+            let response = client
+                .post(format!("{base}{ESTATE_PATH}"))
+                .body(body.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{body}");
+            assert_eq!(
+                response.headers().get("connection").map(|v| v.as_bytes()),
+                Some("close".as_bytes()),
+                "KeepAlive = false on every answer (59)"
+            );
+            assert!(
+                response.headers().get("content-type").is_none(),
+                "the pin's handler sets no content type"
+            );
+            let bytes = response.bytes().await.unwrap();
+            assert_eq!(bytes.as_ref(), SUCCESS_XML, "{body}");
+        }
+    }
+
+    /// The statuses: a non-POST is the 404 at 60–64 with no body, and the one
+    /// refusal Ferroan adds — a body past `estate.body-bytes` — is the 413 the
+    /// sibling form surface answers, reported under its own id.
+    #[tokio::test]
+    async fn the_statuses_are_the_pins_and_the_bound_is_413() {
+        let config = enabled_config();
+        let (base, _server) = serving(&config, None).await;
+        let client = reqwest::Client::new();
+        let response = client
+            .get(format!("{base}{ESTATE_PATH}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers().get("connection").map(|v| v.as_bytes()),
+            Some("close".as_bytes()),
+            "the 404 closes the connection too"
+        );
+        assert!(
+            response.bytes().await.unwrap().is_empty(),
+            "the 404 carries no body"
+        );
+
+        let over = vec![b'a'; ESTATE_BODY_BYTES + 1];
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(over)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+            "the bound refuses a longer body before the parse"
+        );
+        // Exactly the bound is read and answered whatever the parse earns.
+        let at_bound = format!(
+            "METHOD=update_estate&TOKEN={TOKEN}&EstateID=120{} ",
+            "x".repeat(ESTATE_BODY_BYTES - 47)
+        );
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(at_bound)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::OK,
+            "a body of exactly the bound is read"
+        );
+        let bytes = response.bytes().await.unwrap();
+        assert_eq!(
+            bytes.as_ref(),
+            FAILURE_XML,
+            "the padded field refuses the parse"
+        );
+    }
+
+    /// No configured token refuses every request — the handler's own token
+    /// failure, 200 and False, not an error status — the empty `TOKEN=` field
+    /// included, because the published default is not shipped (section 5 Q16).
+    #[tokio::test]
+    async fn without_a_token_every_request_is_refused() {
+        let config = region_config("[Estates]\nPort=8008\n");
+        assert_eq!(config.estates.token, None, "no Token key: none configured");
+        let (base, _server) = serving(&config, None).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body("METHOD=update_estate&TOKEN=&EstateID=120")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let bytes = response.bytes().await.unwrap();
+        assert_eq!(bytes.as_ref(), FAILURE_XML);
+    }
+
+    /// The empty configured token matches the empty `TOKEN=` field, and only
+    /// it: `GetString`'s empty value is `Some("")`, the ordinal comparison the
+    /// pin's is.
+    #[tokio::test]
+    async fn an_empty_configured_token_matches_an_empty_field() {
+        let config = region_config("[Estates]\nToken=\n");
+        assert_eq!(config.estates.token.as_deref(), Some(""));
+        let (base, _server) = serving(&config, None).await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body("METHOD=update_estate&TOKEN=&EstateID=120")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body("METHOD=update_estate&TOKEN=secret&EstateID=120")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), FAILURE_XML);
+    }
+
+    /// The pin's `StreamReader` decodes UTF-8 with replacement and drops one
+    /// leading byte-order mark: a BOM-prefixed body parses, a trimmed body
+    /// parses, and a bad byte becomes the replacement character — which lands
+    /// in the field that carries it and refuses that field's parse.
+    #[tokio::test]
+    async fn the_reader_leaves_a_bom_and_a_lossy_decode() {
+        let config = enabled_config();
+        let (base, _server) = serving(&config, None).await;
+        let client = reqwest::Client::new();
+        let bom = format!("\u{feff}METHOD=update_estate&TOKEN={TOKEN}&EstateID=120\r\n");
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(bom)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            SUCCESS_XML,
+            "the mark is dropped and the body parses"
+        );
+        let mut lossy = format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=12").into_bytes();
+        lossy.push(0xff);
+        lossy.push(b'0');
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(lossy)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::OK,
+            "the 200 was set at 66 before the read"
+        );
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            FAILURE_XML,
+            "the replacement character fails Int32.TryParse"
+        );
+    }
+
+    /// A region naming another handler registers no route: `Initialise`
+    /// returns at 77 before the registration, and a request to the path
+    /// reaches whatever else the server has — here the router's own 404, with
+    /// none of the handler's answers. The disabled section is not validated:
+    /// an unparsable `Port` behind another handler's name does not stop
+    /// startup.
+    #[tokio::test]
+    async fn a_region_naming_another_handler_serves_no_route() {
+        let config = region_config(
+            "[Estates]\nEstateCommunicationsHandler=SomeOtherModule\nPort=not-an-int\nToken=secret\n",
+        );
+        assert!(!config.estates.enabled);
+        let (base, _server) = serving(&config, None).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=120"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        assert!(
+            response.headers().get("connection").map(|v| v.as_bytes()) != Some("close".as_bytes()),
+            "the handler's own 404 closes the connection; the router's fallback does not"
+        );
+    }
+
+    // ---------- the actions over a real frame ----------
+
+    /// `estate_message` end to end: the live model's estate id, the request's,
+    /// the alert walk. A matching request answers True and alerts every root;
+    /// a stranger's answers True over a loop that matched nothing, and alerts
+    /// no one — the pin's NoMatch leg.
+    #[tokio::test]
+    async fn estate_message_alerts_the_roots_only_of_the_matching_estate() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let first = id(0x6631);
+        let second = id(0x6632);
+        let first_feed = seat(&frame, first).await;
+        let second_feed = seat(&frame, second).await;
+        let config = enabled_config();
+        let (base, _server) = serving(&config, Some(Arc::clone(&frame))).await;
+        let client = reqwest::Client::new();
+
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=estate_message&TOKEN={TOKEN}&FromID={}&FromName=Bob&Message=the+estate+meeting&EstateID=120",
+                id(0xb1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        assert_eq!(alerts(&first_feed), vec!["the estate meeting".to_owned()]);
+        assert_eq!(alerts(&second_feed), vec!["the estate meeting".to_owned()]);
+
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=estate_message&TOKEN={TOKEN}&FromID={}&FromName=Bob&Message=stranger&EstateID=121",
+                id(0xb1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            SUCCESS_XML,
+            "NoMatch still answers True"
+        );
+        assert!(
+            alerts(&first_feed).is_empty(),
+            "a stranger's message alerts no one"
+        );
+        assert!(alerts(&second_feed).is_empty());
+    }
+
+    /// The two home methods end to end: the presence gate, the door call per
+    /// target, and the True answers. The sink records what the frame's rule
+    /// was offered — the pre-start rides the seat (circuit and hub tests), and
+    /// with no seat open here it is silently dropped, as the pin's null client
+    /// leg is.
+    #[tokio::test]
+    async fn teleport_home_walks_the_door_behind_the_presence_gate() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let prey = id(0x6641);
+        let other = id(0x6642);
+        seat(&frame, prey).await;
+        seat(&frame, other).await;
+        let recorded = recording_sink(&frame).await;
+        let config = enabled_config();
+        let (base, _server) = serving(&config, Some(Arc::clone(&frame))).await;
+        let client = reqwest::Client::new();
+        let post = |body: String| {
+            let client = client.clone();
+            let base = base.clone();
+            async move {
+                client
+                    .post(format!("{base}{ESTATE_PATH}"))
+                    .body(body)
+                    .send()
+                    .await
+                    .unwrap()
+            }
+        };
+
+        // One prey, matching estate: the door carries the seated prey's Home.
+        let response = post(format!(
+            "METHOD=teleport_home_one_user&TOKEN={TOKEN}&PreyID={prey}&EstateID=120"
+        ))
+        .await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        assert_eq!(
+            recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home)].as_slice(),
+            "the seated prey's Home, through the door"
+        );
+        recorded.lock().unwrap().clear();
+
+        // An unknown prey: the gate refuses, True over nothing sent.
+        let response = post(format!(
+            "METHOD=teleport_home_one_user&TOKEN={TOKEN}&PreyID={}&EstateID=120",
+            id(0x6643)
+        ))
+        .await;
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        assert!(
+            recorded.lock().unwrap().is_empty(),
+            "an absent prey sends nothing"
+        );
+
+        // A stranger's estate id: the loop matches nothing, True over nothing.
+        let response = post(format!(
+            "METHOD=teleport_home_one_user&TOKEN={TOKEN}&PreyID={prey}&EstateID=121"
+        ))
+        .await;
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        assert!(
+            recorded.lock().unwrap().is_empty(),
+            "a stranger's estate sends nothing"
+        );
+
+        // All users: every root, in viewer order.
+        let response = post(format!(
+            "METHOD=teleport_home_all_users&TOKEN={TOKEN}&EstateID=120"
+        ))
+        .await;
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        assert_eq!(
+            recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home), (other, ServerTeleport::Home),].as_slice(),
+            "the root walk in viewer order"
+        );
+    }
+
+    /// `update_estate`'s reload, end to end, over a store that answers no row:
+    /// the pin's data layer constructs a fresh `EstateSettings` on every store
+    /// when the row reads nothing, and 6327 installs it — the live estate
+    /// keeps the defaults, the settings half keeps its live values, and the
+    /// answer is True.
+    #[tokio::test]
+    async fn update_estate_reloads_the_stored_row_into_the_live_model() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-reload");
+        let absent = dir.path().join("absent.db");
+        // The connection string is quoted the way an ini carries it: `;`
+        // opens a Nini comment outside quotes, and the reader follows Nini
+        // (`crates/ferroan-config/src/parse.rs` 420), as the pin's does.
+        let config = region_config(&format!(
+            "[Estates]\nToken={TOKEN}\n[EstateDataStore]\nConnectionString=\"Data Source={};Version=3\"\n",
+            absent.display()
+        ));
+        assert!(config.estate_store.is_some());
+        assert_eq!(config.estate_kind, Some(ObjectStoreKind::Sqlite));
+        let frame = frame_with_estate(120, id(0xc0)).await;
+        let (base, _server) = serving(&config, Some(Arc::clone(&frame))).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=120"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(
+            live.estate,
+            EstateInfo::default(),
+            "the fresh EstateSettings the pin's store constructs"
+        );
+        assert_eq!(
+            live.settings.covenant,
+            id(0xc0),
+            "the settings half keeps its live values"
+        );
+    }
+
+    /// A store that cannot be read takes the Err leg: the pin's SQLite `DoLoad`
+    /// catches the throw and answers the fresh settings, and the handler
+    /// answers True over them — the PostgreSQL and MySQL legs' throw diverges
+    /// (the found doc records it), and Ferroan's one behavior is the SQLite's.
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_keeps_the_fresh_defaults() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-broken");
+        let broken = dir.path().join("broken.db");
+        std::fs::write(&broken, b"this is not a SQLite database").unwrap();
+        let config = region_config(&format!(
+            "[Estates]\nToken={TOKEN}\n[EstateDataStore]\nConnectionString=\"Data Source={};Version=3\"\n",
+            broken.display()
+        ));
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let (base, _server) = serving(&config, Some(Arc::clone(&frame))).await;
+        let response = reqwest::Client::new()
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!("METHOD=update_estate&TOKEN={TOKEN}&EstateID=120"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            SUCCESS_XML,
+            "the SQLite leg logs and answers the fresh settings"
+        );
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(live.estate, EstateInfo::default());
+    }
+
+    /// `update_covenant`'s write over the real route: the cast value reaches
+    /// the frame request, the filter writes a matching estate's covenant and
+    /// leaves a stranger's alone, and both answer True.
+    #[tokio::test]
+    async fn update_covenant_writes_only_a_matching_estates_covenant() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let config = enabled_config();
+        let (base, _server) = serving(&config, Some(Arc::clone(&frame))).await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=121",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(
+            live.settings.covenant,
+            Uuid::nil(),
+            "a stranger writes nothing"
+        );
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=120",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(live.settings.covenant, id(0xc1));
+    }
+
+    /// `OnEstateMessage`'s local half: `FindScene`'s null leg answers false
+    /// for another region's event and for a process holding no scene; a
+    /// matching event notifies the one scene's roots and answers true. The
+    /// estate filter is degenerate here — one process is one region — and the
+    /// found doc records that rather than a test with several scenes.
+    #[tokio::test]
+    async fn on_estate_message_filters_on_the_region_and_notifies_the_roots() {
+        let region = id(0x663);
+        let config = enabled_config();
+        assert_eq!(config.id, region);
+
+        // No scene at all: the null leg.
+        let handler = EstateHandler {
+            frame: None,
+            hub: ServerTeleportHub::new(),
+            token: Some(TOKEN.to_owned()),
+            estate_store: None,
+            estate_kind: None,
+            region_id: region,
+        };
+        assert!(
+            !handler
+                .on_estate_message(region, id(0xb1), "Bob", "hi")
+                .await
+        );
+
+        // A scene: another region's event finds no scene; this region's does.
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let viewer = id(0x6651);
+        let feed = seat(&frame, viewer).await;
+        let handler = EstateHandler {
+            frame: Some(Arc::clone(&frame)),
+            hub: ServerTeleportHub::new(),
+            token: Some(TOKEN.to_owned()),
+            estate_store: None,
+            estate_kind: None,
+            region_id: region,
+        };
+        assert!(
+            !handler
+                .on_estate_message(id(0x999), id(0xb1), "Bob", "hi")
+                .await,
+            "another region's event finds no scene here"
+        );
+        assert!(alerts(&feed).is_empty());
+        assert!(
+            handler
+                .on_estate_message(region, id(0xb1), "Bob", "the meeting starts")
+                .await
+        );
+        assert_eq!(alerts(&feed), vec!["the meeting starts".to_owned()]);
+    }
 }

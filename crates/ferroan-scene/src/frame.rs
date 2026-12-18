@@ -45574,6 +45574,250 @@ mod tests {
         );
     }
 
+    /// Q663: the estate handler's two target forms against the pin's one
+    /// presence gate. `Some(prey)` is `TeleportHomeOneUser`'s leg
+    /// (`EstateRequestHandler.cs` 193-194): the one agent when a presence
+    /// holds it and it is not a child, empty when nothing holds it — the
+    /// gate is the presence's, and an attached viewer that has not arrived
+    /// has no presence. `None` is `TeleportHomeAllUsers`' walk (159-165):
+    /// every root in viewer order, which leaves the attached stranger out.
+    /// The child leg of the gate (`!p.IsChildAgent`) is the same
+    /// `body.is_child()` the root fan-outs read, and seating a child is the
+    /// child rows' business, so these tests drive the present/absent
+    /// distinction only.
+    #[test]
+    fn the_estate_home_targets_answer_the_pins_presence_gate() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let root = Uuid::from_u128(6631);
+        let stranger = Uuid::from_u128(6632);
+        let seated_later = Uuid::from_u128(6633);
+
+        // Nobody is seated: the prey leg finds no presence, and the walk
+        // finds no root.
+        assert!(
+            frame
+                .estate_home_targets(Some(root))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            frame
+                .estate_home_targets(None)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty()
+        );
+
+        attach(&frame, root);
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // An attached viewer with no arrival: the prey leg still finds no
+        // presence for it.
+        attach(&frame, stranger);
+
+        let targets = frame
+            .estate_home_targets(Some(root))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(targets, vec![root], "the seated root is the one target");
+        assert!(
+            frame
+                .estate_home_targets(Some(stranger))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty(),
+            "a viewer with no presence is not a target"
+        );
+        assert!(
+            frame
+                .estate_home_targets(Some(Uuid::from_u128(6634)))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty(),
+            "an unknown id is not a target"
+        );
+
+        attach(&frame, seated_later);
+        frame
+            .arrive(seated_later, pose_at([140.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            frame
+                .estate_home_targets(None)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            vec![root, seated_later],
+            "the roots in viewer order, the attached stranger left out"
+        );
+    }
+
+    /// Q663: `estate_message`'s delivery — `SendNotificationToUsersInRegion`
+    /// (`DialogModule.cs` 189-195) as the frame's root walk: the message
+    /// text as a non-modal `AgentAlert` to every root client, the two
+    /// from-fields nowhere in the packet. The answer counts the roots
+    /// offered, as `send_region_info_to_all` counts.
+    #[test]
+    fn the_estate_alert_is_the_message_to_every_root_client() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let first = Uuid::from_u128(6641);
+        let second = Uuid::from_u128(6642);
+        let (_, first_feed, _) = attach(&frame, first);
+        let (_, second_feed, _) = attach(&frame, second);
+        frame
+            .arrive(first, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .arrive(second, pose_at([140.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let sent = frame
+            .estate_alert("the estate meeting starts".to_owned())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(sent, 2, "the two roots offered");
+
+        for feed in [&first_feed, &second_feed] {
+            let alerts: Vec<String> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(message) => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(alerts, vec!["the estate meeting starts".to_owned()]);
+        }
+    }
+
+    /// Q663: `update_estate`'s one assignment — `RegionInfo.EstateSettings =
+    /// es` (`Scene.cs` 6327): the estate half replaced in place, the settings
+    /// half and the config words keeping their live values, and the new model
+    /// readable through the same read the `RegionInfo` fan-out uses.
+    #[test]
+    fn the_estate_swap_replaces_the_estate_half_alone() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let covenant = Uuid::from_u128(0xc0);
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q663 Swap".to_owned(),
+            settings: crate::region_info::RegionInfoSettings {
+                covenant,
+                agent_limit: 77,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                estate_name: "Before".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        frame
+            .swap_estate(crate::region_info::EstateInfo {
+                estate_id: 121,
+                estate_name: "After".to_owned(),
+                ..Default::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(live.estate.estate_id, 121);
+        assert_eq!(live.estate.estate_name, "After");
+        assert_eq!(
+            live.settings.covenant, covenant,
+            "the settings half keeps its live value"
+        );
+        assert_eq!(live.settings.agent_limit, 77);
+        assert_eq!(live.sim_name, "Q663 Swap");
+    }
+
+    /// Q663: `update_covenant`'s write — `EstateModule.SetLocalCovenant`
+    /// (`EstateModule.cs` 190-204): the estate id filter at 196, `uint`
+    /// against `uint`, then the one memory-only assignment at 199. A request
+    /// whose cast value does not match the live estate leaves the covenant
+    /// alone; a matching one writes it, with no save, no stamp and no
+    /// fan-out.
+    #[test]
+    fn the_local_covenant_write_gates_on_the_live_estate_id() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let first = Uuid::from_u128(0xc1);
+        let second = Uuid::from_u128(0xc2);
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                ..Default::default()
+            },
+            settings: crate::region_info::RegionInfoSettings {
+                covenant: Uuid::nil(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let wrote = frame
+            .set_local_covenant(121, first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!wrote, "a stranger's estate id writes nothing");
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(live.settings.covenant, Uuid::nil());
+
+        let wrote = frame
+            .set_local_covenant(120, first)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(wrote, "the live estate's own id writes");
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(live.settings.covenant, first);
+
+        // The cast leg: the handler passes `(uint)EstateID`, so a negative
+        // request wraps to a large `uint` — and the pin's `uint == uint`
+        // filter matches a wrapped id against a live estate that high. Here
+        // the live estate is 120, so the wrapped `-1` writes nothing.
+        let wrote = frame
+            .set_local_covenant(u32::MAX, second)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!wrote, "the live estate 120 does not match the wrapped id");
+        let (live, _) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert_eq!(
+            live.settings.covenant, first,
+            "the refusal left the covenant"
+        );
+    }
+
     /// One `estateban` row for the floater test.
     fn ban(id: u128) -> crate::estate_store::EstateBan {
         crate::estate_store::EstateBan {

@@ -2385,6 +2385,92 @@ mod tests {
         assert!(read(&server).is_err());
     }
 
+    /// Q663: the `[Estates]` section as `EstateModule.Initialise` (67–96 at
+    /// Pin10 `7dbaf74dd6`) resolves it, read through the production resolver
+    /// rather than from the section alone.
+    ///
+    /// The section is absent from the shipped defaults, so an absent
+    /// `[Estates]` leaves the module on with the Nini defaults: no port and
+    /// no token (83–86 read through `GetBoolean`/`GetInt`/`GetString`
+    /// defaults). A handler named elsewhere returns at 77 before the port
+    /// and token reads, so a disabled section is not validated and its keys
+    /// do not reach the settings. An unparsable `Port` is `GetInt`'s throw,
+    /// which stops startup here — the empty value included, measured at the
+    /// pin's own Nini.
+    #[test]
+    fn estates_is_on_without_a_section_and_off_when_another_handler_is_named() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // No section at all: the shipped region's state. The module is on
+        // and the token is unset — every request refused until the operator
+        // sets one (the published default is not shipped, section 5 Q16).
+        let absent = read(&server()).expect("the stock region");
+        assert!(absent.estates.enabled);
+        assert_eq!(absent.estates.port, 0);
+        assert_eq!(absent.estates.token, None);
+
+        // The module's own name spelled out: on, with the keys read.
+        let mut named = server();
+        named.set("Estates", "EstateCommunicationsHandler", "EstateModule");
+        named.set("Estates", "Port", "8008");
+        named.set("Estates", "Token", "secret");
+        let resolved = read(&named).expect("the named module");
+        assert!(resolved.estates.enabled);
+        assert_eq!(resolved.estates.port, 8008);
+        assert_eq!(resolved.estates.token.as_deref(), Some("secret"));
+
+        // Another handler: off, and the port and token reads below the
+        // return at 77 never run — an invalid port does not stop startup.
+        let mut other = server();
+        other.set("Estates", "EstateCommunicationsHandler", "SomeOtherModule");
+        other.set("Estates", "Port", "not-an-int");
+        other.set("Estates", "Token", "secret");
+        let disabled = read(&other).expect("a disabled section still resolves");
+        assert!(!disabled.estates.enabled);
+        assert_eq!(disabled.estates.port, 0);
+        assert_eq!(disabled.estates.token, None);
+
+        // A section spelled `[estates]` is not the one `Configs["Estates"]`
+        // finds (Nini is case-sensitive): the defaults stand, on and
+        // tokenless, whatever the lowercase keys say.
+        let mut lower = server();
+        lower.set("estates", "EstateCommunicationsHandler", "SomeOtherModule");
+        lower.set("estates", "Port", "8008");
+        let missed = read(&lower).expect("the lowercase section is missed");
+        assert!(missed.estates.enabled);
+        assert_eq!(missed.estates.port, 0);
+        assert_eq!(missed.estates.token, None);
+    }
+
+    /// Q663: `Port` is read with Nini's `GetInt` semantics — the value's
+    /// edges trimmed, `+7` and `" 5 "` accepted, anything else a throw that
+    /// stops startup — and `Token` is read with `GetString`'s: absent `None`,
+    /// an empty value `Some("")`, which the handler's ordinal comparison
+    /// then matches an empty `TOKEN=` field against.
+    #[test]
+    fn estates_port_and_token_take_the_nini_reads() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+
+        let mut spaced = server();
+        spaced.set("Estates", "Port", " 8008 ");
+        spaced.set("Estates", "Token", "");
+        let resolved = read(&spaced).expect("the trimmed port");
+        assert_eq!(resolved.estates.port, 8008);
+        assert_eq!(resolved.estates.token.as_deref(), Some(""));
+
+        let mut plus = server();
+        plus.set("Estates", "Port", "+7");
+        assert_eq!(read(&plus).unwrap().estates.port, 7);
+
+        for bad in ["", "abc", "5.0", "2147483648", "-2147483649"] {
+            let mut server = server();
+            server.set("Estates", "Port", bad);
+            assert!(
+                read(&server).is_err(),
+                "the pin's GetInt throws on {bad:?}, and startup stops"
+            );
+        }
+    }
+
     /// Q632: the `[BotPersistence]` section as `BotPersistenceManager.Initialize`
     /// 121–144 resolves it, read through the production resolver rather than
     /// from the section alone.
