@@ -450,7 +450,7 @@ fn entry_files(dir: &Path, siblings: &[&str]) -> Result<Vec<PathBuf>, String> {
             }
         }
     }
-    files.sort_by(|left, right| file_name(left).cmp(&file_name(right)));
+    files.sort_by_key(|left| file_name(left));
     Ok(files)
 }
 
@@ -608,7 +608,7 @@ fn words(count: usize) -> String {
             out.push_str(ONES[rest]);
         } else {
             out.push_str(TENS[rest / 10]);
-            if rest % 10 > 0 {
+            if !rest.is_multiple_of(10) {
                 out.push('-');
                 out.push_str(ONES[rest % 10]);
             }

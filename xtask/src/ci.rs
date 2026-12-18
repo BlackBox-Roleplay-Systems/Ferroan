@@ -112,7 +112,7 @@ pub(crate) fn scope() -> ExitCode {
     } else {
         None
     };
-    let docs_only = documentation_only(&event, &base, changed.as_deref().map_or(Err(()), Ok));
+    let docs_only = documentation_only(&event, &base, changed.as_deref().ok_or(()));
     let folded = !scoped || needs_fold_check(changed.as_deref());
     if let Err(error) = write_outputs(&[("docs_only", docs_only), ("folded", folded)]) {
         eprintln!("ci scope: {error}");
