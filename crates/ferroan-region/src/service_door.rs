@@ -528,4 +528,122 @@ mod tests {
             ScriptServiceDoorSource::new(&Arc::new(RegionServices::new())).door(ServiceHost::nil());
         assert_eq!(bare.account_email(prim(11)), None);
     }
+
+    /// Q370's send half: the door's `email_send`, which the scripting crate's
+    /// three bodies call and whose own tests run against a fake door. Driven here
+    /// over the region's real module, so the weak upgrade, the module's clock
+    /// reading, the three text decodes, the membership set and the `SendRequest`
+    /// the door assembles are all executed and their result is read back out of
+    /// the module's queue: `send_inter` builds the mail's text from the request's
+    /// name, region and position (`object_body`, `EmailModule.cs` 556-566) and
+    /// queues it to the address's local-part id only when the membership set the
+    /// door built holds it.
+    #[test]
+    fn the_door_sends_the_facts_to_the_module_and_answers_no_module_with_nothing() {
+        let object = prim(21);
+        let owner = Uuid::from_u128(0x370_0004);
+        // The recipient, whose id the address carries and whose mailbox the mail
+        // is queued to.
+        let to = Uuid::from_u128(0x370_0006);
+        let address = format!("{to}@lsl.secondlife.com");
+        let first_module = module();
+        for mailbox in [object, to] {
+            lock(&first_module)
+                .add_mailbox(mailbox)
+                .expect("a fresh mailbox is inside the cap");
+        }
+        let services =
+            Arc::new(RegionServices::new().with_email(Arc::clone(&first_module), clock(1000.0)));
+        let sender = ScriptServiceDoorSource::new(&services).door(host(object));
+        let recipient = ScriptServiceDoorSource::new(&services).door(host(to));
+
+        let refusal = sender.email_send(&send_request(object, owner, &address, true));
+        assert_eq!(refusal, Some("queued"), "the module took the send");
+
+        // Read back out of the recipient's queue, which is the only place the
+        // facts the door assembled can be seen: the mail's text carries the
+        // request's name, region and position, and its sender carries the object
+        // id the door was given.
+        let mail = recipient
+            .email_next(b"", b"")
+            .expect("the send queued a mail for the recipient");
+        assert_eq!(mail.subject, b"subj".to_vec());
+        assert_eq!(
+            mail.message,
+            b"Object-Name: Q370 prim\nRegion: Unit test region (256000, 256000)\nLocal-Position: (12, 40, 23)\n\nbody"
+                .to_vec(),
+            "object_body over the four texts the door passed on"
+        );
+        assert_eq!(
+            mail.sender,
+            format!("{object}@lsl.secondlife.com").into_bytes(),
+            "the module builds the sender from the object id and its own host"
+        );
+        // The wall clock the door reads itself, because `RegionServices` supplies
+        // no production path for it yet and Q370b supplies one: a plausible
+        // unix-seconds reading, and not the module's `now`, which is 1000.
+        let time: i64 = std::str::from_utf8(&mail.time)
+            .expect("the time is text")
+            .parse()
+            .expect("and a number");
+        assert!(
+            time > 1_700_000_000 && time < 4_000_000_000,
+            "the mail's time is the wall clock, {time}"
+        );
+
+        // The membership set is what decides it: the same send with the
+        // recipient out of `local` is the pin's other-region send, which this
+        // configuration switches off, and nothing is queued.
+        let outside_module = module();
+        for mailbox in [object, to] {
+            lock(&outside_module)
+                .add_mailbox(mailbox)
+                .expect("a fresh mailbox is inside the cap");
+        }
+        let other_services =
+            Arc::new(RegionServices::new().with_email(Arc::clone(&outside_module), clock(1000.0)));
+        let other = ScriptServiceDoorSource::new(&other_services).door(host(object));
+        assert_eq!(
+            other.email_send(&send_request(object, owner, &address, false)),
+            Some("externaloff"),
+            "a recipient the region does not hold is not mailed when external              objects are off"
+        );
+        let other_recipient = ScriptServiceDoorSource::new(&other_services).door(host(to));
+        assert_eq!(other_recipient.email_next(b"", b""), None);
+
+        // A region with no module answers the pin's missing-module return and
+        // sends nothing: `World.RequestModuleInterface<IEmailModule>()` null at
+        // `LSLSystemAPI.cs` 15456 and the targeted form's `emailModule?.`.
+        let bare =
+            ScriptServiceDoorSource::new(&Arc::new(RegionServices::new())).door(host(object));
+        assert_eq!(
+            bare.email_send(&send_request(object, owner, &address, true)),
+            None
+        );
+    }
+
+    /// One `EmailSend` as the scripting crate's bodies build it, with the
+    /// membership set holding the recipient when `held` and not when it does not.
+    fn send_request(object: Uuid, owner: Uuid, address: &str, held: bool) -> EmailSend {
+        let to = Uuid::from_u128(0x370_0006);
+        EmailSend {
+            object_id: object,
+            owner_id: owner,
+            address: address.as_bytes().to_vec(),
+            subject: b"subj".to_vec(),
+            body: b"body".to_vec(),
+            facts: ferroan_scripting::PartFacts {
+                name: "Q370 prim".to_owned(),
+                position: "(12, 40, 23)".to_owned(),
+                region: "Unit test region (256000, 256000)".to_owned(),
+                present: true,
+                local: if held { vec![object, to] } else { vec![object] },
+                group_owner: owner,
+                group_id: Uuid::nil(),
+                root_creator: Uuid::from_u128(0x370_0005),
+                item_present: true,
+                item_creator: Uuid::from_u128(0x370_0005),
+            },
+        }
+    }
 }
