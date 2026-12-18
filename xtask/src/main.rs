@@ -185,8 +185,9 @@
 //! case the run did not report. A linked failure outside that set fails this
 //! command, because the row tests the build P4.1b links; the tree-default
 //! verdict, the doctest as the tree ships it, is still the row's subject, and
-//! a linked build or run that cannot be produced at all is reported as absent
-//! evidence rather than as a failure. Source acquisition, the source walk,
+//! a linked build this host could not produce is reported as absent
+//! evidence rather than as a failure, and a run that could not be reported
+//! at all fails it too. Source acquisition, the source walk,
 //! extraction and each run's captured output are bounded (`slua.*` ids in
 //! LIMITS.md). It is not part of `cargo xtask check`.
 //!

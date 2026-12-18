@@ -37,10 +37,12 @@
 //! the tree ships with and does not pass under the longjmp error mode — at
 //! the pin three cases fail deterministically (docs/found/Q293.md) — so
 //! that result sits beside the tree-default verdict, which is the doctest as
-//! the tree ships it and the row's subject. A linked build or run that
-//! cannot be produced at all is reported as absent evidence with its reason,
-//! never an error, so no configuration this host does not have decides the
-//! exit code.
+//! the tree ships it and the row's subject. A linked *build* this host could
+//! not produce is reported as absent evidence with its reason, never an
+//! error, so no configuration outside this host's reach decides the exit
+//! code; a run of an artifact this host did produce, which then could not be
+//! reported, fails it (`linked_stopped`), the way the tree-default run fails
+//! on the same error from the same `run_one`.
 //!
 //! Those three are the cases the maintainer accepted as failures of the
 //! pinned engine itself on 17 December 2026
@@ -268,9 +270,11 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
     // command (`linked_report`): the row tests the build P4.1b links, and
     // the accepted set is what stopped the linked run failing by design at
     // every pin, which was the whole reason the earlier round made it
-    // evidence only. A linked build or run that cannot be produced is
-    // reported as absent evidence with its reason, so a configuration this
-    // host does not have never decides the exit code.
+    // evidence only. A linked build this host could not produce is reported
+    // as absent evidence with its reason, so a configuration outside this
+    // host's reach never decides the exit code; a run of an artifact it did
+    // produce that could not be reported fails the command, the way the
+    // tree-default run fails on the same error (`linked_stopped`).
     let linked = linked_run(&src, &scratch);
 
     let (verdict, problem) = linked_report(&linked.outcome);
@@ -316,7 +320,10 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
 /// recorded in the decision file and in `docs/found/Q293.md` (Q293
 /// self-review, check 7). `Accepted`, `Passed` and `Unavailable` stay reported
 /// evidence: the last because a configuration this host does not have is not a
-/// failure of the tree.
+/// failure of the tree. `Uncaptured` fails for the same reason `Failed` does —
+/// a run of an artifact this host produced that could not be reported is not
+/// evidence the decision accepts, and the tree-default run fails the command
+/// on that very error (Q293 self-review, check 7 of the second round).
 fn linked_report(outcome: &LinkedOutcome) -> (&'static str, Option<String>) {
     match outcome {
         LinkedOutcome::Passed => ("passed (reported evidence)", None),
@@ -328,6 +335,13 @@ fn linked_report(outcome: &LinkedOutcome) -> (&'static str, Option<String>) {
             "DID NOT PASS beyond the cases the decision accepts",
             Some(format!(
                 "the linked configuration did not pass in the cases {} accepts, and the lines above name them",
+                LINKED_FAILURE_DECISION
+            )),
+        ),
+        LinkedOutcome::Uncaptured => (
+            "COULD NOT BE REPORTED (the run's own failure)",
+            Some(format!(
+                "the linked run could not be reported, and the lines above carry the reason; a run this host produced and could not report is not evidence {} accepts",
                 LINKED_FAILURE_DECISION
             )),
         ),
@@ -1135,10 +1149,13 @@ struct LinkedRun {
 }
 
 /// What the linked configuration produced. The tree-default verdict is the
-/// row's subject and decides the doctest-as-shipped result; `Failed` is the
-/// one outcome here that also fails the command, because the row tests the
-/// build P4.1b links and the decision's accepted set is what stopped the
-/// linked run failing by design (`linked_report`).
+/// row's subject and decides the doctest-as-shipped result; `Failed` and
+/// `Uncaptured` are the two outcomes here that also fail the command, because
+/// the row tests the build P4.1b links — `Failed` when the run reported and
+/// the decision's accepted set does not cover it, `Uncaptured` when the run
+/// could not be reported at all. `Unavailable` is the one that stays
+/// evidence, and `linked_stopped` is what keeps it to the stage that earns
+/// it: an artifact this host could not produce (`linked_report`).
 #[derive(Debug)]
 enum LinkedOutcome {
     /// The unchanged doctest ran under the linked error mode and exited zero.
@@ -1153,23 +1170,38 @@ enum LinkedOutcome {
     /// command fails: a linked regression the decision does not cover must
     /// not ship as display text.
     Failed,
-    /// The linked build or run could not be produced; the lines carry the
-    /// reason, and the reported evidence is absent.
+    /// The linked artifact was produced on this host and its run could not be
+    /// reported: it did not start, ran past the wall clock, overran the output
+    /// cap, or could not be captured or decoded. The lines carry the reason,
+    /// and the command fails — the tree-default run fails the command on the
+    /// same error from the same `run_one`, and a run of an artifact this host
+    /// did produce is not a configuration it lacks.
+    Uncaptured,
+    /// The linked artifact could not be produced on this host: configure,
+    /// build or binary search. The lines carry the reason, and the reported
+    /// evidence is absent. A configuration this host does not have says
+    /// nothing about the tree, so this is the one linked stop that stays
+    /// evidence (`linked_stopped`).
     Unavailable,
 }
 
 /// The same unchanged sources, built and run once under the linked error
 /// mode the engine build selects for this target (Q293 review). The result
-/// is the reported evidence beside the tree-default verdict. A build or a
-/// run that cannot be produced is reported as absent evidence with its
-/// reason, never an error: a configuration this host does not have must not
-/// decide the exit code (self-review of the first-pass fix, 2026-12-08). A
-/// run that fails is not an error *here* either — this function returns the
-/// lines and the outcome, and `linked_report` is what turns an outcome the
-/// decision does not cover into the command's error — because the shipped
-/// doctest tests the exception-mode behaviour the tree ships with and does
-/// not pass under the longjmp error mode at this pin. The three cases that
-/// failure consists of are the ones `LINKED_FAILURE_DECISION` accepts as
+/// sits beside the tree-default verdict, and the two stages at which the
+/// linked side can stop before the run is reported are reported differently,
+/// because the row tests the build P4.1b links. An artifact this host could
+/// not produce is absent evidence with its reason and never an error: a
+/// configuration this host does not have must not decide the exit code
+/// (self-review of the first-pass fix, 2026-12-08). A run of an artifact this
+/// host *did* produce, which then could not be reported, is `Uncaptured` and
+/// fails the command, the way the tree-default run fails on the same error
+/// from the same `run_one` (Q293 self-review, check 7 of the second round). A
+/// run that completes and fails is not an error *here* either — this function
+/// returns the lines and the outcome, and `linked_report` is what turns an
+/// outcome the decision does not cover into the command's error — because the
+/// shipped doctest tests the exception-mode behaviour the tree ships with and
+/// does not pass under the longjmp error mode at this pin. The three cases
+/// that failure consists of are the ones `LINKED_FAILURE_DECISION` accepts as
 /// upstream failures of the pinned engine, and this function names each one
 /// the run reports, any case the decision does not accept, and any accepted
 /// case the run did not report.
@@ -1184,23 +1216,22 @@ fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
         format!("the engine's error mode ({mode})"),
         format!("build: {} ({TARGET}, out of source)", build.display()),
     ];
-    let report = configure_and_build(src, &build, &linked_flags())
+    let binary = match configure_and_build(src, &build, &linked_flags())
         .and_then(|()| find_binary(&build))
-        .and_then(|binary| run_one(&binary, &[], scratch, "linked", RUN_TIMEOUT));
-    let report = match report {
+    {
+        Ok(binary) => binary,
         Err(reason) => {
-            lines.push(format!(
-                "the linked build or run could not be produced: {reason}"
-            ));
-            lines.push(
-                "the reported evidence is absent; the tree-default verdict stands".to_string(),
-            );
-            return LinkedRun {
-                lines,
-                outcome: LinkedOutcome::Unavailable,
-            };
+            let (stopped, outcome) = linked_stopped(LinkedStage::Build, &reason);
+            lines.extend(stopped);
+            return LinkedRun { lines, outcome };
         }
+    };
+    let report = match linked_run_report(&binary, scratch) {
         Ok(report) => report,
+        Err((stopped, outcome)) => {
+            lines.extend(stopped);
+            return LinkedRun { lines, outcome };
+        }
     };
     let passed = report.status.success();
     if passed {
@@ -1227,6 +1258,62 @@ fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
     LinkedRun { lines, outcome }
 }
 
+/// The two stages at which the linked side can stop before a run is reported.
+#[derive(Debug)]
+enum LinkedStage {
+    /// `configure_and_build` or `find_binary` failed: the artifact does not
+    /// exist on this host.
+    Build,
+    /// `run_one` failed on a binary that was found: the artifact exists and
+    /// the run could not be reported.
+    Run,
+}
+
+/// The lines and the outcome the command reports for one linked stop.
+///
+/// The two stages are not the same fact. An artifact this host could not
+/// produce says nothing about the tree, so it is absent evidence and the
+/// command stands on its tree-default verdict; a run of an artifact this host
+/// did produce, which then could not be reported, is the row's own failure,
+/// because the tree-default run fails the command on the same error from the
+/// same `run_one` (Q293 self-review, check 7 of the second round). Folding
+/// both into one outcome let a linked hang, an output overrun or an
+/// undecodable capture exit 0, which is the hole the decision's accepted set
+/// was written to close.
+fn linked_stopped(stage: LinkedStage, reason: &str) -> (Vec<String>, LinkedOutcome) {
+    match stage {
+        LinkedStage::Build => (
+            vec![
+                format!("the linked build could not be produced: {reason}"),
+                "the reported evidence is absent; the tree-default verdict stands".to_string(),
+            ],
+            LinkedOutcome::Unavailable,
+        ),
+        LinkedStage::Run => (
+            vec![
+                format!("the linked run could not be reported: {reason}"),
+                "a run this host produced and could not report is not evidence the decision accepts, so the command fails".to_string(),
+            ],
+            LinkedOutcome::Uncaptured,
+        ),
+    }
+}
+
+/// The linked run, started and reported. `Err` carries the lines and the
+/// outcome for a run that could not be reported — it did not start, ran past
+/// the wall clock, overran the output cap, or could not be captured or
+/// decoded — and that outcome fails the command (`linked_report`). It is a
+/// function of its own so a test can drive a real `run_one` failure into it:
+/// reaching the run stage through `linked_run` needs a CMake configure this
+/// repository does not require of its hosts.
+fn linked_run_report(
+    binary: &Path,
+    scratch: &Path,
+) -> Result<RunReport, (Vec<String>, LinkedOutcome)> {
+    run_one(binary, &[], scratch, "linked", RUN_TIMEOUT)
+        .map_err(|reason| linked_stopped(LinkedStage::Run, &reason))
+}
+
 /// The decision's marking of one linked run: the lines the report adds for
 /// it, and the outcome its tally produces. `stdout` is the run's captured
 /// output and `passed` its own exit status, as `linked_run` reads them. The
@@ -1234,8 +1321,9 @@ fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
 /// decision does not accept, each accepted case the run did not report, and
 /// the scan's bound when it bit.
 ///
-/// The outcome never reaches the command's exit code: the tree-default
-/// verdict decides that on every path, as `LinkedOutcome` records.
+/// The outcome reaches the command's exit code through `linked_report`: a run
+/// that reported and failed only in the decision's cases stays evidence, and
+/// any other side of that statement fails the command.
 fn mark_linked_failures(stdout: &str, passed: bool) -> (Vec<String>, LinkedOutcome) {
     let failed = failed_linked_cases(stdout);
     let split = split_linked_failures(&failed);
@@ -2676,12 +2764,15 @@ mod tests {
         );
     }
 
-    /// The linked configuration is reported evidence, so a build or run
-    /// that cannot be produced is reported with its reason and never fails
-    /// the command (Q293 self-review): an empty source directory cannot
-    /// configure, and the outcome carries the absence instead of an error.
-    /// The tree-default verdict — the row's subject — stands whatever the
-    /// linked side produces.
+    /// The linked configuration is reported evidence, so a build this host
+    /// cannot produce is reported with its reason and never fails the command
+    /// (Q293 self-review): an empty source directory cannot configure, and
+    /// the outcome carries the absence instead of an error. A run of an
+    /// artifact this host *did* produce that could not be reported is the
+    /// other side of that split and fails the command
+    /// (`a_linked_run_that_could_not_be_reported_fails_the_command`). The
+    /// tree-default verdict — the row's subject — is what this test leaves
+    /// untouched on the one linked path that stays evidence.
     #[test]
     fn the_linked_evidence_reports_a_build_that_cannot_be_produced() {
         let scratch = ScratchTree::new("linked-unavailable");
@@ -3120,12 +3211,13 @@ mod tests {
         }
     }
 
-    /// The one linked outcome that fails the command, and the three that stay
+    /// The two linked outcomes that fail the command, and the three that stay
     /// reported evidence (Q293 self-review, check 7, against the past-review
     /// rule that a linked failure reaches the gate). A linked regression the
-    /// decision does not cover must not ship as display text, and a run that
-    /// passes, a run that fails only in the accepted cases, and a
-    /// configuration this host does not have must not fail it.
+    /// decision does not cover must not ship as display text, and neither must
+    /// a run that could not be reported at all, while a run that passes, a run
+    /// that fails only in the accepted cases, and a configuration this host
+    /// does not have must not fail it.
     #[test]
     fn only_a_failure_outside_the_decision_fails_the_command() {
         for outcome in [
@@ -3143,15 +3235,104 @@ mod tests {
                 "{outcome:?} still says what it reported: {verdict}"
             );
         }
-        let (verdict, problem) = linked_report(&LinkedOutcome::Failed);
-        assert!(
-            !verdict.contains("reported evidence"),
-            "the failing outcome is not called evidence: {verdict}"
+        for outcome in [LinkedOutcome::Failed, LinkedOutcome::Uncaptured] {
+            let (verdict, problem) = linked_report(&outcome);
+            assert!(
+                problem.is_some(),
+                "{outcome:?} fails the command rather than printing as display text"
+            );
+            assert!(
+                !verdict.contains("reported evidence") && !verdict.contains("evidence absent"),
+                "{outcome:?} is not called evidence: {verdict}"
+            );
+            let problem = problem.expect("the assertion above proved it is there");
+            assert!(
+                problem.contains(LINKED_FAILURE_DECISION),
+                "the error names the decision the report's lines point at: {problem}"
+            );
+        }
+    }
+
+    /// The two stages the linked side can stop at, and the outcomes they
+    /// report (Q293 self-review, check 7 of the second round): an artifact
+    /// this host could not produce stays absent evidence, and a run of an
+    /// artifact it did produce that could not be reported fails the command,
+    /// because the tree-default run fails on the same error from the same
+    /// `run_one`. Reaching the run stage through `linked_run` needs a CMake
+    /// configure this repository does not require of its hosts, so the test
+    /// drives the classifier the production path calls and the mapping that
+    /// turns its outcome into the command's error.
+    #[test]
+    fn a_linked_run_that_could_not_be_reported_fails_the_command() {
+        let (lines, outcome) = linked_stopped(
+            LinkedStage::Run,
+            "the conformance binary ran past 3600 seconds; it was stopped",
         );
-        let problem = problem.expect("a linked failure outside the decision fails the command");
+        assert_eq!(lines.len(), 2, "the reason, and what it means for the row");
         assert!(
-            problem.contains(LINKED_FAILURE_DECISION),
-            "the error names the decision the report's lines point at: {problem}"
+            lines[0].contains("could not be reported") && lines[0].contains("3600 seconds"),
+            "the first line carries the reason: {:?}",
+            lines[0]
+        );
+        assert!(
+            matches!(outcome, LinkedOutcome::Uncaptured),
+            "a run that could not be reported is not absent evidence: {outcome:?}"
+        );
+        let (verdict, problem) = linked_report(&outcome);
+        assert!(problem.is_some(), "the command fails on it: {verdict}");
+        assert!(
+            !verdict.contains("reported evidence") && !verdict.contains("evidence absent"),
+            "and the verdict does not call a lost run evidence: {verdict}"
+        );
+
+        let (build_lines, build) = linked_stopped(LinkedStage::Build, "no CMake on this host");
+        assert_eq!(build_lines.len(), 2);
+        assert!(
+            build_lines[0].contains("could not be produced"),
+            "the build stage says what it could not produce: {:?}",
+            build_lines[0]
+        );
+        assert!(
+            matches!(build, LinkedOutcome::Unavailable),
+            "a configuration this host lacks is still absent evidence: {build:?}"
+        );
+        assert!(
+            linked_report(&build).1.is_none(),
+            "and still does not fail the command"
+        );
+    }
+
+    /// A real `run_one` failure on the linked side, driven through the
+    /// function `linked_run` calls for that stage (Q293 self-review, check 7
+    /// of the second round): a binary that cannot be started is a run this
+    /// host could not report, not a configuration it lacks, so the outcome is
+    /// `Uncaptured` and the command fails on it. The reason the line carries
+    /// is the one `run_one` produced, not one the test made up.
+    #[test]
+    fn a_linked_run_that_cannot_start_fails_the_command_through_the_run_stage() {
+        let scratch = ScratchTree::new("linked-run-stage");
+        let missing = scratch.0.join("no-such-conformance-binary");
+        let Err((lines, outcome)) = linked_run_report(&missing, &scratch.0) else {
+            panic!("a binary that cannot be started must stop the linked run");
+        };
+        assert_eq!(lines.len(), 2, "the reason, and what it means for the row");
+        assert!(
+            lines[0].contains("could not be reported"),
+            "the line names the stage: {:?}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains("could not start"),
+            "and carries the reason `run_one` produced: {:?}",
+            lines[0]
+        );
+        assert!(
+            matches!(outcome, LinkedOutcome::Uncaptured),
+            "a run that cannot be reported is not absent evidence: {outcome:?}"
+        );
+        assert!(
+            linked_report(&outcome).1.is_some(),
+            "so the command fails on it"
         );
     }
 
