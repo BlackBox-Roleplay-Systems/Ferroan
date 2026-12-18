@@ -1699,10 +1699,19 @@ mod tests {
             convert_to_i32(&Value::String("-5\u{0}".to_owned())).unwrap_or_else(|e| panic!("{e}")),
             -5
         );
-        assert_eq!(nini_get_int("21\u{0}").unwrap_or_else(|e| panic!("{e}")), 21);
-        assert_eq!(nini_get_int("0\u{0}\u{0}\u{0}").unwrap_or_else(|e| panic!("{e}")), 0);
+        assert_eq!(
+            nini_get_int("21\u{0}").unwrap_or_else(|e| panic!("{e}")),
+            21
+        );
+        assert_eq!(
+            nini_get_int("0\u{0}\u{0}\u{0}").unwrap_or_else(|e| panic!("{e}")),
+            0
+        );
         assert_eq!(nini_get_int("5 \u{0}").unwrap_or_else(|e| panic!("{e}")), 5);
-        assert_eq!(nini_get_int("-5\u{0}").unwrap_or_else(|e| panic!("{e}")), -5);
+        assert_eq!(
+            nini_get_int("-5\u{0}").unwrap_or_else(|e| panic!("{e}")),
+            -5
+        );
         // The refusals keep the probe's order: a NUL after trailing
         // whitespace or a tab is not stripped, a leading NUL is not
         // stripped, and the Unicode wrappers still refuse.
@@ -2330,13 +2339,22 @@ mod tests {
             None,
         );
         let members = vec![
-            ("region_name".to_owned(), Value::String("NewRegion".to_owned())),
-            ("listen_ip".to_owned(), Value::String("127.0.0.5".to_owned())),
+            (
+                "region_name".to_owned(),
+                Value::String("NewRegion".to_owned()),
+            ),
+            (
+                "listen_ip".to_owned(),
+                Value::String("127.0.0.5".to_owned()),
+            ),
             (
                 "external_address".to_owned(),
                 Value::String("new.example.test".to_owned()),
             ),
-            ("estate_name".to_owned(), Value::String("TestEstate".to_owned())),
+            (
+                "estate_name".to_owned(),
+                Value::String("TestEstate".to_owned()),
+            ),
             ("region_x".to_owned(), Value::Integer(1000)),
             ("region_y".to_owned(), Value::Integer(1000)),
             ("listen_port".to_owned(), Value::Integer(9002)),

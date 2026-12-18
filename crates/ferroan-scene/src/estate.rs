@@ -678,7 +678,10 @@ mod tests {
     async fn the_create_opener_answers_the_faces_the_wiring_reads() {
         // None: the file is not on disk.
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-none");
-        let connection = format!("Data Source={};Version=3", dir.path().join("absent.db").display());
+        let connection = format!(
+            "Data Source={};Version=3",
+            dir.path().join("absent.db").display()
+        );
         let opened = open_create_pool(&connection, ObjectStoreKind::Sqlite)
             .await
             .unwrap_or_else(|error| panic!("{error}"));
