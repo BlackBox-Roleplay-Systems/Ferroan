@@ -2089,9 +2089,7 @@ fn sounds_strip_thousands(text: &str) -> Option<String> {
     if body.starts_with(',') {
         return None;
     }
-    let split = body
-        .find(|c: char| c == '.' || c == 'e' || c == 'E')
-        .unwrap_or(body.len());
+    let split = body.find(['.', 'e', 'E']).unwrap_or(body.len());
     let (integer, rest) = body.split_at(split);
     // A comma past the integer part is a refused spelling, not a grouping.
     if rest.contains(',') {
@@ -2165,16 +2163,14 @@ fn sounds_leading_trim(text: &str) -> &str {
 /// fixture's `nbsp_suffix`, `en_space_suffix`, `nel_suffix` and `tab_suffix`
 /// hold the reader to the pair.
 fn sounds_value_trailing_trim(text: &str) -> &str {
+    // The walk hands the last out-of-set char's index and its `len_utf8`
+    // together, so the end is a char boundary by construction: no slice can
+    // start mid-char, and the invariant needs no `expect` to state it.
     let end = text
-        .rfind(|c: char| !(c.is_whitespace() || c == '\0'))
-        .map(|index| {
-            index
-                + text[index..]
-                    .chars()
-                    .next()
-                    .expect("rfind returned a char boundary")
-                    .len_utf8()
-        })
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !(c.is_whitespace() || c == '\0'))
+        .map(|(index, c)| index + c.len_utf8())
         .unwrap_or(0);
     &text[..end]
 }
@@ -2185,16 +2181,14 @@ fn sounds_value_trailing_trim(text: &str) -> &str {
 /// that spelling. A gate that trimmed NUL here would answer enabled where the
 /// pin answers disabled.
 fn sounds_module_trailing_trim(text: &str) -> &str {
+    // The same boundary-by-construction walk as
+    // [`sounds_value_trailing_trim`], over the narrower set: whitespace only,
+    // NUL standing.
     let end = text
-        .rfind(|c: char| !c.is_whitespace())
-        .map(|index| {
-            index
-                + text[index..]
-                    .chars()
-                    .next()
-                    .expect("rfind returned a char boundary")
-                    .len_utf8()
-        })
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| !c.is_whitespace())
+        .map(|(index, c)| index + c.len_utf8())
         .unwrap_or(0);
     &text[..end]
 }
