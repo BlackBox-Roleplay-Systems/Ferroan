@@ -382,12 +382,7 @@ fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String
         "." => root.join(doc.root),
         folder => root.join(doc.root).join(folder),
     };
-    let siblings: Vec<&str> = doc
-        .regions
-        .iter()
-        .map(|region| region.folder)
-        .filter(|folder| *folder != ".")
-        .collect();
+    let siblings = sibling_region_folders(doc, region);
     let entries = entry_files(&dir, &siblings)?;
     if entries.is_empty() {
         return Err(format!(
@@ -450,13 +445,32 @@ fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String
     Ok(format!("{before}{body}{}", region.after))
 }
 
+/// The folders of the document's other regions. Only a region that reads
+/// the root itself (`folder "."`) can hold another region's folder beside
+/// the entries it reads; inside a named region's folder nothing but that
+/// region's entry files may sit, so `entry_files` refuses a nested
+/// directory there like any other stray and a misplaced region folder
+/// cannot hide (fourth-pass self-review of 80d6a54d8, check 4).
+fn sibling_region_folders<'a>(doc: &'a Doc, region: &Region) -> Vec<&'a str> {
+    if region.folder != "." {
+        return Vec::new();
+    }
+    doc.regions
+        .iter()
+        .map(|region| region.folder)
+        .filter(|folder| *folder != ".")
+        .collect()
+}
+
 /// A region folder's entry files, sorted by name. Anything the folder
 /// holds that is not a `NNN-slug.md` file is an error: a leftover of a
 /// rename, a stray artifact or a nested folder would otherwise drop out
 /// of the fold without a word, and a name without the three-digit prefix
 /// would sort among its siblings with no meaning. `siblings` names the
 /// folders of the document's other regions, which a document whose root
-/// is itself a region's folder holds beside this one.
+/// is itself a region's folder holds beside this one — and it is empty
+/// for every other region, so the exemption cannot swallow a stray
+/// directory inside a named region's folder.
 fn entry_files(dir: &Path, siblings: &[&str]) -> Result<Vec<PathBuf>, String> {
     let read =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
@@ -470,7 +484,7 @@ fn entry_files(dir: &Path, siblings: &[&str]) -> Result<Vec<PathBuf>, String> {
                 continue;
             }
             return Err(format!(
-                "{} holds `{}`, which is not a file and not another region's folder, so the fold would skip it",
+                "{} holds `{}`, which is not a file, so the fold would skip it",
                 dir.display(),
                 name
             ));
@@ -911,6 +925,34 @@ mod tests {
         assert!(err.contains("not a Markdown entry file"), "{err}");
     }
 
+    #[test]
+    fn a_nested_directory_inside_a_named_region_folder_is_refused() {
+        // The sibling exemption exists for a document whose root is itself
+        // a region's folder, where another region's folder legitimately
+        // sits beside the entries that region reads. Inside a named
+        // region's folder nothing but entry files may sit, so a nested
+        // directory — a misplaced region folder or a stray artifact — is
+        // refused like any other non-file entry, and cannot hide the way
+        // it silently did while the exemption applied to every region
+        // (fourth-pass self-review of 80d6a54d8, check 4).
+        let sample = Sample::stale_document();
+        // A directory named after a sibling region, inside the rows region:
+        // exactly the shape the old exemption swallowed for every region.
+        sample.write("entries/rows/notes/001-x.md", "| x | 9 |");
+        let err = fold(sample.root(), &sample.doc()).expect_err("a sibling-named folder in rows");
+        assert!(err.contains("entries/rows"), "{err}");
+        assert!(err.contains("notes"), "{err}");
+        // The exemption still serves its purpose: the `sets` region reads
+        // the root, where `rows` and `notes` sit beside it, and the same
+        // document folds clean once the stray directory is gone.
+        fs::remove_dir_all(sample.root().join("entries/rows/notes")).expect("remove the stray");
+        let folded = fold(sample.root(), &sample.doc()).expect("the stray removed");
+        assert!(
+            folded.contains("Every set is named here, two in all: `x` (Q1) and `y` (Q2)."),
+            "{folded}"
+        );
+    }
+
     /// A document whose three markers are in place, for the folder tests.
     fn marked_document(sample: &Sample) {
         sample.write(
@@ -942,12 +984,7 @@ mod tests {
                     "." => root.join(doc.root),
                     folder => root.join(doc.root).join(folder),
                 };
-                let siblings: Vec<&str> = doc
-                    .regions
-                    .iter()
-                    .map(|region| region.folder)
-                    .filter(|folder| *folder != ".")
-                    .collect();
+                let siblings = sibling_region_folders(doc, region);
                 for path in entry_files(&dir, &siblings).expect("entry files") {
                     assert!(
                         entry_name_is_ordered(&file_name(&path)),
@@ -1072,12 +1109,7 @@ mod tests {
                     "." => root.join(doc.root),
                     folder => root.join(doc.root).join(folder),
                 };
-                let siblings: Vec<&str> = doc
-                    .regions
-                    .iter()
-                    .map(|region| region.folder)
-                    .filter(|folder| *folder != ".")
-                    .collect();
+                let siblings = sibling_region_folders(doc, region);
                 for path in entry_files(&dir, &siblings).expect("entry files") {
                     let entry = fs::read_to_string(&path).expect("read");
                     let entry = rebase(entry.trim_end(), &dir, &doc_dir);
@@ -1095,7 +1127,7 @@ mod tests {
 
     #[test]
     fn the_real_tree_holds_no_entry_the_fold_would_refuse() {
-        // The structural refusals — a stray file in a region folder, a name
+        // The structural refusals — a stray file or a nested directory in a region folder, a name
         // without the three-digit prefix, an entry whose text is empty, an
         // entry spanning more than one line in a region that joins one entry
         // per line, a missing or empty folder, a document carrying a
