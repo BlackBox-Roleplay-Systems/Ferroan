@@ -715,125 +715,131 @@ static class Program
         // handlers start from. A case with no rig installs nothing, and its
         // record carries no send fields.
         RigState rig = c.Rig is null ? null : new RigState(scene);
-        if (rig is not null)
-        {
-            Viewer[] viewers = c.Rig.Viewers ?? [];
-            Neighbour[] neighbours = c.Rig.Neighbours ?? [];
-            Prim[] prims = c.Rig.Prims ?? [];
-            for (int i = 0; i < neighbours.Length; i++)
-                rig.AddNeighbour(neighbours[i], module, i + 2);
-            foreach (Prim prim in prims)
-                rig.AddPrim(prim);
-            if (prims.Length > 0)
-                // The trigger the region fires when a prim arrives
-                // (1198-1211): it is what fills each parcel's primsOverMe,
-                // which SellLandObjects walks at 1893-1900.
-                scene.EventManager.TriggerParcelPrimCountUpdate();
-            if (c.Rig.BuySellModule)
-            {
-                rig.BuySell = new BuySellRecorder { ResolveTag = rig.TagOf };
-                scene.RegisterModuleInterface<IBuySellModule>(rig.BuySell);
-                if (scene.RequestModuleInterface<IBuySellModule>() is not BuySellRecorder)
-                    throw new InvalidOperationException("the recording BuySellModule did not register");
-            }
-            foreach (Viewer viewer in viewers)
-                rig.AddViewer(viewer);
-            if (c.Rig.PreSequence != 0)
-                rig.SeedSequence(parcel, c.Rig.PreSequence);
-        }
-
-        int localId = c.UnknownParcel ? 99 : seeded.LocalID;
-        int claimDateBefore = seeded.ClaimDate;
-        var before = Record(seeded);
-
-        // The shipped money module's two handlers, subscribed the way its
-        // AddRegion (168-169) subscribes them.
-        if (c.MoneyModule)
-        {
-            var money = new SampleMoneyModule();
-            money.Initialise(config);
-            var landBuy = typeof(EventManager.LandBuy);
-            var validate = typeof(SampleMoneyModule).GetMethod(
-                "ValidateLandBuy", BindingFlags.Instance | BindingFlags.NonPublic);
-            var process = typeof(SampleMoneyModule).GetMethod(
-                "processLandBuy", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (validate is null || process is null)
-                throw new InvalidOperationException("SampleMoneyModule's handlers moved");
-            scene.EventManager.OnValidateLandBuy +=
-                (EventManager.LandBuy)Delegate.CreateDelegate(landBuy, money, validate);
-            scene.EventManager.OnLandBuy +=
-                (EventManager.LandBuy)Delegate.CreateDelegate(landBuy, money, process);
-        }
-        // The stand-in mirrors the module's split (708-728): the validate
-        // phase's answer and the buy phase's debit. It supplies the gate's
-        // inputs; the decision recorded is the land module's own.
-        if (c.Money is { } stand)
-        {
-            scene.EventManager.OnValidateLandBuy += (sender, e) =>
-            {
-                if (stand.EconomyValidated)
-                    e.economyValidated = true;
-            };
-            scene.EventManager.OnLandBuy += (sender, e) =>
-            {
-                if (e.economyValidated)
-                    e.amountDebited = stand.AmountDebited;
-            };
-        }
-
-        // The recorders subscribe last, so each sees its phase's end state.
-        object afterValidate = null, afterBuy = null, afterTransfer = null;
-        scene.EventManager.OnValidateLandBuy += (sender, e) => afterValidate = FlagsOf(e);
-        scene.EventManager.OnLandBuy += (sender, e) => afterBuy = FlagsOf(e);
-        scene.EventManager.OnLandBuyTransfer += (sender, e) => afterTransfer = FlagsOf(e);
-
-        // The log the record carries holds the buy's own errors, so the rig's
-        // setup is cleared out of it here.
-        Errors.Messages.Clear();
-        scene.ProcessParcelBuy(actor, buyGroup, c.Final, c.BuyGroupOwned,
-            c.RemoveContribution, localId, c.Area, c.Price, false);
-
-        // UpdateLandObject (252-275) replaces the land object's LandData, so
-        // a transfer is a new object on the seeded one.
-        LandData storedData = added.LandData;
-        bool stored = !ReferenceEquals(storedData, seeded);
         object observed;
-        if (rig is null)
-            observed = new
-            {
-                afterValidate,
-                afterBuy,
-                afterTransfer,
-                storedLocalId = stored ? storedData.LocalID : -1,
-                claimDateUpdated = storedData.ClaimDate != claimDateBefore,
-                before,
-                after = stored ? Record(storedData) : null,
-            };
-        else
+        try
         {
-            // The rig's fields come last, so the seven a case without one
-            // carries keep their order and their shape.
-            observed = new
+            if (rig is not null)
             {
-                afterValidate,
-                afterBuy,
-                afterTransfer,
-                storedLocalId = stored ? storedData.LocalID : -1,
-                claimDateUpdated = storedData.ClaimDate != claimDateBefore,
-                before,
-                after = stored ? Record(storedData) : null,
-                parcels = rig.Parcels.ToArray(),
-                prims = rig.Prims.ToArray(),
-                viewers = rig.RecordViewers(),
-                sent = rig.Sent.Entries.ToArray(),
-                lastSequence = LastSequenceOf(parcel),
-                objectSales = rig.BuySell is { } sales
-                    ? sales.Bought.ToArray()
-                    : Array.Empty<object>(),
-                logErrors = Errors.LandChannel(),
-            };
+                Viewer[] viewers = c.Rig.Viewers ?? [];
+                Neighbour[] neighbours = c.Rig.Neighbours ?? [];
+                Prim[] prims = c.Rig.Prims ?? [];
+                for (int i = 0; i < neighbours.Length; i++)
+                    rig.AddNeighbour(neighbours[i], module, i + 2);
+                foreach (Prim prim in prims)
+                    rig.AddPrim(prim);
+                if (prims.Length > 0)
+                    // The trigger the region fires when a prim arrives
+                    // (1198-1211): it is what fills each parcel's primsOverMe,
+                    // which SellLandObjects walks at 1893-1900.
+                    scene.EventManager.TriggerParcelPrimCountUpdate();
+                if (c.Rig.BuySellModule)
+                {
+                    rig.BuySell = new BuySellRecorder { ResolveTag = rig.TagOf };
+                    scene.RegisterModuleInterface<IBuySellModule>(rig.BuySell);
+                    if (scene.RequestModuleInterface<IBuySellModule>() is not BuySellRecorder)
+                        throw new InvalidOperationException("the recording BuySellModule did not register");
+                }
+                foreach (Viewer viewer in viewers)
+                    rig.AddViewer(viewer);
+                if (c.Rig.PreSequence != 0)
+                    rig.SeedSequence(parcel, c.Rig.PreSequence);
+            }
+
+            int localId = c.UnknownParcel ? 99 : seeded.LocalID;
+            int claimDateBefore = seeded.ClaimDate;
+            var before = Record(seeded);
+
+            // The shipped money module's two handlers, subscribed the way its
+            // AddRegion (168-169) subscribes them.
+            if (c.MoneyModule)
+            {
+                var money = new SampleMoneyModule();
+                money.Initialise(config);
+                var landBuy = typeof(EventManager.LandBuy);
+                var validate = typeof(SampleMoneyModule).GetMethod(
+                    "ValidateLandBuy", BindingFlags.Instance | BindingFlags.NonPublic);
+                var process = typeof(SampleMoneyModule).GetMethod(
+                    "processLandBuy", BindingFlags.Instance | BindingFlags.NonPublic);
+                if (validate is null || process is null)
+                    throw new InvalidOperationException("SampleMoneyModule's handlers moved");
+                scene.EventManager.OnValidateLandBuy +=
+                    (EventManager.LandBuy)Delegate.CreateDelegate(landBuy, money, validate);
+                scene.EventManager.OnLandBuy +=
+                    (EventManager.LandBuy)Delegate.CreateDelegate(landBuy, money, process);
+            }
+            // The stand-in mirrors the module's split (708-728): the validate
+            // phase's answer and the buy phase's debit. It supplies the gate's
+            // inputs; the decision recorded is the land module's own.
+            if (c.Money is { } stand)
+            {
+                scene.EventManager.OnValidateLandBuy += (sender, e) =>
+                {
+                    if (stand.EconomyValidated)
+                        e.economyValidated = true;
+                };
+                scene.EventManager.OnLandBuy += (sender, e) =>
+                {
+                    if (e.economyValidated)
+                        e.amountDebited = stand.AmountDebited;
+                };
+            }
+
+            // The recorders subscribe last, so each sees its phase's end state.
+            object afterValidate = null, afterBuy = null, afterTransfer = null;
+            scene.EventManager.OnValidateLandBuy += (sender, e) => afterValidate = FlagsOf(e);
+            scene.EventManager.OnLandBuy += (sender, e) => afterBuy = FlagsOf(e);
+            scene.EventManager.OnLandBuyTransfer += (sender, e) => afterTransfer = FlagsOf(e);
+
+            // The log the record carries holds the buy's own errors, so the rig's
+            // setup is cleared out of it here.
+            Errors.Messages.Clear();
+            scene.ProcessParcelBuy(actor, buyGroup, c.Final, c.BuyGroupOwned,
+                c.RemoveContribution, localId, c.Area, c.Price, false);
+
+            // UpdateLandObject (252-275) replaces the land object's LandData, so
+            // a transfer is a new object on the seeded one.
+            LandData storedData = added.LandData;
+            bool stored = !ReferenceEquals(storedData, seeded);
+            if (rig is null)
+                observed = new
+                {
+                    afterValidate,
+                    afterBuy,
+                    afterTransfer,
+                    storedLocalId = stored ? storedData.LocalID : -1,
+                    claimDateUpdated = storedData.ClaimDate != claimDateBefore,
+                    before,
+                    after = stored ? Record(storedData) : null,
+                };
+            else
+            {
+                // The rig's fields come last, so the seven a case without one
+                // carries keep their order and their shape.
+                observed = new
+                {
+                    afterValidate,
+                    afterBuy,
+                    afterTransfer,
+                    storedLocalId = stored ? storedData.LocalID : -1,
+                    claimDateUpdated = storedData.ClaimDate != claimDateBefore,
+                    before,
+                    after = stored ? Record(storedData) : null,
+                    parcels = rig.Parcels.ToArray(),
+                    prims = rig.Prims.ToArray(),
+                    viewers = rig.RecordViewers(),
+                    sent = rig.Sent.Entries.ToArray(),
+                    lastSequence = LastSequenceOf(parcel),
+                    objectSales = rig.BuySell is { } sales
+                        ? sales.Bought.ToArray()
+                        : Array.Empty<object>(),
+                    logErrors = Errors.LandChannel(),
+                };
+            }
         }
-        rig?.Dispose();
+        finally
+        {
+            rig?.Dispose();
+        }
         return observed;
     }
 

@@ -14893,18 +14893,22 @@ impl Scene {
         if let Some(next) = map.as_ref().and_then(|map| map.replaced(local_id, stored)) {
             self.parcels = Some(Arc::new(next));
         }
+        // 767-768 first: `SellLandObjects` runs inside `UpdateLandSold`, which
+        // 1817 calls before the wrapper's two sends, so the object move precedes
+        // both of them. The recording does not pin the interleaving — the
+        // oracle's `objectSales` entries carry no step index (docs/found/
+        // Q713.md) — so the order here is read off 1817-1819 and not compared.
+        if let Some(previous) = previous
+            && crate::parcels::buy::sell_objects_with_land(&previous, &outcome.after_transfer)
+        {
+            self.sell_parcel_objects(&previous, local_id);
+        }
         // 1818: the overlay to every client, before the properties.
         for (agent, _) in self.viewer_order() {
             self.send_parcel_overlay(agent);
         }
         // 1819: `SendLandUpdateToAvatars` (LandObject.cs 1028-1053).
         self.send_land_update_to_avatars(local_id);
-        // 767-768: the objects the sale carries.
-        if let Some(previous) = previous
-            && crate::parcels::buy::sell_objects_with_land(&previous, &outcome.after_transfer)
-        {
-            self.sell_parcel_objects(&previous, local_id);
-        }
     }
 
     /// `LandObject.SendLandUpdateToAvatars` (1028-1053), the send the buy's
@@ -15037,10 +15041,13 @@ impl Scene {
         match crate::parcels::buy::sell_land_objects(&sold, &ctx) {
             crate::parcels::buy::SellObjects::GroupOwned => {}
             crate::parcels::buy::SellObjects::NoBuySellModule => {
-                tracing::error!("ferroan-scene: [LAND OBJECT]: BuySellModule not found");
+                tracing::error!(
+                    "ferroan-scene: {}",
+                    crate::parcels::buy::SELL_NO_BUY_SELL_MODULE
+                );
             }
             crate::parcels::buy::SellObjects::BuyerNotInScene => {
-                tracing::error!("ferroan-scene: [LAND OBJECT]: New owner is not present in scene");
+                tracing::error!("ferroan-scene: {}", crate::parcels::buy::SELL_BUYER_ABSENT);
             }
             crate::parcels::buy::SellObjects::Move { buyer, local_ids } => {
                 for root in local_ids {
@@ -51587,27 +51594,30 @@ mod tests {
 
         let recorded = sent.lock().unwrap().clone();
         assert_eq!(recorded.len(), 4, "every presence got exactly one send");
-        for (agent, element) in &recorded {
+        // The pin's answer for each class, read out of the rig case whose
+        // geometry matches it: a root over the parcel, over a real neighbour,
+        // over no parcel at all, and a child standing on the parcel.
+        let expected = [
+            (buyer, recorded_send("p538-root-over-parcel", "buyer")),
+            (
+                neighbour,
+                recorded_send("p538-root-over-neighbour", "buyer"),
+            ),
+            (drifter, recorded_send("p538-root-over-no-parcel", "buyer")),
+            (child, recorded_send("p538-child-over-parcel", "buyer")),
+        ];
+        for (agent, (want_sequence, want_snap)) in expected {
+            let (_, element) = recorded
+                .iter()
+                .find(|(recipient, _)| *recipient == agent)
+                .unwrap_or_else(|| panic!("{agent} got no send"));
             let xml = String::from_utf8_lossy(element);
-            if *agent == buyer {
-                assert!(
-                    xml.contains("<key>SequenceID</key><integer />"),
-                    "a root over the parcel is at sequence 0 (1048): {xml}"
-                );
-                assert!(
-                    xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
-                    "and carries the snap flag (1048): {xml}"
-                );
-            } else {
-                assert!(
-                    xml.contains("<key>SequenceID</key><integer>-10000</integer>"),
-                    "{agent} is not over the parcel (1037, 1051): {xml}"
-                );
-                assert!(
-                    !xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
-                    "and no snap follows -10000: {xml}"
-                );
-            }
+            assert_eq!(sequence_id(&xml), Some(want_sequence), "{agent}: {xml}");
+            assert_eq!(
+                xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
+                want_snap,
+                "{agent}: {xml}"
+            );
         }
     }
 
@@ -51658,35 +51668,28 @@ mod tests {
             "the walk runs in the viewers' local id order (1030)"
         );
         let element = |index: usize| String::from_utf8_lossy(&recorded[index].1).into_owned();
-        let sequence = |xml: &str| {
-            xml.split("<key>SequenceID</key><integer>")
-                .nth(1)
-                .and_then(|rest| rest.split('<').next())
-                .map(str::to_owned)
-                .unwrap_or_else(|| "absent".to_owned())
-        };
-        // A root over the parcel: 0 under the snap flag reads the stored 77.
-        assert_eq!(sequence(&element(0)), "77", "{}", element(0));
-        assert!(
-            element(0).contains("<key>SnapSelection</key><boolean>1</boolean>"),
-            "{}",
-            element(0)
-        );
-        // A root over another parcel: -10000 with no snap, and it stores.
-        assert_eq!(sequence(&element(1)), "-10000", "{}", element(1));
-        assert!(
-            !element(1).contains("<key>SnapSelection</key><boolean>1</boolean>"),
-            "{}",
-            element(1)
-        );
-        // The third root is over the bought parcel, so it asks for 0 with the
-        // snap flag and reads what the neighbour stored.
-        assert_eq!(sequence(&element(2)), "-10000", "{}", element(2));
-        assert!(
-            element(2).contains("<key>SnapSelection</key><boolean>1</boolean>"),
-            "the snap flag is the request's, not the sequence's: {}",
-            element(2)
-        );
+        // Each expected pair is the pin's, read out of the rig case whose
+        // geometry matches this viewer's class: the seeded clock's own snap
+        // send, a root over a real neighbour parcel, and a third root over the
+        // bought parcel hearing what the neighbour stored.
+        let expected = [
+            recorded_send("p538-last-seq-seeded", "buyer"),
+            recorded_send("p538-root-over-neighbour", "buyer"),
+            recorded_send("p538-walk-order", "third"),
+        ];
+        for (index, (want_sequence, want_snap)) in expected.into_iter().enumerate() {
+            let xml = element(index);
+            assert_eq!(
+                sequence_id(&xml),
+                Some(want_sequence),
+                "viewer {index}: {xml}"
+            );
+            assert_eq!(
+                xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
+                want_snap,
+                "viewer {index}: the snap flag is the request's, not the sequence's: {xml}"
+            );
+        }
         assert_eq!(
             scene.parcel_seq.get(&local_id).copied(),
             Some(-10000),
@@ -51694,17 +51697,17 @@ mod tests {
         );
     }
 
-    /// `LandObject.SellLandObjects` (1872-1901) on the production wire: the move
-    /// `UpdateLandSold` makes at 768 reaches `BuySellModule.BuyObject` (1898)
-    /// through the walk this row extracted out of `Scene::buy_object`, so the
-    /// previous owner's box changes hands without the money module's gates and
-    /// without the three sale checks `ObjectBuy` (831-860) runs. The fixture
-    /// records the pin's one sale (`p538-sell-buyer-present`) and the three
-    /// refusals' gates; `parcels::buy::sell_land_objects` answers those as a pure
-    /// decision, and this drives the move through `apply_parcel_buy`.
-    #[tokio::test]
-    async fn the_sale_carries_the_previous_owner_box_to_the_buyer() {
-        let parcels = for_sale_with_object_bit(500).await;
+    /// One buy on a parcel that does (`with_object_bit`) or does not carry the
+    /// `SellParcelObjects` bit, returning the parcel's previous owner, the
+    /// buyer and the box's owner afterwards. The box sits on the bought parcel
+    /// and belongs to its previous owner, as the fixture's `p538-sell-buyer-present`
+    /// seeds it.
+    async fn sale_box_owner(with_object_bit: bool) -> (Uuid, Uuid, Uuid) {
+        let parcels = if with_object_bit {
+            for_sale_with_object_bit(500).await
+        } else {
+            for_sale_parcels(500).await
+        };
         let mut scene = scene_with(&parcels);
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         let previous = free_by_local_id(&scene, local_id).owner;
@@ -51729,7 +51732,7 @@ mod tests {
         scene.objects.insert_runtime(part, update, flags, false);
 
         let buyer = Uuid::from_u128(71302);
-        let (feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        let (_feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
         arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
 
         apply(
@@ -51740,14 +51743,94 @@ mod tests {
         );
 
         let stored = scene.objects.view(root).expect("the box the sale carries");
+        (previous, buyer, stored.part.owner_id)
+    }
+
+    /// `LandObject.SellLandObjects` (1872-1901) on the production wire: the move
+    /// `UpdateLandSold` makes at 768 reaches `BuySellModule.BuyObject` (1898)
+    /// through the walk this row extracted out of `Scene::buy_object`, so the
+    /// previous owner's box changes hands without the money module's gates and
+    /// without the three sale checks `ObjectBuy` (831-860) runs. The fixture
+    /// records the pin's one admitted move (`p538-sell-buyer-present`, whose
+    /// second prim belongs to a stranger and is refused by 1897) and the three
+    /// refusals; `parcels::buy::sell_land_objects` answers those as a pure
+    /// decision, and this drives the move through `apply_parcel_buy`.
+    ///
+    /// The comparison is against a control: the same buy on the same parcel with
+    /// the `SellParcelObjects` bit clear must leave the box with its previous
+    /// owner, so a port that dropped `sell_parcel_objects` from the admitted
+    /// branch — or one that sold on the bit alone, as `p538-sell-bit-set-buy-refused`
+    /// rules out at the gate — reddens here rather than passing on the move
+    /// alone.
+    ///
+    /// `BuyObject`'s two offers (151, 154) are not asserted: they queue entity
+    /// updates on the viewer's feed, which the circuit drains and this harness
+    /// does not run, so `take_avatar_packets` cannot see them and an emptiness
+    /// test there would pass on the buy's own overlay and properties. The walk
+    /// they belong to is the money module's object-buy path's, moved verbatim.
+    #[tokio::test]
+    async fn the_sale_carries_the_previous_owner_box_to_the_buyer() {
+        let (previous, buyer, moved) = sale_box_owner(true).await;
+        let (_, _, kept) = sale_box_owner(false).await;
         assert_eq!(
-            stored.part.owner_id, buyer,
+            moved, buyer,
             "1898 handed the box to the buyer, who is the parcel's new owner"
         );
-        assert!(
-            !feed.take_avatar_packets(usize::MAX).is_empty(),
-            "BuyObject's 151 and 154 offer the properties and the full update"
+        assert_eq!(
+            kept, previous,
+            "the same buy with the bit clear (762-763) moves nothing"
         );
+        assert_ne!(moved, kept, "the bit is what carried the box");
+
+        // What the pin called `BuyObject` with, and what it logged when it did
+        // not. The local ids differ — this frame's box is 71301 and the rig's
+        // is 720001 — so the comparison is on the call's own shape: one sale,
+        // the zero category 1898 passes, sale type Original as the recorded
+        // byte 1, price 0, and the buyer as the client. The two refusal texts
+        // are compared whole, because `sell_parcel_objects` writes them and a
+        // reworded log is a different readout.
+        let observed = recorded_observed("p538-sell-buyer-present");
+        let sales = observed["objectSales"]
+            .as_array()
+            .expect("the object sales");
+        let logs = recorded_logs(&observed);
+        assert_eq!(sales.len(), 1, "the rig's one admitted sale");
+        let sale = &sales[0];
+        assert_eq!(
+            sale["category"],
+            serde_json::json!("00000000-0000-0000-0000-000000000000"),
+            "1898 passes UUID.Zero as the category"
+        );
+        assert_eq!(sale["saleType"], serde_json::json!(1), "SaleType.Original");
+        assert_eq!(sale["salePrice"], serde_json::json!(0), "1898 passes 0");
+        // The rig records the client by viewer tag, so "1898 hands over the
+        // new owner's presence" is read through the record: the viewer the sale
+        // names is the one whose agent is the stored parcel's new owner.
+        let client = sale["client"].as_str().expect("the client");
+        let viewer = observed["viewers"]
+            .as_array()
+            .expect("the viewers")
+            .iter()
+            .find(|viewer| viewer["tag"] == serde_json::json!(client))
+            .unwrap_or_else(|| panic!("the record holds no viewer tagged {client}"));
+        assert_eq!(
+            viewer["agent"], observed["after"]["ownerId"],
+            "1887 resolves the new owner's presence and 1898 hands it over"
+        );
+        assert!(logs.is_empty(), "the admitted case logs nothing: {logs:?}");
+        for (case, want) in [
+            (
+                "p538-sell-no-buysell-module",
+                crate::parcels::buy::SELL_NO_BUY_SELL_MODULE,
+            ),
+            (
+                "p538-sell-buyer-absent",
+                crate::parcels::buy::SELL_BUYER_ABSENT,
+            ),
+        ] {
+            let recorded = recorded_observed(case);
+            assert_eq!(recorded_logs(&recorded), vec![want], "{case}");
+        }
     }
 
     /// The production wiring Q659's row left open: the shipped money module is
@@ -51909,6 +51992,89 @@ mod tests {
             args.economy_validated = true;
             args.amount_debited = args.parcel_price;
         })
+    }
+
+    /// One recorded rig case's `landProperties` sends, as `(tag, sequence,
+    /// snap)` in the order the pin sent them (LandObject.cs 1037, 1048, 1051).
+    /// The frame's walk tests read their expected values from here rather than
+    /// hard-coding them, so the recording is what ties them to the pin.
+    fn recorded_walk(case: &str) -> Vec<(String, i32, bool)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/land-buy/observations.json");
+        let text = std::fs::read_to_string(&path).expect("the fixture reads");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let row = value["cases"]
+            .as_array()
+            .expect("the cases")
+            .iter()
+            .find(|row| row["input"]["id"] == serde_json::json!(case))
+            .unwrap_or_else(|| panic!("the fixture holds {case}"));
+        row["observed"]["sent"]
+            .as_array()
+            .expect("the sends")
+            .iter()
+            .filter(|entry| entry["kind"] == serde_json::json!("landProperties"))
+            .map(|entry| {
+                (
+                    entry["to"].as_str().expect("the recipient").to_owned(),
+                    entry["sequenceId"].as_i64().expect("the sequence") as i32,
+                    entry["snapSelection"].as_bool().expect("the snap flag"),
+                )
+            })
+            .collect()
+    }
+
+    /// One viewer's recorded `(sequence, snap)` in a rig case.
+    fn recorded_send(case: &str, tag: &str) -> (i32, bool) {
+        let (_, sequence, snap) = recorded_walk(case)
+            .into_iter()
+            .find(|(name, _, _)| name == tag)
+            .unwrap_or_else(|| panic!("{case} records no send to {tag}"));
+        (sequence, snap)
+    }
+
+    /// One recorded rig case's whole `observed`, read off the fixture rather
+    /// than written here: what `BuyObject` (1898) was called with, the texts
+    /// `SellLandObjects` logs (1883, 1889), and the presence list the client
+    /// field's tag resolves through.
+    fn recorded_observed(case: &str) -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/land-buy/observations.json");
+        let text = std::fs::read_to_string(&path).expect("the fixture reads");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let row = value["cases"]
+            .as_array()
+            .expect("the cases")
+            .iter()
+            .find(|row| row["input"]["id"] == serde_json::json!(case))
+            .unwrap_or_else(|| panic!("the fixture holds {case}"));
+        row["observed"].clone()
+    }
+
+    /// The texts a rig case logged.
+    fn recorded_logs(observed: &serde_json::Value) -> Vec<String> {
+        observed["logErrors"]
+            .as_array()
+            .expect("the log errors")
+            .iter()
+            .map(|entry| entry.as_str().expect("the text").to_owned())
+            .collect()
+    }
+
+    /// The `SequenceID` an element carries: `<integer />` for 0 and
+    /// `<integer>n</integer>` otherwise, as the LLSD writer emits both.
+    fn sequence_id(xml: &str) -> Option<i32> {
+        let after = xml.split("<key>SequenceID</key><integer").nth(1)?;
+        if after.starts_with(" />") {
+            return Some(0);
+        }
+        after
+            .strip_prefix('>')?
+            .split('<')
+            .next()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     /// A region with no money module: the `[Economy]` section naming any other
