@@ -429,9 +429,9 @@ mod tests {
     /// the sorted order. It does not reach the depth limit, so this test does not
     /// pin the fallback: over it, over the length battery above and over the
     /// 65,536-entry lookup table, `heap_sort` is entered zero times and the limit
-    /// is never exhausted. The fallback is reachable — the sibling port's
-    /// depth-exhausting input drives it here at the same 534 comparisons and
-    /// arrangement — but no test in this file reaches it; `docs/found/Q731.md`
+    /// is never exhausted. The fallback is reachable and the test below
+    /// reaches it — the sibling port's depth-exhausting input drives it here
+    /// at the same 534 comparisons and arrangement; `docs/found/Q731.md`
     /// records both measurements.
     #[test]
     fn a_six_hundred_element_pattern_answers_the_sorted_order() {
@@ -444,5 +444,76 @@ mod tests {
         let before = sorted_copy(&keys);
         sort(&mut keys, |a, b| a.cmp(b));
         assert_eq!(keys, before);
+    }
+
+    /// The depth-limit fallback, reached through [`sort`] and not by calling
+    /// [`heap_sort`] directly: the sibling port's depth-exhausting input — the
+    /// 48-element, twelve-level median-of-three killer — with the runtime's own
+    /// answer to it. This file's other inputs never reach the fallback (the
+    /// measurement in `docs/found/Q731.md` counts zero entries into it across
+    /// the 600-element pattern, the length battery and the 65,536-entry
+    /// lookup table), so this test is the one that reddens if the
+    /// `depth_limit == 0` branch or the ported heapsort loop bounds are wrong.
+    ///
+    /// The input is the sibling's, built from the algorithm's own constants
+    /// exactly as `ferroan_scripting`'s `functions::dotnet_sort` test of the
+    /// same name builds it: at level `k` the partition is `[2k, n-1]`, index
+    /// `2k` holds its smallest value and the middle index its second
+    /// smallest, so the three sample swaps never fire, the pivot lands at the
+    /// partition's front and the tail loses two elements per depth unit until
+    /// the limit runs out while the partition is still above the threshold.
+    ///
+    /// The two literals are the sibling's and the runtime's. Sorting these
+    /// same 48 elements on the .NET 10.0.15 runtime makes 534 comparisons and
+    /// leaves the id arrangement asserted below — the probe is written out in
+    /// `docs/found/Q357.md` under the twenty-third review pass — and the
+    /// merge-round instrumented copy of this file measured the fallback
+    /// entered once and `down_heap` 35 times on this input, answering the
+    /// same 534 and the same arrangement, over `u32` keys and over `f32` keys
+    /// alike (`docs/found/Q731.md`). The count is what tells the two paths
+    /// apart when the keys tie, and so is the arrangement: a partition that
+    /// stopped going to heap sort at the limit answers differently on both,
+    /// which is the mutation this test exists to fail — dropping the
+    /// `depth_limit == 0` branch reddens this test alone.
+    #[test]
+    fn a_partition_that_outruns_its_depth_goes_to_heap_sort() {
+        const N: usize = 48;
+        let levels = depth_limit(N) as usize;
+        assert_eq!(levels, 12, "48 elements carry a depth limit of 2 * (5 + 1)");
+        // Every unplaced slot takes one value above every placed one, so the
+        // smallest and the second smallest of each partition stay unique and
+        // the ties are among the elements the two paths move differently.
+        let mut keys: Vec<(u32, usize)> = (0..N).map(|i| ((2 * levels) as u32, i)).collect();
+        for k in 0..levels {
+            let lo = 2 * k;
+            let mid = lo + ((N - lo - 1) >> 1);
+            keys[lo] = (lo as u32, lo);
+            keys[mid] = ((lo + 1) as u32, mid);
+        }
+
+        let mut sorted = keys.clone();
+        let mut compared = 0usize;
+        sort(&mut sorted, |a, b| {
+            compared += 1;
+            a.0.cmp(&b.0)
+        });
+
+        assert_eq!(compared, 534, "the runtime makes this many comparisons");
+        let ids: Vec<usize> = sorted.iter().map(|e| e.1).collect();
+        assert_eq!(
+            ids,
+            [
+                0usize, 23, 2, 24, 4, 25, 6, 26, 8, 27, 10, 28, 12, 29, 14, 30, 16, 31, 18, 32, 20,
+                33, 22, 34, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 35, 36, 37, 38, 39, 40, 41, 42, 43,
+                44, 45, 46, 47, 1,
+            ],
+            "the runtime's arrangement of the tied elements"
+        );
+        // The keys are sorted, which the count and the order above already
+        // imply and which states the property the row is about in one line.
+        assert!(
+            sorted.windows(2).all(|w| w[0].0 <= w[1].0),
+            "the keys are sorted"
+        );
     }
 }
