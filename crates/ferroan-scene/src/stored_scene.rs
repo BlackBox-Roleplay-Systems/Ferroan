@@ -12619,4 +12619,22 @@ mod local_prim_cap_tests {
         sorted.dedup();
         assert_eq!(sorted.len(), 3, "the walk answered a prim twice");
     }
+
+    /// The cap and the region's own object ceiling are one number written twice,
+    /// in two crates: `LOCAL_PRIM_CAP` in `ferroan-scripting`, where the ask the
+    /// lane bodies make is declared, and `MAX_REGION_OBJECTS` here, where the
+    /// region enforces it on every creation path. `docs/limits/email.local-prims.md`
+    /// rests its claim that the divergence the cap allows is unreachable on their
+    /// being equal, and nothing else does: a change to either alone would make
+    /// that claim false, shrink the copied set or open it, and fail no build and
+    /// no test above. Held here, where both names are in scope, because the frame
+    /// is the one place that passes one to the other.
+    #[test]
+    fn the_local_prim_cap_is_the_region_object_ceiling() {
+        assert_eq!(
+            ferroan_scripting::LOCAL_PRIM_CAP as u64,
+            crate::objects::MAX_REGION_OBJECTS,
+            "the two numbers docs/limits/email.local-prims.md rests on are one"
+        );
+    }
 }
