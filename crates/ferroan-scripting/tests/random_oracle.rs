@@ -20,8 +20,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, ExecError, RegionNote, RegionSink, ScriptThread,
-    StartRouting,
+    CHANGED_REGION_START, EngineLayout, ExecError, HostSay, RanEvent, RegionNote, RegionSink,
+    ScriptThread, StartRouting,
 };
 use uuid::Uuid;
 
@@ -305,23 +305,76 @@ fn channel_sink() -> (RegionSink, mpsc::Receiver<RegionNote>) {
     (sink, rx)
 }
 
-/// The notes the sink was handed, inside a bound. A fault or a kill is the
-/// one thing a `start.says` assertion cannot see, and the bound keeps a note
-/// that never arrives from holding the test; `region_start` has already
-/// returned by the time this runs, so the window is only for what is left.
-fn drain(notes: &mpsc::Receiver<RegionNote>) {
-    let until = Instant::now() + Duration::from_secs(1);
+/// The longest a test waits for the script thread's scheduler to drive the
+/// rest of a start: the bound `tests/region_trace.rs` records for the same
+/// wait.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The pin's fixed window that proves something did not happen
+/// (`tools/region-trace-oracle` `Settle`: 200 ms), which
+/// `tests/region_trace.rs` pairs with its collection bound.
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// The start's says, collected from the sink across every drive of the
+/// start, once the ran trace has shown `state_entry` completed; then the
+/// settle window, inside which only ran-event notes may arrive.
+///
+/// One `region_start` is one drive, and a drive's windows are timed
+/// (`REGION_START_SLICES`'s own doc: the pin gives each script a counted
+/// timeslice per pass, the SLua engine's windows are wall clock), so on a
+/// loaded host the first drive can end before `state_entry` does, at the
+/// slice cap or on the engine's punishment sleep, and the script thread's
+/// scheduler drives the rest. That is production's own shape and not a
+/// failure: `RegionStart`'s doc says a start that is not finished, not
+/// asleep and not paused left work the scheduler drives, and the sink
+/// carries every drive's says and ran events, each say handed over once.
+/// The first drive's readout therefore promises nothing on its own, so
+/// this collects what the session said rather than what one drive did. A
+/// fault or a kill fails the test carrying its note, as the one-second
+/// drain this replaces did; a verdict that never arrives fails it at the
+/// bound instead of holding the test.
+fn verdict_then_settle(notes: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    let mut state_entry_ran = false;
+    while says.is_empty() || !state_entry_ran {
+        match notes.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Ran(trace)) => {
+                if trace
+                    .iter()
+                    .any(|(event, ran)| *event == RanEvent::StateEntry && *ran)
+                {
+                    state_entry_ran = true;
+                }
+            }
+            Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+            Err(error) => panic!(
+                "the start never delivered its verdict: {error}; {} says arrived, the \
+                 state entry completion {}",
+                says.len(),
+                if state_entry_ran {
+                    "was seen"
+                } else {
+                    "never came"
+                }
+            ),
+        }
+    }
+    let until = Instant::now() + SETTLE;
     loop {
         let left = until.saturating_duration_since(Instant::now());
         match notes.recv_timeout(left) {
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(RegionNote::Says(more)) => panic!("a say arrived after the verdict: {more:?}"),
             Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
             Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
-            Ok(_) => {}
             Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 break;
             }
         }
     }
+    says
 }
 
 /// The family installs at the third site too. `populate_print` builds the
@@ -365,7 +418,7 @@ fn the_region_start_entry_resolves_the_random_family() {
     let item = Uuid::from_u128(0x340F16);
     let asset = Uuid::from_u128(0x9340F16);
     let (sink, notes) = channel_sink();
-    let start = thread
+    thread
         .region_start(
             item,
             asset,
@@ -377,25 +430,20 @@ fn the_region_start_entry_resolves_the_random_family() {
             None,
         )
         .expect("the region start was accepted");
-    drain(&notes);
-    assert!(
-        start.ran_state_entry,
-        "the region start did not run state_entry"
-    );
-    assert!(
-        !start.says_truncated,
-        "the say outbox stopped at a cap: {:?}",
-        start.says
-    );
+    // The verdict is collected from the sink across every drive of the
+    // start, because a loaded host can end the first drive before
+    // `state_entry` does and the scheduler drives the rest
+    // (`verdict_then_settle`).
+    let says = verdict_then_settle(&notes);
     assert_eq!(
-        start.says.len(),
+        says.len(),
         1,
         "the start did not say exactly the one verdict: {:?}",
-        start.says
+        says
     );
-    assert_eq!(start.says[0].channel, 0, "the verdict is not on channel 0");
+    assert_eq!(says[0].channel, 0, "the verdict is not on channel 0");
     assert_eq!(
-        String::from_utf8_lossy(&start.says[0].message),
+        String::from_utf8_lossy(&says[0].message),
         "1",
         "a call did not resolve or a bound was missed in the region-start environment"
     );
