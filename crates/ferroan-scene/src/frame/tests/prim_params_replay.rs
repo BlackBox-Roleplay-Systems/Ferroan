@@ -945,7 +945,7 @@ fn pp_bound_group() -> Vec<ObjectPart> {
                     PP_CHILD_OFFSET
                 },
                 PP_UNIT_SCALE,
-                index as i32 + 1,
+                index + 1,
                 None,
             )
         })
