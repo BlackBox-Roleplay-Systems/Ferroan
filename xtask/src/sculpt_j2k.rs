@@ -29,12 +29,14 @@
 //! file is read, the stock directory's entry count against [`MAX_STOCK_FILES`],
 //! the oracle's hex plane against the geometry the codestream itself declares,
 //! and `pnj2k`'s allocation against [`pnj2k::Limits`] built from the probed
-//! width, height and area before a pixel exists. None of these is a product
-//! limit and none carries a `docs/LIMITS.md` id: no viewer, network or database
-//! input reaches a hand-run repository tool, its inputs are a read-only pinned
-//! checkout and the planes this same command's oracle step wrote, and the
-//! probe-then-limit shape is the one `crates/ferroan-modules/src/draw/codestream.rs`
-//! already uses for this decoder.
+//! width, height and area before a pixel exists. The first two refuse, so both
+//! carry a limit id and report the hit through `ferroan_diag`:
+//! [`ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES`] and
+//! [`ferroan_diag::SCULPT_J2K_STOCK_FILES`], each holding its own file under
+//! `docs/limits/`. The hex plane's length is not a capacity but a correctness
+//! check — the plane has to be exactly what the codestream itself declares —
+//! and `pnj2k::Limits` is the decoder's own probe-then-limit shape, the one
+//! `crates/ferroan-modules/src/draw/codestream.rs` already uses for it.
 //!
 //! It is not part of `cargo xtask check`, and the Linux live workflow does not
 //! run it: the check job has no .NET SDK, and the command needs one plus the
@@ -63,12 +65,14 @@ const PRESETS: [&str; 3] = ["lossless", "balanced", "highquality"];
 const PATTERN_WIDTH: u32 = 64;
 const PATTERN_HEIGHT: u32 = 64;
 
-/// The largest codestream this command reads, checked before the file is read.
-/// The pin's largest stock texture is 45,583 bytes and the presets run to 4,117.
+/// The largest codestream this command reads, checked before the file is read
+/// and reported under [`ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES`]. The pin's
+/// largest stock texture is 45,583 bytes and the presets run to 4,117.
 const MAX_CODESTREAM_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The largest number of stock files this command decodes in one run. The pin
-/// ships 51; the ceiling is a refusal on a directory that grew, not a target.
+/// The largest number of stock files this command decodes in one run, reported
+/// under [`ferroan_diag::SCULPT_J2K_STOCK_FILES`]. The pin ships 51; the
+/// ceiling is a refusal on a directory that grew, not a target.
 const MAX_STOCK_FILES: usize = 512;
 
 /// The tolerance D-Q140 records for a lossy stream: no decoded sample may
@@ -355,23 +359,23 @@ fn stock_dir(reference: &Path) -> Result<Vec<PathBuf>, String> {
         return Err(format!("{} holds no .j2c file", dir.display()));
     }
     if paths.len() > MAX_STOCK_FILES {
+        ferroan_diag::refuse(
+            ferroan_diag::SCULPT_J2K_STOCK_FILES,
+            ferroan_diag::Kind::Hard,
+            MAX_STOCK_FILES as u64,
+            paths.len() as u64,
+            TOOL,
+        );
         return Err(format!(
-            "{} holds {} .j2c files, over the {} this command decodes",
+            "{} holds {} .j2c files, over the {} this command decodes ({})",
             dir.display(),
             paths.len(),
-            MAX_STOCK_FILES
+            MAX_STOCK_FILES,
+            ferroan_diag::SCULPT_J2K_STOCK_FILES
         ));
     }
     for path in &paths {
-        let len = fs::metadata(path)
-            .map_err(|error| format!("could not stat {}: {error}", path.display()))?
-            .len();
-        if len > MAX_CODESTREAM_BYTES {
-            return Err(format!(
-                "{} is {len} bytes, over the {MAX_CODESTREAM_BYTES} byte ceiling",
-                path.display()
-            ));
-        }
+        codestream_bytes(path, MAX_CODESTREAM_BYTES)?;
     }
     println!("sculpt-j2k: {} stock textures from the pin", paths.len());
     Ok(paths)
@@ -639,16 +643,34 @@ fn nibble(byte: u8, path: &Path) -> Result<u8, String> {
 
 /// Read a codestream, bounding its length before the bytes are read.
 fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    codestream_bytes(path, MAX_CODESTREAM_BYTES)?;
+    fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))
+}
+
+/// One codestream's length against the ceiling, before its bytes are read.
+/// `limit` is a parameter so a test can trip the refusal on a small file; both
+/// production call sites pass [`MAX_CODESTREAM_BYTES`]. The hit is reported
+/// under [`ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES`] and the refusal names
+/// the id, so the readout survives the run that produced it.
+fn codestream_bytes(path: &Path, limit: u64) -> Result<u64, String> {
     let len = fs::metadata(path)
         .map_err(|error| format!("could not stat {}: {error}", path.display()))?
         .len();
-    if len > MAX_CODESTREAM_BYTES {
+    if len > limit {
+        ferroan_diag::refuse(
+            ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES,
+            ferroan_diag::Kind::Hard,
+            limit,
+            len,
+            TOOL,
+        );
         return Err(format!(
-            "{} is {len} bytes, over the {MAX_CODESTREAM_BYTES} byte ceiling",
-            path.display()
+            "{} is {len} bytes, over the {limit} byte ceiling ({})",
+            path.display(),
+            ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES
         ));
     }
-    fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))
+    Ok(len)
 }
 
 fn file_stem(path: &Path) -> Result<String, String> {
@@ -950,4 +972,39 @@ fn first_difference(committed: &str, fresh: &str) -> String {
         }
     }
     "the two recordings hold the same lines".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A codestream over the ceiling is refused before its bytes are read, and
+    /// the refusal names the id the hit is reported under. The limit is a
+    /// parameter here so a small file trips the production check; both call
+    /// sites pass [`MAX_CODESTREAM_BYTES`].
+    #[test]
+    fn a_codestream_over_the_ceiling_is_refused() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-sculpt-j2k-cap");
+        let path = dir.path().join("over.j2c");
+        std::fs::write(&path, b"12345").unwrap();
+        let error = codestream_bytes(&path, 4).unwrap_err();
+        assert!(error.contains(ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES));
+        assert!(error.contains("5 bytes"));
+    }
+
+    /// A stock directory that grew past the ceiling is refused whole, not
+    /// decoded as a prefix of itself: a pin that adds textures has to fail the
+    /// run rather than narrow the committed record without saying so.
+    #[test]
+    fn a_stock_directory_over_the_ceiling_is_refused() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-sculpt-j2k-stock");
+        let stock = dir.path().join("OpenSim-Tranquillity").join(TEXTURES);
+        std::fs::create_dir_all(&stock).unwrap();
+        for index in 0..=MAX_STOCK_FILES {
+            std::fs::write(stock.join(format!("{index:04}.j2c")), b"").unwrap();
+        }
+        let error = stock_dir(dir.path()).unwrap_err();
+        assert!(error.contains(ferroan_diag::SCULPT_J2K_STOCK_FILES));
+        assert!(error.contains(&(MAX_STOCK_FILES + 1).to_string()));
+    }
 }
