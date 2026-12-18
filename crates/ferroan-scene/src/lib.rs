@@ -116,6 +116,7 @@ mod height;
 pub mod iar;
 mod initial;
 pub mod instant_message;
+pub mod inventory_edits;
 mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;

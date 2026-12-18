@@ -256,6 +256,8 @@ impl TerrainFrame {
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
@@ -380,6 +382,8 @@ impl TerrainFrame {
             notecard_cache: NotecardCache::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
+            landmark_tx,
+            _landmark_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             cross_tx,
@@ -443,6 +447,7 @@ impl TerrainFrame {
             buy_rx: Mutex::new(Some(buy_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
+            landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
@@ -530,6 +535,19 @@ impl TerrainFrame {
         &self,
     ) -> Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>> {
         self.notecard_asset_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// The region's landmark worker takes this once and fetches each admitted
+    /// `llRequestInventoryData` asset the way the pin's queued read does
+    /// (`World.AssetService.Get`, `LSLSystemAPI.cs` 5916 at Pin10, Q448).
+    /// `None` when it was already taken.
+    pub fn landmark_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>> {
+        self.landmark_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()

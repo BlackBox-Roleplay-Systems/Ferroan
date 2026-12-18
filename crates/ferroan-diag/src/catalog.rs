@@ -425,6 +425,12 @@ pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
 /// thread pool with no bound; a full queue answers the read the fetch-failure
 /// shape — the query key, the fetch's pause and the miss shout — and reports here.
 pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
+/// The landmark asset fetch jobs one region's queue holds and the region's
+/// landmark worker has not taken yet (Q448). The pin queues every
+/// `llRequestInventoryData` hit on the process-wide thread pool with no bound;
+/// a full queue still answers the query key and still leaves the script's
+/// second, and the event never comes.
+pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";

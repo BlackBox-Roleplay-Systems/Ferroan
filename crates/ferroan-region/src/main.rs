@@ -761,6 +761,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut give_drive = None;
     let mut remote_load_drive = None;
     let mut notecard_drive = None;
+    let mut landmark_drive = None;
     let mut region_write_drive = None;
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
@@ -1144,6 +1145,40 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the notecard queue was already taken");
+            }
+        }
+        // The landmark fetch worker (Q448). `llRequestInventoryData`'s hits
+        // queue their asset read here, as the pin queues every one on the
+        // thread pool (`LSLSystemAPI.cs` 5912), and the worker runs the asset
+        // GET the frame thread may not (D39). A missing asset service URI
+        // leaves the queue without a worker: the inbox drops with this block,
+        // the frame's queue closes, and every hit answers its query key with no
+        // event and the frame's own log line — the row's one refusal, and not
+        // `region.landmark-fetch-jobs`, which bounds the queue only while a
+        // worker holds it open.
+        match frame.landmark_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match assets {
+                    Some(assets) => {
+                        landmark_drive = Some(ferroan_region::landmark_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: landmark fetches will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the landmark queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -1535,6 +1570,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The landmark fetch worker goes with it (Q448): a fetch in flight is
+        // abandoned the way the notecard worker's is, and the answers it owed
+        // are left without their events as the pin leaves them.
+        if let Some(task) = landmark_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -1688,6 +1730,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // abandoned the way the buy worker's is, and the reads it owed are left
     // without their events as the pin leaves them.
     if let Some(task) = notecard_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = landmark_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }

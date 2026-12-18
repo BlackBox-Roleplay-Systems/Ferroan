@@ -78,11 +78,11 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE,
     REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
-    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
-    REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_LANDMARK_FETCH_JOBS,
+    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
+    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -91,19 +91,19 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CHECK_ODE,
-    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
-    SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
-    SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION,
-    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
-    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
-    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
-    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
-    SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
-    SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
-    SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_ALLOW_INVENTORY_DROP,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB,
+    SCENE_DETECTED_POS, SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL,
+    SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS,
+    SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER,
+    SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM, SCENE_GET_GRID_GATEKEEPER_URI,
+    SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI, SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK,
+    SCENE_GET_INERTIA_DATA, SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR,
+    SCENE_GET_INVENTORY_DESC, SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME,
+    SCENE_GET_INVENTORY_NUMBER, SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
     SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
     SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
@@ -123,10 +123,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_REMOVE_INVENTORY, SCENE_RENDER_MATERIAL, SCENE_REQUEST_INVENTORY_DATA,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_INVENTORY_PERM_MASK,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
     SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
     SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
@@ -1919,6 +1920,14 @@ pub(crate) enum Request {
     NotecardFetched {
         job: NotecardJob,
         fetch: NotecardFetch,
+    },
+    /// One landmark fetch's answer, posted by the region's landmark worker
+    /// with the job it took (Q448). The frame parses the landmark's text and
+    /// answers the asker's prim through the dataserver fan-out; the worker does
+    /// not wait. A stopped frame refuses the post.
+    LandmarkFetched {
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
     },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
@@ -3799,6 +3808,13 @@ struct Scene {
     /// Keeps the notecard-asset channel open when no region task has taken
     /// the receiver. The value is held for its drop, so nothing reads it.
     _notecard_asset_hold: Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
+    /// Landmark assets `llRequestInventoryData` admitted, bound for the
+    /// region's landmark worker (Q448), bounded by
+    /// [`crate::inventory_edits::LANDMARK_JOBS`].
+    landmark_tx: tokio::sync::mpsc::Sender<crate::inventory_edits::LandmarkJob>,
+    /// Keeps the landmark channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    _landmark_hold: Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -4222,6 +4238,9 @@ pub struct TerrainFrame {
     /// Notecard assets the frame has accepted and the region's asset worker
     /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
     notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
+    /// Landmark assets the frame has accepted and the region's landmark worker
+    /// has not taken (Q448). Handed out once by [`Self::landmark_inbox`].
+    landmark_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_edits::LandmarkJob>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -5666,6 +5685,18 @@ impl TerrainFrame {
         fetch: NotecardFetch,
     ) -> Result<(), TerrainError> {
         self.request(Request::NotecardFetched { job, fetch })
+    }
+
+    /// One landmark fetch's answer, posted by the region's landmark worker with
+    /// the job it took (Q448). The frame parses the landmark's text and posts
+    /// the answer through the dataserver fan-out; the worker does not wait. A
+    /// stopped frame refuses the post.
+    pub fn landmark_fetched(
+        &self,
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::LandmarkFetched { job, fetch })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -8665,6 +8696,9 @@ fn answer(
         }
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
+        }
+        Request::LandmarkFetched { job, fetch } => {
+            scene.landmark_fetched(job, fetch);
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
@@ -17996,6 +18030,14 @@ impl Scene {
             SCENE_GET_INVENTORY_DESC => self.scene_get_inventory_desc(call),
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
+            // The three inventory writes (Q448): each lands on the part the
+            // call addresses through `StoredScene`'s own change path, and the
+            // fourth of the row — `llRequestInventoryData` — reads the scene
+            // too and hands its asset fetch to the region's worker.
+            SCENE_REMOVE_INVENTORY => self.scene_remove_inventory(call),
+            SCENE_ALLOW_INVENTORY_DROP => self.scene_allow_inventory_drop(call),
+            SCENE_SET_INVENTORY_PERM_MASK => self.scene_set_inventory_perm_mask(call),
+            SCENE_REQUEST_INVENTORY_DATA => self.scene_request_inventory_data(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -23241,6 +23283,298 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Int(value))
     }
 
+    // ── The Q448 inventory edits ───────────────────────────────────────────
+    //
+    // The pin's four bodies are `LSLSystemAPI.cs` 5673-5690
+    // (`llRemoveInventory`), 5692-5699 (`llAllowInventoryDrop`), 5525-5556
+    // (`llSetInventoryPermMask`, with `FullPerms` 5558, `LSLPermToPermissionMask`
+    // 5560-5571 and `FixedCopyTransfer` 5573-5574) and 5880-5953
+    // (`llRequestInventoryData`) at Pin10 7dbaf74dd6, with the removal's scene
+    // half at `SceneObjectPartInventory.cs` 1472-1514, the drop flag's
+    // aggregation at `SceneObjectPart.cs` 5451-5500, the mask indices at
+    // `SlConst.cs` 150-154 and the LSL permission bits at 204-208. The two
+    // converters and the landmark text live in `crate::inventory_edits`; the
+    // three writes land through `StoredScene`'s own change path and the fourth
+    // hands its asset read to the region's landmark worker as the notecard
+    // reads hand theirs to `notecard_drive` (D39, D6).
+    //
+    // The god gate runs in the pin's order and refuses silently, as
+    // `llSetObjectPermMask`'s does (Q496, D222): the config key first, then
+    // the administrator rule over the *part's* owner. A gone part answers the
+    // null host as every scene call does.
+
+    /// `Changed.INVENTORY` (`SceneObjectPart.cs` 47-67's enum, 1): the flag
+    /// `RemoveInventoryItem` fires through `TriggerScriptChangedEvent` when
+    /// scripts remain (`SceneObjectPartInventory.cs` 1508), the one flag of
+    /// the row's three writes the scripts of the prim can hear.
+    const CHANGED_INVENTORY: i32 = 1;
+
+    /// The 1000 ms `ScriptSleep` `llRequestInventoryData` leaves on the script
+    /// on **every** path, the miss's at 5903 and the hit's at 5951 — the body's
+    /// own comment at 5881-5883 records it against Halcyon, which returned
+    /// nothing and slept nowhere for a missing landmark.
+    const LL_REQUEST_INVENTORY_DATA_SLEEP_MS: u32 = 1000;
+
+    /// `llRemoveInventory` (Q448): `LSLSystemAPI.cs` 5673-5690. The null host
+    /// answers; one text argument is the item's **name** and not its key, and
+    /// the walk under `InventoryLock.Read` takes the first item whose `Name`
+    /// equals it with no type filter, so a landmark, a notecard and the
+    /// script's own item all match alike. A name nothing holds removes
+    /// nothing and answers as everything else does — no throw, no shout, on
+    /// any path, including the running script's own item, which YEngine
+    /// refuses with `ScriptDeleteException` (`LSL_Api.cs` 5344-5345) and the
+    /// pin does not.
+    ///
+    /// The removal is `RemoveInventoryItem` (1472-1514), whose scene half
+    /// [`ferroan_scene::StoredScene::remove_task_items`] already carries: the
+    /// row leaves the part's task inventory, its inventory serial steps, the
+    /// group's changed flag is stamped and the removal's `ScheduleFullUpdate`
+    /// (1494) steps this part's wire CRC once, which the offer below hands
+    /// the viewers. Four of the pin's effects on that path have no Ferroan
+    /// counterpart and `docs/found/Q452.md` records them: the part's script
+    /// map losing the id, the `Scripted` bit coming back off when that was the
+    /// last script (1487), `HasInventoryChanged` (1094) and the
+    /// `TriggerRemoveScript` scene event (1505). The one the row can reach —
+    /// `TriggerScriptChangedEvent(Changed.INVENTORY)` (1508) — rides
+    /// [`Self::post_part_changed`], which walks the part's items *after* the
+    /// removal, so the script that removed its own item does not hear it, as
+    /// the pin's `m_scripts.Remove` (1483) leaves it.
+    fn scene_remove_inventory(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llRemoveInventory arrived without its name".into());
+        };
+        // The pin's null host (5674).
+        let Some(part) = self.inventory_part(call) else {
+            return nothing;
+        };
+        let decoded = String::from_utf8_lossy(name);
+        let name: &str = &decoded;
+        let Some(item_id) = part
+            .items
+            .iter()
+            .find(|item| item.name == name)
+            .map(|item| item.item_id)
+        else {
+            // `itemId` stays `UUID.Zero` and 5689 removes nothing.
+            return nothing;
+        };
+        if self
+            .objects
+            .remove_task_items(local_id, std::slice::from_ref(&item_id))
+            == 0
+        {
+            return nothing;
+        }
+        self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
+        self.offer_edit(&[Offer::Full(local_id)]);
+        nothing
+    }
+
+    /// `llAllowInventoryDrop` (Q448): `LSLSystemAPI.cs` 5692-5699. A null part
+    /// or a null parent group answers; the flag goes on the linkset's
+    /// **root**, not the calling part, and any nonzero integer — a negative one
+    /// included — allows the drop while zero refuses it (`(add != 0)`, 5695).
+    /// [`StoredScene::set_allowed_drop`] runs the aggregation's two halves:
+    /// the stored `AllowedDrop` field and the `PrimFlags.AllowInventoryDrop`
+    /// bit the object update carries, because the pin writes both and
+    /// persists both. The body's own comment (5696-5697) records that the
+    /// aggregation is what sends the update, so the offer follows it.
+    fn scene_allow_inventory_drop(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(&add) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llAllowInventoryDrop arrived without its value".into());
+        };
+        // `m_host?.ParentGroup == null` (5694): the part is gone, or the group
+        // it belongs to cannot be resolved.
+        let Some(root) = self.objects.root_local(local_id) else {
+            return nothing;
+        };
+        self.objects.set_allowed_drop(root, add != 0);
+        self.offer_edit(&[Offer::Full(root)]);
+        nothing
+    }
+
+    /// `llSetInventoryPermMask` (Q448): `LSLSystemAPI.cs` 5525-5556. The gate
+    /// in the pin's order, then `GetInventoryItem(itemName)` (5530) — a miss
+    /// returns silently — and the `mask` argument picking the item's category,
+    /// any other index writing nothing and invalidating nothing (5553-5554).
+    /// [`StoredScene::set_item_perm_mask`] runs the two converters
+    /// (`crate::inventory_edits`) and the write; the pin's closing
+    /// `InvalidateDeepEffectivePerms()` and `AggregatePerms()` (5555-5556) flip
+    /// two cached aggregates Ferroan caches none of, its linkset fold running
+    /// on read off the very rows this writes, and it schedules no update, so
+    /// the frame offers nothing here as it does for `llSetObjectPermMask`.
+    fn scene_set_inventory_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetInventoryPermMask arrived without its name".into());
+        };
+        let Some(&mask) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetInventoryPermMask arrived without its mask".into());
+        };
+        let Some(&value) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetInventoryPermMask arrived without its value".into());
+        };
+        if !self.allow_god_functions {
+            return nothing;
+        }
+        let Some(part) = self.inventory_part(call) else {
+            return nothing;
+        };
+        if !self.is_administrator(part.owner_id) {
+            return nothing;
+        }
+        let Ok(field) = u8::try_from(mask) else {
+            return nothing;
+        };
+        let decoded = String::from_utf8_lossy(name);
+        // `(uint)value` reinterprets the integer, as Rust's `as` does.
+        self.objects
+            .set_item_perm_mask(local_id, &decoded, field, value as u32);
+        nothing
+    }
+
+    /// `llRequestInventoryData` (Q448): `LSLSystemAPI.cs` 5880-5953. The null
+    /// host answers `UUID.Zero` (5885). One walk of the part's task inventory
+    /// takes the first item whose **asset type** is `AssetType.Landmark` (3)
+    /// and whose name equals the argument (5887-5898) — the type filter the
+    /// row's other three bodies do not have — and a miss shouts
+    /// `"No landmark named '<name>'"`, sleeps the second and answers the empty
+    /// string (5900-5905).
+    ///
+    /// A hit draws the query key (`NewDataserverQuery`, 846-851, a random key
+    /// the pin records as owed a reply), hands the landmark's asset to the
+    /// region's worker and answers the key with the same second (5907-5912 and
+    /// 5951-5952): the sleep is on both paths, as the body's own comment at
+    /// 5881-5883 records against Halcyon, and the frame thread does no I/O
+    /// (D39), so the read the pin queues on the process thread pool is the read
+    /// this queues on the bounded landmark channel and the worker posts back
+    /// through [`Self::landmark_fetched`]. A channel that is full or closed
+    /// still answers the key and still leaves the second: the script's
+    /// observables are the key and the pause, and the event never comes, which
+    /// is the shape Q375's fetch refusals take and `region.landmark-fetch-jobs`
+    /// reports.
+    ///
+    /// The pin's owed-id registry (`m_PendingDataserver`, 843, whose
+    /// `TryRemove` at 19543 drops a reply asked for before a reset, state
+    /// change or unload) has no Ferroan counterpart yet, and
+    /// `docs/found/Q448.md` records it.
+    fn scene_request_inventory_data(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llRequestInventoryData arrived without its name".into());
+        };
+        // The pin's null host (5885).
+        let Some(part) = self.inventory_part(call) else {
+            return Self::nil_key_answer();
+        };
+        let Some(asker) = call.item else {
+            return SceneAnswer::Failed(
+                "llRequestInventoryData arrived without the script's item".into(),
+            );
+        };
+        let decoded = String::from_utf8_lossy(name);
+        let name: &str = &decoded;
+        let Some(landmark) = part.items.iter().find(|item| {
+            item.asset_type == crate::inventory_edits::ASSET_TYPE_LANDMARK && item.name == name
+        }) else {
+            // The miss: the shout, the second, and the empty string. The shout
+            // is cut before it is kept, as every shout here is.
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(Vec::new()),
+                sleep_ms: Self::LL_REQUEST_INVENTORY_DATA_SLEEP_MS,
+                shout: Some(script_error_shout(&format!("No landmark named '{name}'"))),
+            };
+        };
+        let query = Uuid::new_v4();
+        let job = crate::inventory_edits::LandmarkJob {
+            asset: landmark.asset_id,
+            asker,
+            asker_part: local_id,
+            query: *query.as_bytes(),
+            name: name.to_owned(),
+        };
+        match self.landmark_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                refuse(
+                    REGION_LANDMARK_FETCH_JOBS,
+                    Kind::Hard,
+                    crate::inventory_edits::LANDMARK_JOBS as u64,
+                    (crate::inventory_edits::LANDMARK_JOBS as u64).saturating_add(1),
+                    "landmark-fetch",
+                );
+                drop(job);
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // No landmark worker holds the receiver: a missing asset URI or
+                // an inbox already taken. That is not the queue bound, and the
+                // job is dropped with its own line, as the notecard copy
+                // queue's is.
+                tracing::error!(
+                    "ferroan-scene: the landmark queue is closed; the fetch for '{name}' was dropped without a worker"
+                );
+                drop(job);
+            }
+        }
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(query.to_string().into_bytes()),
+            sleep_ms: Self::LL_REQUEST_INVENTORY_DATA_SLEEP_MS,
+            shout: None,
+        }
+    }
+
+    /// The landmark fetch's answer — the frame's half of the pin's queued
+    /// thread-pool body (`LSLSystemAPI.cs` 5913-5950 at Pin10). A null asset
+    /// posts the empty text (5916-5917), a position token .NET's parser would
+    /// have refused posts it too (5948, the `catch` around the walk), and a
+    /// readable one folds the landmark region's corner less this region's and
+    /// posts the position's spelling (5941-5946). All three ride
+    /// `PostDataserverEvent` (19538-19546) into `PostDataserverToPrim`, the
+    /// fan-out the notecard answers already run, so every script of the asker's
+    /// prim hears the answer and the asker's own copy is the unmarked one.
+    fn landmark_fetched(
+        &mut self,
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
+    ) {
+        use crate::inventory_edits::LandmarkFetch;
+        let text = match fetch {
+            // `World.AssetService.Get` answered null: the empty text, with no
+            // throw and no shout.
+            LandmarkFetch::Missing => String::new(),
+            LandmarkFetch::Data(data) => {
+                // `Vector3(World.RegionInfo.WorldLocX, World.RegionInfo.WorldLocY, 0)`
+                // (5911), in world metres, which `sim_geo.world_loc` carries.
+                let here = [
+                    self.sim_geo.world_loc.0 as f32,
+                    self.sim_geo.world_loc.1 as f32,
+                    0.0,
+                ];
+                // A malformed token has no answer, and the pin's `catch` posts
+                // the empty text for it.
+                crate::inventory_edits::landmark_answer_text(
+                    &crate::inventory_edits::parse_landmark_text(&data),
+                    here,
+                )
+                .unwrap_or_default()
+            }
+        };
+        self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+    }
+
     // ── The Q496 object-details, permission-mask and bounds bindings ────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 2150-2154
@@ -27698,6 +28032,8 @@ mod tests {
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -27815,6 +28151,8 @@ mod tests {
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
+            landmark_tx,
+            _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
@@ -49152,6 +49490,8 @@ mod tests {
         let (buy_tx, buy_rx) = buy_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
+        let (landmark_tx, landmark_rx) =
+            tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -49276,6 +49616,8 @@ mod tests {
             _notecard_hold: Some(notecard_rx),
             notecard_asset_tx,
             _notecard_asset_hold: Some(notecard_asset_rx),
+            landmark_tx,
+            _landmark_hold: Some(landmark_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,

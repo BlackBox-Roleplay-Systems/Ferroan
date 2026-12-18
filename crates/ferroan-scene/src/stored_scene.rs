@@ -85,6 +85,15 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 /// (`SceneObjectPart.cs` 2158-2169), so the write rides the block the
 /// replacement's own schedule revises.
 const SCRIPTED: u32 = 0x40;
+/// `PrimFlags.AllowInventoryDrop` (65536): the bit
+/// `SceneObjectPart.aggregateScriptEvents` puts into the part's local flags
+/// from its `AllowedDrop` field (`SceneObjectPart.cs` 5478-5481 at Pin10),
+/// which `llAllowInventoryDrop` sets (Q448).
+const ALLOW_INVENTORY_DROP: u32 = 0x0001_0000;
+/// The largest `mask` argument `llSetInventoryPermMask` writes (Q448):
+/// `MASK_NEXT` (`SlConst.cs` 153 at Pin10), the pin's `default: return`
+/// (`LSLSystemAPI.cs` 5553-5554) leaving every index past it writing nothing.
+const PERM_MASK_ITEM_NEXT: u8 = 4;
 pub(crate) const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const PHYS_SHAPE_CONVEX: u8 = 2; // PhysShapeType.convex
@@ -5206,6 +5215,184 @@ impl StoredScene {
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
         Some(())
+    }
+
+    /// `llAllowInventoryDrop`'s write (Q448): the pin's
+    /// `m_host.ParentGroup.RootPart.AllowedDrop = (add != 0)`
+    /// (`LSLSystemAPI.cs` 5695 at Pin10) on the linkset's **root**, not the
+    /// calling part, followed by `RootPart.aggregateScriptEvents()` (5698),
+    /// `SceneObjectPart.cs` 5451-5500, which OR's the part's `AllowedDrop`
+    /// field into its local flags as `PrimFlags.AllowInventoryDrop` (65536,
+    /// `PrimFlags` in the pin's OpenMetaverse dependency) and is what sends
+    /// the update. Both halves land here: the stored `AllowedDrop` column and
+    /// the flags word the object update carries, because the pin writes both
+    /// and persists both (`MySQLSimulationData.cs` 171, 1187 and 1692-1695
+    /// bind the column and read it back separately from `flags`).
+    ///
+    /// The shape is [`Self::set_object_perm_mask`]'s — hidden check, the
+    /// group's views, `with_edits` clones, the addressed part mutated, revised
+    /// blocks, the runtime write, the stamp — with the root as the addressed
+    /// part, since the pin's body addresses `RootPart` and not `m_host`. The
+    /// CRC takes no steps: `aggregateScriptEvents` calls `ScheduleFullUpdate`
+    /// only on the non-root branch (5497-5500) and the root's path recurses
+    /// into the group, and the frame's own offer carries the update. `None` is
+    /// the gone, hidden or partless local id, which the pin's null guards
+    /// (5694) answer.
+    pub(crate) fn set_allowed_drop(&self, local_id: u32, allow: bool) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let root = self.root_local(local_id)?;
+        let ids = self.group_local_ids(root)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        // The pin's aggregation runs on the root, so the root is the part that
+        // carries the field and the flag bit.
+        let root_part = parts.first_mut()?;
+        root_part.allowed_drop = allow;
+        root_part.flags = if allow {
+            root_part.flags | ALLOW_INVENTORY_DROP
+        } else {
+            root_part.flags & !ALLOW_INVENTORY_DROP
+        };
+        let root_local = ids[0];
+        let (root_only, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_only, children);
+        let is_attachment = self.is_attachment(root_local);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root_local, 0, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root_local, window);
+        Some(())
+    }
+
+    /// `llSetInventoryPermMask`'s write (Q448): one task-inventory item's
+    /// permission word, found by name under the pin's
+    /// `m_host.Inventory.GetInventoryItem(itemName)` (`LSLSystemAPI.cs` 5530
+    /// at Pin10), written through `LSLPermToPermissionMask` (5560-5571) and
+    /// `FixedCopyTransfer` (5573-5574). `field` is the `mask` argument and
+    /// picks the item's category — 0 base, 1 owner (the pin's
+    /// `CurrentPermissions`), 2 group, 3 everyone, 4 next — and a value
+    /// outside 0..=4 is the pin's `default: return` (5553-5554), which writes
+    /// nothing and invalidates nothing, so this answers `None` for it before
+    /// touching a part.
+    ///
+    /// The shape is [`Self::set_object_perm_mask`]'s, with the addressed part
+    /// the one the call names (the pin writes `m_host.Inventory`, the calling
+    /// part's own) and the item the first row whose name matches, the walk
+    /// [`Self::script_part`] and Q447's by-name reads run unsorted. The CRC
+    /// takes no steps and the frame offers nothing: the pin calls
+    /// `ScheduleFullUpdate` nowhere on this path and ends with
+    /// `InvalidateDeepEffectivePerms()` and `AggregatePerms()` (5555-5556),
+    /// two cached-aggregate flags Ferroan caches none of —
+    /// `client_flags::LinksetPermissions::from_parts` folds the linkset's
+    /// effective permissions on read, off the very item rows this writes, so
+    /// the next read already answers the new fold. `Some(false)` is the name
+    /// the part holds nothing under (5531-5532), `Some(true)` the write.
+    pub(crate) fn set_item_perm_mask(
+        &self,
+        local_id: u32,
+        name: &str,
+        field: u8,
+        value: u32,
+    ) -> Option<bool> {
+        if local_id == 0 || self.hidden(local_id) || field > PERM_MASK_ITEM_NEXT {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        let Some(item) = addressed.items.iter_mut().find(|item| item.name == name) else {
+            return Some(false);
+        };
+        let old = match field {
+            0 => item.base_permissions,
+            1 => item.current_permissions,
+            2 => item.group_permissions,
+            3 => item.everyone_permissions,
+            _ => item.next_permissions,
+        };
+        // BASE, OWNER and NEXT run the value through `FixedCopyTransfer`; the
+        // other two take it as it comes (5533-5552).
+        let fixed = if matches!(field, 0 | 1 | 4) {
+            crate::inventory_edits::fixed_copy_transfer(value as i32) as u32
+        } else {
+            value
+        };
+        let written = crate::inventory_edits::lsl_perm_to_permission_mask(fixed as i32, old);
+        match field {
+            0 => item.base_permissions = written,
+            1 => item.current_permissions = written,
+            2 => item.group_permissions = written,
+            3 => item.everyone_permissions = written,
+            _ => item.next_permissions = written,
+        }
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let is_attachment = self.is_attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(true)
     }
 
     // ── The script field writes (Q506) ────────────────────────────────────
