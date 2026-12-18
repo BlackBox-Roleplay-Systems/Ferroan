@@ -31,16 +31,20 @@
 //   from `crate::functions`. A scene marker carrying it is refused: a scene
 //   call has no Rust body here.
 // - `args` — the LSL argument order, in the order the LSL signature takes
-//   them. A pure marker takes one `s` per string argument and one `i` per
-//   integer argument (at most four `s` and two `i`: `FerroanPureArgs` holds
-//   that many), and the counts are the `checked(strs, ints)` the generated
-//   arm runs. The fourth string slot is Q344's — `llVerifyRSA` takes four
-//   strings and no binding before it did — so the bound and the two struct
-//   mirrors moved together. A scene marker takes `s` text, `i` integer, `k`
-//   key, `f` float, `v` vector, `r` rotation and `l` list arguments (at most
-//   four `s` and `k` between them, four `i`, three `f`, two `v`, two `r` and
-//   two `l`: `FerroanSceneArgs` holds that many), and the counts are the
-//   tuple the generated arm checks.
+//   them. A pure marker takes one `s` per string argument, one `i` per
+//   integer argument, one `f` per float, one `v` per vector and one `l` per
+//   list argument (at most four `s`, four `i`, two `f`, one `v` and two
+//   `l`: `FerroanPureArgs` holds that many), and the counts are the
+//   `checked(strs, ints, floats, vectors, lists)` the generated arm runs.
+//   The fourth string slot is Q344's — `llVerifyRSA` takes four strings and
+//   no binding before it did — and the float, vector and list slots are
+//   Q432d's (Q522's draw calls, Q523's pen, font and transform calls), the
+//   bound and the struct mirrors having moved together. A scene marker
+//   takes `s` text, `i` integer, `k` key, `f` float, `v` vector, `r`
+//   rotation and `l` list arguments (at most four `s` and `k` between them,
+//   five `i`, three `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
+//   holds that many), and the counts are the tuple the generated arm
+//   checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
 //   which the generated arm wraps in `Outcome::Int`/`Outcome::Str`, or
 //   `outcome`, for a body that answers an `Outcome` itself, a binding whose
@@ -89,15 +93,34 @@ const MARKER_PREFIX: &str = "// ferroan-binding ";
 // `FerroanPureArgs` in executor.cpp and executor.rs moved with it.
 const MAX_STR_ARGS: usize = 4;
 
-// The most integer slots `FerroanPureArgs` holds.
-const MAX_INT_ARGS: usize = 2;
+// The most integer slots `FerroanPureArgs` holds. Q522's five-argument
+// `osDrawLine` takes four integers (startX, startY, endX, endY), so the
+// block holds four; the cap stayed at two until that row named the first
+// consumer, as the scene block's float and integer caps did.
+const MAX_INT_ARGS: usize = 4;
+
+// The most float slots `FerroanPureArgs` holds. Q523's transform calls take
+// two (`osDrawScaleTransform`, `osDrawTranslationTransform`), so the block
+// holds two; Q523's pen-colour alpha is the one-float case inside it.
+const MAX_PURE_FLOAT_ARGS: usize = 2;
+
+// The most vector slots `FerroanPureArgs` holds. Q523's `osSetPenColor`
+// vector form takes one, so the block holds one.
+const MAX_PURE_VECTOR_ARGS: usize = 1;
+
+// The most list slots `FerroanPureArgs` holds. Q522's polygon calls take
+// two (the x and y lists), so the block holds two.
+const MAX_PURE_LIST_ARGS: usize = 2;
 
 // The most text slots `FerroanSceneArgs` holds, `s` and `k` between them:
 // a key crosses as its text.
 const MAX_SCENE_TEXT_ARGS: usize = 4;
 
-// The most integer slots `FerroanSceneArgs` holds.
-const MAX_SCENE_INT_ARGS: usize = 4;
+// The most integer slots `FerroanSceneArgs` holds. Q500's
+// `llSetLinkTextureAnim` takes five (link, mode, face, sizex, sizey), so the
+// block holds five; the cap stayed at four until that row named the first
+// consumer, as Q530's three floats did.
+const MAX_SCENE_INT_ARGS: usize = 5;
 
 // The most float slots `FerroanSceneArgs` holds. Q530's
 // `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
@@ -123,6 +146,15 @@ const MAX_ID: i64 = i32::MAX as i64 - 1;
 pub enum Arg {
     Str,
     Int,
+    // `f`: a float argument (Q432d).
+    Float,
+    // `v`: a vector argument, three components (Q432d).
+    Vector,
+    // `l`: a list argument, nested lists included (Q432d). It crosses as
+    // the scene walk's own flat preorder, charged against the same budgets
+    // (`script.scene-list-bytes`, `script.scene-list-depth`) and decoded
+    // into the same `crate::scene::ListValue`.
+    List,
 }
 
 // One LSL argument slot of a scene binding, in the order the LSL signature
@@ -424,6 +456,9 @@ fn parse_args(value: &str, line: usize) -> Result<Vec<Arg>, String> {
     let mut args = Vec::new();
     let mut strs = 0;
     let mut ints = 0;
+    let mut floats = 0;
+    let mut vectors = 0;
+    let mut lists = 0;
     for c in value.chars() {
         match c {
             's' => {
@@ -434,16 +469,33 @@ fn parse_args(value: &str, line: usize) -> Result<Vec<Arg>, String> {
                 ints += 1;
                 args.push(Arg::Int);
             }
+            'f' => {
+                floats += 1;
+                args.push(Arg::Float);
+            }
+            'v' => {
+                vectors += 1;
+                args.push(Arg::Vector);
+            }
+            'l' => {
+                lists += 1;
+                args.push(Arg::List);
+            }
             other => {
                 return Err(format!(
-                    "line {line}: args `{value}` carries `{other}`, which is not `s` or `i`"
+                    "line {line}: args `{value}` carries `{other}`, which is not `s`, `i`, `f`, `v` or `l`"
                 ));
             }
         }
     }
-    if strs > MAX_STR_ARGS || ints > MAX_INT_ARGS {
+    if strs > MAX_STR_ARGS
+        || ints > MAX_INT_ARGS
+        || floats > MAX_PURE_FLOAT_ARGS
+        || vectors > MAX_PURE_VECTOR_ARGS
+        || lists > MAX_PURE_LIST_ARGS
+    {
         return Err(format!(
-            "line {line}: args `{value}` overflows FerroanPureArgs (at most {MAX_STR_ARGS} string and {MAX_INT_ARGS} integer slots)"
+            "line {line}: args `{value}` overflows FerroanPureArgs (at most {MAX_STR_ARGS} string, {MAX_INT_ARGS} integer, {MAX_PURE_FLOAT_ARGS} float, {MAX_PURE_VECTOR_ARGS} vector and {MAX_PURE_LIST_ARGS} list slots)"
         ));
     }
     Ok(args)
@@ -766,9 +818,11 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
          // this file once, at the site the hand-written enum and register_pure\n\
          // used to sit. Each src/bindings/<name>.cpp is a fragment of this one\n\
          // translation unit, not a standalone source: it sees FerroanPureArgs,\n\
-         // pure_string, pure_int and pure_invoke, and the scene section's\n\
-         // FerroanSceneArgs, FerroanSceneElement, FerroanSceneList, scene_invoke\n\
-         // and the scene readers, defined above the include, and the ids below.\n\
+         // pure_string, pure_int, pure_invoke, the pure readers of Q432d's\n\
+         // widened grammar (pure_float, pure_vector, pure_list) and the scene\n\
+         // section's FerroanSceneArgs, FerroanSceneElement, FerroanSceneList,\n\
+         // scene_invoke and the scene readers, defined above the include, and\n\
+         // the ids below.\n\
          // build.rs scans the\n\
          // directory, fails on a repeated id, a repeated name, a second\n\
          // definition of a trampoline or a name registered twice on one table,\n\
@@ -908,10 +962,14 @@ pub fn generate_dispatch(files: &[BindingFile]) -> String {
         "// Generated by build.rs from the files in src/bindings/. Do not edit.\n\
          //\n\
          // The ferroan_pure_call dispatch, one arm per pure binding id in id\n\
-         // order. `checked`, `str_at` and `int_at` are ferroan_pure_call's\n\
-         // closures over the argument block; each arm's body is the safe Rust\n\
-         // function the marker's `rust` field names, called with the argument\n\
-         // block's slots in the marker's `args` order.\n",
+         // order. `checked`, `str_at`, `int_at`, `float_at`, `vector_at` and\n\
+         // `list_at` are ferroan_pure_call's closures over the argument\n\
+         // block; each arm's body is the safe Rust function the marker's\n\
+         // `rust` field names, called with the argument block's slots in the\n\
+         // marker's `args` order. An arm whose marker carries list arguments\n\
+         // binds each decoded list first: `list_at` refuses the malformed\n\
+         // shape the charged walk cannot produce with the internal status,\n\
+         // as the count check does.\n",
     );
     out.push_str("\nmatch func {\n");
     for (marker, _) in markers_by_id(files) {
@@ -924,17 +982,35 @@ pub fn generate_dispatch(files: &[BindingFile]) -> String {
             continue;
         };
         let strs = args.iter().filter(|arg| **arg == Arg::Str).count();
-        let ints = args.len() - strs;
+        let ints = args.iter().filter(|arg| **arg == Arg::Int).count();
+        let floats = args.iter().filter(|arg| **arg == Arg::Float).count();
+        let vectors = args.iter().filter(|arg| **arg == Arg::Vector).count();
+        let lists = args.iter().filter(|arg| **arg == Arg::List).count();
         let call = render_call(rust, args);
         let body = match result {
             ResultKind::Int => format!("Outcome::Int({call})"),
             ResultKind::Str => format!("Outcome::Str({call})"),
             ResultKind::Outcome => call,
         };
-        out.push_str(&format!(
-            "    PURE_{name} => checked({strs}, {ints}).map(|()| {body}),\n",
-            name = marker.name,
-        ));
+        if lists == 0 {
+            out.push_str(&format!(
+                "    PURE_{name} => checked({strs}, {ints}, {floats}, {vectors}, {lists}).map(|()| {body}),\n",
+                name = marker.name,
+            ));
+        } else {
+            // The list arm: each list argument's decoded slot is bound
+            // before the call, `list_at` refusing a malformed one, and the
+            // body takes the bindings by reference in the marker's order.
+            let mut arm = format!(
+                "    PURE_{name} => checked({strs}, {ints}, {floats}, {vectors}, {lists}).and_then(|()| {{\n",
+                name = marker.name,
+            );
+            for slot in 0..lists {
+                arm.push_str(&format!("        let l{slot} = list_at({slot})?;\n"));
+            }
+            arm.push_str(&format!("        Ok({body})\n    }}),\n"));
+            out.push_str(&arm);
+        }
     }
     out.push_str("    _ => {\n");
     out.push_str("        write_err(err, err_cap, \"pure call without a function id\");\n");
@@ -960,7 +1036,10 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
          // marker's `args` reads (text, integer, float, vector, rotation,\n\
          // list); the arm refuses a block whose counts differ and an answer\n\
          // the marker's\n\
-         // `result` does not name.\n",
+         // `result` does not name. A `ValueDelayed` answer's pause — the\n\
+         // sleep and the shout (Q375, Q432d) — rides the thread's slot,\n\
+         // which the entry reads back into the result slot after the\n\
+         // dispatch.\n",
     );
     out.push_str("\nmatch func {\n");
     for (marker, _) in markers_by_id(files) {
@@ -1012,12 +1091,17 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
 }
 
 // The call the generated pure arm makes: the marker's Rust function with the
-// argument block's slots, strings and integers in their own order, in the
-// LSL signature's order.
+// argument block's slots, strings, integers, floats, vectors and decoded
+// lists in their own order, in the LSL signature's order. A list argument's
+// slot is the arm's own `l<slot>` binding, made by `list_at` before the
+// call and passed by reference.
 fn render_call(rust: &str, args: &[Arg]) -> String {
     let mut slots: Vec<String> = Vec::new();
     let mut next_str = 0;
     let mut next_int = 0;
+    let mut next_float = 0;
+    let mut next_vector = 0;
+    let mut next_list = 0;
     for arg in args {
         match arg {
             Arg::Str => {
@@ -1027,6 +1111,18 @@ fn render_call(rust: &str, args: &[Arg]) -> String {
             Arg::Int => {
                 slots.push(format!("int_at({next_int})"));
                 next_int += 1;
+            }
+            Arg::Float => {
+                slots.push(format!("float_at({next_float})"));
+                next_float += 1;
+            }
+            Arg::Vector => {
+                slots.push(format!("vector_at({next_vector})"));
+                next_vector += 1;
+            }
+            Arg::List => {
+                slots.push(format!("&l{next_list}"));
+                next_list += 1;
             }
         }
     }
