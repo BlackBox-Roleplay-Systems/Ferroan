@@ -118,3 +118,160 @@ async fn fetch_landmark(assets: &AssetClient, asset: Uuid) -> LandmarkFetch {
         _ => LandmarkFetch::Missing,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::response::IntoResponse;
+    use ferroan_scene::inventory_edits::ASSET_TYPE_LANDMARK;
+    use std::time::Duration;
+
+    /// The landmark asset the mock serves and the reads name.
+    fn landmark_asset() -> Uuid {
+        Uuid::from_u128(0x448_00a5)
+    }
+
+    /// The landmark's text, as a served asset carries it.
+    fn landmark_text() -> Vec<u8> {
+        b"Landmark version 2\nlocal_pos 128.5 256.25 40\n".to_vec()
+    }
+
+    /// What the mock asset service answers with.
+    #[derive(Clone)]
+    enum Serve {
+        /// The landmark, encoded as the asset service encodes an asset.
+        Landmark,
+        /// A 404: the id the service does not hold.
+        Absent,
+        /// A 200 whose body is not an asset, so the decode fails.
+        Garbage,
+    }
+
+    /// The mock asset service (the `notecard_drive` tests' shape): one GET route
+    /// answering the landmark asset — the only id it knows — and 404 for every
+    /// other id.
+    async fn mock_asset_server(serve: Serve) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let landmark = landmark_asset();
+        let app = axum::Router::new().route(
+            "/assets/{id}",
+            axum::routing::get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let serve = serve.clone();
+                    async move {
+                        let Ok(asset_id) = Uuid::parse_str(&id) else {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        };
+                        if asset_id != landmark {
+                            return axum::http::StatusCode::NOT_FOUND.into_response();
+                        }
+                        match serve {
+                            Serve::Landmark => {
+                                let asset = ferroan_services::Asset {
+                                    id: asset_id,
+                                    name: "landmark".to_owned(),
+                                    description: String::new(),
+                                    type_code: ASSET_TYPE_LANDMARK as i8,
+                                    local: false,
+                                    temporary: false,
+                                    creator_id: Uuid::nil().to_string(),
+                                    flags: 0,
+                                    data: landmark_text(),
+                                    upload_attempts: 0,
+                                };
+                                (
+                                    axum::http::StatusCode::OK,
+                                    [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                                    ferroan_services::encode_asset(&asset),
+                                )
+                                    .into_response()
+                            }
+                            Serve::Garbage => (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "text/xml")],
+                                b"not an asset".to_vec(),
+                            )
+                                .into_response(),
+                            Serve::Absent => axum::http::StatusCode::NOT_FOUND.into_response(),
+                        }
+                    }
+                },
+            ),
+        );
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        base
+    }
+
+    fn asset_client(base: &str) -> AssetClient {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        AssetClient::new(base, http).unwrap()
+    }
+
+    /// A base nothing listens on: the listener is bound to learn a free port and
+    /// then dropped, so the GET meets a refused connection and not the client's
+    /// own timeout.
+    async fn dead_base() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        base
+    }
+
+    /// The hit: the worker hands back the asset's own bytes, untyped and
+    /// unparsed, which is the split the module doc names — the frame parses what
+    /// comes back, and the pin's body reads `asset.Data` whatever the type is. A
+    /// mutation that type-checked the asset here, or parsed its text, reddens on
+    /// the bytes.
+    #[tokio::test]
+    async fn the_fetch_hands_back_the_landmarks_own_bytes() {
+        let base = mock_asset_server(Serve::Landmark).await;
+        let assets = asset_client(&base);
+        let LandmarkFetch::Data(bytes) = fetch_landmark(&assets, landmark_asset()).await else {
+            panic!("the landmark asset read as the null answer");
+        };
+        assert_eq!(bytes, landmark_text());
+    }
+
+    /// The service does not hold the id: the null answer, which the frame posts
+    /// as the empty text the pin's null-asset branch posts (5917).
+    #[tokio::test]
+    async fn a_missing_asset_is_the_null_answer() {
+        let base = mock_asset_server(Serve::Absent).await;
+        let assets = asset_client(&base);
+        assert_eq!(
+            fetch_landmark(&assets, landmark_asset()).await,
+            LandmarkFetch::Missing
+        );
+    }
+
+    /// A body the decoder refuses is the same null answer and not an error, as
+    /// the module doc's "a transport or decode failure" says.
+    #[tokio::test]
+    async fn an_undecodable_asset_is_the_null_answer() {
+        let base = mock_asset_server(Serve::Garbage).await;
+        let assets = asset_client(&base);
+        assert_eq!(
+            fetch_landmark(&assets, landmark_asset()).await,
+            LandmarkFetch::Missing
+        );
+    }
+
+    /// An outage is the same null answer too: `World.AssetService.Get` answering
+    /// null with the outage included (5916-5917), which is why this arm is not a
+    /// retry and not an error the frame logs.
+    #[tokio::test]
+    async fn a_transport_failure_is_the_null_answer() {
+        let base = dead_base().await;
+        let assets = asset_client(&base);
+        assert_eq!(
+            fetch_landmark(&assets, landmark_asset()).await,
+            LandmarkFetch::Missing
+        );
+    }
+}
