@@ -151,8 +151,13 @@
 //                   same channel the refusal above went out on, at the spoken
 //                   type's infinite reach rather than the say's 20 m.
 //   regioncut       the five CapCharacters cases, from a prim 200 m out on a
-//                   channel no viewer and no listener uses, so the section
-//                   carries cut rows and nothing else.
+//                   channel no viewer answers, so the section carries cut rows,
+//                   the digests of each, and the five lines one listener on that
+//                   channel heard: the cut text is the delivered text, because
+//                   the pin's PostListenEvent copies the message with no byte
+//                   cap (PhloxListenManager.cs 751-789) and the 1026-byte
+//                   emoji-fit case is longer than the 1024-byte cut every other
+//                   chat call in the file takes.
 //   saytodebug      llRegionSayTo on DEBUG_CHANNEL: the refusal
 //                   "Cannot use llRegionSayTo() on DEBUG_CHANNEL." is a Say line
 //                   on DEBUG_CHANNEL like region0's, and the DEBUG_CHANNEL
@@ -276,9 +281,10 @@ internal static partial class Program
 
     // The listening prims: two on the region-say channel, one on DEBUG_CHANNEL
     // far past even the shout's range, three on channel 0 (one plain, one the
-    // child avatar's attachment and one plain beside it), and three more on the
+    // child avatar's attachment and one plain beside it), three more on the
     // llRegionSayTo channel (the destination prim, the destination avatar's
-    // attachment and a plain prim beside it).
+    // attachment and a plain prim beside it), and one on the cut section's own
+    // channel, which is what makes the cut rows a delivery and not only a cut.
     private static readonly UUID RsoNearListenerId = new("00000000-0000-0000-0000-00000000a371");
     private static readonly UUID RsoFarListenerId = new("00000000-0000-0000-0000-00000000a372");
     private static readonly UUID RsoDebugListenerId = new("00000000-0000-0000-0000-00000000a373");
@@ -288,6 +294,7 @@ internal static partial class Program
     private static readonly UUID RsoOtherListenerId = new("00000000-0000-0000-0000-00000000a377");
     private static readonly UUID RsoWearWornId = new("00000000-0000-0000-0000-00000000a378");
     private static readonly UUID RsoWearPlainId = new("00000000-0000-0000-0000-00000000a379");
+    private static readonly UUID RsoCutListenerId = new("00000000-0000-0000-0000-00000000a37a");
 
     private const string RsoRegionZeroName = "RsoRegionZero";
     private const string RsoRegionChannelName = "RsoRegionChannel";
@@ -312,6 +319,7 @@ internal static partial class Program
     private const string RsoOtherListenerName = "RsoOtherListener";
     private const string RsoWearWornName = "RsoWearWorn";
     private const string RsoWearPlainName = "RsoWearPlain";
+    private const string RsoCutListenerName = "RsoCutListener";
 
     // The region-say sections' speaker, and the three positions whose evidence
     // is a cut or a reach rather than a distance: the cut prim 200 m out on a
@@ -359,6 +367,10 @@ internal static partial class Program
     private static readonly Vector3 RsoOtherAt = new(70f, 70f, 23f);
     private static readonly Vector3 RsoWearWornAt = new(31f, 30f, 23f);
     private static readonly Vector3 RsoWearPlainAt = new(33f, 30f, 23f);
+    // Beside the cut speaker, 2 m from it. The cut section's channel is a region
+    // channel and a region's reach is the whole region, so this distance is not
+    // evidence; it is here so the row says where the listener stands.
+    private static readonly Vector3 RsoCutListenerAt = new(202f, 200f, 23f);
 
     // DEBUG_CHANNEL, ChatModule.cs 44's own copy of it: the channel the pin's
     // two refusals shout on and the channel the region-say sections' third
@@ -370,7 +382,10 @@ internal static partial class Program
     // viewer (ChatModule.cs 192) and only the addressed listens answer.
     private const int RsoListenChannel = 7;
 
-    // The cut section's channel, one no viewer and no listener uses.
+    // The cut section's channel: not 0 and not DEBUG_CHANNEL, so the chat module
+    // returns before it delivers to any viewer (ChatModule.cs 192) and the only
+    // delivery in the section is the listen below. It is no longer a channel no
+    // listener uses — one listen of its own hears the cuts, which is the point.
     private const int RsoCutChannel = 8;
 
     /// <summary>The pin's <c>MaxRegionSayCharacters</c> (LSLSystemAPI.cs 1564).</summary>
@@ -525,10 +540,20 @@ internal static partial class Program
             "the debug region say reached " + regionDebug.ViewerDelta() + " viewers, not the owner's one");
         regionDebug.End();
 
-        // The five cuts. The speaker stands 200 m out on channel 8, so no seat
-        // and no listener is in the section's path and its evidence is the cut
-        // rows alone, with the digests the pin's own call left.
+        // The five cuts. The speaker stands 200 m out on channel 8, so no seat is
+        // in the section's path and its viewer evidence is nothing. The delivery
+        // evidence is the one listener on that channel: the chat module returns
+        // before it delivers on a channel that is neither 0 nor DEBUG_CHANNEL
+        // (ChatModule.cs 192), so the listen IS the delivery, and the pin's
+        // PostListenEvent copies the message with no byte cap
+        // (PhloxListenManager.cs 751-789). The emoji-fit case is 1026 UTF-8 bytes
+        // — longer than the 1024-byte cut every other chat call in this file takes
+        // and shorter than the 3072 bytes the densest CapCharacters result holds —
+        // so a Ferroan bound set at the object-chat cut drops it and keeps the
+        // other four, and this section is where that shows.
+        world.Listener(RsoCutListenerName, RsoCutListenerId, RsoCutListenerAt, RsoPlainId, worn: null, RsoCutChannel);
         var cut = world.Begin(sb, "regioncut", RsoCutName, RsoCutId, RsoCutAt, RsoOwnSeat.Id);
+        cut.DeclareListener(RsoCutListenerName);
         cut.SpeakScript(RsoCutScript());
         RsoLine[] cutLines = cut.LinesFrom(RsoCutId);
         Require(cutLines.Length == RsoCutCases.Length,
@@ -549,8 +574,20 @@ internal static partial class Program
                  + " out " + Encoding.UTF8.GetByteCount(line.Message) + " " + RsoSha(line.Message));
         }
         Require(cut.ViewerDelta() == 0, "the cut section reached a viewer");
+        Require(cut.PumpHeard(RsoCutListenerName, RsoCutCases.Length),
+            "the cut channel's listener heard " + cut.HeardDelta(RsoCutListenerName) + " of the "
+            + RsoCutCases.Length + " cut lines, and a region say reaches every listen on its channel "
+            + "with no byte cap on the text the pin posts");
+        cut.AppendHeard(RsoCutListenerName);
         foreach (string name in world.Names())
-            Require(cut.SettleHeard(name) == 0, "the cut section's line reached the " + name + " listener");
+        {
+            if (name == RsoCutListenerName)
+            {
+                continue;
+            }
+            Require(cut.SettleHeard(name) == 0,
+                "the cut section's line reached the " + name + " listener, and the cut channel is its own");
+        }
         cut.End();
 
         // ── llRegionSayTo ────────────────────────────────────────────────────
@@ -1138,10 +1175,11 @@ internal static partial class Program
            + "}\n";
 
     /// <summary>
-    /// The cut section's script: one <c>llRegionSay</c> per case on a channel no
-    /// viewer and no listener uses, the literals the run compares against the
-    /// digests below. The lone half is sliced out of the pair with the pin's own
-    /// range rule, as whisper-say-shout.txt's lone section slices it.
+    /// The cut section's script: one <c>llRegionSay</c> per case on the channel
+    /// no viewer answers and the section's one listener holds, the literals the
+    /// run compares against the digests below. The lone half is sliced out of the
+    /// pair with the pin's own range rule, as whisper-say-shout.txt's lone section
+    /// slices it.
     /// </summary>
     private static string RsoCutScript()
     {

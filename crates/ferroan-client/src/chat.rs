@@ -1470,7 +1470,7 @@ mod tests {
         let near_item = Uuid::from_u128(0x8801);
         assert!(router.add(near_item, near_prim, 0, "", Uuid::nil(), "") > 0);
         // 300 ASCII bytes: past the 255-byte name field and under the listen
-        // delivery's own 1,024-byte bound, which is Ferroan's and not the
+        // delivery's own 3,072-byte bound, which is Ferroan's and not the
         // pin's (`script.listen-text-bytes`).
         let long_name = "N".repeat(300);
         let packet = deliver_object_chat(
@@ -4588,11 +4588,83 @@ mod tests {
             cut_section.lines.is_empty(),
             "the cut section carries a chat line"
         );
+        // The speaker stands 200 m out on a channel no viewer answers, so the
+        // section carries no viewer call and no packet. Its delivery is the one
+        // listener the section declares on that channel: the pin's chat module
+        // returns before it delivers on a channel that is neither 0 nor
+        // DEBUG_CHANNEL (`ChatModule.cs` 192 at Pin10), and its
+        // `PostListenEvent` copies the message with no byte cap
+        // (`PhloxListenManager.cs` 751-789), so what the listener heard is the
+        // cut text and the two row families are one evidence.
         assert!(
-            cut_section.viewers.is_empty()
-                && cut_section.packets.is_empty()
-                && cut_section.heard.is_empty(),
-            "the cut section's speaker stands 200 m out on a channel no viewer and no listener uses"
+            cut_section.viewers.is_empty() && cut_section.packets.is_empty(),
+            "the cut section's speaker stands 200 m out on a channel no viewer answers"
+        );
+        let cut_listeners: Vec<&RsoListener> = cut_section
+            .listeners
+            .iter()
+            .filter(|listener| listener.channel == 8)
+            .collect();
+        assert_eq!(
+            cut_listeners.len(),
+            1,
+            "the cut section declares {} listeners on channel 8, and its delivery evidence needs exactly one",
+            cut_listeners.len()
+        );
+        let cut_listener = cut_listeners[0].name.clone();
+        let heard: Vec<&RsoHeard> = cut_section
+            .heard
+            .iter()
+            .filter(|row| row.listener == cut_listener)
+            .collect();
+        assert_eq!(
+            heard.len(),
+            cut_section.cuts.len(),
+            "the {} listener heard {} of the section's {} cut lines",
+            cut_listener,
+            heard.len(),
+            cut_section.cuts.len()
+        );
+        assert_eq!(
+            cut_section.heard.len(),
+            heard.len(),
+            "a heard row in the cut section belongs to a listener that is not the section's own"
+        );
+        for (row, cut) in heard.iter().zip(&cut_section.cuts) {
+            assert_eq!(
+                row.channel, 8,
+                "the {} line the listener heard is on another channel",
+                cut.label
+            );
+            assert_eq!(
+                row.message.len(),
+                cut.out_bytes,
+                "the {} line the listener heard is not the length the cut left",
+                cut.label
+            );
+            assert_eq!(
+                sha256_hex(&row.message),
+                cut.out_sha,
+                "the {} line the listener heard is not the text the cut left",
+                cut.label
+            );
+        }
+        // The discriminator the delivered-text bound turns on. One of the five
+        // lines the pin posted is wider than the object-chat cut, so a bound at
+        // 1,024 bytes drops that line and keeps the other four, and this
+        // section's parity count is what reddens.
+        let widest = heard
+            .iter()
+            .map(|row| row.message.len())
+            .max()
+            .unwrap_or_default();
+        assert_eq!(
+            widest, 1026,
+            "the cut section's widest delivered line is {widest} bytes, and the emoji-fit case is 1024 code units and 1026 UTF-8 bytes"
+        );
+        assert!(
+            widest > ferroan_scripting::LISTEN_FILTER_BYTES,
+            "the cut section's widest delivered line is {widest} bytes, inside the object-chat cut, and no line in it tells a delivered-text bound at that cut from the pin's"
         );
         assert!(
             seats
