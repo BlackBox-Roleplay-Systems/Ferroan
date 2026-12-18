@@ -4382,8 +4382,9 @@ impl TerrainFrame {
     /// `DialogModule.SendGeneralAlert`'s walk (Q691,
     /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
     /// presence's viewer feed. The answer counts the presences walked; the
-    /// pin's reply does not carry a count, and the region's routing arm logs
-    /// this one. A stopped frame refuses the question.
+    /// pin's reply does not carry a count, the frame's own tests read this
+    /// one, and the region's body drops it as the pin drops any count —
+    /// nothing logs it. A stopped frame refuses the question.
     pub fn admin_broadcast(&self, message: String) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AdminBroadcast { message, reply })?;
@@ -14486,8 +14487,8 @@ impl Scene {
     ///
     /// The answer counts the presences the walk reached, which is not the pin's
     /// reply — 444–445 answer `success` true before the walk runs and never
-    /// count — but the region's routing arm logs it and nothing reads it into a
-    /// reply.
+    /// count — and the frame's own tests read it; the region's body drops it,
+    /// as the pin's reply drops any count, and nothing logs it.
     fn admin_broadcast(&self, message: &str) -> usize {
         let mut walked = 0_usize;
         for (agent, avatar) in &self.presences {

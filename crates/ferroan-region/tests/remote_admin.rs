@@ -1347,22 +1347,31 @@ fn feed_text(recorded: &Value, method: &str) -> Option<String> {
     match recorded {
         Value::Null if method == "XmlRpcDialogMethod" => None,
         Value::Null => Some(String::new()),
-        Value::String(text) => Some(body_cut(text)),
+        Value::String(text) => Some(field_text(text)),
         other => panic!("the recorded delivery is not a text: {other}"),
     }
 }
 
-/// The cut the body applies before the door: the same floor of the same
-/// bound `bounded_message` holds in the crate, so a text longer than one
-/// recipient's field reads here at the length the feed carries. The wire
-/// builder re-applies the pin's 255-byte rule to the cut and answers the
-/// bytes the pin's packet carries for the caller's whole text.
-fn body_cut(text: &str) -> String {
-    let mut end = text.len().min(254);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+/// One recorded delivery text as the feed must carry it, past the body's
+/// cut — and not a copy of the cut. The one recorded text past one
+/// recipient's field is the 300-x message, and its feed text is the pin's
+/// field rule stated as a literal: 254 bytes of 'x'. The replay therefore
+/// anchors the value against the pin's rule and not against the production
+/// code it checks — a copy of `bounded_message` here would drift with it,
+/// the mistake commit `b7294d256` removed from the wire rule for exactly
+/// this reason — while the cut's own rule (the first NUL, the
+/// character-boundary floor, the terminator) is pinned by the crate's
+/// composition test against the client's real builders. Every other
+/// recorded text sits inside the field and passes through whole.
+fn field_text(text: &str) -> String {
+    if text.len() <= 254 {
+        return text.to_owned();
     }
-    text[..end].to_owned()
+    assert!(
+        text.len() == 300 && text.chars().all(|c| c == 'x'),
+        "a recorded delivery text past the field is not the 300-x case the literal stands for"
+    );
+    "x".repeat(254)
 }
 
 /// The version reply against the recording: Ferroan's own build text behind

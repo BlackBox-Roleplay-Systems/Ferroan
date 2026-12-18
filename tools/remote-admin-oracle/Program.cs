@@ -2053,12 +2053,15 @@ static class Program
             Label = "the message is the empty text",
             Method = "XmlRpcAlertMethod",
             Host = Host(first),
-            // The empty string is text, not the indexer's null: 441 reads it
-            // and the walk at 447-453 runs with it. The pinned TestClient's
-            // `SendAlertMessage` (916-919) fires with the empty text it is
-            // handed, so the delivery the recording carries is the empty
-            // string — the face a fold of `""` into the null reading would
-            // lose, and the one the missing-key case above cannot show.
+            // The empty `<string>` element is the null member, not the empty
+            // text: the pinned deserializer boxes it as null — its `_text` is
+            // reset at every `<value>` start and assigned only when a text
+            // node set it — so 441 reads the null and the walk at 447-453
+            // carries it. The delivery the recording carries is the null the
+            // pinned TestClient fires, and the production leg's
+            // `StringToBytes256(null)` reads as the empty field. The case
+            // records that face on the broadcast path; the dialog case below
+            // is the one whose delivery turns on the boxing.
             Body = MsgCall("admin_broadcast", Str("message", "")),
         };
 
@@ -2137,13 +2140,16 @@ static class Program
             Label = "the message is the empty text",
             Method = "XmlRpcDialogMethod",
             Host = Host(first),
-            // The empty string is text, not the null the production
-            // `LLClientView` dereferences at 3237: the walk runs, and the
-            // pinned TestClient's `SendAgentAlertMessage` (921-923) fires
-            // with the empty text it is handed, modal false. This is the
-            // boundary TB395's null reading sits beside — a fold of `""`
-            // into that reading would deliver nothing here and still pass
-            // every case above.
+            // The empty `<string>` element is the null member, not the empty
+            // text: the pinned deserializer boxes it as null, so the walk at
+            // 473-478 carries the null into `SendNotificationToUsersInRegion`
+            // and its `SendAgentAlertMessage`, whose production leg
+            // dereferences the null at 3237 and the per-presence catch
+            // swallows (TB395) — the delivery the recording carries is the
+            // null the pinned TestClient fires, and what a viewer sees is
+            // nothing. This is the case whose delivery turns on the boxing:
+            // an empty text boxed as a string would deliver here and still
+            // pass every case above.
             Body = MsgCall("admin_dialog",
                 Str("message", ""), Str("from", Absent.ToString())),
         };
