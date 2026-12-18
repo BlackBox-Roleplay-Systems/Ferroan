@@ -234,6 +234,18 @@
 //! Nerdbank.GitVersioning, which `tools/terrain-image-oracle/README.md` says
 //! how to arrange. It does not start the live harness.
 //!
+//! `sculpt-j2k generate` and `verify` run the Q140 sculpt JPEG 2000 compare
+//! (P3.10b). It builds `tools/sculpt-j2k-oracle`, which cold-decodes with the
+//! pin's CoreJ2K through the `Meshmerizer.cs` 669-684 path, decodes the same
+//! bytes here with `pnj2k`, and compares the two full RGB planes sample for
+//! sample under the rule D-Q140 records: lossless exact, lossy every sample
+//! within plus or minus 1, with the measured maximum recorded. The three preset
+//! codestreams are the oracle's encode of the repository's standard 64x64
+//! sculpt pattern; the other set is the pin's 51 stock `TexturesAssetSet`
+//! textures, read from the checkout and never copied. It writes or checks
+//! `fixtures/sculpt-j2k/`. It needs the .NET SDK and the pinned checkout, so it
+//! is not part of `cargo xtask check` and the live workflow does not run it.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -352,6 +364,7 @@ mod raw32;
 mod region_report;
 mod regionstore;
 mod schema;
+mod sculpt_j2k;
 mod session_zone;
 mod signal;
 mod trailing_fixtures;
@@ -500,6 +513,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask terrain-image generate|verify   (terrain JPEG and TIFF loaders, Q730)
+       cargo xtask sculpt-j2k generate|verify   (the sculpt JPEG 2000 compare, Q140)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -1121,6 +1135,8 @@ fn main() -> ExitCode {
         }
         ["maptile", "generate"] => access_oracle::run("maptile", "MapTileOracle", true),
         ["maptile", "verify"] => access_oracle::run("maptile", "MapTileOracle", false),
+        ["sculpt-j2k", "generate"] => sculpt_j2k::generate(),
+        ["sculpt-j2k", "verify"] => sculpt_j2k::verify(),
         ["terrain-image", "generate"] => {
             access_oracle::run("terrain-image", "TerrainImageOracle", true)
         }

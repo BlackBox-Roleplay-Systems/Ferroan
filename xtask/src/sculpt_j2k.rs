@@ -1,0 +1,909 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! `sculpt-j2k generate` and `sculpt-j2k verify`: the Q140 (P3.10b) sculpt
+//! JPEG 2000 compare, the row's closing evidence, as one runnable command.
+//!
+//! The command drives `tools/sculpt-j2k-oracle`, which decodes with the pin's
+//! own CoreJ2K through the `Meshmerizer.cs` 669-684 cold-cache path, and decodes
+//! the same bytes here with `pnj2k` 0.3.0, the codec D159 chose
+//! (`docs/decisions/D159-the-jpeg-2000-codec.md`). It compares the two full RGB
+//! planes sample for sample and judges them by the rule D-Q140 records
+//! (`docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md`): a lossless
+//! (reversible 5/3) stream passes only on zero differing samples, and a lossy
+//! (irreversible 9/7) stream passes when every decoded sample differs by at most
+//! [`TOLERANCE`], with the measured maximum recorded beside it. A stream that
+//! breaks the rule fails the command, so `verify` cannot pass on a measurement
+//! the decision does not cover.
+//!
+//! Two stream sets are compared. The three preset codestreams are not in the
+//! pin: the oracle encodes the repository's standard 64x64 sculpt pattern under
+//! CoreJ2K's `ForLossless`, `ForBalanced` and `ForHighQuality` presets, and this
+//! module rebuilds the same pattern and checks its digest against the one the
+//! oracle prints, so both sides start from one bitmap and only the decoder
+//! differs. The other set is the pin's own 51 stock `TexturesAssetSet` textures,
+//! read from the checkout and never copied into this repository.
+//!
+//! Every size that comes from outside is bounded before it is read or decoded:
+//! a codestream's length is checked against [`MAX_CODESTREAM_BYTES`] before the
+//! file is read, the stock directory's entry count against [`MAX_STOCK_FILES`],
+//! the oracle's hex plane against the geometry the codestream itself declares,
+//! and `pnj2k`'s allocation against [`pnj2k::Limits`] built from the probed
+//! width, height and area before a pixel exists. None of these is a product
+//! limit and none carries a `docs/LIMITS.md` id: no viewer, network or database
+//! input reaches a hand-run repository tool, its inputs are a read-only pinned
+//! checkout and the planes this same command's oracle step wrote, and the
+//! probe-then-limit shape is the one `crates/ferroan-modules/src/draw/codestream.rs`
+//! already uses for this decoder.
+//!
+//! It is not part of `cargo xtask check`, and the Linux live workflow does not
+//! run it: the check job has no .NET SDK, and the command needs one plus the
+//! pinned checkout. `tools/sculpt-j2k-oracle/README.md` names the run.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use sha2::{Digest, Sha256};
+
+/// The tool directory, its project file and its fixture directory.
+const TOOL: &str = "sculpt-j2k";
+const PROJECT: &str = "tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj";
+const FIXTURES: &str = "sculpt-j2k";
+
+/// The stock texture directory inside the pin's checkout, relative to it.
+const TEXTURES: &str = "Source/OpenSim.Services.InventoryService/AppData/assets/TexturesAssetSet";
+
+/// The three presets the oracle encodes, in the order the record names them.
+const PRESETS: [&str; 3] = ["lossless", "balanced", "highquality"];
+
+/// The pattern's size: the size a 64x64 sculpt map reads without resizing.
+const PATTERN_WIDTH: u32 = 64;
+const PATTERN_HEIGHT: u32 = 64;
+
+/// The largest codestream this command reads, checked before the file is read.
+/// The pin's largest stock texture is 45,583 bytes and the presets run to 4,117.
+const MAX_CODESTREAM_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The largest number of stock files this command decodes in one run. The pin
+/// ships 51; the ceiling is a refusal on a directory that grew, not a target.
+const MAX_STOCK_FILES: usize = 512;
+
+/// The tolerance D-Q140 records for a lossy stream: no decoded sample may
+/// differ from CoreJ2K's by more than this. A lossless stream allows no
+/// difference at all, whatever the measurement says.
+const TOLERANCE: i64 = 1;
+
+const RESULTS: &str = "results.tsv";
+const SUMMARY: &str = "summary.txt";
+
+/// Append one formatted line to a recording. `write!` onto a `String` cannot
+/// fail, and this keeps every call site from carrying a conversion its error
+/// type does not have.
+macro_rules! record {
+    ($out:expr, $($arg:tt)*) => {
+        write!($out, $($arg)*)
+            .map_err(|error| format!("could not build the recording: {error}"))
+    };
+}
+
+/// The three verdicts a row can carry.
+const VERDICT_EXACT: &str = "exact";
+const VERDICT_TOLERATED: &str = "within-tolerance";
+const VERDICT_FAILS: &str = "fails-the-rule";
+
+pub fn generate() -> ExitCode {
+    run(true)
+}
+
+pub fn verify() -> ExitCode {
+    run(false)
+}
+
+fn run(writing: bool) -> ExitCode {
+    match inner(writing) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("sculpt-j2k: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn inner(writing: bool) -> Result<(), String> {
+    let root = crate::repo_root();
+    let reference = crate::http_oracle::reference_root()?;
+    let revision = crate::http_oracle::pinned_and_checked(&root, &reference)?;
+    let action = if writing { "generate" } else { "verify" };
+    println!("sculpt-j2k: {action} against {revision}");
+
+    let artifacts = root.join(format!(".scratch/{TOOL}-oracle/artifacts"));
+    let work = root.join(format!(".scratch/{TOOL}-oracle/work"));
+    let stock = work.join("stock");
+    for dir in [&artifacts, &work, &stock] {
+        fs::create_dir_all(dir)
+            .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    }
+    let project = root.join(PROJECT);
+
+    // One build, then the two oracle steps: the presets it encodes and decodes,
+    // and the cold decode of the pin's own stock textures.
+    dotnet(&root, &project, &artifacts, "build", &[])?;
+    dotnet(
+        &root,
+        &project,
+        &artifacts,
+        "run",
+        &["presets".to_owned(), work.display().to_string()],
+    )?;
+
+    // The pattern both sides start from: the oracle encodes it, this module
+    // rebuilds it, and the two digests must be the same bitmap.
+    let presets_text = fs::read_to_string(work.join("presets.txt"))
+        .map_err(|error| format!("could not read presets.txt: {error}"))?;
+    let pattern_sha = field(&presets_text, "pattern_rgb_sha256")?;
+    let own_sha = sha256_upper(&pattern_rgb());
+    if own_sha != pattern_sha {
+        return Err(format!(
+            "the two sides do not start from one bitmap: the oracle's pattern is \
+             {pattern_sha}, this module rebuilds {own_sha}"
+        ));
+    }
+    println!(
+        "sculpt-j2k: pattern {PATTERN_WIDTH}x{PATTERN_HEIGHT} rgb sha256 {own_sha} on both sides"
+    );
+
+    let mut rows: Vec<Row> = Vec::new();
+    for name in PRESETS {
+        rows.push(compare(
+            "preset",
+            name,
+            &read_bounded(&work.join(format!("{name}.jp2")))?,
+            &work.join(format!("{name}.cs.rgba.hex")),
+        )?);
+    }
+
+    let textures = stock_dir(&reference)?;
+    let mut args = vec!["decode".to_owned(), stock.display().to_string()];
+    args.extend(textures.iter().map(|path| path.display().to_string()));
+    dotnet(&root, &project, &artifacts, "run", &args)?;
+    for path in &textures {
+        let name = file_stem(path)?;
+        rows.push(compare(
+            "stock",
+            &name,
+            &read_bounded(path)?,
+            &stock.join(format!("{name}.cs.rgba.hex")),
+        )?);
+    }
+
+    // The rule first: a measurement the decision does not cover is a failure,
+    // and `generate` refuses to record one.
+    let mut failures = Vec::new();
+    for row in &rows {
+        if row.verdict == VERDICT_FAILS {
+            failures.push(format!(
+                "{}: {} differing samples, maximum {}",
+                row.name, row.diffs, row.max_abs_delta
+            ));
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "{} of {} streams break the D-Q140 rule ({}): {}",
+            failures.len(),
+            rows.len(),
+            if TOLERANCE == 1 {
+                "a lossy stream passes at plus or minus 1 per sample"
+            } else {
+                "see D-Q140"
+            },
+            failures.join("; ")
+        ));
+    }
+
+    let results = results_tsv(&rows)?;
+    let summary = summary_text(&revision, &root, &presets_text, &own_sha, &rows)?;
+    let dir = root.join("fixtures").join(FIXTURES);
+    if writing {
+        fs::create_dir_all(&dir)
+            .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+        fs::write(dir.join(RESULTS), &results)
+            .map_err(|error| format!("could not write {RESULTS}: {error}"))?;
+        fs::write(dir.join(SUMMARY), &summary)
+            .map_err(|error| format!("could not write {SUMMARY}: {error}"))?;
+        println!("sculpt-j2k: wrote fixtures/{FIXTURES}/{RESULTS} and {SUMMARY}");
+    } else {
+        for (name, fresh) in [(RESULTS, results.as_str()), (SUMMARY, summary.as_str())] {
+            let path = dir.join(name);
+            let committed = fs::read_to_string(&path)
+                .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+            if committed != fresh {
+                return Err(format!(
+                    "{name} differs from the committed fixture: {}",
+                    first_difference(&committed, fresh)
+                ));
+            }
+        }
+        println!("sculpt-j2k: verify passed, both fixtures reproduce byte for byte");
+    }
+    print!("{summary}");
+    Ok(())
+}
+
+/// Build the tool and run one of its two steps, as `access_oracle` runs an
+/// oracle: the artifacts path keeps the build out of the repository tree, and
+/// one MSBuild node avoids the `deps.json` race the other oracles hit.
+fn dotnet(
+    root: &Path,
+    project: &Path,
+    artifacts: &Path,
+    action: &str,
+    program_args: &[String],
+) -> Result<(), String> {
+    let mut command = crate::dotnet_ci::command("dotnet");
+    crate::dotnet_ci::shield(&mut command);
+    command.current_dir(root).arg(action);
+    if action == "run" {
+        command.arg("--project").arg(project);
+    } else {
+        command.arg(project);
+    }
+    command
+        .arg("-c")
+        .arg("Release")
+        .arg("--verbosity")
+        .arg("minimal")
+        .arg("-p:UseArtifactsOutput=true")
+        .arg("-p:GeneratePackageOnBuild=false")
+        .arg("-p:ContinuousIntegrationBuild=true")
+        .arg("-p:UseSharedCompilation=false")
+        .arg(crate::dotnet_ci::CLOUD_BUILD_VERSION_VARS_OFF)
+        .arg(format!("-p:ArtifactsPath={}", artifacts.display()));
+    if action == "run" {
+        command.arg("--no-build");
+    } else {
+        command.arg("-m:1");
+    }
+    if !program_args.is_empty() {
+        command.arg("--");
+        command.args(program_args);
+    }
+    let shown = project.strip_prefix(root).unwrap_or(project).display();
+    if program_args.is_empty() {
+        println!("$ dotnet {action} -c Release {shown}");
+    } else {
+        println!(
+            "$ dotnet {action} -c Release {shown} -- {}",
+            program_args
+                .first()
+                .map_or(String::new(), |first| first.clone())
+        );
+    }
+    let status = command
+        .status()
+        .map_err(|error| format!("could not run dotnet (the .NET SDK is required): {error}"))?;
+    if !status.success() {
+        return Err(format!("dotnet {action} {shown} exited with {status}"));
+    }
+    Ok(())
+}
+
+/// The pin's stock texture directory: sorted, bounded, and every file's length
+/// checked before this command reads it.
+fn stock_dir(reference: &Path) -> Result<Vec<PathBuf>, String> {
+    let dir = reference.join("OpenSim-Tranquillity").join(TEXTURES);
+    let entries =
+        fs::read_dir(&dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("could not list {}: {error}", dir.display()))?
+            .path();
+        if path.extension().is_some_and(|ext| ext == "j2c") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!("{} holds no .j2c file", dir.display()));
+    }
+    if paths.len() > MAX_STOCK_FILES {
+        return Err(format!(
+            "{} holds {} .j2c files, over the {} this command decodes",
+            dir.display(),
+            paths.len(),
+            MAX_STOCK_FILES
+        ));
+    }
+    for path in &paths {
+        let len = fs::metadata(path)
+            .map_err(|error| format!("could not stat {}: {error}", path.display()))?
+            .len();
+        if len > MAX_CODESTREAM_BYTES {
+            return Err(format!(
+                "{} is {len} bytes, over the {MAX_CODESTREAM_BYTES} byte ceiling",
+                path.display()
+            ));
+        }
+    }
+    println!("sculpt-j2k: {} stock textures from the pin", paths.len());
+    Ok(paths)
+}
+
+/// One stream's measurements, one row of `results.tsv`.
+struct Row {
+    set: &'static str,
+    name: String,
+    bytes: u64,
+    sha256: String,
+    lossless: bool,
+    width: u32,
+    height: u32,
+    components: u16,
+    samples: usize,
+    strict: String,
+    parse_warnings: String,
+    decode_warnings: String,
+    reach_complete: bool,
+    cs_plane_sha256: String,
+    pj_plane_sha256: String,
+    all_match: bool,
+    diffs: usize,
+    max_abs_delta: i64,
+    histogram: String,
+    first_diff: String,
+    verdict: String,
+}
+
+/// Decode one codestream with `pnj2k` and compare its RGB plane with the
+/// CoreJ2K plane the oracle wrote for it.
+fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Result<Row, String> {
+    let info = pnj2k::probe(bytes)
+        .map_err(|error| format!("{name}: the codestream does not probe: {error}"))?;
+    if info.width == 0 || info.height == 0 {
+        return Err(format!(
+            "{name}: the codestream declares {}x{}",
+            info.width, info.height
+        ));
+    }
+    let components = usize::from(info.components);
+    if components != 3 && components != 4 {
+        return Err(format!("{name}: {components} components, not 3 or 4"));
+    }
+
+    // The declared geometry bounds every allocation before a pixel exists, the
+    // shape `crates/ferroan-modules/src/draw/codestream.rs` uses for this crate.
+    let area = u64::from(info.width) * u64::from(info.height);
+    let limits = pnj2k::Limits::default()
+        .max_width(info.width)
+        .max_height(info.height)
+        .max_area(area);
+
+    // The strict parse is recorded, not required: one stock file's comment
+    // marker carries a wrong length and only the Lenient parse recovers it.
+    let strict = match pnj2k::Codestream::parse(bytes, pnj2k::Mode::Strict) {
+        Ok(_) => "ok".to_owned(),
+        Err(_) => "error".to_owned(),
+    };
+    let codestream = pnj2k::Codestream::parse_with_limits(bytes, pnj2k::Mode::Lenient, limits)
+        .map_err(|error| format!("{name}: the Lenient parse failed: {error}"))?;
+    let mut decoder = pnj2k::Decoder::new();
+    let image = decoder
+        .decode(&codestream, bytes, &pnj2k::DecodeRequest::new())
+        .map_err(|error| format!("{name}: the decode failed: {error}"))?;
+    let pixels = image
+        .as_u8()
+        .ok_or_else(|| format!("{name}: the decode gave 16-bit pixels, not 8-bit"))?;
+    if image.width() != info.width || image.height() != info.height {
+        return Err(format!(
+            "{name}: pnj2k decoded {}x{}, the codestream declares {}x{}",
+            image.width(),
+            image.height(),
+            info.width,
+            info.height
+        ));
+    }
+    let declared = image.width() as usize * image.height() as usize * components;
+    if pixels.len() != declared {
+        return Err(format!(
+            "{name}: pnj2k gave {} samples, the geometry declares {declared}",
+            pixels.len()
+        ));
+    }
+    let pj_rgb = drop_alpha(pixels, components);
+
+    // The CoreJ2K side, bounded by the same declared geometry: the oracle's
+    // plane is RGBA whatever the codestream's component count is.
+    let cs_rgba = read_plane(plane_path, image.width(), image.height())?;
+    let cs_rgb = drop_alpha(&cs_rgba, 4);
+    if cs_rgb.len() != pj_rgb.len() {
+        return Err(format!(
+            "{name}: the two planes hold {} and {} RGB samples",
+            pj_rgb.len(),
+            cs_rgb.len()
+        ));
+    }
+
+    let mut diffs = 0usize;
+    let mut max_abs_delta: i64 = 0;
+    let mut hist: BTreeMap<i16, usize> = BTreeMap::new();
+    let mut first: Option<(usize, u8, u8)> = None;
+    for (index, (pnj2k_value, corej2k_value)) in pj_rgb.iter().zip(cs_rgb.iter()).enumerate() {
+        if pnj2k_value == corej2k_value {
+            continue;
+        }
+        diffs += 1;
+        let delta = i16::from(*pnj2k_value) - i16::from(*corej2k_value);
+        *hist.entry(delta).or_default() += 1;
+        if i64::from(delta.unsigned_abs()) > max_abs_delta {
+            max_abs_delta = i64::from(delta.unsigned_abs());
+        }
+        if first.is_none() {
+            first = Some((index, *corej2k_value, *pnj2k_value));
+        }
+    }
+
+    let verdict = if diffs == 0 {
+        VERDICT_EXACT
+    } else if info.reversible {
+        // A lossless stream is exact or it fails; no tolerance reaches it.
+        VERDICT_FAILS
+    } else if max_abs_delta <= TOLERANCE {
+        VERDICT_TOLERATED
+    } else {
+        VERDICT_FAILS
+    };
+
+    let histogram = if hist.is_empty() {
+        "-".to_owned()
+    } else {
+        hist.iter()
+            .map(|(delta, count)| format!("{delta:+}x{count}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let first_diff = match first {
+        None => "-".to_owned(),
+        Some((index, corej2k_value, pnj2k_value)) => {
+            let x = (index / 3) as u32 % info.width;
+            let y = (index / 3) as u32 / info.width;
+            let channel = ["R", "G", "B"][index % 3];
+            format!(
+                "sample {index} (x {x}, y {y}, {channel}): CoreJ2K {corej2k_value} pnj2k {pnj2k_value} delta {:+}",
+                i16::from(pnj2k_value) - i16::from(corej2k_value)
+            )
+        }
+    };
+
+    Ok(Row {
+        set,
+        name: name.to_owned(),
+        bytes: u64::try_from(bytes.len())
+            .map_err(|_| format!("{name}: the codestream length does not fit a u64"))?,
+        sha256: sha256_upper(bytes),
+        lossless: info.reversible,
+        width: info.width,
+        height: info.height,
+        components: info.components,
+        samples: pj_rgb.len(),
+        strict,
+        parse_warnings: warnings(codestream.warnings()),
+        decode_warnings: warnings(image.warnings()),
+        reach_complete: image.reach().is_complete(),
+        cs_plane_sha256: sha256_upper(&cs_rgb),
+        pj_plane_sha256: sha256_upper(&pj_rgb),
+        all_match: diffs == 0,
+        diffs,
+        max_abs_delta,
+        histogram,
+        first_diff,
+        verdict: verdict.to_owned(),
+    })
+}
+
+/// The repository's standard 64x64 sculpt pattern, as
+/// `tools/jolt-config-oracle/SculptOracle.cs` 130-144 builds it and as
+/// `crates/ferroan-physics/src/sculpt.rs`'s test image does: interleaved R, G,
+/// B, row major.
+fn pattern_rgb() -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(PATTERN_WIDTH as usize * PATTERN_HEIGHT as usize * 3);
+    for y in 0..PATTERN_HEIGHT {
+        for x in 0..PATTERN_WIDTH {
+            rgb.push(((x * 17 + y * 3) & 255) as u8);
+            rgb.push(((y * 13 + 40) & 255) as u8);
+            rgb.push(((x * 5 + y * 7 + 9) & 255) as u8);
+        }
+    }
+    rgb
+}
+
+/// Drop the alpha of an interleaved plane, keeping R, G, B: the samples
+/// `SculptMap.cs` 108-116 reads and the only ones this comparison covers.
+fn drop_alpha(interleaved: &[u8], components: usize) -> Vec<u8> {
+    if components == 3 {
+        return interleaved.to_vec();
+    }
+    interleaved
+        .chunks(4)
+        .flat_map(|pixel| pixel.iter().take(3).copied())
+        .collect()
+}
+
+/// Read the oracle's hex plane, bounding it by the declared geometry before the
+/// text is read and the bytes allocated.
+fn read_plane(path: &Path, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let declared = usize::try_from(u64::from(width) * u64::from(height) * 4)
+        .map_err(|_| format!("{}: the plane geometry does not fit", path.display()))?;
+    let hex_len = declared
+        .checked_mul(2)
+        .ok_or_else(|| format!("{}: the plane is too large to encode", path.display()))?;
+    let len = fs::metadata(path)
+        .map_err(|error| format!("could not stat {}: {error}", path.display()))?
+        .len();
+    if len
+        > u64::try_from(hex_len + 1)
+            .map_err(|_| format!("{}: the plane is too large", path.display()))?
+    {
+        return Err(format!(
+            "{} is {len} bytes, over the {} a {width}x{height} RGBA plane can hold",
+            path.display(),
+            hex_len + 1
+        ));
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let text = text.trim_end();
+    if text.len() != hex_len {
+        return Err(format!(
+            "{} holds {} hex characters, {} a {width}x{height} RGBA plane needs",
+            path.display(),
+            text.len(),
+            hex_len
+        ));
+    }
+    let mut out = Vec::with_capacity(declared);
+    for pair in text.as_bytes().chunks(2) {
+        // `text.len()` equals `hex_len`, an even number checked above, so every
+        // chunk holds two characters; the guard refuses a short last one.
+        let [high, low] = pair else {
+            return Err(format!(
+                "{}: the last hex pair is incomplete",
+                path.display()
+            ));
+        };
+        out.push(nibble(*high, path)? * 16 + nibble(*low, path)?);
+    }
+    Ok(out)
+}
+
+/// One hex digit of either case, refusing anything that is not one.
+fn nibble(byte: u8, path: &Path) -> Result<u8, String> {
+    match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(format!(
+            "{}: {} is not a hex digit",
+            path.display(),
+            byte as char
+        )),
+    }
+}
+
+/// Read a codestream, bounding its length before the bytes are read.
+fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
+    let len = fs::metadata(path)
+        .map_err(|error| format!("could not stat {}: {error}", path.display()))?
+        .len();
+    if len > MAX_CODESTREAM_BYTES {
+        return Err(format!(
+            "{} is {len} bytes, over the {MAX_CODESTREAM_BYTES} byte ceiling",
+            path.display()
+        ));
+    }
+    fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))
+}
+
+fn file_stem(path: &Path) -> Result<String, String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("{} has no file name", path.display()))
+}
+
+fn warnings(list: &[pnj2k::Warning]) -> String {
+    if list.is_empty() {
+        return "none".to_owned();
+    }
+    format!("{list:?}")
+}
+
+fn sha256_upper(data: &[u8]) -> String {
+    format!("{:X}", Sha256::digest(data))
+}
+
+/// Read one `key value` line out of a file the oracle wrote.
+fn field(text: &str, key: &str) -> Result<String, String> {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if !rest.is_empty() {
+                return Ok(rest.to_owned());
+            }
+        }
+    }
+    Err(format!("the oracle's summary holds no {key} line"))
+}
+
+const HEADER: &str = "set\tname\tbytes\tsha256\tlossless\tw\th\tcomps\tsamples\tstrict\tparse_warnings\tdecode_warnings\treach_complete\tcs_plane_sha256\tpj_plane_sha256\tall_match\tdiffs\tmax_abs_delta\thistogram\tfirst_diff\tverdict";
+
+fn results_tsv(rows: &[Row]) -> Result<String, String> {
+    let mut out = String::from(HEADER);
+    out.push('\n');
+    for row in rows {
+        let mut line = String::new();
+        write!(
+            line,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            row.set,
+            row.name,
+            row.bytes,
+            row.sha256,
+            if row.lossless { "yes" } else { "no" },
+            row.width,
+            row.height,
+            row.components,
+            row.samples,
+            row.strict,
+            row.parse_warnings,
+            row.decode_warnings,
+            if row.reach_complete { "yes" } else { "no" },
+            row.cs_plane_sha256,
+            row.pj_plane_sha256,
+            if row.all_match { "yes" } else { "no" },
+            row.diffs,
+            row.max_abs_delta,
+            row.histogram,
+            row.first_diff,
+            row.verdict,
+        )
+        .map_err(|error| format!("could not format a row: {error}"))?;
+        // A separator inside a field would silently shift every column after
+        // it, so a row must hold exactly as many fields as the header does.
+        if line.split('\t').count() != HEADER.split('\t').count() {
+            return Err(format!(
+                "row {} holds a separator inside one of its fields",
+                row.name
+            ));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The headline recording: the pin, the packages the project file names, the
+/// pattern digest both sides checked, and the totals per stream set.
+fn summary_text(
+    revision: &str,
+    root: &Path,
+    presets_text: &str,
+    pattern_sha: &str,
+    rows: &[Row],
+) -> Result<String, String> {
+    let corej2k = package_version(root, "CoreJ2K.Skia")?;
+    let skiasharp = package_version(root, "SkiaSharp")?;
+    let lossless: Vec<&Row> = rows.iter().filter(|row| row.lossless).collect();
+    let mut lossy: Vec<&Row> = rows.iter().filter(|row| !row.lossless).collect();
+    lossy.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let lossless_diffs: usize = lossless.iter().map(|row| row.diffs).sum();
+    let lossless_samples: usize = lossless.iter().map(|row| row.samples).sum();
+    let lossy_diffs: usize = lossy.iter().map(|row| row.diffs).sum();
+    let lossy_samples: usize = lossy.iter().map(|row| row.samples).sum();
+    let max_delta = rows.iter().map(|row| row.max_abs_delta).max().unwrap_or(0);
+    let negative = rows
+        .iter()
+        .map(|row| count_of(&row.histogram, '-'))
+        .sum::<usize>();
+    let positive = rows
+        .iter()
+        .map(|row| count_of(&row.histogram, '+'))
+        .sum::<usize>();
+
+    let mut out = String::new();
+    record!(out, "format 1\n")?;
+    record!(out, "revision {revision}\n")?;
+    record!(
+        out,
+        "packages CoreJ2K.Skia {corej2k} SkiaSharp {skiasharp}\n"
+    )?;
+    record!(
+        out,
+        "packages_source {PROJECT} 11-12, the pin's physics meshing module\n"
+    )?;
+    record!(
+        out,
+        "rule D-Q140: lossless exact, lossy every sample within {TOLERANCE}\n"
+    )?;
+    record!(
+        out,
+        "pattern {PATTERN_WIDTH}x{PATTERN_HEIGHT} rgb sha256 {pattern_sha}\n"
+    )?;
+    record!(out, "pattern_both_sides_agree true\n")?;
+    record!(out, "streams {}\n", rows.len())?;
+    for row in rows {
+        if row.set == "preset" {
+            // The oracle's own two readings of the same decode: whether the
+            // bitmap conversion changed any sample, and how far the lossy
+            // preset sits from the source pattern it was encoded from.
+            let equals_raw = preset_field(presets_text, &row.name, "plane_equals_raw")?;
+            let from_source = preset_field(presets_text, &row.name, "diff_from_source")?;
+            record!(
+                out,
+                "preset {} {}x{} {} samples, {} differ, maximum {}, {}, plane_equals_raw {equals_raw}, diff_from_source {from_source}\n",
+                row.name,
+                row.width,
+                row.height,
+                row.samples,
+                row.diffs,
+                row.max_abs_delta,
+                row.verdict,
+            )?;
+        }
+    }
+    record!(
+        out,
+        "stock_files {}\n",
+        rows.iter().filter(|row| row.set == "stock").count()
+    )?;
+    record!(
+        out,
+        "stock_lossless {} files, {} samples, {} differ\n",
+        rows.iter()
+            .filter(|row| row.set == "stock" && row.lossless)
+            .count(),
+        rows.iter()
+            .filter(|row| row.set == "stock" && row.lossless)
+            .map(|row| row.samples)
+            .sum::<usize>(),
+        rows.iter()
+            .filter(|row| row.set == "stock" && row.lossless)
+            .map(|row| row.diffs)
+            .sum::<usize>()
+    )?;
+    let stock: Vec<&Row> = rows.iter().filter(|row| row.set == "stock").collect();
+    let stock_lossy: Vec<&Row> = stock.iter().copied().filter(|row| !row.lossless).collect();
+    record!(
+        out,
+        "stock_lossy {} files, {} of them differ, {} of their own {} RGB samples differ, maximum {}\n",
+        stock_lossy.len(),
+        stock_lossy.iter().filter(|row| row.diffs > 0).count(),
+        stock_lossy.iter().map(|row| row.diffs).sum::<usize>(),
+        stock_lossy.iter().map(|row| row.samples).sum::<usize>(),
+        stock_lossy
+            .iter()
+            .map(|row| row.max_abs_delta)
+            .max()
+            .unwrap_or(0)
+    )?;
+    record!(
+        out,
+        "stock_rgb_samples {} over all {} stock files\n",
+        stock.iter().map(|row| row.samples).sum::<usize>(),
+        stock.len()
+    )?;
+    record!(
+        out,
+        "totals over the {} presets and {} stock files, {} of {} RGB samples differ, maximum {}, {} at -1 and {} at +1\n",
+        rows.len() - stock.len(),
+        stock.len(),
+        lossless_diffs + lossy_diffs,
+        lossless_samples + lossy_samples,
+        max_delta,
+        negative,
+        positive
+    )?;
+    record!(
+        out,
+        "strict_parse_errors {}\n",
+        rows.iter().filter(|row| row.strict != "ok").count()
+    )?;
+    record!(
+        out,
+        "decode_warnings_not_none {}\n",
+        rows.iter()
+            .filter(|row| row.decode_warnings != "none")
+            .count()
+    )?;
+    record!(
+        out,
+        "reach_incomplete {}\n",
+        rows.iter().filter(|row| !row.reach_complete).count()
+    )?;
+    record!(out, "verdict pass\n")?;
+    Ok(out)
+}
+
+/// One `key value` line inside one `case <name>` block of the oracle's summary.
+fn preset_field(text: &str, case: &str, key: &str) -> Result<String, String> {
+    let mut inside = false;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("case ") {
+            inside = rest.trim_end() == case;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if !rest.is_empty() {
+                return Ok(rest.to_owned());
+            }
+        }
+    }
+    Err(format!(
+        "the oracle's summary holds no {key} line for case {case}"
+    ))
+}
+
+/// Count how many samples a histogram's `+` or `-` side holds.
+fn count_of(histogram: &str, sign: char) -> usize {
+    let mut total = 0;
+    for part in histogram.split(' ') {
+        if part == "-" {
+            continue;
+        }
+        let Some((delta, count)) = part.split_once('x') else {
+            continue;
+        };
+        if delta.starts_with(sign)
+            && let Ok(count) = count.parse::<usize>()
+        {
+            total += count;
+        }
+    }
+    total
+}
+
+/// The package version the project file names, so the fixture records the
+/// packages the run actually used and a version bump fails `verify` until it is
+/// re-recorded.
+fn package_version(root: &Path, package: &str) -> Result<String, String> {
+    let text = fs::read_to_string(root.join(PROJECT))
+        .map_err(|error| format!("could not read {PROJECT}: {error}"))?;
+    let needle = format!("Include=\"{package}\"");
+    for line in text.lines() {
+        if !line.contains(&needle) {
+            continue;
+        }
+        let Some((_, rest)) = line.split_once("Version=\"") else {
+            continue;
+        };
+        let Some((version, _)) = rest.split_once('"') else {
+            continue;
+        };
+        return Ok(version.to_owned());
+    }
+    Err(format!("{PROJECT} names no {package} version"))
+}
+
+/// The first line two recordings disagree on, for a `verify` failure.
+fn first_difference(committed: &str, fresh: &str) -> String {
+    let committed: Vec<&str> = committed.lines().collect();
+    let fresh: Vec<&str> = fresh.lines().collect();
+    for index in 0..committed.len().max(fresh.len()) {
+        let before = committed.get(index).copied().unwrap_or("<absent>");
+        let after = fresh.get(index).copied().unwrap_or("<absent>");
+        if before != after {
+            return format!(
+                "line {} is\n  committed: {before}\n  this run:   {after}",
+                index + 1
+            );
+        }
+    }
+    "the two recordings hold the same lines".to_owned()
+}

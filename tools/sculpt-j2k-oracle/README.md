@@ -1,0 +1,134 @@
+# sculpt-j2k-oracle
+
+The pinned CoreJ2K cold decode of the sculpt JPEG 2000 streams that
+[Q140 (P3.10b)](../../TASKS.md) compares against `pnj2k`, and the encoder that
+writes the three preset codestreams the pin does not ship. It does not start a
+region, an HTTP server or the live harness. **It is not part of `cargo xtask
+check`**, and the Linux live workflow does not run it: the check job has no .NET
+SDK, and the command needs one plus the pinned checkout.
+
+## What it runs
+
+The decode path is `Meshmerizer.cs` verbatim, and that file is byte-identical at
+Pin9 `41f18f983b` and Pin10 `7dbaf74dd6`, so the path is the same file at both
+pins:
+
+- the decoder configuration is `new J2KDecoderConfiguration().WithHighestResolution()`
+  (`Meshmerizer.cs` 81–82);
+- the cold-cache branch (`if (idata == null)`, 669) calls
+  `J2kImage.FromBytes(primShape.SculptData, decoderConfig)` (679) and
+  `j2k?.As<SKBitmap>()` (680);
+- the pixels are read with `GetPixel(x, y).Red/Green/Blue` exactly as
+  `SculptMap.cs` 108–116 reads them.
+
+The cached-sculpt branch at 655–667, which reads a decoded PNG off disk, is the
+branch this program does not take: every decode here is cold, from the compressed
+bytes, which is what the row asks for.
+
+**No `Meshmerizer` code runs.** The program calls `J2kImage.FromBytes` and
+`CompleteEncoderConfigurationBuilder` directly, so the `csproj` names the two
+packages the pin's physics meshing module builds against
+(`OpenSim.Region.PhysicsModules.Meshing.csproj` 11–12) instead of
+`ProjectReference`-ing that project. It names the Pin10 pair, CoreJ2K.Skia
+2.4.2.112 and SkiaSharp 4.157.0, which is the row's pin:
+[docs/REFERENCES.md](../../docs/REFERENCES.md) names Pin10 for everything except
+the Jolt oracles, and this is not a Jolt oracle. The two recorded Q140 rounds ran
+the Pin9 pair, 2.4.1.108 and 4.153.1, and the pairs are equivalent for this
+comparison — measured on this host, both write byte-identical codestreams for
+all three presets and decode them to byte-identical planes, so the digests the
+rounds recorded reproduce under either. `Meshmerizer.cs` is byte-identical at the
+two pins and the 51 stock textures are SHA-256-identical there too, so nothing
+else in the compare moves with the pin. The `SkiaSharp.NativeAssets.Linux` asset
+is added for the same reason the pin's own projects add it: the managed SkiaSharp
+copies no `libSkiaSharp.so` beside the build.
+
+## The streams
+
+Two sets, 54 streams in all.
+
+The three preset codestreams are not in the pin. The oracle encodes the
+repository's standard 64×64 sculpt pattern — `r = (x*17 + y*3) & 255`,
+`g = (y*13 + 40) & 255`, `b = (x*5 + y*7 + 9) & 255`, the pattern
+[tools/jolt-config-oracle/SculptOracle.cs](../jolt-config-oracle/SculptOracle.cs)
+130–144 and the
+[crates/ferroan-physics/src/sculpt.rs](../../crates/ferroan-physics/src/sculpt.rs)
+400–410 test image use — under CoreJ2K's `ForLossless`, `ForBalanced` and
+`ForHighQuality` presets. [xtask/src/sculpt_j2k.rs](../../xtask/src/sculpt_j2k.rs)
+rebuilds the same pattern and reads back the `pattern_rgb_sha256` the oracle
+writes, and refuses to compare if the two digests differ, so both sides start
+from one bitmap and only the decoder differs.
+
+The other set is the pin's own 51 stock `TexturesAssetSet` textures
+(`Source/OpenSim.Services.InventoryService/AppData/assets/TexturesAssetSet/`),
+read from the checkout the task resolves and never copied into this repository.
+They are real encoded data rather than this encoder's output, and they go through
+the same decode path a sculpt map takes.
+
+## Running it
+
+```sh
+cargo xtask sculpt-j2k generate
+cargo xtask sculpt-j2k verify
+```
+
+`FERROAN_REF` selects the checkout root and defaults to `~/Git/reference`; the
+task checks that the checkout is at the revision `docs/REFERENCES.md` pins and
+clean before it reads anything. Both commands build this project under
+`.scratch/sculpt-j2k-oracle/artifacts`, run `presets`, then `decode` over the
+pin's textures, decode every codestream again with `pnj2k` 0.3.0, and compare the
+two full RGB planes sample for sample. `generate` writes
+[fixtures/sculpt-j2k/](../../fixtures/sculpt-j2k/README.md); `verify` rebuilds
+the same measurement and requires both files byte for byte, so a package bump, a
+pin move or a decoder change fails it until the recording moves with it.
+
+The two oracle steps on their own, for reading what the C# side answers:
+
+```sh
+dotnet run -c Release --project tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj -- presets <output-directory>
+dotnet run -c Release --project tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj -- decode <output-directory> <codestream-file>...
+```
+
+`presets` writes the three `.jp2` codestreams, one `<name>.cs.rgba.hex` plane per
+stream and `presets.txt`, whose `plane_equals_raw` line is the measurement that
+the bitmap conversion changes no sample and whose `diff_from_source` line is how
+far each preset sits from the pattern it was encoded from. `decode` writes one
+RGBA hex plane per input and records a per-file failure instead of stopping the
+run; a file over 64 MiB is refused before it is read.
+
+## The verdict
+
+The rule is [D-Q140](../../docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md),
+which amends D159's comparison rule for lossy sculpt streams: a lossless
+(reversible 5/3) stream passes only on zero differing samples, and a lossy
+(irreversible 9/7) stream passes when every decoded sample differs by at most 1,
+with the measured maximum recorded beside it. Which of the two a stream is comes
+from the codestream itself (`pnj2k`'s `Info::reversible`, the SPCod
+transformation), never from the preset's name. A stream that breaks the rule
+fails the command, so `verify` cannot pass on a measurement the decision does not
+cover, and `generate` refuses to record one.
+
+## What it does not settle
+
+Real viewer-uploaded sculpt captures. Neither set is a sculpt a viewer uploaded:
+the presets encode the repository's pattern, and the 51 textures are stock assets.
+[docs/found/Q140.md](../../docs/found/Q140.md) keeps that as the pending manual
+check the decision carries, and re-running these two commands on a captured
+codestream is the whole of what it takes to close it.
+
+The alpha channel. `SculptMap.cs` reads R, G and B only, so the compared plane is
+RGB and the alpha differences the rounds measured on the captured Kelp 2 asset sit
+outside it. The fixture records `alpha_not_255` per stream from the C# side, so
+the comparison cannot be read as covering alpha.
+
+The three-way arbitration. The rounds also ran a third decoder, the system
+`openjpeg2` 2.5.4-1, to show which decoder is the odd one out on each stream;
+that measurement is in [docs/found/Q140.md](../../docs/found/Q140.md) and is not
+part of this tool, because the row's criterion is `pnj2k` against CoreJ2K and a
+system package outside the repository's dependency set should not decide whether
+a fixture reproduces.
+
+The sculpt decode wiring. Decoding `SculptData` into the `SculptImage` plane
+`sculpt.rs` samples, with every input size through Ferroan's limits before the
+decoder sees it, is what P3.10a left open and stays future work on the scene rows
+([D166](../../docs/decisions/D166-p3-72-narrows-to.md)). This tool compares two
+decoders; it wires neither into the server.
