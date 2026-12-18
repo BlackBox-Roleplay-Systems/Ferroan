@@ -2996,6 +2996,51 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
     assert_eq!(startup::WELCOME_BYTE_CAP, 1024 * 1024);
 }
 
+/// `login.section-bytes`: the `[LoginService]` snapshot the per-login
+/// `SRV_` merge walks is bounded in total — every key and value summed —
+/// and measured as it collects, so a section one byte past the total
+/// refuses the startup naming the bound, while a section exactly at the
+/// total reads whole and retains its value. The pin walks the section's
+/// keys per login at any size (1115's `GetKeys()`).
+#[test]
+fn the_section_snapshot_refuses_past_its_total_and_reads_whole_at_it() {
+    let others = "UserAccountService".len()
+        + "<oracle-assembly>".len()
+        + "AuthenticationService".len()
+        + "<oracle-assembly>".len()
+        + "SearchURL".len();
+    let at = startup::SECTION_BYTE_CAP - others;
+    let section = |value: &str| {
+        format!(
+            "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nSearchURL = {value}\n"
+        )
+    };
+    let config = Config::parse(&section(&"x".repeat(at))).expect("the config parses");
+    let opened = startup::reads(&config).expect("a section exactly at the bound reads whole");
+    assert_eq!(
+        opened
+            .login_keys
+            .iter()
+            .find(|(key, _)| key == "SearchURL")
+            .map(|(_, value)| value.len()),
+        Some(at),
+        "the snapshot did not retain the section's value whole"
+    );
+
+    let over = Config::parse(&section(&"x".repeat(at + 1))).expect("the config parses");
+    let error =
+        startup::reads(&over).expect_err("a section one byte past the bound must be refused");
+    let report = error.to_string();
+    assert!(
+        report.contains("1048576-byte bound"),
+        "the refusal does not name the bound it breached: {report}"
+    );
+    // The report goes out under the id docs/LIMITS.md's row names, and the
+    // constant the code reports is the one the catalog carries.
+    assert_eq!(ferroan_diag::LOGIN_SECTION_BYTES, "login.section-bytes");
+    assert_eq!(startup::SECTION_BYTE_CAP, 1024 * 1024);
+}
+
 // The wire helpers.
 
 /// The members of an XML-RPC call the pin posted, in the ordinal order the

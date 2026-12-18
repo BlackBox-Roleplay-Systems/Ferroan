@@ -1129,6 +1129,14 @@ pub const LOGIN_LAUNCH_REPLY_BYTES: &str = "login.launch-reply-bytes";
 /// the launch-failure path as the pin's exhausted loop does. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_LAUNCH_ATTEMPTS: &str = "login.launch-attempts";
 
+/// Bytes the `[LoginService]` section snapshot may hold in total — every key
+/// and value the section carries (`LLLoginService.cs` 1115's per-login
+/// `GetKeys()` read at Pin10, taken once at startup and walked by the
+/// launch's `SRV_` merge). The pin walks the section's keys at any size;
+/// Ferroan bounds what it retains, measuring as it collects so the overflow
+/// is never retained, and reports a refusal under this id. [D249](../../../docs/DECISIONS.md).
+pub const LOGIN_SECTION_BYTES: &str = "login.section-bytes";
+
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 
