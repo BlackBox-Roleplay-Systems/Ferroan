@@ -3610,17 +3610,9 @@ static class Program
         + Str("password", CreatePassword) + members
         + "</struct></value></param></params></methodCall>");
 
-    /// <summary>A string member, escaped as the wire escapes it.</summary>
-    static string Str(string name, string value) =>
-        "<member><name>" + name + "</name><value><string>" + WebUtility.HtmlEncode(value) + "</string></value></member>";
-
     /// <summary>An <c>&lt;i4&gt;</c> member.</summary>
     static string I4(string name, int value) =>
         "<member><name>" + name + "</name><value><i4>" + value + "</i4></value></member>";
-
-    /// <summary>A member whose value is raw XML: one the string helper cannot write.</summary>
-    static string Raw(string name, string valueXml) =>
-        "<member><name>" + name + "</name><value>" + valueXml + "</value></member>";
 
     /// <summary>Set one non-public instance field.</summary>
     static void SetField(object target, string name, object value)
