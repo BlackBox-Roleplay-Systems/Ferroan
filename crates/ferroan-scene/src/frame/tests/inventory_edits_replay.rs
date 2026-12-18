@@ -890,7 +890,7 @@ default {
 /// the running script's own `dataserver` handler says what the answer carried.
 /// What comes back is the run's lines as `channel:message`, the start's park,
 /// and whether the start's `state_entry` and its handler completed.
-fn ask_and_answer(fetch: crate::inventory_edits::LandmarkFetch) -> (Vec<String>, f64, bool, bool) {
+fn ask_and_answer(fetch: crate::inventory_edits::LandmarkFetch) -> (Vec<String>, f32, bool, bool) {
     let frame = edits_frame(false, false);
     let item = crate::region_start::RegionScriptItem {
         item_id: Uuid::from_u128(EDITS_SCRIPT_ITEM),
