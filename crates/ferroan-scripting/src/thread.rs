@@ -169,8 +169,8 @@ use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
 use crate::tokenize::tokenize;
 use crate::xstate::{
-    DOCUMENT_BYTES, DocumentError, EnvelopeRefusal, Plan, plan_document, refuse_document_bytes,
-    refuse_phlox_envelope,
+    DOCUMENT_BYTES, DocumentError, EnvelopeRefusal, PHLOX_ENVELOPE_MAX_BYTES, Plan,
+    phlox_envelope_head, plan_document, refuse_document_bytes, refuse_phlox_envelope,
 };
 
 /// The name set on the script thread.
@@ -4633,13 +4633,17 @@ impl ScriptThread {
     /// One fresh region start of a loaded prim's LSL item that carries an
     /// imported state document (Q247), and waits for its record.
     ///
-    /// `document` is the `<Variables>` state document the pin's reader would
-    /// be handed; the start reads it the way `processXstate` reads it
+    /// `document` is the state document the pin's reader would be handed;
+    /// the start reads it the way `processXstate` reads it
     /// ([`crate::plan_document`]) and applies what it placed through the
     /// engine's state import. A document the read refuses does not refuse
-    /// the start: the failure rides the [`DocumentStart`], and the script
-    /// runs the fresh default start the pin answers a failed read with
-    /// (`XMRInstCtor.cs` 376-440).
+    /// the start, with the one exception of P4.15: the failure rides the
+    /// [`DocumentStart`], and the script runs the fresh default start the
+    /// pin answers a failed read with (`XMRInstCtor.cs` 376-440) — but a
+    /// Phlox carried-state envelope refuses the start itself, at every
+    /// length the pin's own reader would keep, answering
+    /// [`ScheduleError::PhloxEnvelope`] with the script neither reset nor
+    /// started empty.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_document(
         &self,
@@ -4681,7 +4685,11 @@ impl ScriptThread {
     /// start goes. A document too large for its bound is not an admission
     /// refusal either: its bytes are never copied — the worker takes the
     /// observed length, answers the reader's own bound refusal, and the
-    /// start runs fresh with the failure recorded.
+    /// start runs fresh with the failure recorded. The one exception is a
+    /// Phlox envelope the pin's own reader would still keep (up to
+    /// [`PHLOX_ENVELOPE_MAX_BYTES`]): the head gate classifies it from its
+    /// opening tag at admission, the oversized bytes are still never
+    /// copied, and the start answers the envelope refusal (P4.15).
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_document_async(
         &self,
@@ -4711,10 +4719,18 @@ impl ScriptThread {
         // The over-bound document is never copied: the bound's purpose is
         // keeping the oversized bytes out of the queue, so the worker takes
         // the observed length and answers the reader's own bound refusal —
-        // the start still runs fresh, as every document failure does.
+        // the start still runs fresh, as every document failure does. The
+        // exception is the Phlox envelope the pin's own reader would still
+        // keep (up to its cap, `PhloxEngine.cs` 1726-1731): the head gate
+        // classifies it from the opening tag alone, and the worker's Phlox
+        // arm refuses the start with it (P4.15).
         let doc_len = u64::try_from(document.len()).unwrap_or(u64::MAX);
         let body = if doc_len > DOCUMENT_BYTES {
-            DocumentBody::Oversize(doc_len)
+            if doc_len <= PHLOX_ENVELOPE_MAX_BYTES && phlox_envelope_head(document) {
+                DocumentBody::OversizeEnvelope
+            } else {
+                DocumentBody::Oversize(doc_len)
+            }
         } else {
             DocumentBody::Within(document.to_vec())
         };
@@ -5620,20 +5636,28 @@ fn owned_source(source: &[u8]) -> Vec<u8> {
     source.to_vec()
 }
 
-/// What the document read of a region start answered (Q247).
 /// The state document a [`Command::RegionStartDocument`] carries: the bytes
-/// inside [`DOCUMENT_BYTES`], or the observed length of a document past the
-/// bound, which the admission wrapper never copies. The worker answers the
-/// marker with the reader's own bound refusal, so the record is the one a
-/// planned read of the same document would carry and the start still runs
-/// fresh — a document failure never refuses the start, and the bound's
+/// inside [`DOCUMENT_BYTES`], the observed length of a document past the
+/// bound, which the admission wrapper never copies, or the admission head
+/// gate's answer for an oversize Phlox envelope within the pin's read cap
+/// (P4.15), whose bytes are never copied either. The worker answers the
+/// markers with the reader's own refusals — the bound refusal for the
+/// oversize length, the envelope refusal for the classified head — so the
+/// record is the one a planned read of the same document would carry, and
+/// the oversize document failure still never refuses the start; the bound's
 /// purpose is keeping the oversized bytes out of the queue in the first
 /// place.
 enum DocumentBody {
     Within(Vec<u8>),
     Oversize(u64),
+    /// An oversize document whose head declared the Phlox engine within the
+    /// pin's read cap: the read answers [`DocumentError::PhloxEnvelope`],
+    /// the worker's Phlox arm refuses the start, and the bytes stay out of
+    /// the queue.
+    OversizeEnvelope,
 }
 
+/// What the document read of a region start answered (Q247).
 enum DocumentRead {
     /// The document read to a plan against the script's own tables: the
     /// globals the blob places, the state the import names and whether the
@@ -6283,15 +6307,22 @@ fn script_main(
                             // the observed length — the admission wrapper never
                             // copied it — and answers the reader's own bound
                             // refusal, the same record a planned read would
-                            // carry.
+                            // carry; the oversize Phlox envelope rode as the
+                            // admission head gate's answer and answers the
+                            // envelope refusal, with no byte-bound readout
+                            // behind it (P4.15).
                             let read = match document {
                                 DocumentBody::Within(doc) => read_start_document(&source, &doc),
                                 DocumentBody::Oversize(len) => {
                                     DocumentRead::Refused(refuse_document_bytes(len))
                                 }
+                                DocumentBody::OversizeEnvelope => {
+                                    DocumentRead::Refused(DocumentError::PhloxEnvelope)
+                                }
                             };
                             // P4.15: the Phlox carried-state envelope refuses the
-                            // start itself. The read answered
+                            // start itself, in bound or past the byte bound
+                            // within the pin's read cap. The read answered
                             // [`DocumentError::PhloxEnvelope`]: the state is a
                             // Phlox protobuf envelope
                             // (`PhloxEngine.cs` 1665-1689, 1702-1715), and Ferroan ports

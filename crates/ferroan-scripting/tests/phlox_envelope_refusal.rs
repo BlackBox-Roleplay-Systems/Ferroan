@@ -33,11 +33,19 @@
 //! `Phlox` alias and an unknown engine's name stay the form refusal the fresh
 //! start falls back from, and the two names this reader takes — `YEngine` and
 //! `XEngine` — pass the gate, a YEngine snapshot being P4.24a through P4.24e's
-//! document and not a refusal of this row.
+//! document and not a refusal of this row. The review's oversize window
+//! runs through the same path: an envelope past Ferroan's document bound but
+//! within the pin's own read cap (`MaxCarriedStateXmlChars`,
+//! `PhloxEngine.cs` 1656, declined only above at 1726-1731) is classified by
+//! the admission head gate from its opening tag — the `Engine` attribute
+//! riding it before the blob (1707, 1711-1713) — and refuses the same way,
+//! its oversized bytes never copied, its blob stretched from the recording's
+//! own envelope to the cap's exact byte count.
 //!
 //! The ring's rate limiter keeps one line per route per minute, so exactly
-//! one test here reports under the route and the second refusal's report is
-//! the suppressed one; the count assertion reads the item, not the route.
+//! one test here reports under the route, and the second and third refusals'
+//! reports — the second start's and the oversize envelope's — are the
+//! suppressed ones; the count assertion reads the item, not the route.
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -60,6 +68,18 @@ const RECORDING_SHA256: &str =
     include_str!("../../../fixtures/script-oracle/phlox-envelope.sha256");
 /// The Pin10 revision in `docs/REFERENCES.md`, which the recording names.
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The pin's read cap on the envelope: `MaxCarriedStateXmlChars`
+/// (`PhloxEngine.cs` 1656) = `((64 + 1) * 0x20000 + 2) / 3 * 4 + 1024`
+/// (`RuntimeState.cs` 23, `MemoryInfo.cs` 26) = 11,360,600 characters; the
+/// envelope is ASCII, so the cap's characters are bytes. The literals, not
+/// this crate's constants: a test derived from a constant cannot kill a
+/// mutation of it.
+const PIN_CAP_BYTES: usize = 11_360_600;
+
+/// Ferroan's document bound, `DOCUMENT_BYTES` = 8 * 1024 * 1024 = 8,388,608,
+/// a literal for the same reason as the cap.
+const DOCUMENT_BOUND_BYTES: usize = 8 * 1024 * 1024;
 
 /// The longest a test waits for a note the start has not handed over yet.
 const DRAIN: Duration = Duration::from_millis(250);
@@ -127,6 +147,45 @@ fn envelope() -> String {
         "the envelope is not the shape the recording names: {envelope}"
     );
     envelope
+}
+
+/// The recording's envelope with its blob stretched to exactly `total`
+/// bytes: the pin writer's own opening and closing tags, and base64 filler
+/// where the captured state was. The filler stands in for the captured
+/// state — Ferroan never decodes the blob, and the pin's cap is the length
+/// check at `SetXMLState` 1726-1731 — and an 'A' run is valid base64,
+/// decoding to zeroes. The pin's own writer can never carry a blob this
+/// large (a script's memory is `MemoryInfo.MAX_MEMORY`, 128 KiB,
+/// `MemoryInfo.cs` 26); the window exists for the documents an object
+/// brings from elsewhere, and the head is the recording's, digest-proven by
+/// `envelope()`.
+fn over_bound_envelope(total: usize) -> String {
+    let envelope = envelope();
+    let open = "<ScriptState>";
+    let head_end = envelope
+        .find(open)
+        .expect("the recording's envelope carries the child")
+        + open.len();
+    let tail_start = envelope
+        .find("</ScriptState>")
+        .expect("the recording's envelope closes the child");
+    assert!(tail_start > head_end, "the recording's blob is empty");
+    let head = &envelope[..head_end];
+    let tail = &envelope[tail_start..];
+    assert!(
+        total > head.len() + tail.len(),
+        "the cap leaves room for a blob"
+    );
+    let mut out = String::with_capacity(total);
+    out.push_str(head);
+    out.push_str(&"A".repeat(total - head.len() - tail.len()));
+    out.push_str(tail);
+    assert_eq!(out.len(), total);
+    assert!(
+        out.starts_with("<State Engine=\"InWorldz.Phlox\" "),
+        "the stretched envelope keeps the recording's head"
+    );
+    out
 }
 
 /// The recorded shape facts the gate and the worker must agree with.
@@ -299,6 +358,72 @@ fn the_phlox_envelope_refuses_the_start_and_names_the_item() {
             .runtime_s(SessionId::Item(item))
             .is_none(),
         "the refused start left its run-time mark behind"
+    );
+
+    // P4.15's review FIX: the pin keeps an envelope up to its own read cap
+    // (`MaxCarriedStateXmlChars`, `PhloxEngine.cs` 1656), so an envelope
+    // past Ferroan's document bound but within the pin's cap refuses the
+    // same way through the real path: the admission head gate classifies it
+    // from the opening tag the pin's writer puts the Engine attribute on
+    // (1707), before the blob (1711-1713), the oversized bytes are never
+    // copied, and the worker's Phlox arm answers. The report is the rate
+    // limiter's suppressed one by now — the ring's one line is the first
+    // refusal's, asserted above — so this section asserts the answer, not
+    // the ring.
+    let over_bound = over_bound_envelope(PIN_CAP_BYTES);
+    assert!(
+        over_bound.len() > DOCUMENT_BOUND_BYTES && over_bound.len() <= PIN_CAP_BYTES,
+        "the case must sit in the window the pin keeps"
+    );
+    let (sink3, notes3) = channel_sink();
+    let refused = thread.region_start_document(
+        item,
+        asset,
+        SCRIPT.as_bytes(),
+        over_bound.as_bytes(),
+        CHANGED_REGION_START,
+        true,
+        sink3,
+        routing(),
+        None,
+        None,
+    );
+    let ScheduleError::PhloxEnvelope(refusal) =
+        refused.expect_err("the oversize envelope must refuse")
+    else {
+        panic!("the oversize envelope answered something else");
+    };
+    assert_eq!(refusal.item, item, "the refusal names a different item");
+    // The route as a literal, as the first refusal's is: the constant-vs-
+    // constant compare can never fail.
+    assert_eq!(refusal.route, "script.phlox-envelope");
+    assert!(
+        refusal.message.contains(&item.to_string()),
+        "the refusal's message does not name the item: {}",
+        refusal.message
+    );
+    assert!(
+        refusal.message.contains("engine=InWorldz.Phlox"),
+        "the refusal's message does not name the engine: {}",
+        refusal.message
+    );
+    assert!(
+        drained_notes(&notes3).is_empty(),
+        "the oversize refusal handed notes over, so the script ran"
+    );
+    assert!(
+        thread
+            .region_state(item)
+            .expect("the state reads")
+            .is_none(),
+        "the oversize refusal left the item held"
+    );
+    assert!(
+        thread
+            .shared_runtime()
+            .runtime_s(SessionId::Item(item))
+            .is_none(),
+        "the oversize refusal left its run-time mark behind"
     );
 }
 
