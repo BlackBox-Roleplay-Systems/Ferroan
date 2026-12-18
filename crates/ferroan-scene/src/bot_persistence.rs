@@ -5553,9 +5553,35 @@ VALUES
 
         let world = TestWorld::default().with_part(oobject(4));
         let plan = store.load_persistent_bots(&world).await;
-        assert!(plan.queue.is_empty());
-        assert!(plan.interval_ms.is_none());
-        assert_eq!(active_flag(&store, obot(4)).await, 0);
+        // The three empty-queue answers are read off the fixture, not the port's
+        // own state: the pin recorded the empty `bad_queue_order`, `<none>` for
+        // `bad_interval_ms` (1000–1005 starts no timer) and `0` for
+        // `bad_bot4_active`, so a queued record, a numeric interval or an active
+        // flag in the recording reddens the comparison here.
+        let order: Vec<String> = plan
+            .queue
+            .iter()
+            .map(|record| record.bot_id.to_string())
+            .collect();
+        assert_eq!(
+            order.join(","),
+            recorded(&table, "respawn-pass", "bad_queue_order"),
+            "the pin recorded the empty queue"
+        );
+        let interval = plan
+            .interval_ms
+            .map(|ms| ms.to_string())
+            .unwrap_or_else(|| "<none>".to_owned());
+        assert_eq!(
+            interval,
+            recorded(&table, "respawn-pass", "bad_interval_ms"),
+            "the pin recorded no timer for the empty queue"
+        );
+        assert_eq!(
+            active_flag(&store, obot(4)).await,
+            recorded_number(&table, "respawn-pass", "bad_bot4_active"),
+            "the refused bot's active flag"
+        );
         assert_eq!(
             reason_of(&store, obot(4)).await,
             recorded(&table, "respawn-pass", "bad_bot4_reason")
