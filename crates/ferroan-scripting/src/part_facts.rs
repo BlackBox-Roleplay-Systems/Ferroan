@@ -75,12 +75,27 @@ pub struct PartFacts {
     /// (`EmailModule.cs` 316-327). Capped at [`LOCAL_PRIM_CAP`]; the frame
     /// reports on `email.local-prims` where the population passes the cap.
     pub local: Vec<Uuid>,
-    /// `parent.OwnerID` (21587, 21602): the group's owner, which a group-owned
-    /// part's is its `GroupID`, and the sender a targeted send is charged to.
-    /// Nil where the region holds no such part.
+    /// `parent.OwnerID` (21587, 21602), and the sender a targeted send is
+    /// charged to. The pin derives nothing: `SceneObjectGroup.OwnerID` returns
+    /// `m_rootPart.OwnerID` (`SceneObjectGroup.cs` 2062-2067 at Pin10
+    /// `7dbaf74dd6`) and `SceneObjectPart.OwnerID` returns `_ownerID`
+    /// (1540-1545), which `SceneObjectGroup.SetOwner(agent, group)` fills from
+    /// its **first** argument (3917-3928) and every caller passes an avatar to
+    /// — `SceneGraph.cs` 2209, `BuySellModule.cs` 133, `LSL_Api.cs` 4255,
+    /// `LSLSystemAPI.cs` 3981. The framework's one `OwnerID = GroupID`
+    /// assignment is `SceneObjectPartInventory.cs` 1427 and is an inventory
+    /// item and not a scene part, so a group-owned part's owner is the avatar
+    /// here and not the group, and reading the group instead would send a mail
+    /// the pin does not send. Nil where the region holds no such part.
     pub group_owner: Uuid,
-    /// `parent.GroupID` (21587): nil for an ungrouped part, so
-    /// `parent.OwnerID == parent.GroupID` is the pin's group-owned test.
+    /// `parent.GroupID` (21587), which the same `SetOwner` fills from its
+    /// second argument and which is nil for an ungrouped part. The guard at
+    /// 21587 compares the two fields and returns, and Ferroan reproduces the
+    /// comparison without reinterpreting it: under two plain fields an
+    /// ungrouped part (an avatar and nil) and a group-owned one (an avatar and
+    /// a group) both fail it, so what the guard admits is the pin's behaviour
+    /// and not a reading of its intent. The recording reaches it by building an
+    /// arrangement where the two are equal, which is the only way to.
     pub group_id: Uuid,
     /// `parent.RootPart.CreatorID` (21593): the recipient target 1 mails, and
     /// the creator the script's own item must match for it to mail at all.
