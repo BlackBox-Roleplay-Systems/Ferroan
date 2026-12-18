@@ -1056,9 +1056,34 @@ pub fn try_parse_uuid(raw: &str) -> Option<Uuid> {
 /// fault, and a reply with an unreadable key never reaches the not-found
 /// warning.
 pub fn construct_uuid(raw: &str) -> Result<Uuid, Throw> {
-    uuid_head(raw)
-        .map(|(value, _)| value)
-        .ok_or(Throw::BadChannel)
+    construct_uuid_option(raw).ok_or(Throw::BadChannel)
+}
+
+/// The constructor's acceptance rule as an option: the uuid its head reads,
+/// or `None` for text the constructor throws on. [`construct_uuid`] is the
+/// channel path's form of the same rule, with the channel fault; this is the
+/// form a caller that answers the pin's own text wants. The cast
+/// `(UUID)(string)` at `RemoteAdminPlugin.cs` 2482 reaches this rule — the
+/// constructor's, not `TryParse`'s — and `messages.json`'s three
+/// trailing-junk cases record the faces at that call site: a canonical or a
+/// flat head followed by a trailing non-space is accepted and the head read,
+/// the tail ignored, and only the head's own shape refuses with the
+/// `Invalid UUID` the plugin's catch writes as the reply's `error`.
+pub fn construct_uuid_option(raw: &str) -> Option<Uuid> {
+    uuid_head(raw).map(|(value, _)| value)
+}
+
+/// The same head, with no fault to answer: `None` is the text the constructor
+/// and `UUID.Parse` both throw `FormatException` on.
+///
+/// `estate_console` (Q727) reads the console's `<uuid>` argument through
+/// `UUID.Parse` (`EstateManagementCommands.cs` 101, 140), which is this
+/// grammar — the tail after the fixed part is ignored, as
+/// `ferroan-scene`'s `parse_uuid_ignoring_tail` measures — and has no XML-RPC
+/// fault of its own, so [`Throw::BadChannel`] would name a request this row
+/// never sees.
+pub(crate) fn parse_uuid_head(raw: &str) -> Option<Uuid> {
+    uuid_head(raw).map(|(value, _)| value)
 }
 
 #[derive(Clone, Debug, Default)]
