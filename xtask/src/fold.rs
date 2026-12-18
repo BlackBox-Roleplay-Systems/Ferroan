@@ -361,6 +361,18 @@ fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String
     let mut texts = Vec::with_capacity(entries.len());
     for path in &entries {
         let text = read(path)?.trim_end().to_owned();
+        // An entry with no text carries nothing, and folding it in leaves a
+        // hole where its entry belongs: a blank line inside a table, an empty
+        // item in the name list. The fold would then write the hole into the
+        // document and `--check` would report the document up to date with
+        // it, so refuse the file instead.
+        if text.is_empty() {
+            return Err(format!(
+                "{} holds `{}`, whose text is empty, so the fold would leave a hole where its entry belongs",
+                dir.display(),
+                file_name(path)
+            ));
+        }
         // A table row is one line, so a `Lines` entry that spans lines
         // would fold into a broken table and the document would still be
         // "up to date" with it. Refuse instead of writing it.
@@ -855,6 +867,45 @@ mod tests {
         let err = fold(sample.root(), &sample.doc()).expect_err("two rows in one entry");
         assert!(err.contains("spans more than one line"), "{err}");
         assert!(err.contains("001-a.md"), "{err}");
+    }
+
+    #[test]
+    fn an_empty_entry_is_refused_in_every_join() {
+        // Each join would fold an empty entry into a hole the document then
+        // carries: a blank line inside the table, an empty paragraph, an empty
+        // item in the name list. Once the hole is written `--check` compares
+        // the fold with the document and reports both as up to date, so the
+        // file has to be refused where it is read.
+        let sample = Sample::stale_document();
+        let doc = sample.doc();
+        // One region at a time, each put back before the next: `fold` reads
+        // the regions in order, so a second empty entry would be answered by
+        // the first region's error and name the wrong file.
+        for (path, name, held) in [
+            ("entries/notes/001-one.md", "001-one.md", "First.\n"),
+            ("entries/rows/002-b.md", "002-b.md", "| b | 1 |\n"),
+            ("entries/002-set-y.md", "002-set-y.md", "`y` (Q2)"),
+        ] {
+            for blank in ["", "\n", "   \n\n"] {
+                sample.write(path, blank);
+                let err = fold(sample.root(), &doc).expect_err("an empty entry");
+                assert!(err.contains("whose text is empty"), "{err}");
+                assert!(err.contains(name), "{err}");
+            }
+            sample.write(path, held);
+        }
+        // The same document folds once every entry holds text, and holds no
+        // hole: two adjacent rows, two paragraphs, and a two-item name list.
+        let text = fold(sample.root(), &doc).expect("the entries fold");
+        assert!(
+            text.contains("| Crate | Phase |\n| --- | --- |\n| a | 0 |\n| b | 1 |\n"),
+            "{text}"
+        );
+        assert!(text.contains("First.\n\nSecond."), "{text}");
+        assert!(
+            text.contains("two in all: `x` (Q1) and `y` (Q2)."),
+            "{text}"
+        );
     }
 
     #[test]
