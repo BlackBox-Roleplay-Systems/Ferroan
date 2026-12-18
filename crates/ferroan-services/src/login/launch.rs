@@ -179,11 +179,11 @@ use crate::avatar::{AppearanceItem, AvatarAppearance};
 /// pin's fixed 30 s on every one of them.
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// `docs/limits/login.launch-reply-bytes`: 64 KiB, the cap on either launch
+/// `docs/LIMITS.md`'s `login.launch-reply-bytes`: 64 KiB, the cap on either launch
 /// reply's body. The pin parses it at any size.
 pub const LAUNCH_REPLY_CAP: usize = 64 * 1024;
 
-/// `docs/limits/login.launch-attempts`: the relaunch loop's bound, eight
+/// `docs/LIMITS.md`'s `login.launch-attempts`: the relaunch loop's bound, eight
 /// `LaunchAgentDirectly` attempts in total — the primary plus up to seven
 /// relaunches. The pin walks the fallback list uncapped.
 pub const LAUNCH_ATTEMPTS: usize = 8;
@@ -434,7 +434,7 @@ pub fn settle(body: Vec<u8>) -> Result<LaunchReply, LaunchError> {
     Ok(LaunchReply { body })
 }
 
-/// The relaunch loop's attempt budget: `docs/limits/login.launch-attempts`'
+/// The relaunch loop's attempt budget: `docs/LIMITS.md`'s `login.launch-attempts`'
 /// [`LAUNCH_ATTEMPTS`] `LaunchAgentDirectly` attempts in total — the primary
 /// plus the relaunches — where the pin walks the grid's fallback list
 /// uncapped (`LLLoginService.cs` 995–1012 over `GridService.cs` 819–843).
@@ -1623,11 +1623,15 @@ pub async fn query_access(
         if !text.is_empty() {
             let parts: Vec<&str> = text.split('/').collect();
             if parts.len() > 1 {
-                match parts[1].parse::<f32>() {
-                    Ok(parsed) => {
+                // 377–378: `float.Parse(parts[1], Culture.FormatProvider)` —
+                // the probed grammar, which answers the `NaN` word and throws
+                // on the `Infinity` ones.
+                match dotnet_number_parse(parts[1]) {
+                    Some(parsed) => {
+                        let parsed = parsed as f32;
                         outcome.inbound = parsed;
                         outcome.outbound = parsed;
-                        // 377–378: the same write, one parse feeding both.
+                        // The same write, one parse feeding both.
                         context.inbound = parsed;
                         context.outbound = parsed;
                     }
@@ -1635,7 +1639,7 @@ pub async fn query_access(
                     // which only logs — the method answers false at 442
                     // with the reason the member read assigned and the
                     // versions the context stood at.
-                    Err(_) => {
+                    None => {
                         outcome.success = false;
                         return outcome;
                     }
@@ -1853,9 +1857,10 @@ fn osd_bool(value: &Value) -> bool {
 
 /// `OSD.AsString` over one answer member: the text; a boolean member the
 /// `1` and `0` it converts to; a number member its shortest round-trip
-/// spelling, an integral float the integer text (`0.0` answers `0`, as the
-/// probe of the pin's OSD package confirmed); and the empty text for every
-/// other form — the `Unknown` OSD, arrays and maps included.
+/// spelling in the form the probe of the pin's OSD package settled
+/// ([`dotnet_real_string`]), an integral float the integer text (`0.0`
+/// answers `0`, `-0.0` the signed `-0`); and the empty text for every other
+/// form — the `Unknown` OSD, arrays and maps included.
 fn osd_string(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -1868,28 +1873,122 @@ fn osd_string(value: &Value) -> String {
                     .and_then(|number| i64::try_from(number).ok())
             })
             .map_or_else(
-                || {
-                    number
-                        .as_f64()
-                        .map_or_else(String::new, |number| number.to_string())
-                },
+                || number.as_f64().map_or_else(String::new, dotnet_real_string),
                 |number| number.to_string(),
             ),
         _ => String::new(),
     }
 }
 
+/// The spelling the pin's `AsString` answers for a Real member, probed on
+/// the shipped OSD package across the exponent range: the shortest
+/// round-trip digits — the same digits Rust's own formatting answers — in
+/// fixed notation for decimal exponents -4 through 16 (`1e16` answers
+/// `10000000000000000`, `0.0001` the text) and an `e+xx`/`e-xx` form below
+/// that (`1e20` answers `1e+20`, `0.00001` the text `1e-05`): a lowercase
+/// `e`, an explicit sign, at least two exponent digits and no trailing `.0`
+/// on the mantissa. `-0.0` keeps its sign; an integral float answers the
+/// integer text.
+fn dotnet_real_string(number: f64) -> String {
+    if number == 0.0 {
+        return if number.is_sign_negative() {
+            "-0".to_string()
+        } else {
+            "0".to_string()
+        };
+    }
+    let form = format!("{:e}", number.abs());
+    // Rust's exponent form always carries the `e` and the digits, so the
+    // fallbacks are unreachable; they answer the fixed notation rather than
+    // panic on an input the probe never showed.
+    let (mantissa, exponent) = match form.split_once('e') {
+        Some(pair) => pair,
+        None => return number.to_string(),
+    };
+    let exponent: i32 = match exponent.parse() {
+        Ok(value) => value,
+        Err(_) => return number.to_string(),
+    };
+    if (-4..=16).contains(&exponent) {
+        // Rust's Display answers fixed notation with the same shortest
+        // round-trip digits inside the range the probe settled.
+        return number.to_string();
+    }
+    let sign = if number.is_sign_negative() { "-" } else { "" };
+    let mark = if exponent < 0 { "-" } else { "+" };
+    format!("{sign}{mantissa}e{mark}{:02}", exponent.abs())
+}
+
 /// `OSD.AsReal` over one answer member: the number; a boolean member `1` or
-/// `0`; a string member its parsed text, and `0` for a part that does not
-/// parse — the parse answers `0` rather than throwing; and `0` for every
-/// other form, the `Unknown` OSD, arrays and maps included.
+/// `0`; a string member the number its text parses to under the package's
+/// probed rules ([`dotnet_number_parse`]), the `Infinity` words included and
+/// `0` for everything the parse refuses — the parse answers `0` rather than
+/// throwing; and `0` for every other form, the `Unknown` OSD, arrays and
+/// maps included.
 fn osd_real(value: Option<&Value>) -> f32 {
     match value {
         Some(Value::Number(number)) => number.as_f64().map_or(0.0, |number| number as f32),
         Some(Value::Bool(flag)) => f32::from(u8::from(*flag)),
-        Some(Value::String(text)) => text.parse::<f64>().map_or(0.0, |parsed| parsed as f32),
+        Some(Value::String(text)) => {
+            // The `Infinity` words are the package's own, and only its parse
+            // answers them: the version branch's `float.Parse` throws on the
+            // word under its provider, so the words live here and not in the
+            // shared grammar.
+            match text
+                .trim_matches(|c: char| c.is_ascii_whitespace())
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "infinity" | "+infinity" => return f32::INFINITY,
+                "-infinity" => return f32::NEG_INFINITY,
+                _ => {}
+            }
+            dotnet_number_parse(text).unwrap_or(0.0) as f32
+        }
         _ => 0.0,
     }
+}
+
+/// The grammar the pin's two parses share, probed on the shipped OSD
+/// package's `AsReal` and on .NET 10's `float.Parse` under the connector's
+/// fixed en-US provider (`Culture.cs`'s `new CultureInfo("en-US", false)`,
+/// installed by `SetCurrentCulture` at 302): ASCII whitespace trimmed —
+/// Unicode whitespace is not — `,` separators dropped without group
+/// validation (`10,00` answers 1000), one optional sign, a leading or
+/// trailing `.` allowed, and an `e`/`E` exponent with sign and digits. The
+/// `NaN` word answers `NaN` for both; the `Infinity` words answer the
+/// package's parse only and are [`osd_real`]'s own. `None` is what the
+/// version branch's `float.Parse` throws on — and what `AsReal` answers
+/// `0` for.
+fn dotnet_number_parse(text: &str) -> Option<f64> {
+    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.eq_ignore_ascii_case("nan") {
+        return Some(f64::NAN);
+    }
+    let cleaned: String = trimmed.chars().filter(|&c| c != ',').collect();
+    // A run with no digit in it parses to nothing the pin accepts either,
+    // and a `.` must be followed by a digit or end the mantissa: `.e5`
+    // throws in both the package's parse and `float.Parse`, where the
+    // normalization below would otherwise hand Rust `0.e5` and it answers
+    // 0.
+    if !cleaned.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(dot) = cleaned.find('.') {
+        let rest = &cleaned[dot + 1..];
+        if !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let mut normalized = String::new();
+    if cleaned.starts_with('.') {
+        normalized.push('0');
+    }
+    normalized.push_str(&cleaned);
+    if normalized.ends_with('.') {
+        normalized.push('0');
+    }
+    normalized.parse::<f64>().ok()
 }
 
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -2244,5 +2343,131 @@ mod tests {
             limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
             before + 1
         );
+    }
+
+    /// The probe table of the pin's OSD package: the `AsString` spelling of
+    /// Real members — fixed notation for decimal exponents -4 through 16,
+    /// `e+xx`/`e-xx` below that, `-0` keeping its sign — and the reader
+    /// that feeds it.
+    #[test]
+    fn the_real_spelling_is_the_probed_one_across_the_exponent_range() {
+        for (number, text) in [
+            (0.0, "0"),
+            (-0.0, "-0"),
+            (1.0, "1"),
+            (-1.0, "-1"),
+            (0.5, "0.5"),
+            (1.5, "1.5"),
+            (-2.5, "-2.5"),
+            (0.1, "0.1"),
+            (0.3, "0.3"),
+            (0.0001, "0.0001"),
+            (1e-5, "1e-05"),
+            (1e-6, "1e-06"),
+            (1e-7, "1e-07"),
+            (1e-300, "1e-300"),
+            (5e-324, "5e-324"),
+            (1e14, "100000000000000"),
+            (1e15, "1000000000000000"),
+            (1e16, "10000000000000000"),
+            (1e17, "1e+17"),
+            (1e20, "1e+20"),
+            (f64::MAX, "1.7976931348623157e+308"),
+            (123456789012345.0, "123456789012345"),
+            (1234567890123456.0, "1234567890123456"),
+            (12345678901234567.0, "12345678901234568"),
+            (0.1 + 0.2, "0.30000000000000004"),
+            (9.999999999999999e-5, "9.999999999999999e-05"),
+            (-1e20, "-1e+20"),
+            (1e100, "1e+100"),
+            (1e-100, "1e-100"),
+            (1.5e-300, "1.5e-300"),
+            (-5e-324, "-5e-324"),
+            (12345.6789, "12345.6789"),
+        ] {
+            assert_eq!(dotnet_real_string(number), text, "the spelling of {number}");
+        }
+        // The reader that feeds it: JSON number members, both arms.
+        let member = |text: &str| serde_json::from_str::<Value>(text).expect("the number member");
+        assert_eq!(osd_string(&member("1e20")), "1e+20");
+        assert_eq!(osd_string(&member("-0.0")), "-0");
+        assert_eq!(osd_string(&member("0.00001")), "1e-05");
+        assert_eq!(osd_string(&member("3")), "3");
+    }
+
+    /// The probe tables of the two parses: the shared grammar, the `NaN`
+    /// word both answer, the `Infinity` words only the package's parse
+    /// answers, and the refusals both make — `AsReal` with `0` (through
+    /// [`osd_real`]) and the version branch's `float.Parse` with a throw
+    /// (through [`dotnet_number_parse`]'s `None`).
+    #[test]
+    fn the_number_parse_answers_the_probed_grammars() {
+        for (text, parsed) in [
+            (" 1.5", 1.5),
+            ("1.5 ", 1.5),
+            ("\t1.5\n", 1.5),
+            ("+1.5", 1.5),
+            ("1e20", 1e20),
+            ("1E+20", 1e20),
+            ("1E-05", 1e-5),
+            ("1,000", 1000.0),
+            ("1,00", 100.0),
+            ("10,00", 1000.0),
+            ("1,000,000", 1000000.0),
+            ("1,000.5", 1000.5),
+            (" .5", 0.5),
+            ("5.", 5.0),
+            ("-.5", -0.5),
+            ("1.5e+3", 1500.0),
+            ("1.5E3", 1500.0),
+            ("  +1.5  ", 1.5),
+            ("1e40", 1e40),
+            ("0.3", 0.3),
+            ("5", 5.0),
+        ] {
+            assert_eq!(
+                dotnet_number_parse(text),
+                Some(parsed),
+                "the parse of [{text}]"
+            );
+        }
+        for text in [
+            "",
+            "   ",
+            "1.5.0",
+            "0x10",
+            "1.5e",
+            ".e5",
+            "1_000",
+            "1 000",
+            "1.2.3",
+            "--1",
+            "++1",
+            "\u{a0}1.5",
+            "\u{3000}1.5",
+            "iNf",
+            "inf",
+            "Infinity",
+        ] {
+            assert_eq!(dotnet_number_parse(text), None, "[{text}] must not parse");
+        }
+        assert!(dotnet_number_parse("NaN").is_some_and(|parsed| parsed.is_nan()));
+        assert!(dotnet_number_parse("nan").is_some_and(|parsed| parsed.is_nan()));
+
+        // The package's own parse answers the Infinity words and `0` for
+        // the refusals; `osd_real` is its port.
+        let member = |text: &str| {
+            serde_json::from_str::<Value>(&format!("\"{text}\"")).expect("the string member")
+        };
+        assert!(osd_real(Some(&member("Infinity"))).is_infinite());
+        assert!(osd_real(Some(&member("+Infinity"))).is_infinite());
+        let negative = osd_real(Some(&member("-Infinity")));
+        assert!(negative.is_infinite() && negative.is_sign_negative());
+        assert!(osd_real(Some(&member("nan"))).is_nan());
+        assert!(osd_real(Some(&member("-0"))).is_sign_negative());
+        assert_eq!(osd_real(Some(&member("iNf"))), 0.0);
+        assert_eq!(osd_real(Some(&member("1.5.0"))), 0.0);
+        assert_eq!(osd_real(Some(&member(".e5"))), 0.0);
+        assert_eq!(osd_real(Some(&member("\u{a0}1.5"))), 0.0);
     }
 }

@@ -1234,7 +1234,7 @@ impl LLLoginService {
             // 999: a null list is nothing to walk.
             if let Some(fallbacks) = fallbacks {
                 for region in fallbacks {
-                    // docs/limits/login.launch-attempts: the pin walks the
+                    // docs/LIMITS.md's login.launch-attempts: the pin walks the
                     // list uncapped; Ferroan stops at the bound and reports.
                     if !budget.spend() {
                         budget.report_stop();
@@ -2839,7 +2839,7 @@ mod tests {
         assert_eq!(launch.sends().len(), 3);
     }
 
-    /// The attempts bound (`docs/limits/login.launch-attempts`): the pin
+    /// The attempts bound (`docs/LIMITS.md`'s `login.launch-attempts`): the pin
     /// walks the grid's fallback list uncapped; Ferroan stops at eight
     /// `LaunchAgentDirectly` attempts in total, answers the last attempt's
     /// reason the way the pin's exhausted loop does, and reports the stop.
