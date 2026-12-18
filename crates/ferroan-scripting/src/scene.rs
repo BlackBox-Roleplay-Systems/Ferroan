@@ -289,23 +289,28 @@ pub struct SceneCall {
     pub args: SceneArgs,
 }
 
-/// What the bridge answered: a value, a value with the pause and the shout
+/// What the bridge answered: a value, a value with the pause or the shout
 /// the pin's body runs inside the call, or a refusal whose text stops the
 /// script the way the pin's kill stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
     Value(SceneValue),
-    /// The frame's answer with the call's own pause and error shout (Q375's
-    /// notecard reads): `value` the call returns, `sleep_ms` the milliseconds
-    /// the pin's `ScriptSleep` leaves on the script — which replaces the
-    /// wake, so the engine sets the sleep the way `format_invoke`'s answer
-    /// sets it, and zero leaves the script alone — and `shout` the DEBUG_CHANNEL
-    /// text the pin's `ShoutError` runs inside the call, already cut to the
-    /// chat's 1024 bytes with the `"Script error: "` prefix (the pin cuts the
-    /// whole line, `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the
-    /// shout first, protected, sets the sleep, then pushes `value` — the
-    /// order the pin's bodies run in. A value without either rides
+    /// The frame's answer with the call's own pause and error shout: `value`
+    /// the call returns, `sleep_ms` the milliseconds the pin's `ScriptSleep`
+    /// leaves on the script — which replaces the wake, so the engine sets the
+    /// sleep the way `format_invoke`'s answer sets it, and zero leaves the
+    /// script alone — and `shout` the DEBUG_CHANNEL text the pin's
+    /// `ShoutError` runs inside the call, already cut to the chat's 1024
+    /// bytes with the `"Script error: "` prefix (the pin cuts the whole line,
+    /// `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the shout first,
+    /// protected, sets the sleep, then pushes `value` — the order the pin's
+    /// bodies run in. Q375's notecard reads are the shape that carries the
+    /// pause; Q432d's inventory reads (Q557's and Q558's
+    /// `iwGetLinkInventory*`) the shape that carries the shout alone — the
+    /// shout names the item the selection has no, the answer the zero key or
+    /// the empty text, and `sleep_ms` zero, the shout's own 15 ms chat
+    /// throttle not modelled here. A value without either rides
     /// [`SceneAnswer::Value`]; every answer this variant carries admits the
     /// kind its marker names, as [`SceneAnswer::Value`] does. The sleep
     /// suspends the handler where the pin's does — the engine's interrupt
