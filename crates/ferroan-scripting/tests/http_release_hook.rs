@@ -24,7 +24,7 @@
 //! (`LSLSystemAPI.cs` 691-697), before the queue clears and the fresh
 //! `state_entry` runs (`ResetNow`, `PhloxExecutionScheduler.cs` 841-902).
 //!
-//! Five runs, each on a fresh thread with its own hook recording:
+//! Six runs, each on a fresh thread with its own hook recording:
 //!
 //! 1. a chat-driven `llResetScript` fires the hook once, with the part's
 //!    local id and the item, and the fresh `state_entry` runs after it;
@@ -37,7 +37,10 @@
 //!    kill notes ride;
 //! 5. a session started without a part local fires nothing at its reset —
 //!    the double `entry` says prove the reset ran, so the empty recording
-//!    is the local gate, not an unreset session.
+//!    is the local gate, not an unreset session;
+//! 6. a session started through the document entry fires the hook with the
+//!    same pair — the second entry that carries a part local, and the only
+//!    witness that arm's plumbing has.
 //!
 //! The hook's arguments are what the door needs (`RemoveEvents(m_localID,
 //! m_itemID, …)`'s shape); the release itself is the door's, and the
@@ -183,11 +186,32 @@ struct Session {
 }
 
 impl Session {
-    /// The run's start: a fresh thread, the hook installed with its
-    /// recording, the frozen clock, and the session region-started with
-    /// `local` — the part local the frame resolves at the admission and the
-    /// reset's release hands to the door.
+    /// The ordinary region start, as runs 1 to 5 carry it.
     fn start(source: &str, tag: u128, local: Option<u32>) -> Session {
+        Self::begin(source, tag, local, None)
+    }
+
+    /// The document start, as run 6 carries it: the entry the region's restore
+    /// and document paths run, which carries the part local into the held
+    /// session through its own plumbing. One harness with `start`, so the two
+    /// runs cannot drift apart and the difference stays exactly the entry the
+    /// command goes through.
+    ///
+    /// The document is empty, so the read refuses it and the start falls back
+    /// to the fresh default state like every other document failure does. The
+    /// run's witness is the local that arm stores in the held session, not the
+    /// document's parse, and the fallback is the documented behaviour of an
+    /// unreadable one.
+    fn start_document(source: &str, tag: u128, local: Option<u32>) -> Session {
+        Self::begin(source, tag, local, Some(b""))
+    }
+
+    /// The run's start: a fresh thread, the hook installed with its
+    /// recording, the frozen clock, and the session started with
+    /// `local` — the part local the frame resolves at the admission and the
+    /// reset's release hands to the door. `document` is `None` for the
+    /// ordinary region start and `Some` for the document start.
+    fn begin(source: &str, tag: u128, local: Option<u32>, document: Option<&[u8]>) -> Session {
         let thread = ScriptThread::start().unwrap();
         let (tx, rx) = mpsc::channel::<RegionNote>();
         let sink: RegionSink = Box::new(move |note| {
@@ -205,25 +229,45 @@ impl Session {
         let item = Uuid::from_u128(tag);
         let asset = Uuid::from_u128(tag.wrapping_add(0x0090_0000));
         let (dtx, drx) = mpsc::channel::<Result<(), String>>();
-        thread
-            .region_start_async(
-                item,
-                asset,
-                source.as_bytes(),
-                CHANGED_REGION_START,
-                true,
-                0,
-                true,
-                sink,
-                routing(),
-                None,
-                local,
-                None,
-                Box::new(move |result| {
-                    let _ = dtx.send(result.map(|_| ()).map_err(|e| format!("{e:?}")));
-                }),
-            )
-            .unwrap();
+        match document {
+            None => thread
+                .region_start_async(
+                    item,
+                    asset,
+                    source.as_bytes(),
+                    CHANGED_REGION_START,
+                    true,
+                    0,
+                    true,
+                    sink,
+                    routing(),
+                    None,
+                    local,
+                    None,
+                    Box::new(move |result| {
+                        let _ = dtx.send(result.map(|_| ()).map_err(|e| format!("{e:?}")));
+                    }),
+                )
+                .unwrap(),
+            Some(document) => thread
+                .region_start_document_async(
+                    item,
+                    asset,
+                    source.as_bytes(),
+                    document,
+                    CHANGED_REGION_START,
+                    true,
+                    sink,
+                    routing(),
+                    None,
+                    local,
+                    None,
+                    Box::new(move |result| {
+                        let _ = dtx.send(result.map(|_| ()).map_err(|e| format!("{e:?}")));
+                    }),
+                )
+                .unwrap(),
+        };
         let mut session = Session {
             thread,
             notes: rx,
@@ -482,6 +526,41 @@ fn a_session_without_a_part_local_releases_nothing_at_its_reset() {
         session.fired().is_empty(),
         "a reset without a part local fired the hook: {:?}",
         session.fired()
+    );
+    session.stop();
+}
+
+/// 6. The document start's reset fires the hook too, with the same
+///    `(local, item)` pair the ordinary start's does. This is the run the
+///    document arm's own claim needed: `region_start_document_async` carries
+///    the part local into the held session on its own plumbing, and without a
+///    run here that plumbing has no witness — dropping the `local,` from the
+///    document arm's `RegionHeld` literal, or the argument that feeds it,
+///    leaves runs 1 to 5 green because every one of them starts through
+///    `region_start_async`. The empty document refuses its read and the start
+///    falls back to the fresh default state, so the double `entry` says carry
+///    the same weight they do in run 1: the reset ran and the release ran
+///    with it.
+#[test]
+fn a_document_started_reset_fires_the_hook_with_the_part_local() {
+    let mut session = Session::start_document(RESET_SCRIPT, 0x372_0035, Some(9));
+    assert!(
+        session.start_result().is_ok(),
+        "the document start was refused"
+    );
+    session.drive("d:reset");
+    session.settle();
+    assert_eq!(
+        session.fired(),
+        vec![(9, session.item)],
+        "the document start's reset did not fire the hook once with (9, item): {:?}",
+        session.fired()
+    );
+    assert_eq!(
+        session.said_count("entry"),
+        2,
+        "the reset did not run a fresh state_entry: {:?}",
+        session.said
     );
     session.stop();
 }
