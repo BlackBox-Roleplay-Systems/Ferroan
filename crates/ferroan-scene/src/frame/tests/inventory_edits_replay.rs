@@ -51,6 +51,8 @@ const EDITS_NOTECARD_ITEM: u128 = 0x4480_00b2;
 const EDITS_LANDMARK_ITEM: u128 = 0x4480_00b5;
 const EDITS_LANDMARK_ASSET: u128 = 0x4480_00a5;
 const EDITS_MASK_ITEM: u128 = 0x4480_00b6;
+const EDITS_CHILD_MASK_ITEM: u128 = 0x4480_00b7;
+const EDITS_CHILD_CARD_ITEM: u128 = 0x4480_00b8;
 /// A part the region does not resolve, the null host's shape.
 const EDITS_GONE: u128 = 0x4480_0fff;
 
@@ -154,15 +156,34 @@ fn edits_part() -> crate::objects::ObjectPart {
 }
 
 /// The linkset's second prim, so a group's root and a call's part can be told
-/// apart. It carries no items, because none of this row's four bodies reads the
-/// calling part's inventory through it, and `link_num = 2` so the root is the
-/// group's first part the way the pin's own groups are.
+/// apart, and carrying two items of its own so the **calling part's** inventory
+/// can be told apart from the root's. `llRemoveInventory` walks
+/// `m_host.TaskInventory` (`LSLSystemAPI.cs` 5677) and `llSetInventoryPermMask`
+/// reads `m_host.Inventory.GetInventoryItem` (5530), both the calling part's,
+/// while `llAllowInventoryDrop` writes `RootPart` (5695); `link_num = 2` so the
+/// root is the group's first part the way the pin's own groups are.
 fn edits_child_part() -> crate::objects::ObjectPart {
     let mut part = crate::xml::blank_part();
     part.uuid = Uuid::from_u128(EDITS_CHILD);
     part.link_num = 2;
     part.name = "Child".to_owned();
     part.owner_id = owner_uuid();
+    part.items = vec![
+        item(
+            EDITS_CHILD_MASK_ITEM,
+            EDITS_SCRIPT_ASSET,
+            "Q448ChildMask",
+            0,
+            0,
+        ),
+        item(
+            EDITS_CHILD_CARD_ITEM,
+            EDITS_SCRIPT_ASSET,
+            "Q448ChildCard",
+            ASSET_NOTECARD,
+            INV_NOTECARD,
+        ),
+    ];
     part
 }
 
@@ -241,9 +262,15 @@ fn edits_part_of(frame: &TerrainFrame, part: Uuid) -> crate::objects::ObjectPart
         .expect("the part is not live")
 }
 
-/// The prim's item names, in the order the part holds them.
+/// The root prim's item names, in the order the part holds them.
 fn edits_names(frame: &TerrainFrame) -> Vec<String> {
-    edits_stored(frame)
+    edits_names_of(frame, part_uuid())
+}
+
+/// The item names of whichever part a uuid names, in the order the part holds
+/// them — the linkset cases' read of the child's own inventory.
+fn edits_names_of(frame: &TerrainFrame, part: Uuid) -> Vec<String> {
+    edits_part_of(frame, part)
         .items
         .iter()
         .map(|row| row.name.clone())
@@ -344,9 +371,17 @@ fn edits_call_without_item(
 /// Q447's `llGetInventoryPermMask` read of one item's category word: the
 /// getter the row's own writes are read back through.
 fn edits_mask(frame: &TerrainFrame, name: &str, index: i32) -> u32 {
-    let answer = edits_call(
+    edits_mask_of(frame, part_uuid(), name, index)
+}
+
+/// The same read of one item on whichever part a uuid names. The getter walks
+/// the calling part's own inventory, as the pin's does, so reading the child's
+/// word means addressing the call at the child.
+fn edits_mask_of(frame: &TerrainFrame, part: Uuid, name: &str, index: i32) -> u32 {
+    let answer = edits_call_from(
         frame,
         SCENE_GET_INVENTORY_PERM_MASK,
+        part,
         SceneArgs {
             texts: vec![name.as_bytes().to_vec()],
             ints: vec![index],
@@ -361,12 +396,17 @@ fn edits_mask(frame: &TerrainFrame, name: &str, index: i32) -> u32 {
 
 /// The five category words of one item, in the pin's mask order.
 fn edits_masks(frame: &TerrainFrame, name: &str) -> [u32; 5] {
+    edits_masks_of(frame, part_uuid(), name)
+}
+
+/// The same five words of one item on whichever part a uuid names.
+fn edits_masks_of(frame: &TerrainFrame, part: Uuid, name: &str) -> [u32; 5] {
     [
-        edits_mask(frame, name, 0),
-        edits_mask(frame, name, 1),
-        edits_mask(frame, name, 2),
-        edits_mask(frame, name, 3),
-        edits_mask(frame, name, 4),
+        edits_mask_of(frame, part, name, 0),
+        edits_mask_of(frame, part, name, 1),
+        edits_mask_of(frame, part, name, 2),
+        edits_mask_of(frame, part, name, 3),
+        edits_mask_of(frame, part, name, 4),
     ]
 }
 
@@ -576,11 +616,11 @@ fn any_nonzero_integer_allows_the_drop() {
 /// The rule the one-prim frames cannot witness: the flag goes on the linkset's
 /// **root** and not on the part the call came from. The pin resolves the group
 /// (`m_host?.ParentGroup`, 5694) and then writes `RootPart.AllowedDrop` (5695),
-/// and `root_local` reads the group's first part (`stored_scene.rs` 4085-4099).
-/// Every other frame here holds one prim, where the calling part *is* the root
-/// and a setter that wrote the part it was called on would pass; this one holds
-/// a root and a child, addresses the call at the child, and requires the root's
-/// field and flags bit to move while the child's do not.
+/// and `root_local` reads the group's first part (`stored_scene.rs` 4085-4100).
+/// Most frames here hold one prim, where the calling part *is* the root and a
+/// setter that wrote the part it was called on would pass; this one and the two
+/// below it hold a root and a child, address the call at the child, and require
+/// the root's field and flags bit to move while the child's do not.
 #[test]
 fn the_drop_flag_goes_on_the_root_and_not_on_the_calling_child() {
     let root = part_uuid();
@@ -620,6 +660,90 @@ fn the_drop_flag_goes_on_the_root_and_not_on_the_calling_child() {
         child_after.flags & FLAG_ALLOW_DROP,
         0,
         "and not the child's bit either"
+    );
+}
+
+/// The mirror of the case above, and the rule the row's other two inventory
+/// bodies carry: the removal and the mask setter address the **calling part's**
+/// inventory and not the linkset's root's — `m_host.TaskInventory` at
+/// `LSLSystemAPI.cs` 5677 and `m_host.Inventory.GetInventoryItem` at 5530, where
+/// `llAllowInventoryDrop` writes `RootPart` at 5695. In a one-prim frame the
+/// calling part *is* the root, so a removal addressed at the group's root would
+/// leave the suite green; here the group holds a root carrying the row's four
+/// items and a child carrying two of its own, the call is addressed at the child,
+/// and the child's item goes while the root's four stay. `scene_remove_inventory`
+/// resolves the part through `inventory_part` and removes through
+/// `remove_task_items(local_id, …)` on the calling part's own local id, which is
+/// the part `Changed.INVENTORY` is posted on too.
+#[test]
+fn the_removal_takes_the_calling_child_s_item_and_leaves_the_root_s() {
+    let child = Uuid::from_u128(EDITS_CHILD);
+    let frame = edits_group_frame(vec![edits_part(), edits_child_part()], false, false);
+
+    let root_before = edits_names(&frame);
+    assert_eq!(
+        edits_names_of(&frame, child),
+        vec!["Q448ChildMask".to_owned(), "Q448ChildCard".to_owned()],
+        "the child carries two items of its own"
+    );
+    assert_eq!(root_before.len(), 4, "the root carries the row's four");
+
+    let answer = edits_call_from(
+        &frame,
+        SCENE_REMOVE_INVENTORY,
+        child,
+        text_args("Q448ChildCard"),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+
+    assert_eq!(
+        edits_names_of(&frame, child),
+        vec!["Q448ChildMask".to_owned()],
+        "the calling child's own item must go"
+    );
+    assert_eq!(
+        edits_names(&frame),
+        root_before,
+        "the root's four items must stay: the pin walks m_host.TaskInventory and not the group's"
+    );
+}
+
+/// The same rule on the mask setter, and the reason the read-back is addressed at
+/// the child too: `llGetInventoryPermMask` walks the calling part's own inventory
+/// as well, so reading the child's word from the root would look for the child's
+/// item name in the root's inventory, miss, and prove nothing. The write moves
+/// the child's own item's words and leaves the root's item's five alone, and the
+/// child's other item stays — the setter writes one item's one category.
+#[test]
+fn the_mask_write_moves_the_calling_child_s_word_and_leaves_the_root_s() {
+    let child = Uuid::from_u128(EDITS_CHILD);
+    let frame = edits_group_frame(vec![edits_part(), edits_child_part()], true, true);
+
+    let root_before = edits_masks(&frame, "Q448Mask");
+    let child_before = edits_masks_of(&frame, child, "Q448ChildMask");
+
+    let answer = edits_call_from(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        child,
+        text_two_ints("Q448ChildMask", &[0, ferroan_types::PERM_MODIFY as i32]),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+
+    assert_ne!(
+        edits_masks_of(&frame, child, "Q448ChildMask"),
+        child_before,
+        "the calling child's own item's words must move"
+    );
+    assert_eq!(
+        edits_masks(&frame, "Q448Mask"),
+        root_before,
+        "the root's item's five words must not move"
+    );
+    assert_eq!(
+        edits_names_of(&frame, child),
+        vec!["Q448ChildMask".to_owned(), "Q448ChildCard".to_owned()],
+        "the mask write removes no item"
     );
 }
 
