@@ -156,9 +156,11 @@ pub enum PrimFlagEdit {
     /// detect standing under a phantom write and phantom standing under a
     /// volume-detect group (`UpdatePrimFlags` 4943-4949 forces one with the
     /// other, and clears it when volume detect goes off). The addressed part
-    /// selects the group only, the group call being the object's; the
-    /// keyframe stop `ScriptSetPhysicsStatus` runs when it turns physics on
-    /// stays on the keyframed-motion row (docs/found/Q469.md). Not a viewer
+    /// selects the group only, the group call being the object's; the keyframe
+    /// stop and clear `ScriptSetPhysicsStatus` runs when it turns physics on
+    /// (`SceneObjectGroup.cs` 3603-3607) is not carried here, and
+    /// [D-Q469-a-physics-on-does-not-stop-the-keyframe-motion](../../../docs/decisions/D-Q469-a-physics-on-does-not-stop-the-keyframe-motion.md)
+    /// records the divergence and what landing it would cost. Not a viewer
     /// packet: the viewer's flag packet carries no physics or phantom bit of
     /// its own here.
     ScriptStatusFlags {
@@ -704,10 +706,15 @@ pub(crate) fn visible_flags(root: &ObjectPart, children: &[ObjectPart], agent: u
 
 /// `SceneObjectPart.GetEffectiveObjectFlags` (`SceneObjectPart.cs` 2645-2651):
 /// the part's stored word beside the empty-inventory bit, which is what
-/// `llGetStatus`'s three flag arms read (`LSLSystemAPI.cs` 2521, 2523, 2525 -
-/// Q469). The pin ORs `m_localFlags` in beside `m_flags`; that field is filled
-/// by the object-flag update at 5483, a path this row does not carry, so the
-/// stored word stands alone here and `docs/found/Q469.md` records it.
+/// `llGetStatus`'s three flag arms read - the word at `LSLSystemAPI.cs` 2521 and
+/// the three arms at 2525, 2527 and 2529, Q469. The pin ORs `m_localFlags` in
+/// beside `m_flags` at 2647; the field is declared at 561 and filled by
+/// `aggregateScriptEvents` at 5483 with exactly three bits - `Touch` at 5470,
+/// `Money` at 5475 and `AllowInventoryDrop` at 5480 - and none of the three is
+/// one of the bits the getter's arms read, so no recorded answer moves. The
+/// stored word stands alone here and
+/// [D-Q469-the-effective-flags-word-omits-m-local-flags](../../../docs/decisions/D-Q469-the-effective-flags-word-omits-m-local-flags.md)
+/// records the omission and the readers of the word that would feel it.
 pub(crate) fn effective_object_flags(part: &ObjectPart) -> u32 {
     let mut flags = part.flags;
     if part.items.is_empty() {

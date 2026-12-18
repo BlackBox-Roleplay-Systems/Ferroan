@@ -2766,7 +2766,9 @@ pub(crate) struct PartFlagState {
 /// only: the production door - the started and ended colliders a physics
 /// update keeps between frames - is P5.47b's and P4.G26.8's, and this row's
 /// seam runs the filter and the routing the recording drives over the records
-/// its caller supplies (`docs/found/Q469.md`).
+/// its caller supplies, which
+/// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md)
+/// records piece by piece.
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CollisionNotify {
@@ -8509,7 +8511,9 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
 /// before it consults `PassCollisions` (2941-2950), so a destination carrying
 /// no handler for the event is asked past and the root still gets its own
 /// event; every script the Q469 recording drives carries one, so the seam
-/// follows the plain order and `docs/found/Q469.md` records the difference.
+/// follows the plain order, and
+/// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md)
+/// records the difference beside the other seven.
 #[cfg(test)]
 fn collision_notifies(
     scene: &Scene,
@@ -25590,24 +25594,39 @@ impl Scene {
     // 2518-2546 (`llGetStatus`), 2628-2639 (`llGetPhysicsMaterial`),
     // 2641-2648 (`llSetPhysicsMaterial`), 11338-11347 (`llCollisionFilter`),
     // 11354-11357 (`llPassCollisions`) and 11359-11365 (`llVolumeDetect`) at
-    // Pin10 7dbaf74dd6, over `SceneObjectGroup.cs` 3601-3624 (the three script
-    // flag setters) and 6212-6262 (`SetAxisRotation`, `GetAxisRotation`), and
+    // Pin10 7dbaf74dd6, over `SceneObjectGroup.cs` 3601-3624 - the script flag
+    // setters `ScriptSetPhysicsStatus` 3601-3609, `ScriptSetPhantomStatus`
+    // 3616-3619 and `ScriptSetVolumeDetect` 3621-3624, beside
+    // `ScriptSetTemporaryStatus` 3611-3614, which no `STATUS_*` word reaches -
+    // and 6212-6262 (`SetAxisRotation`, `GetAxisRotation`), and
     // `SceneObjectPart.cs` 226, 737-750, 2595-2651, 2787-2815 and
     // 3781-3789. The `STATUS_*` words are `SlConst.cs` 396-406. None of the
     // seven opens with an `OsslCheck` and none checks a permission: they are
     // LSL, not OSSL, and the bodies touch the part's own fields, as
     // `llSetScale` does.
     //
-    // What the pin does beside these seven that Ferroan does not carry is
-    // recorded in `docs/found/Q469.md`: the `PhySleep` after each status bit
-    // and after a material write, `SetObjectPhysics`' refusal of a physics-on
-    // whose part is over `World.m_maxPhys` (2504-2516, the capacity row D147
-    // owns), the keyframe stop `ScriptSetPhysicsStatus` runs on a physics-on,
-    // the group's `DieAtVoidEdge` the die-at-edge read ORs with the root's bit,
-    // the `StatusSandboxPos` snapshot, the physics-actor pushes the material
-    // setters make, and `llVolumeDetect`'s `MiscAttributes` write with its
-    // `OnScriptInjected` replay (909-933) - the sensor row already answers a
-    // restored repeater with the plugin's own list.
+    // What the pin does beside these seven that Ferroan does not carry is each
+    // divergence's own decision entry under `docs/decisions/`, named here so the
+    // record sits beside the code: the `PhySleep` after each status bit and
+    // after a material write, with the physics-actor pushes the material setters
+    // make, D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried;
+    // `SetObjectPhysics`' refusal of a physics-on whose part is over
+    // `World.m_maxPhys` (2504-2516), which D147 leaves with the physics row,
+    // D-Q469-the-physics-size-refusal-is-not-applied; the keyframe stop and
+    // clear `ScriptSetPhysicsStatus` runs on a physics-on (3603-3607),
+    // D-Q469-a-physics-on-does-not-stop-the-keyframe-motion; the group's
+    // `DieAtVoidEdge` the die-at-edge write clears and the read ORs with the
+    // root's bit, D-Q469-the-group-void-edge-flag-is-not-carried; the
+    // `StatusSandboxPos` snapshot,
+    // D-Q469-the-sandbox-position-snapshot-is-not-taken; and `llVolumeDetect`'s
+    // `MiscAttributes` write with its `OnScriptInjected` replay (910-936, the
+    // volume-detect case at 924-926),
+    // D-Q469-volume-detect-keeps-no-script-state-record. Three more sit beside
+    // them: the production collision door's eight pieces,
+    // D-Q469-the-collision-door-is-test-only; the filter's comparison rule,
+    // D-Q469-the-collision-filter-compares-folded-lower-case; and the
+    // effective-flags word the status getter reads,
+    // D-Q469-the-effective-flags-word-omits-m-local-flags.
 
     /// `llSetStatus`'s eleven words, as `SlConst.cs` 396-406 numbers them. The
     /// two grab bits are one property on the pin's side (2477-2478) and one
@@ -25667,8 +25686,12 @@ impl Scene {
         let root = facts.root_local_id;
         if status & Self::STATUS_PHYSICS != 0 {
             // `SetObjectPhysics(group, on)` (2504-2516) refuses an oversized
-            // part and `PhySleep`s after an accepted one; both stay on the
-            // capacity row (D147), so the flag write runs unconditionally.
+            // part and `PhySleep`s after an accepted one. The refusal stays with
+            // the physics row as D147 leaves the scene's own capacity and
+            // `m_maxPhys` cancel, and the sleep with it -
+            // D-Q469-the-physics-size-refusal-is-not-applied and
+            // D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried record
+            // both - so the flag write runs unconditionally and sleeps nothing.
             let phantom = self.root_flag(root, crate::prim_flags::PHANTOM);
             let effect = self
                 .objects
@@ -25772,8 +25795,10 @@ impl Scene {
             return zero;
         };
         let bit = |on: bool| i32::from(on);
-        // The pin reads the three flag arms off `GetEffectiveObjectFlags`,
-        // not off the bare stored word (`LSLSystemAPI.cs` 2521, 2523, 2525).
+        // The pin reads the three flag arms off `GetEffectiveObjectFlags`, not
+        // off the bare stored word: the word at `LSLSystemAPI.cs` 2521 and the
+        // arms at 2525, 2527 and 2529. The word this side builds omits the pin's
+        // `m_localFlags` term, which carries none of the three bits.
         let effective = crate::prim_flags::effective_object_flags(&host);
         let answer = match status {
             Self::STATUS_PHYSICS => bit(effective & crate::prim_flags::PHYSICS != 0),
@@ -25808,7 +25833,9 @@ impl Scene {
     /// The packed pair lands on the calling part through
     /// [`crate::collision_filter::pack`]; the door that consults it and the
     /// seam the recording drives it through are recorded in
-    /// `docs/found/Q469.md`.
+    /// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md),
+    /// and the comparison the consult runs is
+    /// [D-Q469-the-collision-filter-compares-folded-lower-case](../../../docs/decisions/D-Q469-the-collision-filter-compares-folded-lower-case.md).
     fn scene_collision_filter(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -25886,7 +25913,10 @@ impl Scene {
     /// attachment, and the `MiscAttributes` write beside it (11363-11364) has
     /// no counterpart: Ferroan keeps the flag on the part, not in the script's
     /// state, so a reset re-runs the script's own calls instead of replaying
-    /// the record (`LSLSystemAPI.cs` 909-933, `docs/found/Q469.md`).
+    /// the record (`LSLSystemAPI.cs` 910-936, the volume-detect case at
+    /// 924-926), which
+    /// [D-Q469-volume-detect-keeps-no-script-state-record](../../../docs/decisions/D-Q469-volume-detect-keeps-no-script-state-record.md)
+    /// records.
     fn scene_ll_volume_detect(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {

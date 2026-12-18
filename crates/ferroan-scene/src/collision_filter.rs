@@ -18,8 +18,8 @@
 //! colliders a physics update keeps between frames, and the event the region
 //! raises for them - is P5.47b's and P4.G26.8's. `TerrainFrame::script_collision`
 //! (`frame.rs`) runs the consult and the routing the recording drives over the
-//! records its caller supplies, and `docs/found/Q469.md` records what the seam
-//! does not carry.
+//! records its caller supplies, and what the seam does not carry is recorded in
+//! [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md).
 
 #[cfg(test)]
 use uuid::Uuid;
@@ -71,12 +71,19 @@ pub(crate) fn pack(access: bool, name: &str, id: &str) -> (i32, String) {
 /// pin's own compare folds with `objectID.ToString()` - so no parse runs here.
 ///
 /// The case-insensitive comparison is `StringComparison.InvariantCultureIgnoreCase`
-/// on the pin's side. Here both sides go through the crate's recorded
+/// on the pin's side, at all six of its compares (2832, 2834, 2836, 2838, 2840
+/// and 2842), and here both sides go through the crate's recorded
 /// `ToLowerInvariant` fold ([`crate::bot::dotnet_lower_invariant`], D184) and
-/// compare, which is the same answer for every single-code-point mapping the
-/// invariant culture carries and part company only on a fold that expands to
-/// more than one code point (U+00DF against "ss", for one) - a name the
-/// recording and a region's prims do not carry.
+/// compare ordinally. The two rules are not the same rule and do not always
+/// answer alike: measured on 19 pairs on .NET 10.0.15, with this crate's own fold
+/// copied out and run over the same pairs, the pin's comparison alone calls four
+/// equal - the three sigma forms U+03A3, U+03C2 and U+03C3 as one family, the
+/// micro sign U+00B5 against the Greek mu U+03BC, and the ligature U+FB01
+/// against "fi" - and the fold alone calls none equal. The divergence is the
+/// comparison's own folding and not an expanding lowercase, which this fold never
+/// performs: sharp s against "ss" answers false on both rules. [D-Q469-the-collision-filter-compares-folded-lower-case](../../../docs/decisions/D-Q469-the-collision-filter-compares-folded-lower-case.md)
+/// carries the measurement and the pair list; the recording is ASCII throughout,
+/// so no case reaches it.
 ///
 /// The production door that consults it - the started and ended colliders a
 /// physics update keeps between frames - is P5.47b's and P4.G26.8's, so until

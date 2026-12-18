@@ -1869,10 +1869,13 @@ pub(crate) enum ScriptFieldEdit {
     BlockGrab { on: bool },
     /// `llSetStatus`'s `STATUS_DIE_AT_EDGE` bit (Q469), as `SetDieAtEdge`
     /// (`SceneObjectPart.cs` 3781-3789) writes it: the ROOT part's field, and
-    /// the group's `DieAtVoidEdge` cleared when the bit goes off. Ferroan's
-    /// group carries no `DieAtVoidEdge` - the region's edge machinery is not
-    /// this row's - so the read (`GetDieAtEdge`, 2595-2602) answers the root's
-    /// field alone here (docs/found/Q469.md).
+    /// the group's `DieAtVoidEdge` cleared when the bit goes off (3787-3788).
+    /// Ferroan's group carries no `DieAtVoidEdge` - the region's edge machinery
+    /// is not this row's - so neither half of the pair is carried: the write
+    /// clears nothing, and the read (`GetDieAtEdge`, 2595-2602, whose answer at
+    /// 2601 ORs the group's flag with the root's) answers the root's field
+    /// alone. [D-Q469-the-group-void-edge-flag-is-not-carried](../../../docs/decisions/D-Q469-the-group-void-edge-flag-is-not-carried.md)
+    /// records it; Q450b's row met the same missing field from the rez side.
     DieAtEdge { on: bool },
     /// `llSetStatus`'s `STATUS_RETURN_AT_EDGE` bit (Q469), as
     /// `SetReturnAtEdge` (`SceneObjectPart.cs` 2612-2618) writes the ROOT
@@ -1880,9 +1883,11 @@ pub(crate) enum ScriptFieldEdit {
     ReturnAtEdge { on: bool },
     /// `llSetStatus`'s `STATUS_SANDBOX` bit (Q469), as `SetStatusSandbox`
     /// (`SceneObjectPart.cs` 2620-2626) writes the ROOT part's field and
-    /// snapshots `StatusSandboxPos` from the root's position. The snapshot is
-    /// the sandbox module's and no store carries it, so this row keeps the
-    /// flag alone (docs/found/Q469.md).
+    /// snapshots `StatusSandboxPos` from the root's position (2624). The
+    /// snapshot is the sandbox module's 10 m leash anchor and no store carries
+    /// it, so this row keeps the flag alone and
+    /// [D-Q469-the-sandbox-position-snapshot-is-not-taken](../../../docs/decisions/D-Q469-the-sandbox-position-snapshot-is-not-taken.md)
+    /// records it, with the pin's three readers of the anchor.
     StatusSandbox { on: bool },
     /// `llSetStatus`'s three axis bits (Q469), as
     /// `SceneObjectGroup.SetAxisRotation` (`SceneObjectGroup.cs` 6212-6247)
@@ -1910,7 +1915,11 @@ pub(crate) enum ScriptFieldEdit {
     /// `UpdateExtraPhysics` (`SceneObjectPart.cs` 4902-4922) leave them - the
     /// mask's bits pick the values, the shape holds, and each setter ignores a
     /// value outside its own range without storing it (1978-2068). Every field
-    /// that changes marks the group and schedules one full update.
+    /// that changes marks the group and schedules one full update. Each setter
+    /// pushes the value it stored to the part's `PhysActor` when the part has
+    /// one, and an admitted part has none, so nothing is pushed here;
+    /// [D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried](../../../docs/decisions/D-Q469-the-phy-sleep-and-the-actor-pushes-are-not-carried.md)
+    /// records that and the `PhySleep` the pin runs after an accepted write.
     PhysicsMaterial {
         mask: i32,
         gravity: f32,
