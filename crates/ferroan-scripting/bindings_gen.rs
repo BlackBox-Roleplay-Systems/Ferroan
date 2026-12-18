@@ -1067,7 +1067,12 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
     out.push_str("// here, and the body reads the arity off the wire.\n");
     let entries = lane_entries(files);
     if entries.is_empty() {
-        out.push_str("#define FERROAN_LANE_ENTRIES(L) ((void)(L))\n");
+        // The semicolon is the form's: `register_lane_bindings` in
+        // `executor.cpp` expands the macro as a bare statement with no
+        // semicolon after it, so every form terminates its own replacement —
+        // the list's lines each end in one, and this one has to as well or a
+        // tree with no lane marker does not compile.
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) ((void)(L));\n");
     } else {
         let mut lines: Vec<String> = Vec::new();
         for (table, list) in &entries {

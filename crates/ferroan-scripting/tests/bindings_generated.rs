@@ -1638,9 +1638,19 @@ fn the_lane_generators_emit_the_ids_and_the_registration() {
         );
     }
     let empty = bindings_gen::generate_inc(&[file("nothing.cpp", Vec::new())]);
+    // The no-op macro's semicolon is held here and not only in the generator:
+    // `register_lane_bindings` expands the macro as a bare statement with no
+    // semicolon after it (`executor.cpp`, the include's one expansion), so a
+    // form that does not terminate its own replacement leaves a tree with no
+    // lane marker unable to compile — which is the state this branch exists for,
+    // since the three shipped markers are what keeps the other form alive. The
+    // assertion is the whole line and not a substring, so a form that lost the
+    // semicolon to a later edit fails here.
     assert!(
-        empty.contains("#define FERROAN_LANE_ENTRIES(L) ((void)(L))"),
-        "a scan with no lane marker is not the no-op macro:\n{empty}"
+        empty
+            .lines()
+            .any(|line| line == "#define FERROAN_LANE_ENTRIES(L) ((void)(L));"),
+        "a scan with no lane marker is not a terminated no-op macro:\n{empty}"
     );
 }
 
