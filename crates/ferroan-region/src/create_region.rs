@@ -1002,13 +1002,21 @@ fn parse_ipv4_legacy(text: &str) -> Option<Ipv4Addr> {
 }
 
 /// `Path.GetFullPath` (803, 804): the absolute path with `.` dropped and `..`
-/// resolved lexically, clamped at the root — the probes confirmed `/..` is `/`
-/// and a relative path resolves against the working directory. The Windows
-/// drive and UNC prefix survives the walk: a first port here rebuilt the path
-/// from the root separator alone, which turned `D:\a\b` into `\a\b` and failed
-/// the working-directory join on the windows-latest CI job. One difference
-/// the probes recorded and this does not carry: .NET keeps a single trailing
-/// separator (`/base/` stays `/base/`), which no comparison in this flow reads.
+/// resolved lexically, clamped at the root, and a relative path resolved
+/// against the working directory. The probes recorded `/..` as `/` on the
+/// runtime this host runs, and one difference they recorded that this does not
+/// carry: .NET keeps a single trailing separator (`/base/` stays `/base/`),
+/// which no comparison in this flow reads.
+///
+/// The root is the host's and never a literal. A path with a root but no drive
+/// is not absolute on Windows, so it takes the working directory's drive and
+/// replaces its directory: `Path.GetFullPath("/a/b")` answers `D:\a\b` there
+/// against the current drive and `/a/b` here. A test that spelled the Unix root
+/// into the expectation reddened the windows-latest job, which answered
+/// `D:\a\c.ini` for `/a/b/../c.ini`; the tests below build the root from
+/// `current_dir`'s own first component instead. A first port here rebuilt the
+/// path from the root separator alone, which turned `D:\a\b` into `\a\b` and
+/// failed the same job's working-directory join.
 fn get_full_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -1382,18 +1390,43 @@ mod tests {
         assert!(format_template("a}b", &args).is_err());
     }
 
+    /// The root this host resolves a rooted path against, read with the host's
+    /// own path API: the working directory's drive prefix on Windows, `/`
+    /// elsewhere. `Path.GetFullPath` combines a path that has a root but no
+    /// drive against the current drive, so a rooted expectation has to follow
+    /// the host rather than spell one host's root as a literal. Spelled as text
+    /// the way `get_full_path` spells its own root, because pushing the
+    /// separator onto a bare drive prefix does not sit well on Windows, and
+    /// taken from the same `current_dir` the function joins against, so the two
+    /// agree on the prefix whatever the runner's drive is.
+    fn host_root() -> PathBuf {
+        let cwd = std::env::current_dir().unwrap_or_else(|e| panic!("{e}"));
+        let mut text = match cwd.components().next() {
+            Some(Component::Prefix(prefix)) => prefix.as_os_str().to_os_string(),
+            _ => std::ffi::OsString::new(),
+        };
+        text.push(std::path::MAIN_SEPARATOR_STR);
+        PathBuf::from(text)
+    }
+
     /// `Path.GetFullPath`: lexical normalization, the root clamp and the
-    /// working-directory join the probes recorded.
+    /// working-directory join the probes recorded. Every rooted expectation is
+    /// `host_root` plus the normalized remainder and the relative one is the
+    /// working directory itself, so the test reads the same on all three CI
+    /// hosts; on Windows the first case answers `D:\a\c.ini`, the answer the
+    /// job gave while the expectation was a Unix literal.
     #[test]
     fn the_full_path_resolves_lexically_and_clamps_at_the_root() {
+        let root = host_root();
+        assert!(root.is_absolute(), "the host root has to be a root");
         assert_eq!(
             get_full_path(Path::new("/a/b/../c.ini")),
-            Path::new("/a/c.ini")
+            root.join("a").join("c.ini")
         );
-        assert_eq!(get_full_path(Path::new("/a//b")), Path::new("/a/b"));
-        assert_eq!(get_full_path(Path::new("/a/./b")), Path::new("/a/b"));
-        assert_eq!(get_full_path(Path::new("/..")), Path::new("/"));
-        assert_eq!(get_full_path(Path::new("/base")), Path::new("/base"));
+        assert_eq!(get_full_path(Path::new("/a//b")), root.join("a").join("b"));
+        assert_eq!(get_full_path(Path::new("/a/./b")), root.join("a").join("b"));
+        assert_eq!(get_full_path(Path::new("/..")), root);
+        assert_eq!(get_full_path(Path::new("/base")), root.join("base"));
         let cwd = std::env::current_dir().unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(get_full_path(Path::new("a/b/../..")), cwd);
     }
