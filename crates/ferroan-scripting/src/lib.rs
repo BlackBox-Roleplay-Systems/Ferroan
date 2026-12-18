@@ -202,8 +202,8 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost, LinkMessagePost,
-    ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, HttpResponsePost,
+    LinkMessagePost, ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES,
     POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS,
     POST_HTTP_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_MESSAGE_BYTES,
     POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost,

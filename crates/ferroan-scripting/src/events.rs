@@ -364,6 +364,27 @@ pub const POST_KEY_BYTES: usize = 64;
 /// `script.remote-data-post-bytes` before the copy.
 pub const POST_DATA_BYTES: usize = 8192;
 
+/// The three values one posted `control` event carries (Q475): the agent's
+/// key and the two flag words the pin's `SendControlsToScripts` posts to
+/// each registered script (`ScenePresence.cs` 6679-6740 at Pin10) —
+/// `localHeld`, the controls the agent holds within the mask `llTakeControls`
+/// asked for, and `localChange`, the held word XOR the last commands word
+/// over the two masks the script holds. The handler reads them as
+/// `control(key id, integer level, integer edge)` (`builtins.txt` 1629, the
+/// pin's own declaration `SupportedEventList.cs` 124-131).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlPost {
+    /// The agent's key: the 16 bytes the engine interns as a key — the
+    /// hyphenated text's bytes in order, the way `parse_uuid_str` assembles
+    /// them (`llsl.cpp` 810-905); a frame-side producer takes
+    /// `Uuid::as_bytes()`, the same order.
+    pub agent: [u8; 16],
+    /// `localHeld`: the held controls within the mask the script asked for.
+    pub held: i32,
+    /// `localChange`: the edges since the last posting.
+    pub changed: i32,
+}
+
 /// The nine object events a touch or a collision post carries (Q272, P4.20).
 /// Phlox raises them from three doors: the region's grab path posts
 /// `touch_start`, `touch` (a grab update, which the scheduler may fold) and
@@ -647,9 +668,10 @@ pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
 /// (Q272), a `dataserver` event with the query key and the answer's text
-/// (Q375), a `link_message` event with the pin's four (Q243), or an `email`
-/// event with the mail's five (Q273a), or an `http_response` event with the
-/// request id, status and body (Q372).
+/// (Q375), a `changed` event with a part's mask, a `control` event with the
+/// agent's key and flags (Q432d), a `link_message` event with the pin's four
+/// (Q243), an `email` event with the mail's five (Q273a) or an `http_response`
+/// event with the request id, status and body (Q372).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -677,6 +699,19 @@ pub enum SessionPost {
     /// `PostObjectEvent` posts one to the prim's lane and `DrainPrimLane` to
     /// every LSL item in it (`PhloxEngine.cs` 1968-2059).
     LinkMessage(LinkMessagePost),
+    /// A `changed` event, with the part's changed mask (Q507's channel): the
+    /// pin fires `TriggerScriptChangedEvent(Changed.X)` from a part's setters
+    /// (`SceneObjectPart.cs` 1273 for the scale, the flag word `Changed`
+    /// carries), and the frame posts the mask to every LSL script of the
+    /// part, as the pin's `DrainPrimLane` posts to every `LSLText` item. A
+    /// script whose state has no `changed()` drops it at delivery, as the
+    /// pin's `FindEventHandler` does.
+    Changed(i32),
+    /// A `control` event, with the agent's key and the two flag words
+    /// (Q475's channel): the pin posts the viewer's control input to the
+    /// scripts holding the controls permission (`SendControlsToScripts`,
+    /// `ScenePresence.cs` 6679-6740).
+    Control(ControlPost),
     /// An `email` event, with the five values its `email()` handler reads
     /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
     /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
@@ -694,16 +729,21 @@ pub enum SessionPost {
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
-    /// the asker's own `dataserver` copy, a `link_message` and an `email`
-    /// event ordinary ones, and a `dataserver` copy marked as another
-    /// script's answer the other-answer kind the half-depth pre-check drops
-    /// (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
+    /// a `link_message` and an `email` event ordinary ones — the pin keeps past
+    /// the depth limit only `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1996-1997) — and a
+    /// `dataserver` copy marked as another script's answer the other-answer
+    /// kind the half-depth pre-check drops (`PhloxExecutionScheduler.cs` 1787,
+    /// 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
             Self::Listen(_)
             | Self::RemoteData(_)
             | Self::Object(_)
+            | Self::Changed(_)
+            | Self::Control(_)
             | Self::LinkMessage(_)
             | Self::Email(_)
             | Self::HttpResponse(_) => Posted::Ordinary,
@@ -732,6 +772,10 @@ enum PostPayload {
     Dataserver(DataserverPost),
     /// A `link_message` event's four values (Q243).
     Link(LinkMessagePost),
+    /// A `changed` event's mask (Q507).
+    Changed(i32),
+    /// A `control` event's key and flags (Q475).
+    Control(ControlPost),
     /// An `email` event's five values (Q273a).
     Email(crate::service::ServiceMail),
     /// An `http_response` event's three values (Q372); the metadata list is
@@ -755,6 +799,10 @@ pub enum PostRef<'a> {
     Dataserver(&'a DataserverPost),
     /// A `link_message` event, with its four values (Q243).
     LinkMessage(&'a LinkMessagePost),
+    /// A `changed` event, with its mask (Q507).
+    Changed(&'a i32),
+    /// A `control` event, with its key and flags (Q475).
+    Control(&'a ControlPost),
     /// An `email` event, with its five values (Q273a).
     Email(&'a crate::service::ServiceMail),
     /// An `http_response` event, with its three values (Q372).
@@ -768,18 +816,20 @@ pub enum PostRef<'a> {
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
-/// `Object` kind's holds the event's detect records (Q272), a
-/// `Dataserver` kind's holds the query key and the answer's text (Q375), an
-/// `Email` kind's holds the mail's five (Q273a) and an `HttpResponse` kind's
-/// holds the request id, status and body (Q372).
+/// `Object` kind's holds the event's detect records (Q272), a `Dataserver`
+/// kind's holds the query key and the answer's text (Q375), a `Changed`
+/// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
+/// kind's the mail's five (Q273a) and an `HttpResponse` kind's holds the
+/// request id, status and body (Q372).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
 /// `remote_data` event waits in the same way (Q443), the queue a touch or
-/// collision event waits in while its script sleeps or runs (Q272), the
-/// queue a `dataserver` answer waits in while its script sleeps on the
-/// reader's own pause (Q375), and the queue an `email` event waits in
-/// (Q273a). Delivery takes the front, as that queue runs.
+/// collision event waits in while its script sleeps or runs (Q272), the queue
+/// a `dataserver` answer waits in while its script sleeps on the reader's own
+/// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
+/// and the queue an `email` event waits in (Q273a). Delivery takes the front,
+/// as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -814,6 +864,8 @@ impl PostedQueue {
             Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
             Some(Some(PostPayload::Link(link))) => Some(PostRef::LinkMessage(link)),
+            Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
+            Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             None => None,
@@ -849,6 +901,8 @@ impl PostedQueue {
             SessionPost::Object(object) => Some(PostPayload::Object(object)),
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
             SessionPost::LinkMessage(link) => Some(PostPayload::Link(link)),
+            SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
+            SessionPost::Control(control) => Some(PostPayload::Control(control)),
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
         };
@@ -867,6 +921,8 @@ impl PostedQueue {
             Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
             Some(PostPayload::Link(link)) => Some(SessionPost::LinkMessage(link)),
+            Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
+            Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
         }
@@ -882,6 +938,17 @@ impl PostedQueue {
         self.payloads
             .iter()
             .any(|payload| matches!(payload, Some(PostPayload::Object(object)) if object.event == ObjectEvent::Touch))
+    }
+
+    /// Whether a `control` event already waits (Q475): the pin does not queue
+    /// a control whose change word is zero — the viewer repeating held keys,
+    /// nothing new — while a control waits (`IsNullChangeControl` +
+    /// `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and
+    /// 2000-2008, Halcyon's client-spam rule).
+    pub fn has_control(&self) -> bool {
+        self.payloads
+            .iter()
+            .any(|payload| matches!(payload, Some(PostPayload::Control(_))))
     }
 
     /// Remove the oldest queued timer event, if one waits (pin9
@@ -900,10 +967,11 @@ impl PostedQueue {
     /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
     /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
     /// touch or collision event (Q272), `DATASERVER` for a dataserver event
-    /// (Q375), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for an
-    /// `email` event (Q273a), as the harness's `QueueText` spells the event
-    /// types (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member
-    /// at 32).
+    /// (Q375, the pin's enum member at 32 in `SupportedEventList.cs`'s
+    /// `DATASERVER`), `CHANGED` for a changed event, `CONTROL` for a control
+    /// event (Q432d), `LINK_MESSAGE` for a link message (Q243) and `EMAIL` for
+    /// an email event (Q273a), as the harness's `QueueText` spells the event
+    /// types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -912,6 +980,8 @@ impl PostedQueue {
             Some(PostPayload::Object(object)) => object.event.name(),
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
             Some(PostPayload::Link(_)) => "LINK_MESSAGE",
+            Some(PostPayload::Changed(_)) => "CHANGED",
+            Some(PostPayload::Control(_)) => "CONTROL",
             Some(PostPayload::Email(_)) => "EMAIL",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
         })
@@ -2278,6 +2348,14 @@ mod tests {
         })
     }
 
+    fn control(agent: [u8; 16], held: i32, changed: i32) -> SessionPost {
+        SessionPost::Control(ControlPost {
+            agent,
+            held,
+            changed,
+        })
+    }
+
     /// One posted dataserver event (Q375): the query key every post in the
     /// tests shares, and the answer's text carrying the tag byte.
     fn dataserver(other_script: bool, tag: u8) -> SessionPost {
@@ -2469,6 +2547,76 @@ mod tests {
             EVENT_QUEUE_DEPTH,
             "the refused link message took a slot"
         );
+    }
+
+    /// The `changed` and `control` events (Q432d) join the posted queue with
+    /// their arguments: the changed mask and the control's key and flags ride
+    /// the payload deque in lockstep with the kinds, the recorded phrase names
+    /// the waiting kinds in order, and the front ref names the payload the
+    /// drive reads.
+    #[test]
+    fn the_posted_queue_keeps_changed_and_control_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(control([0x74; 16], 4, 2)));
+        assert!(queue.push(SessionPost::Changed(0x400)));
+        assert_eq!(queue.len(), 3);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["CHANGED", "CONTROL", "CHANGED"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert!(queue.has_control(), "the queued control is not spotted");
+        assert_eq!(queue.pop(), Some(SessionPost::Changed(8)));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Control(&ControlPost {
+                agent: [0x74; 16],
+                held: 4,
+                changed: 2,
+            })),
+            "the front is not the queued control with its arguments"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(control([0x74; 16], 4, 2)),
+            "the control event lost its arguments"
+        );
+        assert!(
+            !queue.has_control(),
+            "a popped control still holds the queue"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Changed(0x400)),
+            "the changed behind the control is gone or lost its mask"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// `has_control` spots a queued control and nothing else — the read the
+    /// command loop takes for the pin's zero-change rule (`IsNullChangeControl` +
+    /// `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and 2000-2008):
+    /// a changed mask and a timer are not controls, and an empty queue holds none.
+    #[test]
+    fn has_control_spots_only_a_queued_control() {
+        let mut queue = PostedQueue::new();
+        assert!(!queue.has_control(), "an empty queue holds a control");
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(SessionPost::Timer));
+        assert!(
+            !queue.has_control(),
+            "a changed or a timer reads as a control"
+        );
+        assert!(queue.push(control([0; 16], 1, 0)));
+        assert!(queue.has_control());
+        assert_eq!(queue.pop(), Some(SessionPost::Changed(8)));
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert!(queue.has_control(), "the queue lost its control");
+        assert_eq!(queue.pop(), Some(control([0; 16], 1, 0)));
+        assert!(!queue.has_control());
+        assert!(queue.is_empty());
     }
 
     /// `RemovePendingTimerEvent`: a later request drops the queued timer and

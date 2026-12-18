@@ -115,7 +115,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST, SCENE_INSTANT_MESSAGE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE,
+    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_IW_GET_LINK_INVENTORY_CREATOR,
+    SCENE_IW_GET_LINK_INVENTORY_KEY, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE,
     SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD,
     SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_OS_GET_INVENTORY_DESC,
     SCENE_OS_GET_INVENTORY_ITEM_KEY, SCENE_OS_GET_INVENTORY_ITEM_KEYS,
@@ -127,8 +128,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
     SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
     SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES,
-    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM,
+    SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
     SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
     SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
@@ -843,6 +844,11 @@ const PERM_OVERRIDE_ANIMATIONS: i32 = 32768;
 /// the check `InventoryAnimation` and `llSetAnimationOverride`'s inventory leg
 /// make (`LSLSystemAPI.cs` 4724 and 4832 at Pin10).
 const ASSET_TYPE_ANIMATION: i32 = 20;
+/// `PermissionMask.Modify | Copy | Transfer` (`Util.cs` 78-80 at Pin10): the
+/// full mask `IsFullPerm` requires before an item's asset key shows
+/// (`LSLSystemAPI.cs` 7193-7199 at Pin10, the one rule for whether a script
+/// may see an asset key).
+const PERM_MODIFY_COPY_TRANSFER: i32 = 0xE000;
 /// The click actions (`SlConst.cs` 43-45, `DefaultConstants.cs` 669-677).
 /// `llSetClickAction` (Q506) stores the int's low byte with no range check,
 /// and `PrimSetClickAction` reverts PAY to NONE unless a declared money
@@ -17452,6 +17458,7 @@ impl Scene {
             SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
             SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
             SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
+            SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -17460,6 +17467,8 @@ impl Scene {
             SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
             SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
+            SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
+            SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
             SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
             SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
@@ -17978,6 +17987,56 @@ impl Scene {
         }
     }
 
+    /// The pin's `Changed.SCALE` flag (`SceneObjectPart.cs` 47-67's enum;
+    /// the scale setter's trigger at 1273). The flags the pin's writes fire
+    /// ride this shape one caller at a time — Q507's `changed` channel is
+    /// the first to post one, and a later write adds its flag beside this.
+    const CHANGED_SCALE: i32 = 8;
+
+    /// Posts one part's `changed` mask to every LSL script of the part
+    /// (Q507's channel): the pin fires `TriggerScriptChangedEvent` from the
+    /// part's setters (`SceneObjectPart.cs` 4751-4756), and Phlox's lane
+    /// drains the post to every `LSLText` item of the prim it named
+    /// (`PhloxEngine.OnScriptChangedEvent` 1216 → the prim lane →
+    /// `DrainPrimLane`). A script whose state has no `changed()` drops the
+    /// event at delivery, as the pin's `FindEventHandler` does, and an item
+    /// the script thread does not hold — a stopped script, a prim whose
+    /// scripts never started — is dropped there too, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    ///
+    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4755's
+    /// `ScriptEvents & scriptEvents.changed`) suppresses the post when no
+    /// script of the part subscribes to `changed`; the frame does not track
+    /// the subscriptions, so it posts regardless and the deliveries drop —
+    /// the settled queue reads the same, and only a transient one differs
+    /// (`docs/DECISIONS.md` D256 records the approximation).
+    ///
+    /// The post never waits, as [`ferroan_scripting::ScriptThread::post_changed`]
+    /// documents: the scene call's answer rides the bridge reply the frame
+    /// owes, and a wait for admission would deadlock the call in flight. A
+    /// refused post is logged and dropped, as the pump's is.
+    fn post_part_changed(&self, local_id: u32, change: i32) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No script thread runs: nothing holds a session to post to.
+            return;
+        };
+        let Some(view) = self.objects.view(local_id) else {
+            // The part is gone or hidden between the caller's checks and
+            // this read; the pin's setter would not have run at all.
+            return;
+        };
+        let part = self.objects.with_edits(view.part);
+        for item in &part.items {
+            if item.inv_type == crate::region_start::INV_TYPE_LSL
+                && let Err(error) = thread.post_changed(item.item_id, change)
+            {
+                log::warn!(
+                    "ferroan-scene: a changed event did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
     /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
     /// 2039-2049. The null host returns; the physical prim does nothing
     /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
@@ -18036,7 +18095,78 @@ impl Scene {
                 can_entry: false,
             },
         );
+        // The pin's trigger order (`SceneObjectPart.cs` 3322-3326: the Scale
+        // setter fires `Changed.SCALE`, then `Resize` schedules the update):
+        // the post rides before the viewer packet. The setter fires it even
+        // when the value did not change, and so does this.
+        self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
+    /// the pin's body at `LSLSystemAPI.cs` 9647-9652 — `SetPrimTextureAnim`
+    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7079), a
+    /// null host's empty selection included. The pin's bytes are
+    /// `AddTextureAnimation`'s (`SceneObjectPart.cs` 2186-2207): empty when
+    /// the mode is `ANIM_OFF`, else the flag, face and two size bytes —
+    /// `ALL_SIDES` a 255 face, the sizes the pin's unsigned casts take to
+    /// their low bytes, which Rust's `as u8` answers the same — then Start,
+    /// Length and Rate as little-endian floats. Each written part takes the
+    /// pin's full update (`ScheduleUpdate(PrimUpdateFlags.FullUpdate)`,
+    /// offered here as the appearance packet) and the pin's
+    /// `HasGroupChanged`; texture animation fires no script event —
+    /// `AddTextureAnimation` posts none — so this posts none either.
+    fn scene_set_link_texture_anim(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its link".into());
+        };
+        let Some(&mode) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its mode".into());
+        };
+        let Some(&face) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its face".into());
+        };
+        let Some(&sizex) = call.args.ints.get(3) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its sizex".into());
+        };
+        let Some(&sizey) = call.args.ints.get(4) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its sizey".into());
+        };
+        let Some(&start) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its start".into());
+        };
+        let Some(&length) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its length".into());
+        };
+        let Some(&rate) = call.args.floats.get(2) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its rate".into());
+        };
+        let blob = if mode == 0 {
+            // `ANIM_OFF`: the pin's `Utils.EmptyBytes`, which also clears
+            // what the part carried.
+            Vec::new()
+        } else {
+            let mut blob = Vec::with_capacity(16);
+            blob.push(mode as u8);
+            blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
+            blob.push(sizex as u8);
+            blob.push(sizey as u8);
+            blob.extend_from_slice(&start.to_le_bytes());
+            blob.extend_from_slice(&length.to_le_bytes());
+            blob.extend_from_slice(&rate.to_le_bytes());
+            blob
+        };
+        for part in self.get_link_parts(local_id, link) {
+            let part_local = part.local_id;
+            if self.objects.apply_texture_anim(part_local, blob.clone()) {
+                self.offer_appearance(part_local, false);
+            }
+        }
         SceneAnswer::Value(SceneValue::Void)
     }
 
@@ -18590,6 +18720,120 @@ impl Scene {
                 .apply_script_field(local_id, &ScriptFieldEdit::SitFlags { flags: *flags });
         }
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `iwGetLinkInventoryKey` (`LSLSystemAPI.cs` 6016-6026 at Pin10):
+    /// llGetInventoryKey's rule over every part `GetLinkParts(linknumber)`
+    /// selects — the first item whose name matches answers its asset id when
+    /// the item is the script's own (`IsMyScript`, 5443-5445: this prim, an
+    /// `LSLText` item, the caller's own item id) and `AssetKeyIfFullPerm`
+    /// (7207-7209) otherwise — the key showing only for a non-zero asset
+    /// under the full modify, copy and transfer mask (7193-7199) — and a
+    /// selection with no match answers the zero key silently, the pin's
+    /// fall-through. A gone host selects nothing, as the pin's `m_host?`
+    /// leg does (7052-7053). The frame walks the selected parts in link
+    /// order and each part's items in admission order; the pin walks its
+    /// dictionary's own order — the distinction `inventory_animation`
+    /// documents — so a selection matching one name more than once is not a
+    /// shape the recording carries.
+    fn scene_get_link_inventory_key(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryKey arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryKey arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            // IsMyScript (5443-5445): the caller's own item in the host part
+            // answers its asset id whatever the permissions carry. Everything
+            // else rides AssetKeyIfFullPerm (7207-7209).
+            let mine = host == Some(*local_id)
+                && item.asset_type == ASSET_TYPE_LSL_TEXT
+                && call.item == Some(item.item_id);
+            let full = PERM_MODIFY_COPY_TRANSFER as u32;
+            let asset =
+                if mine || (!item.asset_id.is_nil() && item.current_permissions & full == full) {
+                    item.asset_id
+                } else {
+                    Uuid::nil()
+                };
+            return SceneAnswer::Value(SceneValue::Text(asset.to_string().into_bytes()));
+        }
+        SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()))
+    }
+
+    /// `iwGetLinkInventoryCreator` (`LSLSystemAPI.cs` 6031-6042 at Pin10):
+    /// the first item named over every part `GetLinkParts(linknumber)`
+    /// selects answers its creator's id — the stored creator text's head
+    /// parsed canonically, the same field and the same parse `DETAIL_CREATOR`
+    /// reads (`object_properties::creator_uuid`). A selection holding no prim
+    /// answers the zero key silently (6033-6034), as a gone host's does
+    /// (7052-7053); a miss answers the empty text AND Halcyon's shout —
+    /// `ScriptShoutError` (269-273 over `ShoutError`'s 658-663): the whole
+    /// `Script error: No item named '…'` wording on DEBUG_CHANNEL, the script
+    /// going on, suffixed ` in link N` unless the selection is the single
+    /// root part (6039-6041). The 15 ms pause riding the shout is the chat
+    /// throttle's, which is not modelled here, as nowhere else. Q432d's
+    /// `SceneAnswer::ValueDelayed` shout — the answer that speaks before
+    /// its value — carries the wording and the empty text together, the
+    /// text cut to the chat's 1024 bytes as the pin's `CapChatBytes` cuts
+    /// the whole line.
+    fn scene_get_link_inventory_creator(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryCreator arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryCreator arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        if parts.is_empty() {
+            return SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()));
+        }
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            let creator = crate::object_properties::creator_uuid(&item.creator_id);
+            return SceneAnswer::Value(SceneValue::Text(creator.to_string().into_bytes()));
+        }
+        let single_root =
+            parts.len() == 1 && self.objects.part_link_num(parts[0]).unwrap_or(0) == 0;
+        let body = if single_root {
+            format!("No item named '{name}'")
+        } else {
+            format!("No item named '{name}' in link {link}")
+        };
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Text(Vec::new()),
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&body)),
+        }
     }
 
     /// `PrimParticleSystem`'s blob for one part: the empty rules list stores
@@ -27428,6 +27672,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod changed_replay;
     mod creation_replay;
     mod detected_pose_replay;
     mod dynamic_texture_bounds;
@@ -27447,6 +27692,7 @@ mod tests {
     mod instant_message_replay;
     mod inventory_names_replay;
     mod inventory_replay;
+    mod iw_inventory_replay;
     mod keyframed_replay;
     mod link_replay;
     mod lookat_replay;
@@ -27469,6 +27715,7 @@ mod tests {
     mod speed_replay;
     mod stored_arrival;
     mod text_replay;
+    mod texture_animation_replay;
     mod time_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
