@@ -2090,7 +2090,7 @@ mod tests {
             return Vec::new();
         }
         assert!(
-            value.len() % 2 == 0 && value.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            value.len().is_multiple_of(2) && value.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "section {section}: the recorded {what} is not hex: {value}"
         );
         let mut out = Vec::with_capacity(value.len() / 2);
