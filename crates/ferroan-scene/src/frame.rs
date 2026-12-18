@@ -29454,6 +29454,7 @@ mod tests {
     mod notecard_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    mod object_rez_replay;
     mod onrez_replay;
     mod ossl_info_replay;
     mod position_replay;
