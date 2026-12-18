@@ -1729,7 +1729,12 @@ fn a_type_change_over_a_store_discards_it() {
 /// store, and the shout is the pin's `LSLError` text (LSLSystemAPI.cs 277):
 /// `Script error: LSL Runtime Error: ...`. The recording's root section carries
 /// the same rule through a script; this is the call's own shape, so a changed
-/// message fails on the text and not only on a count.
+/// message fails on the text and not only on a count. The text compared below is
+/// the recording's own bytes for `type-invalid-six`, read at run time by
+/// [`vehicle_recorded_shout`] the way the four guarding calls' refusals are, and
+/// not a literal restated from the handler: a hand-copied sentence moves with
+/// the sentence it copied, which is how the four siblings came to be tied to the
+/// fixture in the first place.
 #[test]
 fn an_invalid_type_is_shouted_and_stores_nothing() {
     let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
@@ -1741,6 +1746,7 @@ fn an_invalid_type_is_shouted_and_stores_nothing() {
         ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
         vehicle_args(vec![6], Vec::new(), Vec::new(), Vec::new()),
     );
+    let recorded = vehicle_recorded_shout("type-invalid-six");
     match answer {
         SceneAnswer::ValueDelayed {
             value,
@@ -1759,7 +1765,7 @@ fn an_invalid_type_is_shouted_and_stores_nothing() {
             );
             assert_eq!(
                 shout.as_deref(),
-                Some("Script error: LSL Runtime Error: llSetVehicleType(6) is not valid."),
+                Some(recorded.as_str()),
                 "the refusal is not the pin's shout"
             );
         }
