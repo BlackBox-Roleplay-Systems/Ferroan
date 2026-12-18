@@ -692,7 +692,7 @@ impl RemoteAdmin {
             ));
             return Ok(data);
         };
-        // 422: `sp.ControllingClient.SendAlertMessage(message)` — the door's
+        // 423: `sp.ControllingClient.SendAlertMessage(message)` — the door's
         // walk to that one viewer's feed, which the region glue encodes as
         // packet 134. The text is cut to one recipient's bound first
         // ([`bounded_message`]); the feed builder re-applies the pin's own
@@ -703,8 +703,10 @@ impl RemoteAdmin {
         // the lookup misses — so the failure rides the catch shape as
         // Ferroan's own message, which docs/found/Q691.md records, with the
         // error logged where the reply cannot carry it. The pin's own
-        // equivalent is a send that throws inside 422, which the same catch
-        // at 232–239 answers.
+        // equivalent is a send that throws inside 423, which the same catch
+        // at 232–239 answers — and that catch leaves the members the body
+        // set standing, so the `accepted` true at 411 rides the throw here
+        // too rather than being dropped with the local.
         let found = match frame.admin_alert_user(agent, bounded_message(&message)) {
             Ok(pending) => match pending.wait().await {
                 Ok(found) => found,
@@ -713,7 +715,10 @@ impl RemoteAdmin {
                         target: "ferroan::remote-admin",
                         "the alert to {agent} could not reach the frame: {error}"
                     );
-                    return Err(Throw::new(SCENE_NOT_RUNNING));
+                    return Err(Throw {
+                        members: data,
+                        message: SCENE_NOT_RUNNING.to_owned(),
+                    });
                 }
             },
             Err(error) => {
@@ -721,7 +726,10 @@ impl RemoteAdmin {
                     target: "ferroan::remote-admin",
                     "the alert to {agent} could not reach the frame: {error}"
                 );
-                return Err(Throw::new(SCENE_NOT_RUNNING));
+                return Err(Throw {
+                    members: data,
+                    message: SCENE_NOT_RUNNING.to_owned(),
+                });
             }
         };
         match found {
