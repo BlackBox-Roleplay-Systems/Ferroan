@@ -2315,6 +2315,67 @@ mod tests {
     }
 
     #[test]
+    fn the_lsl_link_inserts_a_multi_part_absorbed_group_from_link_two() {
+        // `CreateLinkOrderTests.TheWikisExampleGivesA1B1B2B3A2A3` whole, at
+        // Pin10 — the example the insert branch's comment cites: a
+        // three-prim parent (ids 1-3, A1-A3) absorbs a three-prim group
+        // (ids 4-6, B1-B3) and the pin's own assertion is the link order
+        // "A1 B1 B2 B3 A2 A3". Two figures of the insert branch are
+        // multi-part only and this test pins them: the parent's own children
+        // shift by the absorbed group's prim count — `insert_size` is three
+        // here, so A2 and A3 move to 5 and 6 — and the absorbed group's own
+        // parts number up from 3 after its root takes 2. A solo absorbed
+        // child exercises neither: its shift is one whatever the expression
+        // reads and it has no other parts, so the solo-child tests pass
+        // with both figures wrong.
+        let parent = group(&[1, 2, 3], owner());
+        let child = group(&[4, 5, 6], owner());
+        let plan = plan_create_link(parent, child, 0, true);
+        // The absorbed parts join the merged list root first and then in the
+        // absorbed group's own link order, as `m_parts.Add` and
+        // `LinkNonRootPart`'s sorted walk append them.
+        let ids: Vec<u32> = plan.group.parts.iter().map(|part| part.local_id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4, 5, 6]);
+        let nums: Vec<i32> = plan.group.parts.iter().map(|part| part.link_num).collect();
+        assert_eq!(nums, vec![1, 5, 6, 2, 3, 4]);
+        // Read by link number the same list is the pin's own order: A1 (1),
+        // B1 (2), B2 (3), B3 (4), A2 (5), A3 (6).
+        let mut by_link: Vec<(i32, u32)> = plan
+            .group
+            .parts
+            .iter()
+            .map(|part| (part.link_num, part.local_id))
+            .collect();
+        by_link.sort();
+        assert_eq!(
+            by_link.iter().map(|(_, id)| *id).collect::<Vec<u32>>(),
+            vec![1, 4, 5, 6, 2, 3]
+        );
+        // Every absorbed part re-parents under the surviving root, as
+        // `LinkNonRootPart` gives it.
+        for part in plan.group.parts.iter().filter(|part| part.local_id >= 4) {
+            assert_eq!(part.parent_id, 1);
+        }
+        // The merge repositions the absorbed parts root first and then in
+        // their own link order — a POSITION each — and the LINK event fires
+        // on the whole merged group afterwards, in storage order.
+        assert_eq!(
+            plan.changed,
+            vec![
+                LslPost::position(4),
+                LslPost::position(5),
+                LslPost::position(6),
+                LslPost::link(1),
+                LslPost::link(2),
+                LslPost::link(3),
+                LslPost::link(4),
+                LslPost::link(5),
+                LslPost::link(6),
+            ]
+        );
+    }
+
+    #[test]
     fn the_lsl_link_of_a_solo_parent_numbers_the_absorbed_root_two() {
         let parent = group(&[1], owner());
         let child = group(&[2], owner());
