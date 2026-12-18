@@ -4,7 +4,7 @@
 //! The P4.19o function-sleep recording, and the match against it.
 //!
 //! `fixtures/script-oracle/sleeps.txt` is written by `tools/script-oracle`
-//! (P4.19): a real Phlox engine at the pin ran nine sections on the frozen
+//! (P4.19): a real Phlox engine at the pin ran ten sections on the frozen
 //! engine clock moved by hand, with the engine's shipped anti-abuse defaults —
 //! every throttle on and NotecardPause at sl — and recorded the sleep each
 //! function left: the 15 ms after a throttled say and none with the chat
@@ -12,8 +12,14 @@
 //! email's 20 s, an IM's 2 s, the 50 ms link back-pressure beside an empty
 //! receiver's control, the notecard count and line pauses, the reset storm's
 //! 5 s, and the `llHTTPRequest` sleeps — 80 ms on the core throttle's refusal
-//! and none with the in-flight throttle off, and the queue-pressure sleep at
-//! 48, 1 and none ms. `sleeps.lsl` holds the scripts behind the marker lines.
+//! and none with the in-flight throttle off, the queue-pressure sleep at 48,
+//! 1 and none ms, and (Q372's first-pass review, check 4) the eight refusal
+//! pauses: a second on the outbound-filter and media-type refusals with the
+//! chat throttle either way, their sleeps unconditional, 15 ms with the
+//! throttle on and none with it off on the odd-options, invalid-flag and
+//! valueless-custom-header refusals, and none with the throttle either way on
+//! the three custom-header refusals the pin answers without a pause at all.
+//! `sleeps.lsl` holds the scripts behind the marker lines.
 //!
 //! PR #513 re-scoped the oracle rows: this row records and verifies the C#
 //! side, and the full Rust match against the file — the same source run on
@@ -29,7 +35,9 @@
 //! recorded — each sleep's wake and the run state behind it. The controls are
 //! what a wrong implementation would miss: a sleep with the chat throttle off,
 //! a sleep with an empty receiver, a sleep past the pressure threshold, a
-//! sleep with the in-flight throttle off — each is recorded as none.
+//! sleep with the in-flight throttle off, the three parameter refusals' 15 ms
+//! with the chat throttle off, and the three custom-header refusals the pin
+//! answers with no pause at all — each is recorded as none.
 //!
 //! Q275 adds the run compare against this file; its expected values are the
 //! recording, not the C# lines the plan cites.
@@ -99,7 +107,7 @@ mod tests {
         // is the pinned one and not an edited copy.
         assert_eq!(sha256(text.as_bytes()), digest.trim());
 
-        // The header: the pin, the engine, and the fourteen script hashes.
+        // The header: the pin, the engine, and the twenty-two script hashes.
         let mut pin = None;
         let mut engine = None;
         let mut scripts: Vec<(String, String)> = Vec::new();
@@ -168,7 +176,7 @@ mod tests {
             assert_eq!(sha256(lsl_body.as_bytes()), *sha, "script {script_name}");
         }
 
-        // The nine sections, in the order the row names the behaviors.
+        // The ten sections, in the order the row names the behaviors.
         let sections = split_sections(text);
         assert_eq!(
             sections
@@ -184,7 +192,8 @@ mod tests {
                 "notecard",
                 "storm",
                 "http-capped",
-                "http-pressure"
+                "http-pressure",
+                "http-refusals"
             ]
         );
 
@@ -335,6 +344,37 @@ mod tests {
                 "queue drained 0".to_owned(),
             ],
             "the http-pressure section is not the scaling sleep with its threshold edge"
+        );
+
+        // ── Q372's refusal pauses: a second on the filter and media-type
+        // refusals with the chat throttle either way, 15 ms on the three
+        // parameter refusals with it on and none with it off, and none either
+        // way on the three custom-header refusals the pin answers with no
+        // pause — the section's negative controls ─────────────────────────────
+        assert_eq!(
+            sections[9].1,
+            [
+                "chat-throttle true".to_owned(),
+                "filter wake 1000 state Sleeping".to_owned(),
+                "mime wake 1000 state Sleeping".to_owned(),
+                "odd-options wake 15 state Sleeping".to_owned(),
+                "invalid-flag wake 15 state Sleeping".to_owned(),
+                "valueless-custom-header wake 15 state Sleeping".to_owned(),
+                "content-type wake none state Waiting".to_owned(),
+                "proxy-name wake none state Waiting".to_owned(),
+                "header-cut wake none state Waiting".to_owned(),
+                "chat-throttle false".to_owned(),
+                "filter-off wake 1000 state Sleeping".to_owned(),
+                "mime-off wake 1000 state Sleeping".to_owned(),
+                "odd-options-off wake none state Waiting".to_owned(),
+                "invalid-flag-off wake none state Waiting".to_owned(),
+                "valueless-custom-header-off wake none state Waiting".to_owned(),
+                "content-type-off wake none state Waiting".to_owned(),
+                "proxy-name-off wake none state Waiting".to_owned(),
+                "header-cut-off wake none state Waiting".to_owned(),
+            ],
+            "the http-refusals section is not the eight refusal pauses with the \
+             chat throttle's two readings"
         );
     }
 }
