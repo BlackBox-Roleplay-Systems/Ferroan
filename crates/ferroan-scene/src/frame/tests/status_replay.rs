@@ -27,17 +27,19 @@
 //! against the replay or asserted to be the shape a settled script leaves. The
 //! state lines come off the frame's own read of the part
 //! ([`TerrainFrame::part_status_state`], the stored scene's `script_part`
-//! resolution), the say lines byte for byte from the sink the region start hands
-//! over, the probes through [`crate::collision_filter::filtered_out`] against
-//! the filter the script stored, and the collision events through
-//! [`TerrainFrame::script_collision`] — the pin's `CreateColliderArgs` consult
-//! and `SendCollisionEvent` routing — whose notifies the test then posts through
-//! [`ScriptThread::post_object`], the seam the detected-pose replay posts its
-//! touches through. The `queue` and `run-state` lines are the pin harness's own
-//! two diagnostics, the event-queue depth and `RunStateOf(item)`, and they are
-//! asserted to be 0 and `Waiting` rather than compared: Ferroan answers the same
-//! two facts through the region start's `ran_state_entry` and `finished` and the
-//! sink's drain, and `docs/found/Q469.md` records the pair.
+//! resolution), taken after the sink's drain so the part is read once the script
+//! has provably said every line the pin recorded and gone quiet, the say lines
+//! byte for byte from that sink, the probes through
+//! [`crate::collision_filter::filtered_out`] against the filter the script
+//! stored, and the collision events through [`TerrainFrame::script_collision`] —
+//! the pin's `CreateColliderArgs` consult and `SendCollisionEvent` routing —
+//! whose notifies the test then posts through [`ScriptThread::post_object`], the
+//! seam the detected-pose replay posts its touches through. The `queue` and
+//! `run-state` lines are the pin harness's own two diagnostics, the event-queue
+//! depth and `RunStateOf(item)`, and they are asserted to be 0 and `Waiting`
+//! rather than compared: the sink's drain answers the same two facts on this
+//! side, that the script settled and said nothing further, and
+//! `docs/found/Q469.md` records the pair.
 //!
 //! The recording carries neither the place a part is built at nor whether it
 //! is an attachment, and the two build facts the pin's harness sets are named
@@ -1005,16 +1007,35 @@ fn st_source(script_key: &str) -> String {
     st_text(&format!("status-{script_key}.lsl"))
 }
 
-/// The region start of one recorded item through the frame: the start's says
-/// and the sink's channel. The start is the production path's — the frame's
-/// own handler, the script thread's region-start command, and the scene calls
-/// answered on the frame thread in frame order (D39).
+/// The region start of one recorded item through the frame: the sink's
+/// channel, and nothing off the outcome but its variant. The start is the
+/// production path's — the frame's own handler, the script thread's
+/// region-start command, and the scene calls answered on the frame thread in
+/// frame order (D39).
+///
+/// **The says are proved off the sink and not off the outcome, and the start's
+/// two flags are not asserted at all**, because neither is a promise about the
+/// start. The engine's windows are timed, "so one drive is at most about 20 ms
+/// of script time and a long start goes back to the run queue rather than
+/// holding the script thread" (`executor.cpp` 10847-10849, the quanta at
+/// 10852), and a drive whose window ran out on a stalled host answers
+/// `Started { ran_state_entry: false, finished: false }` with the script
+/// thread's own scheduler loop driving it on (`region_start.rs` 251-253). The
+/// outcome's `says` are "this drive's `llSay` messages" (`executor.rs` 514)
+/// while the sink "was handed the same says, and is handed every later drive's"
+/// (`region_start.rs` 247-248), so the sink carries the set the pin's harness
+/// recorded and the drain waits `STATUS_WAIT` — 60 s per line — for each of
+/// them. A start that never reached `state_entry` says nothing and the drain
+/// fails there; a start the scheduler completes later says the same lines and
+/// passes. `docs/found/Q546.md` 59 records this flag failing one run in
+/// thirty-one at loadavg 48.55 in this crate, and 61 records the fix this
+/// function now takes.
 fn start_st_script(
     frame: &TerrainFrame,
     part: Uuid,
     item: Uuid,
     source: &str,
-) -> (Vec<HostSay>, mpsc::Receiver<RegionNote>) {
+) -> mpsc::Receiver<RegionNote> {
     let script_item = RegionScriptItem {
         item_id: item,
         part_id: part,
@@ -1029,20 +1050,11 @@ fn start_st_script(
         .expect("the region start was accepted")
         .blocking_wait()
         .expect("the region start answered");
-    let says = match outcome {
-        RegionScriptOutcome::Started {
-            says,
-            ran_state_entry,
-            finished,
-            ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
-            says
-        }
+    match outcome {
+        RegionScriptOutcome::Started { .. } => {}
         other => panic!("the part did not start: {other:?}"),
-    };
-    (says, rx)
+    }
+    rx
 }
 
 /// The script thread's handle, as the detected-pose replay takes it: the
@@ -1256,11 +1268,6 @@ fn assert_plain_trace(what: &str, got: &[(RanEvent, bool)]) {
     );
 }
 
-/// The say bytes one start's answer carries, in order.
-fn say_bytes(says: &[HostSay]) -> Vec<Vec<u8>> {
-    says.iter().map(|say| say.message.clone()).collect()
-}
-
 fn st_note(note: RegionNote, what: &str, got: &mut StDrain) {
     match note {
         RegionNote::Says(says) => {
@@ -1339,15 +1346,19 @@ fn run_solo_section(recording: &StatusRecording, name: &str) {
                 .expect("the frame holds the part");
             frame.objects.set_attachment(local, 1);
         }
-        let (says, rx) = start_st_script(&frame, case.root, item, &source);
-        let started = say_bytes(&says);
+        let rx = start_st_script(&frame, case.root, item, &source);
+        // The sink is drained before the part is read, and the sink's lines are
+        // the comparison rather than the start's own answer: the drain waits
+        // `STATUS_WAIT` for every line the pin recorded and then holds the
+        // channel open for `STATUS_QUIET` to prove nothing further arrives, so
+        // the read below is of a part whose script has settled and said exactly
+        // the recording's lines. `start_st_script`'s doc names the two
+        // first-drive readouts this ordering replaces.
+        let notes = drain_side(&rx, case.says.len(), &format!("the {} sink", case.key));
         assert_eq!(
-            started.len(),
-            case.says.len(),
-            "the {} start said {} lines, the pin recorded {}",
-            case.key,
-            started.len(),
-            case.says.len()
+            notes.says, case.says,
+            "the {} sink's says are not the recording's",
+            case.key
         );
         let state = st_state_of(&frame, case.root);
         assert_state(case, "root", &state);
@@ -1370,20 +1381,6 @@ fn run_solo_section(recording: &StatusRecording, name: &str) {
                 probe.index
             );
         }
-        // The start's own answer and the sink's notes carry the same lines, as
-        // they do in the look-at replay: both are compared, and the sink's quiet
-        // window proves nothing further arrived.
-        assert_eq!(
-            started, case.says,
-            "the {} start's says are not the recording's",
-            case.key
-        );
-        let notes = drain_side(&rx, case.says.len(), &format!("the {} sink", case.key));
-        assert_eq!(
-            notes.says, case.says,
-            "the {} sink's says are not the recording's",
-            case.key
-        );
         assert_plain_trace(&case.key, &notes.ran);
     }
 }
@@ -1427,30 +1424,41 @@ fn run_link_section(recording: &StatusRecording, name: &str) {
                 hash.as_str(),
                 "the {script_key} script on disk is not the one the pin compiled"
             );
-            let (says, rx) = start_st_script(&frame, part, item, &source);
-            started.push((suffix.to_owned(), say_bytes(&says), rx));
+            let rx = start_st_script(&frame, part, item, &source);
+            started.push((suffix.to_owned(), rx));
         }
         assert!(
             !started.is_empty(),
             "the {} case started no script",
             case.key
         );
-        for (who, _) in &case.flags {
-            let uuid = if who == "root" { case.root } else { child };
-            assert_state(case, who, &st_state_of(&frame, uuid));
-        }
+        // One scripted side per case, so the case's whole say set is that one
+        // side's and the drain below can wait for it. The recording holds one
+        // `script` line under each `part` line of this section
+        // (`Status.cs`'s `StLinkCases`, which scripts the child alone); a second
+        // side would make the count below wrong rather than silent, because the
+        // drain waits `STATUS_WAIT` for a line that belongs to the other side.
+        assert_eq!(
+            started.len(),
+            1,
+            "the {} case started {} scripts and the drain waits for the whole \
+             case's say set on one side",
+            case.key,
+            started.len()
+        );
         // The recording's say lines are the whole link case's, under the link's
         // own key: the side that holds the script answers them and the other
         // holds none, so nothing under this key can come from it
-        // (`Status.cs`'s `WriteStSaid` comment). Each side's start and its sink
-        // carry the same lines, and both are compared.
+        // (`Status.cs`'s `WriteStSaid` comment). The side is drained before
+        // either part is read, as the solo section's is, and its lines are the
+        // comparison — `start_st_script`'s doc names why the start's own answer
+        // is not.
         let mut got = Vec::new();
-        for (suffix, says, rx) in &started {
-            let notes = drain_side(rx, says.len(), &format!("the {} {suffix} side", case.key));
-            assert_eq!(
-                &notes.says, says,
-                "the {} {suffix} side's sink and its start disagree",
-                case.key
+        for (suffix, rx) in &started {
+            let notes = drain_side(
+                rx,
+                case.says.len(),
+                &format!("the {} {suffix} side", case.key),
             );
             assert_plain_trace(&format!("the {} {suffix} side", case.key), &notes.ran);
             got.extend(notes.says);
@@ -1460,6 +1468,10 @@ fn run_link_section(recording: &StatusRecording, name: &str) {
             "the {} case's says are not the recording's, line for line",
             case.key
         );
+        for (who, _) in &case.flags {
+            let uuid = if who == "root" { case.root } else { child };
+            assert_state(case, who, &st_state_of(&frame, uuid));
+        }
     }
 }
 
@@ -1521,12 +1533,15 @@ fn run_collide_section(recording: &StatusRecording) {
                 hash.as_str(),
                 "the {script_key} script on disk is not the one the pin compiled"
             );
-            let (says, rx) = start_st_script(&frame, part, item, &source);
-            assert!(
-                says.is_empty(),
-                "the {script_key} start said {} lines",
-                says.len()
-            );
+            // The two sides say nothing at the start, and that silence is proved
+            // by the drain below rather than by the start's own answer: each
+            // side's sink is drained to the lines the recording tags to it, and
+            // `drain_side`'s quiet window fails the case if anything else
+            // arrives. `pc-all-drop`'s two sides hold no lines at all, so their
+            // drains wait out `STATUS_QUIET` on an empty channel and prove the
+            // silence directly. `start_st_script`'s doc names why the start's
+            // own answer is not the witness.
+            let rx = start_st_script(&frame, part, item, &source);
             items.push((part, item));
             sinks.push((suffix.to_owned(), part, rx));
         }
