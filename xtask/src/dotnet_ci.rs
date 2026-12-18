@@ -262,65 +262,82 @@ mod tests {
 
     /// A pin suite that cannot go red is decoration. Each mutation below is
     /// a wrong implementation of the setup; every one must turn
-    /// [`setup_text_failures`] red. The first six are the shapes the 18
-    /// December 2026 merge-queue failures could hide behind; the last four
-    /// are the self-review's: a guard that retries three times, a loop that
-    /// never runs the command, a counter that skips an attempt, and a retry
-    /// that never waits.
+    /// [`setup_text_failures`] red *with the pin that names it*, so a stale
+    /// pin, or an unrelated one firing instead, cannot pass as a catch. The
+    /// first six are the shapes the 18 December 2026 merge-queue failures
+    /// could hide behind; the last four are the self-review's: a guard that
+    /// retries three times, a loop that never runs the command, a counter
+    /// that skips an attempt, and a retry that never waits.
     #[test]
     fn the_setup_pins_catch_the_wrong_implementations() {
         let workflows = crate::repo_root().join(".github");
         let setup =
             std::fs::read_to_string(workflows.join("actions/live-setup/action.yml")).unwrap();
+        // Each entry is (name, the text to change, the changed text, the
+        // pin whose failure must name the change).
         let mutations = [
             (
                 "the jolt fetch unwrapped",
                 "retry \"jolt fetch of $rev\" git -C \"$dest\" fetch",
                 "git -C \"$dest\" fetch",
+                "retry \"jolt fetch of $rev\" git -C \"$dest\" fetch --no-tags --filter=blob:none jolt",
             ),
             (
                 "the backoffs changed",
                 "local backoffs=(15 30 60)",
                 "local backoffs=(10 20 30)",
+                "local backoffs=(15 30 60)",
             ),
             (
                 "the low-speed limit removed",
                 "export GIT_HTTP_LOW_SPEED_LIMIT=1000",
                 "export GIT_HTTP_LOW_SPEED_TIME=60",
+                "export GIT_HTTP_LOW_SPEED_LIMIT=1000",
             ),
             (
                 "the clone removes the destination after cloning",
                 "rm -rf \"$dest\"\n          git clone --filter=blob:none",
                 "git clone --filter=blob:none\n          rm -rf \"$dest\"",
+                "rm -rf \"$dest\"\n          git clone --filter=blob:none",
             ),
             (
                 "one checkout unwrapped",
                 "retry \"checkout of $rev\" git -C \"$dest\" checkout --detach \"$rev\"\n          retry \"version.json blobs",
                 "git -C \"$dest\" checkout --detach \"$rev\"\n          retry \"version.json blobs",
+                "retry \"checkout of $rev\" git -C \"$dest\" checkout --detach \"$rev\"",
             ),
             (
                 "a version.json fetch unwrapped",
                 "retry \"version.json blobs of $rev\" fetch_version_blobs \"$dest\"\n          # Checking back",
                 "fetch_version_blobs \"$dest\"\n          # Checking back",
+                "retry \"version.json blobs of $rev\" fetch_version_blobs \"$dest\"",
             ),
             (
                 "the guard retries three times",
                 "[ \"$attempt\" -gt \"${#backoffs[@]}\" ]",
                 "[ \"$attempt\" -ge \"${#backoffs[@]}\" ]",
+                "[ \"$attempt\" -gt \"${#backoffs[@]}\" ]",
             ),
             (
                 "the loop never runs the command",
                 "if \"$@\"; then",
                 "if :; then",
+                "if \"$@\"; then",
             ),
             (
                 "the counter skips an attempt",
                 "attempt=$((attempt + 1))",
                 "attempt=$((attempt + 2))",
+                "attempt=$((attempt + 1))",
             ),
-            ("the retry never waits", "sleep \"$delay\"", "true"),
+            (
+                "the retry never waits",
+                "sleep \"$delay\"",
+                "true",
+                "sleep \"$delay\"",
+            ),
         ];
-        for (name, old, new) in mutations {
+        for (name, old, new, pin) in mutations {
             assert!(
                 setup.contains(old),
                 "the mutation {name:?} no longer matches the setup text; update it with the setup"
@@ -328,9 +345,11 @@ mod tests {
             let mutated = setup.replace(old, new);
             assert_ne!(mutated, setup, "the mutation {name:?} changed nothing");
             let failures = setup_text_failures(&mutated);
+            let tagged = format!("{pin:?}");
             assert!(
-                !failures.is_empty(),
-                "the setup pins did not catch {name:?}; the pins are decoration"
+                failures.iter().any(|failure| failure.contains(&tagged)),
+                "the setup pins did not catch {name:?} with the pin that names it; failures: {}",
+                failures.join("; ")
             );
         }
     }
