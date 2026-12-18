@@ -1670,7 +1670,11 @@ mod tests {
         // The header and row literals are the pin's own format expressions
         // (1852-1853, 1863-1865) run on .NET 10.0.114 with these values, so the
         // padding is .NET's and a width, column-order or separator drift fails
-        // here in full instead of passing a substring check.
+        // here in full instead of passing a substring check. The probe that
+        // produces them is committed: from the repository root,
+        // `dotnet run fixtures/bot-persistence/console-render-probe.cs` (it
+        // needs the .NET 10 SDK) prints the marker lines these literals were
+        // transcribed from, unchanged.
         assert_eq!(
             lines[1],
             "Bot ID                                 Name                      Owner                                  Position             Expires",
