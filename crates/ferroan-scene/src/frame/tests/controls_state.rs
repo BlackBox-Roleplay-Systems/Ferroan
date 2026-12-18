@@ -225,6 +225,56 @@ fn a_take_without_the_grant_refuses_with_the_pins_shout() {
     );
 }
 
+/// A grant that holds a different permission bit but not
+/// `PERMISSION_TAKE_CONTROLS` refuses exactly as the empty mask does: the
+/// gate names the take-controls bit (`LSLSystemAPI.cs` 3426, `mask &
+/// PERMISSION_TAKE_CONTROLS`), so any other word is refused and nothing is
+/// written. The word here is `SlConst.PERMISSION_TRIGGER_ANIMATION`
+/// (`SlConst.cs` 221), 16 — a real script permission that is not the
+/// take-controls bit (4), and not a value the empty-mask case above can
+/// stand in for: a gate that tested "any bit set" or the viewer wiki's
+/// object-permission 0x10 would let this word through, and this case would go
+/// red where the empty mask stays green.
+#[test]
+fn a_take_granted_only_another_permission_bit_refuses() {
+    // SlConst.PERMISSION_TRIGGER_ANIMATION (SlConst.cs 221): 16, a permission
+    // bit that is not PERMISSION_TAKE_CONTROLS (SlConst.cs 218, 4).
+    const PERM_TRIGGER_ANIMATION: i32 = 16;
+    let frame = ctrl_frame(PERM_TRIGGER_ANIMATION);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    match answer {
+        SceneAnswer::ValueDelayed { value, shout, .. } => {
+            assert!(matches!(value, SceneValue::Void));
+            let shout = shout.expect("the refusal shouts");
+            assert!(
+                shout.contains("llTakeControls: PERMISSION_TAKE_CONTROLS not granted."),
+                "the refusal is the pin's text, got {shout:?}"
+            );
+        }
+        other => {
+            panic!("a grant without the take-controls bit refuses with the shout, got {other:?}")
+        }
+    }
+    assert!(
+        ctrl_state(&frame, agent)
+            .and_then(|state| state.registrations.into_iter().next())
+            .is_none(),
+        "a refused take registers nothing"
+    );
+}
+
 /// A granted take registers the script and wraps the registration in the
 /// pin's three packets (ScenePresence.cs 6461-6510).
 #[test]
