@@ -1987,7 +1987,7 @@ mod tests {
     /// `iar.save-control-bytes`: one item's description past 8 MiB. The item body is
     /// written as one member, so the cap bounds the control file and every body
     /// alike, and this is the one that fires — the member cap is 1536 MiB and the
-    /// retained cap is 64 MiB, so a 9 MB description is refused here and not by
+    /// retained cap is 128 MiB, so a 9 MB description is refused here and not by
     /// either of the two above it, which is the order [`write_item`] documents.
     #[test]
     fn the_control_cap_refuses_a_description_past_eight_mebibytes() {
