@@ -2760,6 +2760,16 @@ enum Inbound {
         local_id: i32,
         args: crate::parcels::edit::LandUpdateArgs,
     },
+    /// `LLClientView.SendParcelMediaUpdate` (Q661, 13081-13097): the
+    /// `ParcelMediaUpdate` (420) for every root viewer stamped on `parcel`.
+    /// The script row that calls it is P4.G10.5 (Q491),
+    /// `llParcelMediaCommandList` (`LSL_Api.cs` 14242 and 14255).
+    ParcelMediaUpdate(crate::parcel_media::SendParcelMediaUpdate),
+    /// `LLClientView.SendParcelMediaCommand` (Q661, 13071-13079): the
+    /// `ParcelMediaCommandMessage` (419) for every root viewer stamped on
+    /// `parcel`. The script row that calls it is P4.G10.5 (Q491),
+    /// `llParcelMediaCommandList` (`LSL_Api.cs` 14275 and 14282).
+    ParcelMediaCommand(crate::parcel_media::SendParcelMediaCommand),
     /// `ParcelBuy` (Q659). The args are the packet's as
     /// `HandleParcelBuyRequest` (LLClientView.cs 8958-8966) passes them,
     /// with the circuit's own agent id. The frame runs
@@ -5867,6 +5877,42 @@ impl TerrainFrame {
         })
     }
 
+    /// `LLClientView.SendParcelMediaUpdate` (Q661, `LLClientView.cs`
+    /// 13081-13097): the `ParcelMediaUpdate` (420) to every root viewer whose
+    /// stamped parcel is `request.parcel`. One inbound slot, no answer.
+    ///
+    /// Nothing calls it yet. The pin's only production caller is
+    /// `llParcelMediaCommandList` (`LSL_Api.cs` 14021-14287), whose update
+    /// branch sends at 14242 and 14255, and P5.71 leaves that script call on
+    /// the stage-2 plan: Q491 (P4.G10.5) is `BLOCKED (waits on P5.71 (Q661))`
+    /// and its own live line is "the bot receives `ParcelMediaCommandMessage`
+    /// and `ParcelMediaUpdate` on both servers". This is the half it calls.
+    /// Nothing else reaches it: there is no `llSetParcelMediaURL` in the pin,
+    /// `osSetParcelMediaURL` (`OSSL_Api.cs` 2031-2037) reaches
+    /// `LandObject.SetMediaUrl` (2022-2041), which ends at
+    /// `SendLandUpdateToAvatarsOverMe`, a `ParcelPropertiesUpdate` and not a
+    /// media packet, and the cap path ends at `UpdateLandProperties` and
+    /// `TriggerOnParcelPropertiesUpdateRequest` (`LandManagementModule.cs`
+    /// 2182-2183).
+    pub fn send_parcel_media_update(
+        &self,
+        request: crate::parcel_media::SendParcelMediaUpdate,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelMediaUpdate(request))
+    }
+
+    /// `LLClientView.SendParcelMediaCommand` (Q661, `LLClientView.cs`
+    /// 13071-13079): the `ParcelMediaCommandMessage` (419) to every root
+    /// viewer whose stamped parcel is `request.parcel`. One inbound slot, no
+    /// answer, and nothing calls it yet for the same reason —
+    /// `llParcelMediaCommandList` (`LSL_Api.cs` 14275 and 14282) is Q491.
+    pub fn send_parcel_media_command(
+        &self,
+        request: crate::parcel_media::SendParcelMediaCommand,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelMediaCommand(request))
+    }
+
     /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. One
     /// inbound slot, no answer: the pin's handler writes the heightmap and
     /// replies through the terrain check's patches, not through a return.
@@ -7995,6 +8041,8 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             local_id,
             args,
         } => scene.apply_parcel_properties(agent, local_id, &args),
+        Inbound::ParcelMediaUpdate(request) => scene.send_parcel_media_update(&request),
+        Inbound::ParcelMediaCommand(request) => scene.send_parcel_media_command(&request),
         Inbound::ParcelBuy { args } => scene.apply_parcel_buy(args),
         Inbound::ParcelCleanTime {
             agent,
@@ -16179,6 +16227,61 @@ impl Scene {
                     self.recheck_parcel_flags(agent, edited);
                 }
             }
+        }
+    }
+
+    /// The recipients both parcel media sends share (Q661): the root presences
+    /// whose stamped parcel is `parcel`.
+    ///
+    /// That is the pin's own filter, `ForEachRootScenePresence` narrowed by
+    /// `sp.currentParcelUUID.Equals(landData.GlobalID)` (`LSL_Api.cs`
+    /// 14240-14248, and the same test at 14274-14280 for the command), with
+    /// [`Self::root_recipients`] standing in for the walk. The stamp is what
+    /// the pin compares, not the parcel under the avatar: an agent standing on
+    /// a neighbouring parcel but stamped on this one still receives the packet,
+    /// and one standing here but stamped elsewhere does not.
+    ///
+    /// The pin walks a dictionary whose order is unspecified; Ferroan walks the
+    /// viewers by local id so a replay is deterministic, as
+    /// [`Self::send_land_update`] does. No `IsActive` test runs here, because
+    /// the pin has none on this path, and [`Self::send`] already drops a
+    /// viewer that is gone.
+    fn parcel_media_recipients(&self, parcel: Uuid) -> Vec<Uuid> {
+        self.root_recipients()
+            .into_iter()
+            .filter(|agent| {
+                self.presences
+                    .get(agent)
+                    .is_some_and(|avatar| avatar.parcel == Some(parcel))
+            })
+            .collect()
+    }
+
+    /// `LLClientView.SendParcelMediaUpdate` (Q661, 13081-13097): one
+    /// `ParcelMediaUpdate` (420) to every root viewer stamped on the parcel.
+    ///
+    /// The packet is built once and the same bytes go to every recipient, as
+    /// the pin's per-presence call does — each of its `SendParcelMediaUpdate`
+    /// calls constructs its own packet from the same eight arguments
+    /// (`LSL_Api.cs` 14242-14248).
+    fn send_parcel_media_update(&self, request: &crate::parcel_media::SendParcelMediaUpdate) {
+        let packet = AvatarPacket::ParcelMediaUpdate(Box::new(
+            crate::parcel_media::parcel_media_update(&request.update),
+        ));
+        for agent in self.parcel_media_recipients(request.parcel) {
+            self.send(&agent, packet.clone());
+        }
+    }
+
+    /// `LLClientView.SendParcelMediaCommand` (Q661, 13071-13079): one
+    /// `ParcelMediaCommandMessage` (419) to every root viewer stamped on the
+    /// parcel, carrying the flags, the command and the time.
+    fn send_parcel_media_command(&self, request: &crate::parcel_media::SendParcelMediaCommand) {
+        let packet = AvatarPacket::ParcelMediaCommandMessage(Box::new(
+            crate::parcel_media::parcel_media_command(request.flags, request.command, request.time),
+        ));
+        for agent in self.parcel_media_recipients(request.parcel) {
+            self.send(&agent, packet.clone());
         }
     }
 
@@ -48042,7 +48145,13 @@ mod tests {
                 // One viewer's estate floater reply (Q715) falls on the client
                 // that opened it, never on an arrival.
                 | AvatarPacket::EstateOwnerMessage(_)
-                | AvatarPacket::EstateCovenantReply(_) => None,
+                | AvatarPacket::EstateCovenantReply(_)
+                // Both parcel media packets (Q661) fall on a script-driven
+                // send to the parcel's root viewers, never on an arrival, and
+                // carry no agent id to report: the update's eight fields name
+                // the media and the command's three name the play.
+                | AvatarPacket::ParcelMediaUpdate(_)
+                | AvatarPacket::ParcelMediaCommandMessage(_) => None,
             })
             .collect()
     }
@@ -54699,6 +54808,189 @@ mod tests {
             record.lock().unwrap().push(element.to_vec());
         }));
         sent
+    }
+
+    /// The eight fields Q661's update carries, every one distinct from the
+    /// default so a builder that drops or swaps two lands on an assertion.
+    fn parcel_media_args() -> crate::parcel_media::ParcelMediaUpdateArgs {
+        crate::parcel_media::ParcelMediaUpdateArgs {
+            media_url: "http://example.test/stream".to_owned(),
+            media_id: Uuid::from_u128(0x1122_3344_5566_7788_9900_aabb_ccdd_eeff),
+            media_auto_scale: 1,
+            media_type: "audio/x-wav".to_owned(),
+            media_desc: "the parcel's station".to_owned(),
+            media_width: 640,
+            media_height: 480,
+            media_loop: true,
+        }
+    }
+
+    /// Q661: the update reaches only the root viewers stamped on the parcel,
+    /// which is the pin's own filter — `ForEachRootScenePresence` narrowed by
+    /// `sp.currentParcelUUID.Equals(landData.GlobalID)` (`LSL_Api.cs`
+    /// 14240-14248) — and not the parcel under the avatar. `elsewhere` stands
+    /// at the same place and gets nothing because its stamp is another
+    /// parcel's; `child` is stamped on this parcel and gets nothing because
+    /// the walk is over roots; `unseated` has a viewer and no presence, so it
+    /// is not a root either. The receiver's packet carries the eight fields
+    /// the request named.
+    #[test]
+    fn the_parcel_media_update_reaches_only_the_roots_stamped_on_the_parcel() {
+        let parcel = Uuid::from_u128(661_000);
+        let elsewhere_parcel = Uuid::from_u128(661_999);
+        let mut scene = bare_scene();
+        let on = Uuid::from_u128(661_001);
+        let elsewhere = Uuid::from_u128(661_002);
+        let child = Uuid::from_u128(661_003);
+        let unseated = Uuid::from_u128(661_004);
+        let mut feeds = Vec::new();
+        for agent in [on, elsewhere, child, unseated] {
+            let (feed, _circuit_open) = open_viewer(&mut scene, agent, true);
+            feeds.push(feed);
+        }
+        for agent in [on, elsewhere, child] {
+            scene.presences.insert(
+                agent,
+                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+            );
+        }
+        scene.presences.get_mut(&on).unwrap().parcel = Some(parcel);
+        scene.presences.get_mut(&elsewhere).unwrap().parcel = Some(elsewhere_parcel);
+        scene.presences.get_mut(&child).unwrap().parcel = Some(parcel);
+        scene
+            .presences
+            .get_mut(&child)
+            .unwrap()
+            .body
+            .set_child(true);
+        // Whatever the attach queued is not this test's subject.
+        for feed in &feeds {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+
+        apply(
+            Inbound::ParcelMediaUpdate(crate::parcel_media::SendParcelMediaUpdate {
+                parcel,
+                update: parcel_media_args(),
+            }),
+            &mut scene,
+        );
+
+        let received = feeds[0].take_avatar_packets(usize::MAX);
+        assert_eq!(received.len(), 1, "the root on the parcel gets one packet");
+        let AvatarPacket::ParcelMediaUpdate(packet) = &received[0] else {
+            panic!(
+                "the receiver's packet is a ParcelMediaUpdate, not {:?}",
+                received[0]
+            );
+        };
+        assert_eq!(packet.data_block.media_url, b"http://example.test/stream\0");
+        assert_eq!(
+            packet.data_block.media_id,
+            Uuid::from_u128(0x1122_3344_5566_7788_9900_aabb_ccdd_eeff)
+        );
+        assert_eq!(packet.data_block.media_auto_scale, 1);
+        assert_eq!(packet.data_block_extended.media_type, b"audio/x-wav\0");
+        assert_eq!(
+            packet.data_block_extended.media_desc,
+            b"the parcel's station\0"
+        );
+        assert_eq!(packet.data_block_extended.media_width, 640);
+        assert_eq!(packet.data_block_extended.media_height, 480);
+        assert_eq!(packet.data_block_extended.media_loop, 1);
+        for (index, feed) in feeds.iter().enumerate().skip(1) {
+            assert!(
+                feed.take_avatar_packets(usize::MAX).is_empty(),
+                "viewer {index} is not on the parcel and gets nothing"
+            );
+        }
+    }
+
+    /// Q661: the command reaches the same recipients as the update and carries
+    /// the three fields the pin's method takes (`LLClientView.cs`
+    /// 13071-13079). The flags are the caller's word, so a value outside the
+    /// enum's thirteen still reaches the packet as itself.
+    #[test]
+    fn the_parcel_media_command_reaches_the_same_roots_with_its_three_fields() {
+        let parcel = Uuid::from_u128(661_010);
+        let mut scene = bare_scene();
+        let first = Uuid::from_u128(661_011);
+        let second = Uuid::from_u128(661_012);
+        let mut feeds = Vec::new();
+        for agent in [first, second] {
+            let (feed, _circuit_open) = open_viewer(&mut scene, agent, true);
+            feeds.push(feed);
+            scene.presences.insert(
+                agent,
+                Avatar::new(agent, pose_at([128.0, 128.0, 25.0]), false),
+            );
+            scene.presences.get_mut(&agent).unwrap().parcel = Some(parcel);
+        }
+        for feed in &feeds {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+
+        apply(
+            Inbound::ParcelMediaCommand(crate::parcel_media::SendParcelMediaCommand {
+                parcel,
+                flags: 0xFFFF_FFFF,
+                command: crate::parcel_media::command::SIZE,
+                time: -1.5,
+            }),
+            &mut scene,
+        );
+
+        for feed in &feeds {
+            let received = feed.take_avatar_packets(usize::MAX);
+            assert_eq!(received.len(), 1, "each root on the parcel gets one packet");
+            let AvatarPacket::ParcelMediaCommandMessage(packet) = &received[0] else {
+                panic!(
+                    "the packet is a ParcelMediaCommandMessage, not {:?}",
+                    received[0]
+                );
+            };
+            assert_eq!(packet.command_block.flags, 0xFFFF_FFFF);
+            assert_eq!(packet.command_block.command, 11);
+            assert_eq!(packet.command_block.time, -1.5);
+        }
+    }
+
+    /// A parcel with no root viewers on it sends nothing at all, and the
+    /// packet is built once for the walk rather than per recipient: the pin
+    /// calls its method per presence, and each call constructs the same
+    /// packet from the same eight arguments (`LSL_Api.cs` 14242-14248).
+    #[test]
+    fn the_parcel_media_sends_reach_nobody_on_an_empty_parcel() {
+        let mut scene = bare_scene();
+        let quiet = Uuid::from_u128(661_020);
+        let (feed, _circuit_open) = open_viewer(&mut scene, quiet, true);
+        scene.presences.insert(
+            quiet,
+            Avatar::new(quiet, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        // Seated, but stamped on no parcel: the pin's filter compares the
+        // stamp, and a root over no land has none.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::ParcelMediaUpdate(crate::parcel_media::SendParcelMediaUpdate {
+                parcel: Uuid::from_u128(661_021),
+                update: parcel_media_args(),
+            }),
+            &mut scene,
+        );
+        assert!(feed.take_avatar_packets(usize::MAX).is_empty());
+
+        apply(
+            Inbound::ParcelMediaCommand(crate::parcel_media::SendParcelMediaCommand {
+                parcel: Uuid::from_u128(661_021),
+                flags: 0x4,
+                command: crate::parcel_media::command::STOP,
+                time: 0.0,
+            }),
+            &mut scene,
+        );
+        assert!(feed.take_avatar_packets(usize::MAX).is_empty());
     }
 
     fn arm_initial(scene: &mut Scene, agent: Uuid) {

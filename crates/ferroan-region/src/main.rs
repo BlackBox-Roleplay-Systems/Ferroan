@@ -4440,6 +4440,18 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::RegionHandshake(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionHandshake(packet));
                 }
+                // The frame already built both parcel media packets from the
+                // parcel's stored fields (Q661). Neither carries an
+                // `AgentData`, so as with `RegionInfo` above there is no
+                // session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ParcelMediaUpdate(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelMediaUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::ParcelMediaCommandMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelMediaCommandMessage(
+                        packet,
+                    ));
+                }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
                 }
