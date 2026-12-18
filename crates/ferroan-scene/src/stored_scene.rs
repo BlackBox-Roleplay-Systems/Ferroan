@@ -5366,17 +5366,50 @@ impl StoredScene {
     const MATERIAL_RESTITUTION: i32 = 4;
     const MATERIAL_GRAVITY: i32 = 8;
 
-    /// One script field write on one part. Every edit marks the group changed
-    /// — the pin's `HasGroupChanged = true` runs unconditionally on every
-    /// path that reaches a part — and the schedule counts are the pin's: the
-    /// floating text only when its color or bytes changed
-    /// (`SceneObjectPart.cs` 4321/4330), the touch label and the click action
-    /// and the particle blob always (`LSLSystemAPI.cs` 4151, 4181, 10093 —
-    /// the particle schedule runs on both the empty and the rules branch),
-    /// and the sit label and the sit flags never (`4128-4138` schedules
-    /// nothing; `PartSetSitFlags`'s property setters mark the group without
-    /// scheduling). The sit and touch labels also push the part's object
-    /// properties, which carry both names (`object_properties.rs`).
+    /// One script field write on one part. Each arm answers the schedule
+    /// counts, the properties to push and whether the write marks the group
+    /// changed, and the mark follows the pin's own path for that edit: there
+    /// is no one rule over the arms, so the flag is answered per arm and not
+    /// assumed from the write reaching a part.
+    ///
+    /// The Q506 field writes all mark it, each through the pin's own
+    /// `HasGroupChanged = true` — the floating text through `PrimSetText`
+    /// (`LSLSystemAPI.cs` 7572), which marks whether or not `SetText`'s own
+    /// conditional mark fired (`SceneObjectPart.cs` 4323 and 4332, each behind
+    /// the colour-or-bytes compare at 4321/4330), the touch label and the
+    /// click action through `llSetTouchText` (4150) and `PrimSetClickAction`
+    /// (4180), the particle blob through `PrimParticleSystem`'s two branches
+    /// (9966 and 10091), the sit label through `llSetSitText` (4136), and the
+    /// sit flags through `PartSetSitFlags`'s (17048-17053) `AllowUnsit` and
+    /// `ScriptedSitOnly` setters (`SceneObjectPart.cs` 1443 and 1465 —
+    /// `SitFlagsStored`, 1454, is a plain property and marks nothing).
+    ///
+    /// The Q469 status writes mark it only where the pin's own setter or flag
+    /// call does: `PassCollisions` on a real change (`737-750`, the mark at
+    /// 746-747) and each material setter per changed field (`1978-2068`, the
+    /// marks at 1990, 2013, 2036 and 2059). `AddFlag` and `RemFlag`
+    /// (`2158-2168` and `3207-3210`), the plain `BlockGrab` property (`226`),
+    /// the edge and sandbox fields (`SetDieAtEdge` `3781-3789`,
+    /// `SetReturnAtEdge` `2612-2618`, `SetStatusSandbox` `2620-2626`), the
+    /// axis-lock byte (`SceneObjectGroup.SetAxisRotation` `6212-6247`, over
+    /// the plain `RotationAxisLocks` field at `307`, and its
+    /// `SetPhysicsAxisRotation` at `4246-4249`, which reaches the physics
+    /// actor and no group) and the filter's two fields (`SetCollisionFilter`
+    /// `2787-2815`) mark nothing.
+    ///
+    /// The sound write is the one arm whose mark is not the pin's: `LoopSound`
+    /// (`SoundModule.cs` `338-345`) writes four plain fields, schedules and
+    /// sends, and sets no `HasGroupChanged`, so that arm keeps the stamp every
+    /// edit carried before this flag existed.
+    ///
+    /// The schedule counts are the pin's: the floating text only when its
+    /// color or bytes changed (`SceneObjectPart.cs` 4321/4330), the touch
+    /// label and the click action and the particle blob always
+    /// (`LSLSystemAPI.cs` 4151, 4181, 10093 — the particle schedule runs on
+    /// both the empty and the rules branch), and the sit label and the sit
+    /// flags never (`4128-4138` schedules nothing). The sit and touch labels
+    /// also push the part's object properties, which carry both names
+    /// (`object_properties.rs`).
     pub(crate) fn apply_script_field(
         &self,
         local_id: u32,
@@ -5391,13 +5424,15 @@ impl StoredScene {
         };
         let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
         // Each arm answers the schedule counts and the properties to push, and
-        // whether the write marks the group changed: the Q506 field writes all
-        // do (the pin's `HasGroupChanged = true` runs on every path that
-        // reaches a part), and the Q469 status writes do only where the pin's
-        // own setter or flag call marks it - `PassCollisions` on a real change
-        // and the four material setters per changed field - while
-        // `AddFlag`/`RemFlag`, the plain properties, the edge and sandbox
-        // fields, the axis-lock byte and the filter's two fields mark nothing.
+        // whether the write marks the group changed. The mark follows the pin's
+        // own path for that edit and is not one rule over the arms, as the
+        // method's doc cites per family: the Q506 field writes all mark it, and
+        // the Q469 status writes do only where the pin's own setter or flag
+        // call marks it - `PassCollisions` on a real change and the four
+        // material setters per changed field - while `AddFlag`/`RemFlag`, the
+        // plain properties, the edge and sandbox fields, the axis-lock byte and
+        // the filter's two fields mark nothing. The sound write is the arm that
+        // marks where the pin does not.
         let (steps, properties, stamp) = match edit {
             ScriptFieldEdit::Text { text, color } => {
                 let stored = crate::object_properties::cut_stored_text(
