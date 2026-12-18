@@ -29578,8 +29578,11 @@ mod tests {
     /// through the frame's own startup, not a test call (Q418): an `os*`
     /// call in a region start stops the script with the pin's text, the one
     /// `fixtures/script-oracle/ossl.txt` recorded from Phlox at the pin, and
-    /// the start is refused with it. With the switch on, the same script
-    /// runs past the call.
+    /// the start is refused with it. With the switch on and the ceiling over
+    /// the call's level, the same script runs past the call: Q545 bound the
+    /// fixture's `osGetSimulatorVersion`, a High function under the pin, so
+    /// the switch-on ini carries that ceiling for the run to pass the gate —
+    /// the level the row's recording refuses at and allows over, both of it.
     #[test]
     fn the_region_ini_gate_stops_os_calls_in_a_region_start() {
         let source = include_bytes!("../../../fixtures/script-oracle/ossl-disabled.lsl");
@@ -29607,7 +29610,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n",
             source,
         );
         assert!(
