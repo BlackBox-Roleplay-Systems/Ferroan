@@ -522,6 +522,13 @@ pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 /// grid client asks for a world-sized one.
 pub const GRID_RANGE_AREA: &str = "grid.range-area";
 
+/// Rows the client reads from a grid name search reply. C#'s handler builds a
+/// block for every row the grid service answers, and the cap the handler asks
+/// for (20) is not a filter; Ferroan bounds the rows it reads at 256, above the
+/// recorded 25-row over-cap case, so a grid service that answers more than the
+/// cap does not make the region do unbounded work per viewer search.
+pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";

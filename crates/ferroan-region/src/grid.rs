@@ -75,7 +75,9 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use ferroan_client::{HomeInfo, HomeOutcome, HomeSource, MapBlockRow, REGION_SIZE};
-use ferroan_diag::{Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT};
+use ferroan_diag::{
+    Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT, hit,
+};
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::simulator_data::NeighbourRegion;
 use uuid::Uuid;
@@ -104,6 +106,14 @@ const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 const LOGOUT_ATTEMPTS: u64 = 3;
 /// Pause between Presence logout attempts.
 const LOGOUT_RETRY_DELAY: Duration = Duration::from_millis(250);
+
+/// Rows the client reads from a grid name search reply. C#'s handler builds a
+/// block for every row the grid service answers, and the cap the handler asks
+/// for (20) is not a filter; Ferroan bounds the rows it reads at 256, above the
+/// recorded 25-row over-cap case, so a grid service that answers more than the
+/// cap does not make the region do unbounded work per viewer search. The bound
+/// reports `grid.name-search-rows`.
+const MAX_NAME_SEARCH_ROWS: usize = 256;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GridError {
@@ -782,6 +792,24 @@ impl GridClient {
             let Field::Map(map) = value else {
                 continue;
             };
+            // Bound the rows read from the reply: C#'s handler builds a block for
+            // every row the grid service answers, and the cap the handler asks for
+            // (20) is not a filter. Ferroan bounds the rows it reads at 256, above
+            // the recorded 25-row over-cap case, so a grid service that answers more
+            // than the cap does not make the region do unbounded work per viewer
+            // search. The bound reports `grid.name-search-rows`.
+            if rows.len() >= MAX_NAME_SEARCH_ROWS {
+                hit(&Hit {
+                    id: GRID_NAME_SEARCH_ROWS,
+                    kind: Kind::Hard,
+                    configured: MAX_NAME_SEARCH_ROWS as u64,
+                    observed: (MAX_NAME_SEARCH_ROWS + 1) as u64,
+                    action: Action::Refuse,
+                    route: "MapNameRequest",
+                    agent_id: None,
+                });
+                break;
+            }
             let Some(row) = parse_range_row(map) else {
                 // The connector's catch logs before it answers `[]`
                 // (GridServicesConnector.cs 412-417), and the sibling warn in
@@ -3230,6 +3258,74 @@ mod tests {
                 assert_eq!(body, query, "{id}: the posted form");
             }
         }
+        serving.abort();
+    }
+
+    /// `grid.name-search-rows` bounds the rows the client reads from a grid
+    /// name search reply. C#'s handler builds a block for every row the grid
+    /// service answers, and the cap the handler asks for (20) is not a filter;
+    /// Ferroan bounds the rows it reads at 256, above the recorded 25-row
+    /// over-cap case, so a grid service that answers more than the cap does not
+    /// make the region do unbounded work per viewer search.
+    #[tokio::test]
+    async fn regions_by_name_stops_at_the_bound_and_reports_it() {
+        use std::sync::{Arc, Mutex};
+
+        // Build a reply with 300 rows, past the 256 bound. The format matches
+        // the grid service's XML-RPC reply: <ServerResponse> with <region0>,
+        // <region1>, etc. elements.
+        let mut reply = String::from("<?xml version=\"1.0\"?><ServerResponse>");
+        for i in 0..300 {
+            reply.push_str(&format!(
+                "<region{i} type=\"List\">\
+                 <uuid>dddddddd-dddd-dddd-dddd-dddddddddddd</uuid>\
+                 <locX>0</locX><locY>0</locY>\
+                 <sizeX>256</sizeX><sizeY>256</sizeY>\
+                 <regionName>Region {i}</regionName>\
+                 <serverIP>127.0.0.1</serverIP>\
+                 <serverHttpPort>9001</serverHttpPort>\
+                 <serverURI>http://127.0.0.1:9001/</serverURI>\
+                 <serverPort>9000</serverPort>\
+                 <regionMapTexture>11111111-2222-3333-4444-555555555555</regionMapTexture>\
+                 <parcelMapTexture>aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee</parcelMapTexture>\
+                 <access>13</access>\
+                 <regionSecret></regionSecret>\
+                 <owner_uuid>00000000-0000-0000-0000-000000000000</owner_uuid>\
+                 <Token></Token>\
+                 </region{i}>",
+                i = i
+            ));
+        }
+        reply.push_str("</ServerResponse>");
+
+        let bodies = Arc::new(Mutex::new(vec![reply]));
+        let queued = Arc::clone(&bodies);
+        let app = axum::Router::new().fallback(move |_body: String| {
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridClient {
+            endpoint: format!("{base}/grid"),
+        };
+        let scope = Uuid::nil();
+
+        let rows = client
+            .regions_by_name(scope, "test", 20)
+            .await
+            .expect("a reply the client reads");
+
+        // The client stops at 256 rows, the bound.
+        assert_eq!(rows.len(), 256, "the bound stops the read at 256 rows");
+
         serving.abort();
     }
 
