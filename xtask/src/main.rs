@@ -258,7 +258,12 @@
 //! sculpt pattern; the other set is the pin's 51 stock `TexturesAssetSet`
 //! textures, read from the checkout and never copied. It writes or checks
 //! `fixtures/sculpt-j2k/`. It needs the .NET SDK and the pinned checkout, so it
-//! is not part of `cargo xtask check` and the live workflow does not run it.
+//! is not part of `cargo xtask check`, whose job has neither; no CI job runs it
+//! either, and not for want of either, since the live runner installs the SDK,
+//! checks out the pinned references and exports `FERROAN_REF`, and `asset` below
+//! builds a C# oracle over the same checkouts and the live workflow runs its
+//! `verify`. No step names this command, and the module's unit tests over the
+//! comparison's logic are the only part of it any gate runs.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux

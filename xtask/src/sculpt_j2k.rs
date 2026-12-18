@@ -45,9 +45,16 @@
 //! decoder. The hex plane's length is not a capacity but a correctness check —
 //! the plane has to be exactly what the codestream itself declares.
 //!
-//! It is not part of `cargo xtask check`, and the Linux live workflow does not
-//! run it: the check job has no .NET SDK, and the command needs one plus the
-//! pinned checkout. `tools/sculpt-j2k-oracle/README.md` names the run.
+//! It is not part of `cargo xtask check`, whose job has no .NET SDK, and no CI
+//! job runs it either — not for want of either prerequisite, since the live
+//! runner installs the SDK, checks out the pinned references and exports
+//! `FERROAN_REF`, and the live workflow already runs `cargo xtask asset verify`,
+//! a C# oracle over the same checkouts, which `main.rs`'s comment on that task
+//! says the live workflow runs. No step there names this command, and the two
+//! scenario jobs that run the oracles are skipped on the `pull_request` event.
+//! `tools/sculpt-j2k-oracle/README.md` names the run, and
+//! `docs/testing/oracles/sculpt-j2k-oracle.md` states the gap and what would
+//! close it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

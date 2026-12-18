@@ -4,8 +4,15 @@ The pinned CoreJ2K cold decode of the sculpt JPEG 2000 streams that
 [Q140 (P3.10b)](../../TASKS.md) compares against `pnj2k`, and the encoder that
 writes the three preset codestreams the pin does not ship. It does not start a
 region, an HTTP server or the live harness. **It is not part of `cargo xtask
-check`**, and the Linux live workflow does not run it: the check job has no .NET
-SDK, and the command needs one plus the pinned checkout.
+check`**: the check job has no .NET SDK, and the command needs one plus the
+pinned checkout. No CI job runs it either, and not for want of either
+prerequisite — the live runner installs the SDK, checks out the pinned
+references and exports `FERROAN_REF`, and the live workflow already runs `cargo
+xtask asset verify`, a C# oracle over the same checkouts, which
+`xtask/src/main.rs`'s own comment on that task says the live workflow runs. No
+step there names this command, and the two scenario jobs that run the oracles
+are skipped on the `pull_request` event. The gap and what would close it are
+stated in [docs/testing/oracles/sculpt-j2k-oracle](../../docs/testing/oracles/sculpt-j2k-oracle.md).
 
 ## What it runs
 
@@ -74,12 +81,15 @@ cargo xtask sculpt-j2k verify
 `FERROAN_REF` selects the checkout root and defaults to `~/Git/reference`; the
 task checks that the checkout is at the revision `docs/REFERENCES.md` pins and
 clean before it reads anything. Both commands build this project under
-`.scratch/sculpt-j2k-oracle/artifacts`, run `presets`, then `decode` over the
-pin's textures, decode every codestream again with `pnj2k` 0.3.0, and compare the
+`.scratch/sculpt-j2k-oracle/artifacts`, run its three steps — `refusals` over
+the committed canvas cases, then `presets`, then `decode` over the pin's
+textures — decode every codestream again with `pnj2k` 0.3.0, and compare the
 two full RGB planes sample for sample. `generate` writes
 [fixtures/sculpt-j2k/](../../fixtures/sculpt-j2k/README.md); `verify` rebuilds
-the same measurement and requires both files byte for byte, so a package bump, a
-pin move or a decoder change fails it until the recording moves with it.
+the same measurement and requires all three of its recordings byte for byte, the
+two fixture files and the probe's report against `probe-cases/expected.txt`, so
+a package bump, a pin move, a decoder change or a probe that stopped refusing
+fails it until the recording moves with it.
 
 The three oracle steps on their own, for reading what the C# side answers:
 
