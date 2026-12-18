@@ -86,6 +86,7 @@ pub use throttle::{
 };
 pub use viewer_bakes::{BakeSnapshot, CacheItem, TEXTURE_COUNT, WornLayer};
 pub use world_map::{
-    CircuitWorldMap, MapBlockRequestData, MapBlockRequested, MapBlockRow, MapBlockSource,
-    REGION_SIZE, WorldMap,
+    CircuitWorldMap, MAX_MAP_NAME_QUEUE, MAX_NAME_SEARCH, MapBlockRequestData, MapBlockRequested,
+    MapBlockRow, MapBlockSource, MapNameRequestData, MapNameRequested, MapNameSource,
+    MapSearchAlert, NO_MATCHES_ALERT, REGION_SIZE, SHORT_NAME_ALERT, WorldMap,
 };
