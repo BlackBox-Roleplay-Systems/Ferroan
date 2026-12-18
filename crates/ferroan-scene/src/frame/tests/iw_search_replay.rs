@@ -682,16 +682,23 @@ fn iws_chat_frame(chat_throttle: Option<bool>) -> TerrainFrame {
         text.push('\n');
     }
     let config = Config::parse(&text).expect("the region ini parses");
+    // One notecard on the root, so an item search has a candidate to match:
+    // `pattern_kept` reaches the matcher once per candidate, and an empty
+    // selection would answer the empty list and pass a handler that never
+    // matched at all. The pause test's owner is a part nothing carries, so its
+    // selection is empty either way and this row changes nothing there.
+    let mut root = iws_part(
+        Uuid::from_u128(IWS_ROOT_UUID),
+        IWS_LINK_ROOT,
+        IWS_ROOT_NAME,
+        IWS_ROOT_DESC,
+    );
+    root.items.push(iws_row(IWS_ITEM_1, IWS_NOTECARD, "1"));
     let group = ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter: None,
         parts: vec![
-            iws_part(
-                Uuid::from_u128(IWS_ROOT_UUID),
-                IWS_LINK_ROOT,
-                IWS_ROOT_NAME,
-                IWS_ROOT_DESC,
-            ),
+            root,
             iws_part(
                 Uuid::from_u128(IWS_CHILD_A_UUID),
                 IWS_LINK_A,
@@ -834,6 +841,71 @@ fn the_refusal_pauses_with_the_chat_throttle_and_the_silent_one_does_not() {
             answer,
             SceneAnswer::Value(SceneValue::List(Vec::new())),
             "the silent refusal of type 5 carries a pause or a shout with ChatThrottle {chat_throttle:?}"
+        );
+    }
+}
+
+/// The pattern that does not parse, which leaves the search entirely — the
+/// frame-side half of a mapping the recording cannot carry.
+///
+/// `ScriptRegex.Create("^" + pattern + "$")` (15665) throws on a pattern the
+/// engine cannot compile and `iwMatchString` catches only the timeout
+/// (15649-15653), so the throw leaves the matcher, the search and the Phlox
+/// call together. Ferroan's `iw_match_string` answers `RegexOutcome::Die` with
+/// the engine's own text and both search rules turn that into
+/// `SceneAnswer::Failed`, which stops the script the way Q347's
+/// `the_bad_pattern_stops_the_script_with_the_engine_text` holds for the bare
+/// call (`crates/ferroan-scripting/src/functions/regex.rs` 967-980) and the
+/// way the shim's own kill text is already pinned at `executor.rs`
+/// 9969-9981. The recording cannot carry the shape — the harness records a
+/// script that dies as a lost run rather than as a `said` line, which is why
+/// `docs/found/Q558.md` leaves it out of the set and this test holds it
+/// instead — and a handler that swallowed the die into an empty list, or into
+/// a `Value` the script would read as an answer, goes red here.
+///
+/// The expected wording is the anchored form's and not the caller's: the wrap
+/// adds `^` and `$`, so `(a` answers the text for `^(a$` at offset 4, the
+/// string Q347's own control at `executor.rs` 9975-9981 pins.
+#[test]
+fn an_unparseable_pattern_stops_both_search_families_with_the_engine_text() {
+    let frame = iws_chat_frame(None);
+    let root = Uuid::from_u128(IWS_ROOT_UUID);
+    // Type 2 is the only match type that reaches the regex, and the wrap is
+    // what makes the pattern unparseable, so both families are probed through
+    // it: the rule both item searches run and the one the two link searches
+    // run, which are two call sites of the one `pattern_kept`.
+    for (func, args) in [
+        (
+            SCENE_SEARCH_INVENTORY,
+            SceneArgs {
+                ints: vec![IWS_NOTECARD, 2],
+                texts: vec![b"(a".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+        (
+            SCENE_SEARCH_LINKS_BY_NAME,
+            SceneArgs {
+                ints: vec![2, 0],
+                texts: vec![b"(a".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+    ] {
+        let answer = iws_call_answer(
+            &frame,
+            SceneCall {
+                func,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(root),
+                item: None,
+                args,
+            },
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Failed("Invalid pattern '^(a$' at offset 4. Not enough )'s.".into()),
+            "call {func} did not stop the script with the engine's own text"
         );
     }
 }
