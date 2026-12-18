@@ -30,14 +30,18 @@
 //   key now answers NULL_KEY (AssetKeyIfFullPerm hides it), and the missing
 //   name still answers NULL_KEY. The pair tells the privacy rule apart from an
 //   implementation that always reveals or always hides the key.
-// - faces: a solo prim. llScaleTexture, llOffsetTexture and llRotateTexture
-//   write one face, then ALL_SIDES, and the three getters read a face inside
-//   the side count, ALL_SIDES (which reads face zero) and a face past the count
-//   (which answers zero). Different values on faces zero and one, and the
-//   ALL_SIDES write read back on face three, so a setter that ignored the face
-//   argument or a getter that averaged instead of reading face zero fails.
-//   The offset and rotation round-trip through the entry's stored shorts, which
-//   the recording carries as the pin answers them.
+// - faces: a solo prim. llScaleTexture writes faces zero and one at different
+//   values, a face past the count and then ALL_SIDES, read back on face three,
+//   so a setter that ignored the face argument fails; llOffsetTexture and
+//   llRotateTexture each write face zero and round-trip through the entry's
+//   stored shorts, which the recording carries as the pin answers them. The
+//   scale getter reads a face inside the side count, ALL_SIDES (which reads face
+//   zero) and a face past the count (which answers zero), and the rotation
+//   getter a face past the count, so a getter that averaged instead of reading
+//   face zero fails. The texture-id write is not in this section: the privacy
+//   and noperm sections carry it, and `set_face_texture_id`'s ALL_SIDES arm —
+//   which, unlike the three below, leaves a face the wire lacked absent — is
+//   proven by the unit test in `prim_appearance.rs`.
 // - anim: a root and a child with the script in the root. llSetTextureAnim
 //   (the non-link form, SetPrimTextureAnim over m_host) writes the root with
 //   the full flag word, the ALL_SIDES face and the three timing floats; the

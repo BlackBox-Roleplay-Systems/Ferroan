@@ -19655,7 +19655,7 @@ impl Scene {
 
     /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
     /// the pin's body at `LSLSystemAPI.cs` 9647-9652 — `SetPrimTextureAnim`
-    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7079), a
+    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7080), a
     /// null host's empty selection included. The pin's bytes are
     /// `AddTextureAnimation`'s (`SceneObjectPart.cs` 2186-2207): empty when
     /// the mode is `ANIM_OFF`, else the flag, face and two size bytes —
