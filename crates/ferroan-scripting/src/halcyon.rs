@@ -2730,4 +2730,66 @@ mod tests {
             "an item the pin renders beside a refused one did not stop the script"
         );
     }
+
+    /// The two non-ASCII arms of [`engine_bytes`], through the binding's own
+    /// answer crossing and against the pin's own expected answers — so neither
+    /// arm is held only by the inverse of itself, which is what
+    /// `crate::json`'s tests hold for [`engine_units`] and which is not the
+    /// same direction of travel.
+    ///
+    /// The expected bytes are the pin's, read from
+    /// `Tests/InWorldz.Phlox.Tests/Golden/iwStringCodec-vectors.jsonl` at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, and each vector's `errors`
+    /// and `sleeps` are empty, so no shout and no pause is expected beside
+    /// them. Vector 13 is the pin's base16 decode of the emoji's hex and
+    /// answers U+1F600 followed by " emoji": the crossing writes the pair as
+    /// the code point's four bytes and not as two three-byte forms. Vector 526
+    /// is the pin's `ascii` decode of the six characters `\ud800` and answers
+    /// the lone unit, which the crossing writes as `ED A0 80` and not as the
+    /// U+FFFD `Encoding.UTF8.GetBytes` would replace it with — that replacement
+    /// is the strict-UTF-8 interfaces' and not a pure function's answer form.
+    /// Vector 492 is the same unit inside a longer answer, so the arm is not an
+    /// accident of a one-unit result.
+    ///
+    /// `fixtures/script-oracle/codec-binding.txt` cannot hold any of the three:
+    /// all fifteen of its cases answer ASCII, and a case whose answer holds a
+    /// surrogate changes its digest and this row's bound tests with it. Driving
+    /// the entry directly needs no regeneration, which is why the gap this
+    /// closes needed deferring no longer.
+    #[test]
+    fn the_answer_crossing_writes_surrogates_the_way_the_pin_holds_them() {
+        fn answer(outcome: crate::executor::Outcome, vector: &str) -> Vec<u8> {
+            match outcome {
+                crate::executor::Outcome::Str(bytes) => bytes,
+                _ => panic!("the pin's vector {vector} answers a string and the crossing did not"),
+            }
+        }
+
+        // Vector 13: the astral pair's four bytes.
+        let astral = string_codec_entry(b"3dd800de200065006d006f006a006900", b"base16", 0, &[]);
+        assert_eq!(
+            answer(astral, "13"),
+            b"\xF0\x9F\x98\x80 emoji".to_vec(),
+            "the crossing did not write the pin's U+1F600 as its four UTF-8 bytes"
+        );
+
+        // Vector 526: the lone unit's three-byte form.
+        let lone = string_codec_entry(b"\\ud800", b"ascii", 0, &[]);
+        assert_eq!(
+            answer(lone, "526"),
+            vec![0xED, 0xA0, 0x80],
+            "the crossing replaced the pin's lone unit instead of holding its three-byte form"
+        );
+
+        // Vector 492: the same unit inside a longer answer.
+        let mut inside = b"lone ".to_vec();
+        inside.extend_from_slice(&[0xED, 0xA0, 0x80]);
+        inside.extend_from_slice(b" surrogate");
+        let longer = string_codec_entry(b"lone \\ud800 surrogate", b"ascii", 0, &[]);
+        assert_eq!(
+            answer(longer, "492"),
+            inside,
+            "the lone unit did not keep its three-byte form inside a longer answer"
+        );
+    }
 }
