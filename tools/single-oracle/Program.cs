@@ -21,13 +21,16 @@
 //
 // - `ParseTable`, what `float.Parse(token, invariant)` answers for each token
 //   the landmark walk can hand it, as the parsed value's own invariant spelling
-//   or as `threw <type>`. It carries the four the port also refuses (`INF`,
-//   `0x10`, `1_000`, the empty token, `"."`, `"1.2.3"`), the twelve it accepts
-//   including the case-insensitive `NaN` and `Infinity`, and the **three it
+//   or as `threw <type>`. Of its 43 rows, 24 the port accepts with it — including
+//   the case-insensitive `NaN` and `Infinity` and the exponent's accepted shapes,
+//   one optional sign and then digits — 16 the runtime refuses and the port
+//   refuses with it (`INF`, `0x10`, `1_000`, the empty token, `"."`, `"1.2.3"`,
+//   and the ten exponent shapes carrying a second sign, a sign after the first
+//   digit, or no digit at all), and **the three the runtime accepts and the port
 //   does not**: `1,500`, `1,5` and `12,345,678.5`, which the runtime's
 //   `NumberStyles.Number` accepts and the port malforms — the divergence
 //   [D-Q448-dotnet-parse-leniency](../../../docs/decisions/D-Q448-dotnet-parse-leniency.md)
-//   records.
+//   records. The three counts are read off the table, not written beside it.
 // - `SpellTable`, what `float.ToString(invariant)` answers for each single the
 //   answer text can carry, including the two boundaries the rule turns on:
 //   `123456789` fixed and `1234567890` scientific, `0.0001` fixed and
@@ -92,6 +95,25 @@ internal static class Program
         ("", "threw FormatException"),
         (".", "threw FormatException"),
         ("1.2.3", "threw FormatException"),
+        // The exponent's grammar is `[eE][+-]?[0-9]+`: one optional sign, then
+        // digits, then nothing. The port's first exponent arm took `'+'`
+        // unconditionally and `'-'` whenever no exponent digit had been seen, so
+        // all ten below parsed here; these rows are what the runtime answers, and
+        // the port now refuses every one of them.
+        ("1e++5", "threw FormatException"),
+        ("1e+-5", "threw FormatException"),
+        ("1e-+5", "threw FormatException"),
+        ("1e--5", "threw FormatException"),
+        ("1e5+", "threw FormatException"),
+        ("1e5-", "threw FormatException"),
+        ("1e+5+5", "threw FormatException"),
+        ("1e-5-5", "threw FormatException"),
+        ("1e+", "threw FormatException"),
+        ("1e-", "threw FormatException"),
+        // The five inside the grammar, which the port must keep accepting.
+        ("1e+05", "100000"),
+        ("-1e-5", "-1E-05"),
+        ("1E-5", "1E-05"),
     };
 
     /// The singles the answer text can carry, and what the runtime prints for

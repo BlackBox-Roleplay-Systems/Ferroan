@@ -26,17 +26,26 @@ on any FAIL.
 
 ## What the tables hold
 
-- **`ParseTable`**, 30 tokens the landmark walk can hand `float.Parse`, each
+- **`ParseTable`**, 43 tokens the landmark walk can hand `float.Parse`, each
   recorded as the parsed value's own invariant spelling or as `threw
-  <type>`. It carries the twelve the port accepts — including `NaN`, `nan`,
+  <type>`. Of the 43, 24 the port accepts with it — including `NaN`, `nan`,
   `NAN`, `Infinity`, `infinity` and `-Infinity`, which the runtime reads
-  case-insensitively — the six the runtime refuses and the port refuses with
-  it (`INF`, `0x10`, `1_000`, the empty token, `"."`, `"1.2.3"`), and the
-  **three it accepts and the port does not**: `1,500` to 1500, the malformed
-  `1,5` to 15, and `12,345,678.5` to 12345678, the last dropping its
-  fraction. That divergence is
+  case-insensitively, and the exponent's accepted shapes, one optional sign and
+  then digits (`1e5`, `1E5`, `1e+5`, `1e-5`, `1e+05`, `-1e-5`, `1E-5`) — 16 the
+  runtime refuses and the port refuses with it (`INF`, `0x10`, `1_000`, the empty
+  token, `"."`, `"1.2.3"`, and the ten exponent shapes that carry a second sign,
+  a sign after the first digit, or no digit at all: `1e++5`, `1e+-5`, `1e-+5`,
+  `1e--5`, `1e5+`, `1e5-`, `1e+5+5`, `1e-5-5`, `1e+`, `1e-`), and the **three it
+  accepts and the port does not**: `1,500` to 1500, the malformed `1,5` to 15,
+  and `12,345,678.5` to 12345678, the last dropping its fraction. That divergence
+  is
   [D-Q448-dotnet-parse-leniency](../../docs/decisions/D-Q448-dotnet-parse-leniency.md);
-  the group separator the run prints is what makes it reachable.
+  the group separator the run prints is what makes it reachable. The ten exponent
+  refusals are the ones the port's first exponent arm took — it read `'+'`
+  unconditionally and `'-'` whenever no digit had been seen, so all ten parsed
+  here where the runtime throws — and `dotnet_single_parse` now refuses every one
+  of them, held by
+  `the_exponent_takes_one_optional_sign_and_no_second`.
 - **`SpellTable`**, 18 singles the answer text can carry, each recorded as the
   string the runtime prints, with the two boundaries the rule turns on among
   them: `123456789` fixed at `123456790` and `1234567890` scientific at
@@ -65,7 +74,10 @@ boundary ok (66 values, scientific below -4 and above 8)
 all ok
 ```
 
-62 measured rows plus the boundary sweep — 63 `ok` lines — `all ok`, exit 0.
+75 measured rows plus the boundary sweep — 76 `ok` lines — `all ok`, exit 0. The
+75 are 43 `parse` rows, 21 `spell` rows (the 18 the table holds and the three
+specials the program prints beside them, `NaN`, `Infinity` and `-Infinity`) and
+11 `ulong` rows, counted off the run's own line prefixes and not off the tables.
 
 ## Mutation check
 
