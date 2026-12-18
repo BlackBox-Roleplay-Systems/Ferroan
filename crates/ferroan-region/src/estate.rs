@@ -148,14 +148,16 @@ pub const ESTATE_BODY_BYTES: usize = 16 * 1024;
 
 /// The parse's field cap for this surface. `ServerUtils.ParseQueryString`
 /// bounds nothing; the port's default 4,096 (`http.fields`) would not sit
-/// above the largest field count the body bound admits — the shortest term
-/// that stores a field is a one-character name and `=`, three bytes with its
-/// separator, so 16,384 bytes admit at most 5,461, and 90 one-character names
-/// with 4,007 two-character ones carry 4,097 distinct fields in 16,297 bytes,
-/// inside the bound — and a field-count refusal the pin cannot produce would
-/// answer where the pin parses. The cap therefore sits above any field count
-/// a bounded body can hold, and the byte bound is the reachable one. The
-/// `estate.body-bytes` row carries the same arithmetic.
+/// above the largest field count the body bound admits — 90 one-character
+/// names with 4,007 two-character ones carry 4,097 distinct fields in 16,297
+/// bytes, inside 16,384 — and a field-count refusal the pin cannot produce
+/// would answer where the pin parses. The cap sits above every field count a
+/// bounded body can hold: the parser counts distinct stored keys, a repeated
+/// name raises nothing, and a term with no `=` stores the empty value rather
+/// than dropping, so even granting a hundred one-character names at two
+/// bytes with every rest two-character at three, 16,384 bytes admit fewer
+/// than 5,500 distinct fields. The byte bound is the reachable one; the
+/// `estate.body-bytes` row carries the arithmetic and the test below runs it.
 const PARSE_FIELD_CAP: usize = 8192;
 
 /// `BoolResult(true)` through `Util.DocToBytes` (`EstateRequestHandler.cs`
@@ -1064,6 +1066,59 @@ mod tests {
             ),
             EstateCall::Refused
         );
+    }
+
+    /// The limits row's arithmetic, run: the parser counts distinct stored
+    /// keys, a term with no `=` stores the empty value rather than dropping,
+    /// and the greedy fill below is the largest field count the body bound
+    /// admits - above the port's default 4,096 and far below this surface's
+    /// 8,192 cap, which the parse therefore never refuses. Lowering the cap
+    /// reddens this test; the byte bound's own refusal is the transport
+    /// test's (`the_statuses_are_the_pins_and_the_bound_is_413`).
+    #[test]
+    fn the_field_cap_sits_above_the_largest_field_count_the_bound_admits() {
+        // Printable ASCII minus the three the parse reads as structure: the
+        // one-character names, cheapest first, then every two-character pair.
+        let alphabet: Vec<char> = (b'!'..=b'~')
+            .map(|b| b as char)
+            .filter(|c| !['%', '&', '='].contains(c))
+            .collect();
+        assert_eq!(alphabet.len(), 91, "the one-character alphabet");
+        let mut names: Vec<String> = alphabet.iter().map(|c| c.to_string()).collect();
+        for a in &alphabet {
+            for b in &alphabet {
+                if *a == '[' && *b == ']' {
+                    // The parser reads a trailing `[]` as list syntax: the
+                    // term's key is the bare name, and every one-character
+                    // bare name is already stored, so the term would add no
+                    // field - the first run of this test caught exactly that.
+                    continue;
+                }
+                names.push(format!("{a}{b}"));
+            }
+        }
+        let mut body = String::new();
+        let mut fields = 0_usize;
+        for name in &names {
+            let term = if body.is_empty() {
+                name.clone()
+            } else {
+                format!("&{name}")
+            };
+            if body.len() + term.len() > ESTATE_BODY_BYTES {
+                break;
+            }
+            body.push_str(&term);
+            fields += 1;
+        }
+        assert!(
+            fields > 4096,
+            "the fill must clear the port's default cap: {fields}"
+        );
+        assert!(body.len() <= ESTATE_BODY_BYTES);
+        let parsed = parse_query_string_limited(&body, ESTATE_BODY_BYTES, PARSE_FIELD_CAP)
+            .expect("the largest body the bound admits must parse whole");
+        assert_eq!(parsed.len(), fields, "every distinct key stored");
     }
 
     /// `decide` runs each method's comparison the way its loop does: the
