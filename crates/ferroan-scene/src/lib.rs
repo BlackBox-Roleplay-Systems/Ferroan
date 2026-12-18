@@ -106,6 +106,7 @@ mod environment;
 mod environment_module;
 mod error;
 mod estate;
+pub mod estate_console;
 pub mod estate_floater;
 mod estate_store;
 pub mod features;
@@ -140,6 +141,7 @@ mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
@@ -170,6 +172,7 @@ mod stored_scene;
 mod terrain_brush;
 pub mod terrain_handshake;
 pub mod terrain_image;
+pub mod terrain_terragen;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -222,6 +225,7 @@ pub use estate::{
     EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
     open_estate_on, open_stored_estate_on,
 };
+pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
