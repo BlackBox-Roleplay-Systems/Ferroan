@@ -637,6 +637,11 @@ fn a_sleeping_url_handler_finishes_after_its_post_was_popped() {
 /// cap continuation for `state_entry` at `fixtures/region-trace/trace.txt`
 /// 38-42: a 200,000-iteration loop traced as `done` with `finished yes`.
 ///
+/// This test holds the cap's ceiling, that a loop this heavy is cut, and
+/// `tests/region_start_work_bound.rs` brackets the budget around it from
+/// both sides, so neither the windows nor the slice count can move far in
+/// either direction without a red.
+///
 /// The first drive's own answer is what makes this non-vacuous. `finished`
 /// false together with `sleep` 0.0 is a handler in flight that nothing parked,
 /// which is the cap's signature and not a completed start; were the handler to
