@@ -29195,15 +29195,18 @@ mod tests {
     #[test]
     fn ll_region_say_to_answers_its_refusals_with_nothing() {
         let rig = Q365Rig::new(Uuid::from_u128(0x6502));
-        // `DEBUG_CHANNEL` is written into the source through the constant and
-        // not as the literal it happens to be, so the script this compiles
-        // cannot drift from the test's own assertion about it.
-        let source = format!(
-            "default {{ state_entry() {{ \
-             llRegionSayTo((key)\"00000000-0000-0000-0000-000000000000\", {DEBUG_CHANNEL}, \"debug\"); \
-             llRegionSayTo(NULL_KEY, 7, \"null\"); }} }}"
-        );
-        let (started, chats) = rig.say(&source);
+        // The source carries the pin's literal `2147483647` — `SlConst.cs` 77
+        // at Pin10 `7dbaf74dd6`, the recording's `debug` row and the
+        // `saytodebug` section's own compiled call — and not `{DEBUG_CHANNEL}`:
+        // the assertion below reads the crate's constant, so a wrong
+        // `DEBUG_CHANNEL` leaves the refusal's `*channel == DEBUG_CHANNEL` test
+        // unfired and this test red, where a source built from the constant
+        // feeds the trigger and the assertion from one value and passes with
+        // any.
+        let source = "default { state_entry() { \
+             llRegionSayTo((key)\"00000000-0000-0000-0000-000000000000\", 2147483647, \"debug\"); \
+             llRegionSayTo(NULL_KEY, 7, \"null\"); } }";
+        let (started, chats) = rig.say(source);
         assert!(chats.is_empty(), "a refusal spoke a chat line: {chats:?}");
         match started {
             RegionScriptOutcome::Started { says, .. } => {
