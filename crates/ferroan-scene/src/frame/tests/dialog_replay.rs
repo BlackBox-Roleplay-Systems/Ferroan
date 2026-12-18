@@ -40,6 +40,10 @@
 //! deferred `dialog-empty-list` section, whose branch this replay answers
 //! inline (docs/found/Q367.md, F1: Ferroan holds no account service, so the
 //! pin's deferral and its null-account answer read the same fields here).
+//! The pin's `SendDialog` capture carries no avatar id — the recipient is the
+//! client the body reaches (1764-1773), not a field of the call — so the send
+//! sections also assert the request's avatar is that key: the one field the
+//! recording cannot pin, pinned from the script's own first argument.
 //!
 //! The rules the recording cannot carry are tested beside the replay, on the
 //! frame's own request channel: the calls without their arguments, the gone
@@ -1125,9 +1129,12 @@ fn dlg_section<'a>(recording: &'a [DlgSection], name: &str) -> &'a DlgSection {
 }
 
 /// The two inline sends: the target and the owner seated as the pin's rigs
-/// seat them, every field of the one dialog compared, the 1 s parked, and the
-/// bound section's twelve labels of twenty-four units whole on the record —
-/// the case that tells a bound read at eleven or twenty-three from this one.
+/// seat them, every field of the one dialog compared, the send addressed to
+/// the key the section's own script names — the recording's `SendDialog`
+/// capture carries no avatar id, so the recipient is the one field no
+/// comparison of the record can pin — the 1 s parked, and the bound
+/// section's twelve labels of twenty-four units whole on the record: the case
+/// that tells a bound read at eleven or twenty-three from this one.
 #[test]
 fn the_dialog_send_sections_match_the_phlox_recording() {
     let recording = dlg_recording();
@@ -1163,7 +1170,12 @@ fn the_dialog_send_sections_match_the_phlox_recording() {
             section.sends,
             "{name}: the handler sent a different count of dialogs"
         );
-        dlg_compare_send(name, sent.first().expect("{name}: nothing was sent"), want);
+        let send = sent.first().expect("{name}: nothing was sent");
+        assert_eq!(
+            send.avatar, target,
+            "{name}: the dialog is not addressed to the key the section's script names"
+        );
+        dlg_compare_send(name, send, want);
     }
 }
 
@@ -1171,8 +1183,8 @@ fn the_dialog_send_sections_match_the_phlox_recording() {
 /// account answers the empty owner names, while Ferroan — which holds no
 /// account service and no cache — runs the body inline and reads the same
 /// empties off the absent presence (docs/found/Q367.md, F1). The target is
-/// seated and the owner is not, the fields compared, the empty list's button
-/// the pin's uppercase `OK`.
+/// seated and the owner is not, the fields compared, the send addressed to
+/// the seated target's key, the empty list's button the pin's uppercase `OK`.
 #[test]
 fn the_deferred_empty_list_section_answers_inline() {
     let recording = dlg_recording();
@@ -1201,6 +1213,10 @@ fn the_deferred_empty_list_section_answers_inline() {
     dlg_assert_alive("dialog-empty-list", &notes);
     let sent = door.taken_dialogs();
     assert_eq!(sent.len(), 1, "dialog-empty-list: the handler did not send");
+    assert_eq!(
+        sent[0].avatar, target,
+        "dialog-empty-list: the dialog is not addressed to the key the section's script names"
+    );
     dlg_compare_send("dialog-empty-list", &sent[0], want);
     assert_eq!(
         want.labels.len(),
