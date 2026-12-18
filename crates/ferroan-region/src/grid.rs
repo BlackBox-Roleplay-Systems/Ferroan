@@ -469,7 +469,9 @@ pub async fn user_exists(uri: &str, scope: Uuid, agent: Uuid) -> bool {
 /// the account's `PrincipalID` — which the create method stores as the estate
 /// owner (RemoteAdminPlugin.cs 868). The reply's `PrincipalID` goes through
 /// `UUID.TryParse` (IUserAccountService.cs 133-134): a missing or unreadable
-/// value is the zero id, as a failed parse leaves it. An empty service URI is
+/// value is the zero id, as a failed parse leaves it — [`principal_id`] reads
+/// the cell the way the pin's own assembly answers, not the way
+/// `Uuid::parse_str` does. An empty service URI is
 /// a miss and so is a failed call, which the C# connector's catch answers with
 /// a null account; the caller reads both as "not found". The reply body is not
 /// logged.
@@ -484,11 +486,25 @@ pub async fn account_principal_by_name(
     else {
         return Ok(None);
     };
-    let principal = match result.get("PrincipalID") {
-        Some(Field::Str(text)) => Uuid::parse_str(text).unwrap_or_default(),
+    Ok(Some(principal_id(&result)))
+}
+
+/// The reply's `PrincipalID` cell, read by the pin's `UUID.TryParse`
+/// acceptance: the whole text exactly the dashed or compact spelling, in
+/// either case, with ASCII space padding on either side
+/// ([`ferroan_scene::omv_uuid`], the acceptance the groups module probed over
+/// the pin's own OpenMetaverse assemblies — the run `docs/found/Q33e.md`
+/// carries, and `omv_uuid_matches_the_probed_tryparse_spellings` pins for the
+/// groups module). `Uuid::parse_str` answers a different set in both
+/// directions: it reads a braced or `urn:uuid:` cell, which the pin refuses
+/// to the zero id, and it refuses the space-padded spelling the pin takes. A
+/// missing key or a non-string cell is the zero id, as the `UserAccount`
+/// dictionary constructor leaves `PrincipalID` when its `TryParse` never runs.
+fn principal_id(result: &FieldMap) -> Uuid {
+    match result.get("PrincipalID") {
+        Some(Field::Str(text)) => ferroan_scene::omv_uuid(text),
         _ => Uuid::nil(),
-    };
-    Ok(Some(principal))
+    }
 }
 
 /// The by-name half of [`get_account`]: the same endpoint, timeout and reply
@@ -3622,6 +3638,66 @@ mod tests {
                 _ => Field::Uuid(Uuid::from_u128(rng.next() as u128).to_string()),
             },
         }
+    }
+
+    /// The estate owner's principal cell, read the pin's way: `UUID.TryParse`'s
+    /// acceptance over the probed spellings — the run `docs/found/Q33e.md`
+    /// carries, pinned for the groups module by
+    /// `omv_uuid_matches_the_probed_tryparse_spellings`. `Uuid::parse_str`
+    /// answers a different set in both directions, so the divergent faces are
+    /// asserted here: the braced and `urn:uuid:` cells it reads are the zero id
+    /// to the pin, and the space-padded spelling the pin takes is what it
+    /// refuses. IUserAccountService.cs 133-134.
+    #[test]
+    fn the_principal_id_cell_reads_the_probed_tryparse_acceptance() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let zero = Uuid::nil();
+        fn cell(text: Field) -> FieldMap {
+            let mut map = FieldMap::new();
+            map.insert("PrincipalID".to_owned(), text);
+            map
+        }
+        // Accepted: the dashed and the compact spelling, either case, and
+        // ASCII space padding on either side.
+        assert_eq!(
+            principal_id(&cell(Field::Str(id.to_owned()))),
+            Uuid::parse_str(id).unwrap()
+        );
+        assert_eq!(
+            principal_id(&cell(Field::Str(id.to_uppercase()))),
+            Uuid::parse_str(&id.to_uppercase()).unwrap()
+        );
+        assert_eq!(
+            principal_id(&cell(Field::Str("00000000000040008000000000000001".to_owned()))),
+            Uuid::parse_str(id).unwrap()
+        );
+        assert_eq!(
+            principal_id(&cell(Field::Str(format!(" {id} ")))),
+            Uuid::parse_str(id).unwrap()
+        );
+        // Refused by the pin, read by `Uuid::parse_str` in the first two: the
+        // zero id, as a failed parse leaves `PrincipalID`.
+        assert_eq!(principal_id(&cell(Field::Str(format!("{{{id}}}")))), zero);
+        assert_eq!(
+            principal_id(&cell(Field::Str(format!("urn:uuid:{id}")))),
+            zero
+        );
+        // Refused by both: the leading tab, the NBSP wrapper and the Hypergrid
+        // tail leave the whole text outside the two spellings.
+        assert_eq!(principal_id(&cell(Field::Str(format!("\t{id}\t")))), zero);
+        assert_eq!(
+            principal_id(&cell(Field::Str(format!("\u{a0}{id}\u{a0}")))),
+            zero
+        );
+        assert_eq!(
+            principal_id(&cell(Field::Str(format!("{id};http://grid.example/;Name")))),
+            zero
+        );
+        // A missing key or a non-string cell is the zero id, as the
+        // `UserAccount` constructor leaves it when `TryParse` never runs.
+        assert_eq!(principal_id(&FieldMap::new()), zero);
+        assert_eq!(principal_id(&cell(Field::Int(1))), zero);
+        assert_eq!(principal_id(&cell(Field::Uuid(id.to_owned()))), zero);
     }
 
     /// Seeded fuzz (Q579): the grid reply readers under random maps. A grid
