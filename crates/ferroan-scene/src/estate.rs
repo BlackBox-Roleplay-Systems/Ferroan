@@ -668,6 +668,53 @@ mod tests {
         assert!(text.len() > "estate store database error: ".len());
     }
 
+    /// The create row's pool opener (`open_create_pool`, the wiring's call):
+    /// the faces the create flow's store question rests on — a SQLite file
+    /// that is not on disk answers `None`, a connection string the filename
+    /// reader refuses answers `Refused`, a store that will not open or is not
+    /// at the `EstateStore` migration answers `Err` with the driver's message
+    /// inside, and a store at the migration hands its pool back.
+    #[tokio::test]
+    async fn the_create_opener_answers_the_faces_the_wiring_reads() {
+        // None: the file is not on disk.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-none");
+        let connection = format!("Data Source={};Version=3", dir.path().join("absent.db").display());
+        let opened = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert!(opened.is_none());
+
+        // Refused: the filename reader does not take the string.
+        let error = open_create_pool("Server=127.0.0.1;Database=nope", ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EstateError::Refused));
+
+        // Err: the file exists but holds no store at the migration.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-unmigrated");
+        let path = dir.path().join("empty.db");
+        std::fs::write(&path, []).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let error = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, EstateError::Database(_)));
+        let text = error.to_string();
+        assert!(text.starts_with("estate store database error: "));
+        assert!(text.len() > "estate store database error: ".len());
+
+        // The opened face: a store at the migration hands the pool back.
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-create-open");
+        let path = dir.path().join("estate.db");
+        empty_store(&path).await;
+        let connection = format!("Data Source={};Version=3", path.display());
+        let pool = open_create_pool(&connection, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_or_else(|error| panic!("{error}"))
+            .expect("a store at the migration opens");
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn owner_and_managers_come_from_the_region_row() {
         let dir = ferroan_testkit::TempDir::new("ferroan-estate-row");
