@@ -803,15 +803,21 @@ const REGION_SAY_CHARACTERS: usize = 1024;
 const OBJECT_SAY_FIELD: usize = 1024;
 /// `osUTF8Getbytes` destination for the sender name, terminator included.
 const OBJECT_SAY_NAME: usize = 255;
-// The listen text bounds tie to this cut and cannot drift from it: a filter
-// longer than the cut can never match the cut text a listener hears, and no
-// delivered line longer than the cut arrives on the wired path, which is the
-// grounding both `script.listen-filter-bytes` and `script.listen-text-bytes`
-// state in docs/LIMITS.md (Phlox `CapChatBytes`, `LSLSystemAPI.cs`
-// 1532–1581). If either constant in ferroan-scripting drifts from this one
-// the build fails here.
+// The two listen bounds tie to the two cuts above and cannot drift from them,
+// and they are not the same width. `script.listen-filter-bytes` is the
+// object-chat cut's: a filter longer than `CapChatBytes` cuts can never match
+// the cut text a listener hears (`LSLSystemAPI.cs` 1563–1582 at Pin10), so
+// `OBJECT_SAY_BYTES` is its grounding. `script.listen-text-bytes` is
+// `llRegionSay`'s, because `CapCharacters` (1585–1591) cuts
+// `REGION_SAY_CHARACTERS` UTF-16 code units and bounds no byte count, and a
+// code unit outside the surrogate range is three UTF-8 bytes: the densest
+// legal line is `REGION_SAY_CHARACTERS * 3` bytes, and a delivered-text bound
+// under it would drop a legal region say before the channel walk while the pin
+// delivers it. Three is the multiplier and not four because a surrogate pair is
+// four bytes for two units, which is the less dense of the two. If either
+// constant in ferroan-scripting drifts from these, the build fails here.
 const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_FILTER_BYTES);
-const _: () = assert!(OBJECT_SAY_BYTES == ferroan_scripting::LISTEN_TEXT_BYTES);
+const _: () = assert!(REGION_SAY_CHARACTERS * 3 == ferroan_scripting::LISTEN_TEXT_BYTES);
 /// `ChatSourceType.Object`.
 const SOURCE_OBJECT: u8 = 2;
 /// `ChatTypeEnum.Say`.
@@ -30351,7 +30357,12 @@ mod tests {
     /// which is a different cut from `CapChatBytes`' 1024 UTF-8 bytes
     /// (1570-1582) that the other four chat calls take. 1022 ASCII and one
     /// supplementary character is 1024 code units and 1026 bytes: this cut
-    /// keeps all of it and the byte cut would keep 1022.
+    /// keeps all of it and the byte cut would keep 1022. The densest text it can
+    /// leave is wider still — 1024 code units at three UTF-8 bytes each is 3072
+    /// — and that is the width the delivered-text bound has to admit, because on
+    /// a channel that is neither 0 nor `DEBUG_CHANNEL` the listen is the whole
+    /// delivery (`ChatModule.cs` 192) and the pin copies the text with no cap
+    /// (`PhloxListenManager.cs` 751-789).
     ///
     /// A lone surrogate cannot reach this function in a Rust `String` at all —
     /// `String` holds no unpaired unit, and `strict_utf8_text` converts the
@@ -30382,6 +30393,27 @@ mod tests {
         assert_eq!(cap_region_say(&"a".repeat(1025)), "a".repeat(1024));
         assert_eq!(cap_region_say("short"), "short");
         assert_eq!(cap_region_say(""), "");
+
+        // The densest legal line, which is what `script.listen-text-bytes` is
+        // grounded on: 1024 code units outside the surrogate range are three
+        // UTF-8 bytes each, so the cut leaves 3072 bytes and a delivered-text
+        // bound under that drops a line the pin speaks and delivers to a listen.
+        // A supplementary character is the less dense of the two, four bytes for
+        // two units, which is why the multiplier is three and not four.
+        let dense = "\u{4E00}".repeat(REGION_SAY_CHARACTERS);
+        assert_eq!(dense.encode_utf16().count(), REGION_SAY_CHARACTERS);
+        assert_eq!(dense.len(), REGION_SAY_CHARACTERS * 3);
+        assert_eq!(
+            cap_region_say(&dense),
+            dense,
+            "1024 three-byte code units is at the cap, however many bytes"
+        );
+        let over_dense = format!("{dense}x");
+        assert_eq!(
+            cap_region_say(&over_dense).len(),
+            REGION_SAY_CHARACTERS * 3,
+            "one unit over the cap leaves the densest prefix"
+        );
     }
 
     /// Q364: the `Local` arm of `scene_chat_speaker` is the path every rezzed

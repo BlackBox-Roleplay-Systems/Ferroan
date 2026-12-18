@@ -46,10 +46,12 @@
 //!
 //! The pin caps no listen text: `Add` keeps the script's name and message
 //! filters as they are, and `PostListenEvent` copies the speaker name and
-//! message with no cap. Ferroan bounds both at the outbound object-chat
-//! limit — 1,024 UTF-8 bytes per filter argument
-//! (`script.listen-filter-bytes`) and per delivered speaker name or message
-//! (`script.listen-text-bytes`) — and reports every refusal and drop.
+//! message with no cap. Ferroan bounds both and reports every refusal and drop,
+//! but the two bounds are grounded on different cuts: 1,024 UTF-8 bytes per
+//! filter argument (`script.listen-filter-bytes`), the object-chat text a filter
+//! can match, and 3,072 per delivered speaker name or message
+//! (`script.listen-text-bytes`), the densest line `llRegionSay`'s
+//! `CapCharacters` leaves — 1024 UTF-16 code units at three UTF-8 bytes each.
 //!
 //! YEngine's `WorldCommModule.TryEnqueueMessage` compares the name and
 //! message before the distance and has no per-script rate. That order is
@@ -119,21 +121,42 @@ use uuid::Uuid;
 /// (`PhloxListenManager.cs` 231–308) — so this is Ferroan's resource bound,
 /// set at the outbound object-chat limit: the object-chat text a filter can
 /// match is cut to `script.chat-bytes` (Phlox `CapChatBytes`,
-/// `LSLSystemAPI.cs` 1532–1581), and a longer filter can never match it.
-/// Region chat is a later row (Q365). The tie is compile-time:
-/// `ferroan-scene`'s `OBJECT_SAY_BYTES` — the cut that reports
-/// `script.chat-bytes` — asserts equality with this constant in its
-/// `frame.rs`, so the two cannot drift.
+/// `LSLSystemAPI.cs` 1563–1582 at Pin10), and a longer filter can never match
+/// it. The tie is compile-time: `ferroan-scene`'s `OBJECT_SAY_BYTES` — the cut
+/// that reports `script.chat-bytes` — asserts equality with this constant in
+/// its `frame.rs`, so the two cannot drift.
+///
+/// `llRegionSay` (Q365) is the one wired source that is not cut here. It takes
+/// `CapCharacters` (`LSLSystemAPI.cs` 1585–1591 at Pin10), which cuts 1024
+/// UTF-16 code units and bounds no byte count, so a region-say line reaches
+/// [`LISTEN_TEXT_BYTES`] at up to 3072 bytes and an exact message filter
+/// cannot hold it: the registration that hears such a line is the one with an
+/// empty message filter, the shape `RsoListenScript` registers and Q365's
+/// recording replays. Moving this bound with the text bound is a separate
+/// choice and it stays at the object-chat cut.
 pub const LISTEN_FILTER_BYTES: usize = 1024;
 
 /// UTF-8 bytes one delivered speaker name or message may hold. The pin's
 /// `PostListenEvent` copies the scene's text with no cap
-/// (`PhloxListenManager.cs` 751–778); the wired source cuts object chat to
-/// `script.chat-bytes` before a listener hears it, so this is the same
-/// resource bound as [`LISTEN_FILTER_BYTES`], checked once before the
-/// per-registration copies. The tie is compile-time: `ferroan-scene`'s
-/// `OBJECT_SAY_BYTES` asserts equality with this constant in its `frame.rs`.
-pub const LISTEN_TEXT_BYTES: usize = 1024;
+/// (`PhloxListenManager.cs` 751–789 at Pin10, the copy at 762–768), and
+/// delivery makes a fresh owned copy of each for every matching registration, so
+/// this is Ferroan's own
+/// resource bound on those copies: it is checked once, before them, and a line
+/// past it is dropped with a readout rather than copied.
+///
+/// Its value is the densest legal line a wired source can speak, and not the
+/// object-chat cut. `llRegionSay` cuts its text with `CapCharacters`
+/// (`LSLSystemAPI.cs` 1585–1591 at Pin10), `MaxRegionSayCharacters` 1024 UTF-16
+/// code units (:1564), and bounds no byte count; a code unit outside the
+/// surrogate range encodes to three UTF-8 bytes, so the densest line it leaves
+/// is 1024 × 3 = 3072 bytes — 1024 BMP characters, none of them a surrogate
+/// pair, which is four bytes for two units and therefore less dense. A bound
+/// at the object-chat cut's 1024 bytes would drop that legal line before the
+/// channel walk and post no registration for it, while the pin delivers it.
+/// Object chat's `script.chat-bytes` cut sits inside 3072 and needs no case of
+/// its own. The tie is compile-time: `ferroan-scene`'s `REGION_SAY_CHARACTERS`
+/// asserts `* 3 ==` this constant in its `frame.rs`.
+pub const LISTEN_TEXT_BYTES: usize = 3072;
 
 /// `ChatTypeEnum.Whisper`: the whisper range applies.
 pub const CHAT_WHISPER: u8 = 0;
@@ -545,12 +568,13 @@ impl ListenManager {
         let addressed = !chat.destination.is_nil();
         // The delivered-text bound: the pin's PostListenEvent copies the
         // speaker name and message as the scene holds them, with no cap
-        // (751–778), and delivery makes a fresh owned copy of each for every
+        // (751–789), and delivery makes a fresh owned copy of each for every
         // matching registration. Ferroan bounds the name and the message
         // once, before the copies, and drops a longer line with a readout
-        // rather than copy it; the wired source cuts object chat to
-        // `script.chat-bytes`, so a line that reaches this bound is a caller
-        // past the source's cut.
+        // rather than copy it. The bound is the densest legal line a wired
+        // source can speak — `llRegionSay`'s 1024 UTF-16 code units at three
+        // UTF-8 bytes each, 3072 — so a line that reaches it is a caller past
+        // every source's cut and not a legal region say the pin would deliver.
         let text_cap = u64::try_from(LISTEN_TEXT_BYTES).unwrap_or(u64::MAX);
         let name_bytes = u64::try_from(chat.speaker_name.len()).unwrap_or(u64::MAX);
         let message_bytes = u64::try_from(chat.message.len()).unwrap_or(u64::MAX);
@@ -784,10 +808,12 @@ impl ListenRouter {
     /// speaker exactly at the range is not heard; region and direct none, the
     /// whole region; owner none at all). Q365 adds [`CHAT_REGION`], which
     /// `llRegionSay` speaks, and [`CHAT_DIRECT`] with `destination`, which
-    /// `llRegionSayTo` addresses. The wired source cuts the message to
-    /// `script.chat-bytes` before it arrives, as the pin's `CapChatBytes` does,
-    /// so the delivered text is the cut text a listener and a viewer's packet
-    /// carry alike.
+    /// `llRegionSayTo` addresses. The two cuts are not the same width: object
+    /// chat arrives cut to `script.chat-bytes`, as the pin's `CapChatBytes`
+    /// does, and a listener and a viewer's packet carry that one text alike,
+    /// while `llRegionSay` arrives cut in `CapCharacters`' code units and can
+    /// carry up to [`LISTEN_TEXT_BYTES`] of it, which the listener hears in full
+    /// and the viewer's packet field shortens again.
     #[allow(clippy::too_many_arguments)]
     pub fn deliver_object_chat(
         &mut self,
@@ -2922,5 +2948,88 @@ could be what refuses it and the name check would show nothing"
                 .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-text-bytes""#)),
             "the drop left no readout"
         );
+    }
+
+    /// Q365's review fix: a legal `llRegionSay` line wider than the object-chat
+    /// cut reaches a listen. `llRegionSay` takes `CapCharacters`
+    /// (`LSLSystemAPI.cs` 1585-1591 at Pin10), which cuts 1024 UTF-16 code
+    /// units and bounds no byte count, and on a channel that is neither 0 nor
+    /// `DEBUG_CHANNEL` the pin's chat module returns before it delivers to any
+    /// viewer (`ChatModule.cs` 192), so the listen IS the delivery and
+    /// `PostListenEvent` copies the text with no cap (`PhloxListenManager.cs`
+    /// 751-789). The pin's own 1026-byte line is the recording's `regioncut`
+    /// `emoji-fit` case and its `heard` rows; this is the manager's half of it,
+    /// beside the densest line the cut can leave, which is what
+    /// [`LISTEN_TEXT_BYTES`] is grounded on.
+    #[test]
+    fn a_region_say_line_wider_than_the_object_chat_cut_reaches_the_listen() {
+        let mut manager = ListenManager::new(ListenLimits::default());
+        let item = Uuid::from_u128(0x910);
+        let host = Uuid::from_u128(0xa10);
+        let speaker = Uuid::from_u128(0xb10);
+        // The empty message filter the recording's listener registers
+        // (`RsoListenScript`'s one `llListen`): an exact filter is bounded at
+        // `LISTEN_FILTER_BYTES` and cannot hold a line past it.
+        assert!(manager.add(item, host, 8, "", Uuid::nil(), "") > 0);
+        let places = |key: Uuid| {
+            if key == host {
+                Some([0.0_f32; 3])
+            } else {
+                None
+            }
+        };
+        let mut sink = ReplaySink::new();
+        fn region_say<'a>(message: &'a str, speaker: Uuid) -> Chat<'a> {
+            Chat {
+                kind: CHAT_REGION,
+                channel: 8,
+                speaker_name: "RsoCut",
+                speaker_key: speaker,
+                message,
+                speaker_position: [0.0, 0.0, 0.0],
+                destination: Uuid::nil(),
+            }
+        }
+        // 1022 ASCII and one supplementary character: 1024 code units and 1026
+        // UTF-8 bytes, the case the recording's `emoji-fit` row speaks. A bound
+        // at the object-chat cut's 1,024 bytes drops it and keeps the other
+        // four, which is the defect this test is the witness against.
+        let fit = format!("{}\u{1F600}", "a".repeat(1022));
+        assert_eq!(fit.len(), 1026);
+        assert_eq!(fit.encode_utf16().count(), 1024);
+        // The densest legal line: 1024 code units outside the surrogate range
+        // are three UTF-8 bytes each. `ferroan-scene`'s `frame.rs` asserts at
+        // compile time that this is `REGION_SAY_CHARACTERS * 3`, so the
+        // division below is exact and the text lands on the bound.
+        let dense = "\u{4E00}".repeat(LISTEN_TEXT_BYTES / 3);
+        assert_eq!(dense.len(), LISTEN_TEXT_BYTES);
+        assert_eq!(dense.encode_utf16().count(), 1024);
+        for message in [&fit, &dense] {
+            sink.delivered.clear();
+            manager.deliver_chat(&region_say(message, speaker), &places, &|_| None, &mut sink);
+            assert_eq!(
+                sink.delivered.len(),
+                1,
+                "a {}-byte region say on channel 8 reached no listen",
+                message.len()
+            );
+            let event = &sink.delivered[0];
+            assert_eq!(event.item, item, "the listen posted to another script");
+            assert_eq!(event.channel, 8, "the listen's channel");
+            assert_eq!(
+                event.name.as_bytes(),
+                b"RsoCut",
+                "the listen's speaker name"
+            );
+            // The pin posts `key.ToString()`, the canonical text, and the
+            // handler reads it as a key (`PhloxListenManager.cs` 766).
+            assert_eq!(event.key, speaker.to_string(), "the listen's speaker key");
+            assert_eq!(
+                event.message.as_bytes(),
+                message.as_bytes(),
+                "the {}-byte line the listen carried is not the line spoken",
+                message.len()
+            );
+        }
     }
 }
