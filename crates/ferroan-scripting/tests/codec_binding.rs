@@ -171,12 +171,17 @@ fn recording() -> Recording {
     }
 }
 
+/// One recorded hex payload, as UTF-16LE bytes.
+///
+/// `codec-binding.txt` writes an empty payload as the empty string and not as
+/// the `-` marker `stringcodec.txt` uses, and `tools/script-oracle`'s `Hex`
+/// cannot produce a marker: it is `Convert.ToHexString` in lower case, which
+/// has nothing to write for no bytes. So there is no arm here for one, and a
+/// payload of an odd length reports the value it was given rather than only
+/// its length, which is what a marker would look like.
 fn hex_bytes(hex: &str) -> Result<Vec<u8>, String> {
     if !hex.len().is_multiple_of(2) {
-        return Err(format!("odd hex length {}", hex.len()));
-    }
-    if hex == "-" {
-        return Ok(Vec::new());
+        return Err(format!("odd hex length {} for {hex:?}", hex.len()));
     }
     let mut out = Vec::with_capacity(hex.len() / 2);
     let bytes = hex.as_bytes();
