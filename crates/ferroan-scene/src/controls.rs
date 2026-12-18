@@ -63,8 +63,14 @@
 //! The bounds hold without a new limit id: a registration is keyed by the
 //! calling script's own item id — the pin's `m_itemID`, the one id a scene
 //! call carries — so one script leaves one entry on one presence however
-//! often it re-takes, and the entries live and die with the presence and its
-//! item rows, which the object's task-item bound already caps.
+//! often it re-takes, the entries die with the presence and with the release,
+//! and the control words are fixed-width. A registration whose item is
+//! deleted, de-rezzed or reset while its granter stays logged in is not yet
+//! pruned here: the pin prunes those through `RemoveScriptsPermissions`
+//! (`SceneObjectPartInventory.cs` 874, 919, 963) and script teardown
+//! (`XMRInstRun.cs` 923), rows this one defers, so the vector can hold a
+//! stale entry and its ignore bit until the granter departs
+//! (`docs/found/Q475.md` carries the follow-on).
 
 use uuid::Uuid;
 
