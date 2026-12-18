@@ -1636,8 +1636,14 @@ LIMIT ?",
         if world.owner_banned(record.owner_id) {
             return Some("owner_banned".to_owned());
         }
-        // 1038–1043: the region cap against the in-memory set.
-        if self.persistent_count() >= self.config.max_per_region as usize {
+        // 1038–1043: the region cap against the in-memory set. The cap is a
+        // signed config value, converted with the same guard `bound_active_rows`
+        // uses rather than `as usize`, which wrapped a negative cap to
+        // `usize::MAX` and so never refused while the read bound truncated every
+        // row; `unwrap_or(0)` makes a negative cap refuse every record, as the
+        // pin's `count >= m_maxPerRegion` does for a negative `m_maxPerRegion`.
+        let cap = usize::try_from(self.config.max_per_region).unwrap_or(0);
+        if self.persistent_count() >= cap {
             return Some("cap_exceeded".to_owned());
         }
         None
@@ -5148,18 +5154,21 @@ VALUES
             store.set_persistent(&oracle_write(2, 2, 1)).await,
             BotPersistError::Ok
         );
+        // Bot 2 carries the earlier created_at, matching the oracle's list-clear
+        // seeding, so the port's `created_at ASC` order answers bot 2 first and is
+        // distinguishable from a bot_id order.
         set_column(
             &store,
             obot(1),
             "created_at",
-            Some("2026-01-01T00:00:00.0000000Z"),
+            Some("2026-01-02T00:00:00.0000000Z"),
         )
         .await;
         set_column(
             &store,
             obot(2),
             "created_at",
-            Some("2026-01-02T00:00:00.0000000Z"),
+            Some("2026-01-01T00:00:00.0000000Z"),
         )
         .await;
 
@@ -5168,9 +5177,25 @@ VALUES
             listed.len(),
             recorded_number(&table, "list-clear", "listed") as usize
         );
-        assert_eq!(listed[0].bot_id, obot(1));
-        assert_eq!(listed[1].bot_id, obot(2));
-        assert_eq!(listed[0].owner_id, oowner(1));
+        // The order is the pin's recorded `created_at ASC` order, read from the
+        // fixture and not assumed from this test's own seeding: bot 2 carries the
+        // earlier created_at, so a port that ordered by bot_id answers obot(1)
+        // first and fails the first of these three.
+        assert_eq!(
+            listed[0].bot_id,
+            Uuid::parse_str(&recorded(&table, "list-clear", "first_listed"))
+                .expect("the pin recorded a uuid")
+        );
+        assert_eq!(
+            listed[1].bot_id,
+            Uuid::parse_str(&recorded(&table, "list-clear", "second_listed"))
+                .expect("the pin recorded a uuid")
+        );
+        assert_eq!(
+            listed[0].owner_id,
+            Uuid::parse_str(&recorded(&table, "list-clear", "first_listed_owner"))
+                .expect("the pin recorded a uuid")
+        );
 
         let world = TestWorld::default()
             .with_owner(obot(1), oowner(1))

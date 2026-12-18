@@ -1617,8 +1617,12 @@ static class BotPersistenceOracle
             Require(rig.Enabled && rig.Initialized, "the admin sub-run did not initialise the manager");
             Require(AddBot(rig, 1, 1, 1, 600) == BotPersistError.OK, "admin bot 1 was not persisted");
             Require(AddBot(rig, 2, 2, 1, 600) == BotPersistError.OK, "admin bot 2 was not persisted");
-            WriteColumn(rig, BotId(1), "created_at", "2026-01-01T00:00:00.0000000Z");
-            WriteColumn(rig, BotId(2), "created_at", "2026-01-02T00:00:00.0000000Z");
+            // Bot 2 carries the earlier created_at, so the pin's `created_at ASC`
+            // list answers bot 2 first and the recorded order is distinguishable
+            // from a bot_id order; a Ferroan list that ordered by bot_id would
+            // answer bot 1 first and fail against these recorded values.
+            WriteColumn(rig, BotId(1), "created_at", "2026-01-02T00:00:00.0000000Z");
+            WriteColumn(rig, BotId(2), "created_at", "2026-01-01T00:00:00.0000000Z");
 
             var listedBots = rig.Manager.ListActiveBots();
             listed = listedBots.Count;

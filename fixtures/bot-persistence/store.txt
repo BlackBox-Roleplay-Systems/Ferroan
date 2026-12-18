@@ -317,9 +317,9 @@ bot2_did_not_write_new_look true
 bot1_rotation_written true
 scenario list-clear
 listed 2
-first_listed 00000632-0000-4000-8000-000000b00001
-second_listed 00000632-0000-4000-8000-000000b00002
-first_listed_owner 00000632-0000-4000-8000-000000c00001
+first_listed 00000632-0000-4000-8000-000000b00002
+second_listed 00000632-0000-4000-8000-000000b00001
+first_listed_owner 00000632-0000-4000-8000-000000c00002
 owner_cleared 1
 bot1_active_after_owner_clear 0
 bot1_reason_after_owner_clear admin_clear_owner
