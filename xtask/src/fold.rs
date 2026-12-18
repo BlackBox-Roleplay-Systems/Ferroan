@@ -289,7 +289,8 @@ pub(crate) fn fold(root: &Path, doc: &Doc) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;
     for region in doc.regions {
-        let (body_start, end_line_start) = markers(&text, region.name)?;
+        let (body_start, end_line_start) =
+            markers(&text, region.name).map_err(|error| format!("{}: {error}", doc.path))?;
         if body_start < cursor {
             return Err(format!(
                 "the `{}` region's markers are out of order in {}",
@@ -306,10 +307,21 @@ pub(crate) fn fold(root: &Path, doc: &Doc) -> Result<String, String> {
 }
 
 /// The range of one region: the offset just past its begin marker's line,
-/// and the offset where its end marker's line starts.
+/// and the offset where its end marker's line starts. The pair must appear
+/// exactly once: a document carrying it twice — a merge resolution that
+/// kept both sides, the very duplication this task removes from
+/// docs/TESTING.md — would fold to itself with the second copy frozen, so
+/// `--check` would report the section up to date forever. Refuse instead.
 fn markers(text: &str, name: &str) -> Result<(usize, usize), String> {
     let open = format!("{BEGIN}{name}{MARKER_END}");
     let close = format!("{END}{name}{MARKER_END}");
+    let begins = marker_line_count(text, &open);
+    let ends = marker_line_count(text, &close);
+    if begins > 1 || ends > 1 {
+        return Err(format!(
+            "the `{name}` region holds {begins} `{open}` and {ends} `{close}` marker lines, and a document carries a region's pair exactly once"
+        ));
+    }
     let begin = line_start_of(text, &open)
         .ok_or_else(|| format!("{} holds no `{open}` marker line", name))?;
     let body_start = next_line_start(text, begin + open.len());
@@ -317,6 +329,27 @@ fn markers(text: &str, name: &str) -> Result<(usize, usize), String> {
         .map(|found| body_start + found)
         .ok_or_else(|| format!("{} holds no `{close}` marker line", name))?;
     Ok((body_start, end))
+}
+
+/// The number of lines of `text` that start with `marker`, the scan
+/// `line_start_of` reads: a marker mentioned mid-line or inside another
+/// region's text does not count.
+fn marker_line_count(text: &str, marker: &str) -> usize {
+    let mut count = 0;
+    let mut at = 0usize;
+    loop {
+        match text[at..].find('\n') {
+            Some(offset) => {
+                count += usize::from(text[at..at + offset].starts_with(marker));
+                at += offset + 1;
+            }
+            None => {
+                count += usize::from(text[at..].starts_with(marker));
+                break;
+            }
+        }
+    }
+    count
 }
 
 /// The offset of the line after the one at or past `from`.
@@ -786,6 +819,70 @@ mod tests {
     }
 
     #[test]
+    fn a_document_carrying_a_region_twice_is_refused_not_folded_to_itself() {
+        // A merge resolution that kept both sides of a region pair — the
+        // very duplication this task removes from docs/TESTING.md — folds
+        // to itself under the first pair alone: the first body is replaced
+        // with the region's text and everything from the first end marker
+        // on is copied verbatim, so `--check` reports the section up to
+        // date with the second copy frozen forever (first-pass self-review
+        // of 40c0c5fdc, check 4). Refuse instead, naming the document and
+        // the region.
+        let sample = Sample::new();
+        sample.write(
+            "SAMPLE.md",
+            "<!-- ferroan-fold:begin rows -->\n\
+             | Crate | Phase |\n| --- | --- |\n| a | 0 |\n\
+             <!-- ferroan-fold:end rows -->\n\
+             mid\n\
+             <!-- ferroan-fold:begin rows -->\nsecond copy\n\
+             <!-- ferroan-fold:end rows -->\n\
+             <!-- ferroan-fold:begin notes -->\nFirst.\n\
+             <!-- ferroan-fold:end notes -->\n\
+             <!-- ferroan-fold:begin sets -->\nEvery set is named here, one in all: `x`.\n\
+             <!-- ferroan-fold:end sets -->\n",
+        );
+        sample.write("entries/rows/001-a.md", "| a | 0 |\n");
+        sample.write("entries/notes/001-n.md", "First.\n");
+        sample.write("entries/001-set-x.md", "`x`");
+        let owned = sample.doc();
+        let docs: Vec<&Doc> = vec![&owned];
+        let err = fold(sample.root(), &owned).expect_err("a region carried twice");
+        assert!(err.contains("SAMPLE.md"), "{err}");
+        assert!(err.contains("the `rows` region holds 2"), "{err}");
+        let err = stale(sample.root(), &docs).expect_err("stale on a duplicate");
+        assert!(err.contains("SAMPLE.md"), "{err}");
+        // The same document without the second pair folds to itself and
+        // checks clean, so the refusal is about the duplicate and not the
+        // content: the first copy above is exactly what the entries fold
+        // to, which is the state the old code passed silently.
+        let single = Sample::new();
+        single.write(
+            "SAMPLE.md",
+            "<!-- ferroan-fold:begin rows -->\n\
+             | Crate | Phase |\n| --- | --- |\n| a | 0 |\n\
+             <!-- ferroan-fold:end rows -->\n\
+             mid\n\
+             <!-- ferroan-fold:begin notes -->\nFirst.\n\
+             <!-- ferroan-fold:end notes -->\n\
+             <!-- ferroan-fold:begin sets -->\nEvery set is named here, one in all: `x`.\n\
+             <!-- ferroan-fold:end sets -->\n",
+        );
+        single.write("entries/rows/001-a.md", "| a | 0 |\n");
+        single.write("entries/notes/001-n.md", "First.\n");
+        single.write("entries/001-set-x.md", "`x`");
+        let owned = single.doc();
+        let folded = fold(single.root(), &owned).expect("the single pair folds");
+        assert_eq!(folded, single.read("SAMPLE.md"));
+        let docs: Vec<&Doc> = vec![&owned];
+        assert!(
+            stale(single.root(), &docs)
+                .expect("stale on the single pair")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn a_missing_an_empty_and_a_stray_folder_are_each_an_error() {
         let sample = Sample::new();
         marked_document(&sample);
@@ -1001,8 +1098,9 @@ mod tests {
         // The structural refusals — a stray file in a region folder, a name
         // without the three-digit prefix, an entry whose text is empty, an
         // entry spanning more than one line in a region that joins one entry
-        // per line, a missing or empty folder — must redden the pull request
-        // that adds the defect, not the next day's fold. The gated test above
+        // per line, a missing or empty folder, a document carrying a
+        // region's marker pair twice — must redden the pull request that
+        // adds the defect, not the next day's fold. The gated test above
         // and the `fold-entries --check` step are both off for a pull request
         // that adds entry files only, and `an_entry_name_without_its_prefix_is_refused`
         // walks the names but not the entry texts, so this ungated walk of
