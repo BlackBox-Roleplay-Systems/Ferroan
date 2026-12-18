@@ -63,10 +63,32 @@
 //! and the start runs without the document, as the pin's fresh default start
 //! does.
 //!
+//! One document is the exception (P4.15): a Phlox carried-state envelope,
+//! `<State Engine="InWorldz.Phlox" ... Version="1">` around the engine's
+//! protobuf (`PhloxEngine.cs` 1665-1689, 1702-1715). Ferroan ports neither the Phlox
+//! engine nor its state format, so [`DocumentError::PhloxEnvelope`] refuses
+//! the start itself — the report names the item and the engine under
+//! [`PHLOX_ENVELOPE_ROUTE`], and the script is neither reset nor started
+//! empty — while a YEngine snapshot is P4.24a through P4.24e's document, not
+//! a refusal of this row.
+//!
+//! The refusal stands at every length the pin's own reader would keep. The
+//! pin carries an envelope up to its read cap
+//! ([`PHLOX_ENVELOPE_MAX_BYTES`], `PhloxEngine.cs` 1656, declined only
+//! above at 1726-1731), so a document past [`DOCUMENT_BYTES`] inside that
+//! cap is an envelope the pin still keeps and the window refuses as itself:
+//! [`phlox_envelope_head`] classifies it from its head alone, the `Engine`
+//! attribute riding the opening tag before the blob. Above the cap the pin
+//! itself starts fresh, and the byte bound's refusal is the pin's answer
+//! there.
+//!
 //! Two bounds are Ferroan's own, reported through their limit ids and listed
-//! in `docs/LIMITS.md`: the document's bytes and its nesting depth. The pin
-//! bounds neither, and a document past a bound is a refusal the pin does not
-//! have; both sit above anything a grid's own state files carry.
+//! in `docs/LIMITS.md`: the document's bytes and its nesting depth. The
+//! pin's `<Variables>` reader bounds neither (`XMREngine.cs` 1176-1229), and
+//! a document past a Ferroan bound is a refusal the pin does not have; both
+//! sit above anything a grid's own state files carry. The pin's envelope cap
+//! is the pin's own, not a Ferroan bound: it refuses nothing on its own and
+//! carries no limit id.
 //!
 //! The walks index characters. C# indexes UTF-16 code units; every case the
 //! recording carries is below the astral planes, as `functions/omv.rs`
@@ -78,8 +100,9 @@ use xml::common::XmlVersion;
 use xml::reader::{ParserConfig, XmlEvent};
 
 use ferroan_diag::{
-    Kind, SCRIPT_DOCUMENT_BYTES, SCRIPT_DOCUMENT_DEPTH, SCRIPT_SNAPSHOT_BYTES, refuse,
+    Kind, SCRIPT_DOCUMENT_BYTES, SCRIPT_DOCUMENT_DEPTH, SCRIPT_SNAPSHOT_BYTES, log_boundary, refuse,
 };
+use uuid::Uuid;
 
 use crate::functions::omv;
 use crate::object::Global;
@@ -93,9 +116,12 @@ use crate::snapshot::SNAPSHOT_BYTES;
 /// bound ([`SNAPSHOT_BYTES`]) — the encoded globals this document produces
 /// are capped the same — and a document past it is refused on
 /// `script.document-bytes` and starts fresh, as every read failure does.
-/// The bound authorises the document's DOM rather than the DOM's own
-/// allocation — the `docs/LIMITS.md` row carries the expansion factor and
-/// why it is acceptable.
+/// The one exception is the Phlox carried-state envelope the pin's own
+/// reader would still keep: up to [`PHLOX_ENVELOPE_MAX_BYTES`] the head gate
+/// ([`phlox_envelope_head`]) classifies it and the row refuses it as itself
+/// (P4.15), the oversized bytes never copied. The bound authorises the
+/// document's DOM rather than the DOM's own allocation — the `docs/LIMITS.md`
+/// row carries the expansion factor and why it is acceptable.
 pub const DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The element nesting depth one state document may carry.
@@ -121,6 +147,139 @@ const XSL_LIST: &str = "OpenSim.Region.ScriptEngine.Shared.LSL_Types+list";
 /// `ToString()` (`XMRInstCtor.cs` 939-946).
 const UUID_ZERO: &str = "00000000-0000-0000-0000-000000000000";
 
+/// The engine name a Phlox carried-state envelope carries:
+/// `PhloxEngineHeader.PhloxName` (`PhloxEngineHeader.cs` 69), written into
+/// the `Engine` attribute by `PhloxEngine.CarriedStateXml`
+/// (`PhloxEngine.cs` 1702-1715), the writer `GetXMLState` answers with
+/// (1665-1689). The pin's `SetXMLState` compares the attribute ordinally
+/// against this one name (1723-1762); the first-line `Phlox` alias is a
+/// header rule and no envelope carries it.
+const PHLOX_ENVELOPE_ENGINE: &str = "InWorldz.Phlox";
+
+/// The pin's read cap on a carried-state envelope: `MaxCarriedStateXmlChars`
+/// (`PhloxEngine.cs` 1656), `(MaxCarriedStateBytes + 2) / 3 * 4 + 1024` over
+/// `MaxCarriedStateBytes = (MAX_EVENT_QUEUE_SIZE + 1) * MAX_MEMORY`
+/// = 65 * 131,072 = 8,519,680 (`PhloxEngine.cs` 1653, `RuntimeState.cs` 23,
+/// `MemoryInfo.cs` 26), so 11,360,600. `SetXMLState` answers false — and the
+/// script starts fresh — only above this cap (1726-1731); at or under it a
+/// version "1" envelope whose blob decodes is kept and the load uses it
+/// (1751-1755). The envelope is ASCII — four attributes, two element names
+/// and a base64 blob — so the pin's character count is the UTF-8 byte count
+/// and the byte comparison is faithful to it. This is the pin's cap, not a
+/// Ferroan bound: it refuses nothing on its own and carries no limit id, the
+/// refusal above it being [`DOCUMENT_BYTES`]'s, which the pin's own fresh
+/// start matches.
+pub(crate) const PHLOX_ENVELOPE_MAX_BYTES: u64 = 11_360_600;
+
+/// The bytes [`phlox_envelope_head`] reads of a document past
+/// [`DOCUMENT_BYTES`]: the opening tag `CarriedStateXml` writes is two
+/// element names and four attributes (`PhloxEngine.cs` 1702-1715), a few
+/// hundred bytes, so the head carries the whole opening tag of any envelope
+/// the pin writes and the gate reads nothing past it. A head that stops
+/// inside the opening tag answers `false`, and the caller's bound refusal
+/// stands.
+pub(crate) const PHLOX_ENVELOPE_HEAD_BYTES: usize = 4096;
+
+/// The route the Phlox envelope refusal is reported under. It is not a
+/// catalog id, so it has no `docs/LIMITS.md` row, the same as
+/// [`crate::state_doc::SNAPSHOT_FRAMES_ROUTE`] and
+/// [`crate::routing::YENGINE_ONLY_ROUTE`].
+pub const PHLOX_ENVELOPE_ROUTE: &str = "script.phlox-envelope";
+
+/// Does the document's head declare a Phlox carried-state envelope?
+///
+/// The bounded answer to the engine gate [`plan_document`] applies to a
+/// document it has parsed, for the window P4.15's review found: the pin
+/// keeps an envelope up to [`PHLOX_ENVELOPE_MAX_BYTES`] (its cap, declined
+/// only above — `SetXMLState` 1726-1731), and the envelope's `Engine`
+/// attribute rides the opening tag (`CarriedStateXml` 1707), before the blob
+/// (1711-1713), so the head alone classifies a document past
+/// [`DOCUMENT_BYTES`] that the pin would still keep. Above the cap the pin
+/// itself starts fresh, and the caller's bound refusal is the pin's answer.
+///
+/// The gate reads at most [`PHLOX_ENVELOPE_HEAD_BYTES`] bytes through the
+/// same parser configuration [`build_dom`] uses and answers `true` only
+/// where the first element is an unqualified `<State>` carrying the `Engine`
+/// attribute equal to [`PHLOX_ENVELOPE_ENGINE`] ordinally — the gate's own
+/// comparison in [`plan_document`]. Everything the in-bound read refuses
+/// before its engine gate answers `false` here too: a version the reader
+/// would refuse, a DOCTYPE, text outside the root, a well-formedness error —
+/// and the caller's bound refusal stands, which is the fresh start the pin
+/// answers a document it does not parse (1733-1739). A comment and a
+/// processing instruction are skipped, as [`build_dom`] skips them. The blob
+/// is never read: a document whose head is the envelope's refuses as the
+/// envelope, the engine-attribute gate's recorded wider refusal, the pin's
+/// cap being a length check alone.
+pub(crate) fn phlox_envelope_head(document: &[u8]) -> bool {
+    let head = &document[..PHLOX_ENVELOPE_HEAD_BYTES.min(document.len())];
+    let reader = ParserConfig::new()
+        .allow_multiple_root_elements(false)
+        .ignore_comments(false)
+        .coalesce_characters(false)
+        .create_reader(head);
+    for event in reader {
+        match event {
+            Ok(XmlEvent::StartDocument { version, .. }) => {
+                if version != XmlVersion::Version10 {
+                    return false;
+                }
+            }
+            // The events the in-bound read refuses before its engine gate:
+            // a DOCTYPE, text or an end element outside the root.
+            Ok(XmlEvent::Doctype { .. })
+            | Ok(XmlEvent::Characters(_))
+            | Ok(XmlEvent::CData(_))
+            | Ok(XmlEvent::Whitespace(_))
+            | Ok(XmlEvent::EndElement { .. }) => return false,
+            Ok(XmlEvent::StartElement {
+                name, attributes, ..
+            }) => {
+                return name.local_name == "State"
+                    && name.namespace.is_none()
+                    && attributes.iter().any(|attribute| {
+                        attribute.name.namespace.is_none()
+                            && attribute.name.local_name == "Engine"
+                            && attribute.value == PHLOX_ENVELOPE_ENGINE
+                    });
+            }
+            // The two events the in-bound read skips before its gates.
+            Ok(XmlEvent::Comment(_)) | Ok(XmlEvent::ProcessingInstruction { .. }) => {}
+            // `EndDocument` and anything a later parser adds: the head stops
+            // classifying rather than guess.
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// A refused Phlox carried-state envelope, as reported: the item it names
+/// and the line the report carried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvelopeRefusal {
+    /// The item the refused envelope belongs to.
+    pub item: Uuid,
+    /// The route the report went out under, [`PHLOX_ENVELOPE_ROUTE`].
+    pub route: &'static str,
+    /// The message `log_boundary` received.
+    pub message: String,
+}
+
+/// Report the Phlox envelope refusal for `item` and return it, the way
+/// [`crate::state_doc`] reports a refused snapshot's stack frames: one line
+/// naming the item and the engine, and the script is not reset and is not
+/// started empty (P4.15).
+pub(crate) fn refuse_phlox_envelope(item: Uuid) -> EnvelopeRefusal {
+    let message = format!(
+        "item={item} engine={PHLOX_ENVELOPE_ENGINE}: the carried state is a Phlox protobuf envelope and Ferroan does not port the Phlox engine; the script is not reset and is not started empty; keep the object on a C# region until its state converts"
+    );
+    log_boundary(PHLOX_ENVELOPE_ROUTE, &message);
+    EnvelopeRefusal {
+        item,
+        route: PHLOX_ENVELOPE_ROUTE,
+        message,
+    }
+}
+
 /// Why the pin's reader would have failed the document.
 ///
 /// [`DocumentError::Form`] is a refusal `SetXMLState` makes before the
@@ -142,6 +301,14 @@ pub enum DocumentError {
         /// The limit id the refusal reported.
         id: &'static str,
     },
+    /// The document is a Phlox carried-state envelope: `<State
+    /// Engine="InWorldz.Phlox" ... Version="1">` around one base64 child of
+    /// the engine's protobuf (`PhloxEngine.cs` 1665-1689, 1702-1715). Ferroan does not
+    /// port the Phlox engine, so this refusal is not a form refusal the
+    /// start falls back from: the report names the item and the engine under
+    /// [`PHLOX_ENVELOPE_ROUTE`], and the script is neither reset nor started
+    /// empty (P4.15).
+    PhloxEnvelope,
 }
 
 impl core::fmt::Display for DocumentError {
@@ -150,6 +317,9 @@ impl core::fmt::Display for DocumentError {
             Self::Form(message) => write!(f, "the state document's form was refused: {message}"),
             Self::Decode(message) => write!(f, "the state document failed to decode: {message}"),
             Self::Bound { id } => write!(f, "limit {id}"),
+            Self::PhloxEnvelope => {
+                write!(f, "the state document is a Phlox carried-state envelope")
+            }
         }
     }
 }
@@ -333,6 +503,18 @@ pub fn plan_document(
 ) -> Result<Plan, DocumentError> {
     let len = u64::try_from(document.len()).unwrap_or(u64::MAX);
     if len > DOCUMENT_BYTES {
+        // P4.15's window, the review's FIX: the pin keeps a Phlox envelope
+        // up to its own read cap (`SetXMLState` declines only above
+        // `MaxCarriedStateXmlChars`, `PhloxEngine.cs` 1726-1731), and the
+        // envelope's `Engine` attribute rides the opening tag, before the
+        // blob (`CarriedStateXml` 1707, 1711-1713), so the head alone
+        // classifies it. Inside the cap the envelope refuses as itself,
+        // with no byte-bound readout behind it — the refusal is the
+        // envelope's own route; above the cap the pin itself starts fresh,
+        // and the bound refusal is the pin's answer there.
+        if len <= PHLOX_ENVELOPE_MAX_BYTES && phlox_envelope_head(document) {
+            return Err(DocumentError::PhloxEnvelope);
+        }
         return Err(refuse_document_bytes(len));
     }
     // The pin's reader is handed a .NET string; the byte boundary is
@@ -354,6 +536,19 @@ pub fn plan_document(
     let engine = root
         .attr("Engine")
         .ok_or_else(|| DocumentError::Form("<State> lacks the Engine attribute".to_owned()))?;
+    // P4.15: Phlox's carried-state envelope comes first. The pin's Phlox
+    // engine writes `<State Engine="InWorldz.Phlox" UUID Asset Version="1">`
+    // around its protobuf state (`PhloxEngine.cs` 1665-1689, 1702-1715), and its
+    // `SetXMLState` takes no other engine's document (1723-1762); Ferroan
+    // ports neither Phlox's VM nor its state format, so the envelope is not
+    // a form refusal the start falls back from — it refuses the start itself,
+    // the report naming the item and the engine, and the script is neither
+    // reset nor started empty. The comparison is the pin's: the one engine
+    // name, ordinally; the first-line `Phlox` alias is a header rule and no
+    // envelope the pin writes carries it.
+    if engine == PHLOX_ENVELOPE_ENGINE {
+        return Err(DocumentError::PhloxEnvelope);
+    }
     if engine != "YEngine" && engine != "XEngine" {
         return Err(DocumentError::Form(format!(
             "<State> Engine is {engine:?}, not this engine's name"
@@ -1595,6 +1790,18 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// A delta reading of the refusal counters is only sound while no
+    /// competing test raises the same limit id: the counters are
+    /// process-global and libtest runs the tests of one binary in parallel
+    /// threads, so a raise landing inside another test's `before`/`after`
+    /// window moves both readings at once. Every test that fires or deltas
+    /// `SCRIPT_DOCUMENT_BYTES` holds this lock for its whole body (the shape
+    /// of `ferroan_physics`' terrain `test_refusal_lock`).
+    fn document_bound_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
     #[test]
     fn plain_int_answers_the_minimum_and_refuses_past_the_range() {
         // The pin's `int.Parse` answers `int.MinValue` for the magnitude an
@@ -1706,6 +1913,7 @@ mod tests {
 
     #[test]
     fn plan_document_refuses_past_its_byte_bound_with_a_readout() {
+        let _guard = document_bound_lock();
         let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
         let oversize = vec![b'x'; usize::try_from(DOCUMENT_BYTES + 1).expect("the size fits")];
         let error = plan_document(&oversize, &[], &[]).expect_err("the bound refuses");
@@ -1758,5 +1966,172 @@ mod tests {
             matches!(error, DocumentError::Form(_)),
             "64 levels should reach the form gate, got {error:?}"
         );
+    }
+
+    #[test]
+    fn the_phlox_gate_refuses_the_envelope_and_only_the_envelope() {
+        // P4.15: the Phlox carried-state envelope — the shape
+        // `PhloxEngine.CarriedStateXml` writes (`PhloxEngine.cs` 1702-1715),
+        // the answer `GetXMLState` gives (1665-1689) — refuses as itself, not
+        // as the form refusal the start falls back from. The Version the pin
+        // writes is "1" (`CarriedStateVersion`, 1640); the gate reads the
+        // Engine attribute alone, so an envelope of another version is still
+        // Phlox state Ferroan cannot run and refuses the same.
+        let envelope = "<State Engine=\"InWorldz.Phlox\" \
+                        UUID=\"00000000-0000-0000-0000-000000000001\" \
+                        Asset=\"00000000-0000-0000-0000-000000000002\" Version=\"1\">\
+                        <ScriptState>aGk=</ScriptState></State>";
+        assert_eq!(
+            plan_document(envelope.as_bytes(), &[], &[]),
+            Err(DocumentError::PhloxEnvelope),
+            "the envelope must refuse as the Phlox envelope"
+        );
+        let versioned = envelope.replace("Version=\"1\"", "Version=\"2\"");
+        assert_eq!(
+            plan_document(versioned.as_bytes(), &[], &[]),
+            Err(DocumentError::PhloxEnvelope),
+            "another envelope version is still Phlox state"
+        );
+
+        // The first-line alias is a header rule (`PhloxEngineHeader.cs` 69-75)
+        // and no envelope the pin writes carries it: it stays the form refusal
+        // the fresh start falls back from, as every other engine name does.
+        let alias = envelope.replace("Engine=\"InWorldz.Phlox\"", "Engine=\"Phlox\"");
+        assert!(
+            matches!(
+                plan_document(alias.as_bytes(), &[], &[]),
+                Err(DocumentError::Form(_))
+            ),
+            "the alias must stay the form refusal"
+        );
+
+        // This engine's own names pass the gate — a YEngine snapshot is
+        // P4.24a through P4.24e's document, not a refusal of this row. The
+        // read goes on past the gate and fails where this row's reader fails:
+        // the envelope's `<ScriptState>` carries no `<Variables>` child.
+        for engine in ["YEngine", "XEngine"] {
+            let own =
+                envelope.replace("Engine=\"InWorldz.Phlox\"", &format!("Engine=\"{engine}\""));
+            let error = plan_document(own.as_bytes(), &[], &[])
+                .expect_err("the envelope without <Variables> still refuses");
+            assert!(
+                !matches!(error, DocumentError::PhloxEnvelope),
+                "{engine} must not be the Phlox envelope refusal, got {error:?}"
+            );
+        }
+    }
+
+    /// A Phlox envelope of exactly `total` bytes: an opening tag under the
+    /// given engine name, a base64 filler blob and the closing tag. The
+    /// filler stands in for the captured state — Ferroan never decodes the
+    /// blob, and the pin's cap is the length check at `SetXMLState`
+    /// 1726-1731 — and an 'A' run is valid base64, decoding to zeroes.
+    fn phlox_envelope_of(total: usize, engine: &str) -> String {
+        let head = format!(
+            "<State Engine=\"{engine}\" \
+             UUID=\"00000000-0000-0000-0000-000000000001\" \
+             Asset=\"00000000-0000-0000-0000-000000000002\" Version=\"1\">\
+             <ScriptState>"
+        );
+        let tail = "</ScriptState></State>";
+        assert!(
+            total > head.len() + tail.len(),
+            "the envelope must carry a blob of its own"
+        );
+        let mut out = String::with_capacity(total);
+        out.push_str(&head);
+        out.push_str(&"A".repeat(total - head.len() - tail.len()));
+        out.push_str(tail);
+        assert_eq!(out.len(), total);
+        out
+    }
+
+    #[test]
+    fn the_phlox_gate_refuses_an_oversize_envelope_up_to_the_pins_cap() {
+        // The review's FIX: the pin keeps a Phlox envelope up to its own
+        // read cap — `MaxCarriedStateXmlChars` (`PhloxEngine.cs` 1656) =
+        // ((64 + 1) * 0x20000 + 2) / 3 * 4 + 1024 = 11,360,600 characters
+        // (`RuntimeState.cs` 23, `MemoryInfo.cs` 26), and the envelope is
+        // ASCII, so characters are bytes. A document past Ferroan's
+        // `DOCUMENT_BYTES` (8 * 1024 * 1024 = 8,388,608) but within the
+        // pin's cap is an envelope the pin still carries, so it refuses as
+        // itself — classified from the head alone, since the `Engine`
+        // attribute rides the opening tag (`CarriedStateXml` 1707) — and
+        // the byte bound's readout does not fire: the refusal is the
+        // envelope's own route, not a bound. Above the cap the pin itself
+        // starts fresh (1726-1731), and the bound refusal is the pin's
+        // answer. The literals are the pin's arithmetic, not this crate's
+        // constants: a test derived from either could not kill a mutation
+        // of it.
+        const DOCUMENT_BOUND: usize = 8 * 1024 * 1024;
+        const PIN_CAP: usize = 11_360_600;
+        let _guard = document_bound_lock();
+
+        // In the window: the envelope refuses as itself, with no byte-bound
+        // readout behind it.
+        let in_window = phlox_envelope_of(9 * 1024 * 1024, "InWorldz.Phlox");
+        assert!(
+            in_window.len() > DOCUMENT_BOUND && in_window.len() <= PIN_CAP,
+            "the case must sit in the window the pin keeps"
+        );
+        let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
+        assert_eq!(
+            plan_document(in_window.as_bytes(), &[], &[]),
+            Err(DocumentError::PhloxEnvelope),
+            "an envelope the pin keeps must refuse as itself past the byte bound"
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES),
+            before,
+            "the envelope refusal leaves no byte-bound readout"
+        );
+
+        // Exactly the pin's cap: still the envelope — the cap is inclusive,
+        // `SetXMLState` declining only above it (1726).
+        let at_cap = phlox_envelope_of(PIN_CAP, "InWorldz.Phlox");
+        assert_eq!(
+            plan_document(at_cap.as_bytes(), &[], &[]),
+            Err(DocumentError::PhloxEnvelope),
+            "the envelope at the pin's cap must refuse as itself"
+        );
+
+        // One past the cap: the bound refusal, with its readout.
+        let past_cap = phlox_envelope_of(PIN_CAP + 1, "InWorldz.Phlox");
+        let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
+        let error = plan_document(past_cap.as_bytes(), &[], &[]).expect_err("the bound refuses");
+        assert!(
+            matches!(
+                error,
+                DocumentError::Bound {
+                    id: ferroan_diag::SCRIPT_DOCUMENT_BYTES
+                }
+            ),
+            "one past the pin's cap must be the byte bound, got {error:?}"
+        );
+        assert_eq!(
+            refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES),
+            before + 1,
+            "the bound refusal leaves the readout once"
+        );
+
+        // The head gate answers the one engine name, ordinally: an oversize
+        // document under the alias or under this engine's own names stays
+        // the bound refusal — the alias is a first-line header rule and no
+        // envelope the pin writes carries it, and a YEngine or XEngine
+        // document is another row's, past a bound Ferroan owns.
+        for engine in ["Phlox", "YEngine", "XEngine"] {
+            let other = phlox_envelope_of(9 * 1024 * 1024, engine);
+            let error = plan_document(other.as_bytes(), &[], &[])
+                .expect_err("the oversize document still refuses");
+            assert!(
+                matches!(
+                    error,
+                    DocumentError::Bound {
+                        id: ferroan_diag::SCRIPT_DOCUMENT_BYTES
+                    }
+                ),
+                "an oversize {engine}-headed document must stay the bound refusal, got {error:?}"
+            );
+        }
     }
 }

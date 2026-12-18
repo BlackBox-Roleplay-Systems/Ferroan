@@ -23,14 +23,16 @@ The tool references the pinned `OpenSim.Server.Handlers` and `OpenSim.Services.L
 
 Every reply is serialized as `BaseHttpServer` serializes it: `XmlRpcResponseSerializer` on an unformatted `XmlTextWriter` with UTF-8 and no byte-order mark. The writer's escapes are recorded by `fault-set-login-level-escapes.xml` and `fault-set-login-level-escapes-controls.xml`: the three entities, the controls XML 1.0 forbids in content as uppercase hex references (`&#xB;`), and everything else raw — the carriage return, tab, line feed and the no-break space included. Struct members are written in ordinal key order: a `Hashtable` of strings enumerates in a per-process order because .NET randomizes string hashes, so the live server's member order is not fixed either.
 
-## The flow mode (Q36b)
+## The flow mode (Q36b, Q36c)
 
 `cargo xtask login flow generate` and `cargo xtask login flow verify` run the
 same tool in a second mode, which writes `fixtures/login/flow/` instead of
 `fixtures/login/`. The wire mode above records what the handler and the reply
 serializer answer; this one constructs the pin's real `LLLoginService` and
 records what the **service** decides — its constructor's reads, its admission's
-reply and the order it called its services in, and its exception path.
+reply and the order it called its services in, its exception path, and, by
+driving its private `FindDestination` by reflection because no reply carries it,
+the destination decision the launch would consume.
 
 The constructor's plugin loads are pointed at this tool's own assembly, which
 holds no public type implementing any of the six service interfaces, so
@@ -52,23 +54,53 @@ commands once per process.
 
 Every admission row also carries the `stubs` block its stubs were configured
 with — the account's level, principal, scope and refusal, the token and real
-id, the GridUser record, the region's shape and URI, the presence count and the
-inventory skeleton — beside the config, the request, the reply, the call
+id, the GridUser record, the region the grid service answers per lookup kind,
+the inventory service's state, the presence service's `LoginAgent` answer and
+the simulation service's — beside the config, the request, the reply, the call
 sequence, the HTTP exchanges and the console transcript. A recording of outputs
 alone would leave a Rust test comparing Ferroan against its own expectations;
 with the inputs beside them the test feeds the pin the same inputs and compares
 only its outputs.
 
-Two of those blocks carry a marker rather than a value, and both mean the service
-answered nothing. The region's is `answered` with a `null` beside it, where
-`answered: false` on its own means the case never configured the stub at all —
-thirty-two of the thirty-seven rows are that — and the GridUser record's is
-`null: true` alone, for the one case whose record is null. That stub carries no
-`answered` key, because in the region's block the word means "configured" and
-would say the opposite here. `LLLoginService.cs` 502 and 511 both open with
-`guinfo is not null`, so a null record skips the duplicate-presence branch whole,
-and the recording is the only place that route is compared against the pin rather
-than against Ferroan's own unit test.
+The region block is a list per lookup — `by_uuid`, `by_name`, `defaults`,
+`fallback` and `online` — and not the one shape Q36b recorded, because the
+continuation reads the grid service five ways: `GetRegionByUUID` for the home
+and the last region, `GetRegionByName` for a `uri:` start, and the default,
+fallback and online lists `FindAlternativeRegion` and the destination fallbacks
+walk. A case configures only the lookups it reaches and an empty list means the
+stub answers nothing for that kind, so forty of the forty-five rows configure
+no region by uuid at all; the five that do are the four god-kill cases that
+post to a region and `godlike-flag`. The inventory block carries `installed`
+(the gate at 527 reads it as the pin's `m_InventoryService == null` test does),
+the skeleton as `null`, `empty` or `populated` — the three arms of 540's
+precedence trap — and the folders a populated skeleton holds. The simulation
+block carries `installed`, `QueryAccess` and `CreateAgent`, and only
+`godlike-flag` installs it. The GridUser record's `null: true` is the one Q36b
+marker that survives, on the two cases whose fetch answers nothing: 502 and 511
+both open with `guinfo is not null`, so a null record skips the
+duplicate-presence branch whole and the home lookup fabricates the empty record
+at 592–598, and the recording is the only place that route is compared against
+the pin rather than against Ferroan's own unit test.
+
+The destination decision is recorded beside the admissions, in
+`flow/destination.json`, because no `Login` reply carries it: the launch that
+would consume it is past the row's boundary at 628 and the reply is P1.13f's.
+The tool drives the pin's own private `FindDestination` by reflection
+(`BindingFlags.NonPublic | Instance`) over fifteen start locations — the home,
+`last` and `uri:` forms with their found, unfound and fallback walks, the
+position clamp at the region's edges, the `@`-bearing name and the
+fallback-versus-online order with `AllowLoginFallbackToAnyRegion` on and off —
+building the account, the record, the home and the start the way the admission
+would, and recording the destination, `where`, position, lookAt and flags the
+method answered beside the call sequence it made. The reflection drive departs
+from the way the pin calls it and `docs/found/Q36c.md` records it. One admission
+case, `godlike-flag`, runs past the boundary on purpose: it installs the
+simulation service so the launch reaches `CreateAgent`, whose `flags` argument
+is the only reading of the `Godlike` join (627–628) short of re-implementing it.
+`CreateAgent` answers false, the launch fails and the reply is the
+launch-failure `LLFailedLoginResponse` P1.13d owns, so that case is the one
+admission whose reply carries no static name and the one the admission
+comparison skips.
 
 The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
 real HTTP sends, so both land on a loopback listener the tool runs and the
