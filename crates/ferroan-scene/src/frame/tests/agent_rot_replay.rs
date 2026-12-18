@@ -574,7 +574,11 @@ fn start_agent_rot_script(
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(RegionNote::Says(says)) => run.extend(says),
-            Ok(RegionNote::Ran(ran)) => finished = ran.contains(&RanEvent::StateEntry),
+            Ok(RegionNote::Ran(ran)) => {
+                finished = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
+            }
             Ok(other) => panic!("the sink got {other:?}"),
             Err(error) => panic!(
                 "the section's start did not finish within {AGENT_ROT_WAIT:?}: {error}, \
