@@ -1453,6 +1453,29 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // scenario drives it for the Ferroan side. It registers beside the
     // monitor's, unconditionally, with the scene the region loaded.
     ferroan_region::teleport_console::register_teleport_commands(&log_guard, terrain.as_ref());
+    // Q727: the estate console's five commands, which
+    // `EstateManagementCommands.Initialise` (`EstateManagementCommands.cs`
+    // 51-84 at Pin10 `7dbaf74dd6`) registers on the scene the estate module was
+    // added to. A region that loaded no scene has no estate module and so
+    // registers none of them, which is what leaves the words answering
+    // `Invalid command`. The writes join the queue the four packet paths use, so
+    // no two of them interleave a read-modify-write of the one
+    // `Scene.RegionInfo.RegionSettings`.
+    if let Some(frame) = terrain.as_ref() {
+        let console = ferroan_region::estate_console::EstateConsole::new(
+            region_info_jobs.clone(),
+            Arc::clone(frame),
+            // The pin reads the estate owner's name through the scene's
+            // `IUserManagement` (`EstateManagementModule.cs` 52 and 120), and
+            // Ferroan ports no user-management module, so the seam is installed
+            // empty and `estate show` answers the text
+            // `UserManagementModule.GetUserName` gives for an id it holds no
+            // user for (`UserManagementModule.cs` 403). [docs/found/Q727.md]
+            // records that as the row's open question.
+            None,
+        );
+        ferroan_region::estate_console::register_estate_console_commands(&log_guard, console);
+    }
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
@@ -3444,11 +3467,16 @@ async fn dispatch_circuits(
     );
     let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
-    // WorldMapModule: a map click's rectangle goes to the grid service, and the
-    // blocks come back on the Land category. One worker serves every agent.
+    // WorldMapModule and MapSearchModule: a map click's rectangle and a map
+    // name search go to the grid service, and the blocks come back on the Land
+    // category with the search's alert on Task. One worker serves every
+    // agent's blocks; a second answers the searches, as the pin's two
+    // execution contexts do.
     circuit.install_world_map(ferroan_client::WorldMap::start(
         ferroan_region::world_map::GridMapBlocks::new(&config),
+        ferroan_region::world_map::GridMapNames::new(&config),
         config.scope_id,
+        config.name.clone(),
     ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
@@ -4453,6 +4481,18 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // above there is no session for the circuit to stamp (Q621).
                 ferroan_scene::AvatarPacket::RegionHandshake(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionHandshake(packet));
+                }
+                // The frame already built both parcel media packets from the
+                // parcel's stored fields (Q661). Neither carries an
+                // `AgentData`, so as with `RegionInfo` above there is no
+                // session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ParcelMediaUpdate(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelMediaUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::ParcelMediaCommandMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelMediaCommandMessage(
+                        packet,
+                    ));
                 }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));

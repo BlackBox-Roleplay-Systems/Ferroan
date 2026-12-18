@@ -72,7 +72,7 @@
 //! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
 //! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
-//! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
+//! Estate edits, the terrain upload's application, physics and wind `LayerData` are later rows; the upload machine itself is [`xfer_upload`], which no production path calls yet.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
@@ -105,6 +105,7 @@ mod environment;
 mod environment_module;
 mod error;
 mod estate;
+pub mod estate_console;
 pub mod estate_floater;
 mod estate_store;
 pub mod features;
@@ -138,6 +139,7 @@ mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
@@ -184,6 +186,7 @@ mod walk_capture;
 mod water;
 pub mod wind;
 pub mod wind_volumes;
+pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
@@ -219,6 +222,7 @@ pub use estate::{
     EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
     open_estate_on, open_stored_estate_on,
 };
+pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{

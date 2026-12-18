@@ -403,6 +403,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
        cargo xtask viewer-cache verify
+       cargo xtask xfer-upload generate
+       cargo xtask xfer-upload verify
        cargo xtask script-engine generate
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
@@ -537,6 +539,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask parcel-media generate|verify
        cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
@@ -729,6 +732,12 @@ fn main() -> ExitCode {
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
         }
+        ["parcel-media", "generate"] => {
+            access_oracle::run("parcel-media", "ParcelMediaOracle", true)
+        }
+        ["parcel-media", "verify"] => {
+            access_oracle::run("parcel-media", "ParcelMediaOracle", false)
+        }
         ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
         ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
@@ -907,6 +916,18 @@ fn main() -> ExitCode {
             "viewer-cache",
             "ViewerCacheOracle.csproj",
             &repo_root().join("fixtures/viewer-cache"),
+            "verify",
+        ),
+        ["xfer-upload", "generate"] => fixture_oracle::run(
+            "xfer-upload",
+            "XferUploadOracle.csproj",
+            &repo_root().join("fixtures/xfer-upload"),
+            "generate",
+        ),
+        ["xfer-upload", "verify"] => fixture_oracle::run(
+            "xfer-upload",
+            "XferUploadOracle.csproj",
+            &repo_root().join("fixtures/xfer-upload"),
             "verify",
         ),
         ["script-engine", "generate"] => fixture_oracle::run(
