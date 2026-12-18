@@ -3668,7 +3668,9 @@ mod tests {
             Uuid::parse_str(&id.to_uppercase()).unwrap()
         );
         assert_eq!(
-            principal_id(&cell(Field::Str("00000000000040008000000000000001".to_owned()))),
+            principal_id(&cell(Field::Str(
+                "00000000000040008000000000000001".to_owned()
+            ))),
             Uuid::parse_str(id).unwrap()
         );
         assert_eq!(
