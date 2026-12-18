@@ -697,6 +697,17 @@ pub enum SceneCall {
     /// changes no setting and resends no handshake, and the region's arm is
     /// that empty handler.
     CommitEstateTerrainTexture,
+    /// `EstateOwnerMessage` with the method `terrain` whose first parameter
+    /// block is `bake` (Q739, LLClientView.cs 11235–11262): the viewer's
+    /// terrain tool asks for the bake. The case carries no field beyond the
+    /// name and the one parameter — `InterfaceBakeTerrain(null)` drops what
+    /// it is not given (TerrainModule.cs 1553) — and the gate is the
+    /// region's, the packet's `CanIssueEstateCommand(agentId, false)` at
+    /// 11236 ahead of the handler's owner gate (1551). One post, no answer:
+    /// the pin's delegate returns nothing to the viewer. The case's other
+    /// two parameters are Q737's and Q738's and post nothing until they
+    /// land.
+    BakeTerrain,
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -3637,6 +3648,17 @@ impl State {
                 // mirrors: no setting changes and no handshake is resent.
                 if crate::estate_owner_message::commit_estate_terrain_texture(&message) {
                     self.post_scene(expect.agent_id, SceneCall::CommitEstateTerrainTexture);
+                }
+                // Q739: `terrain`/`bake` (11235-11262) reads the method name
+                // and the first parameter block only, and the gate at 11236
+                // is the region's, as the other gated cases' are. The pin's
+                // handler carries no parameter of the packet onward
+                // (`InterfaceBakeTerrain(null)`, TerrainModule.cs 1553), so
+                // the post carries nothing. `download filename` and
+                // `upload filename` under the same case are Q737's and
+                // Q738's and post nothing here until they land.
+                if crate::estate_owner_message::bake_terrain(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::BakeTerrain);
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -6981,6 +7003,7 @@ mod tests {
                 | SceneCall::RequestRegionInfo
                 | SceneCall::SetRegionDebug(_)
                 | SceneCall::CommitEstateTerrainTexture
+                | SceneCall::BakeTerrain
                 | SceneCall::SoundTrigger { .. }
                 | SceneCall::EstateInfoRequest { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
