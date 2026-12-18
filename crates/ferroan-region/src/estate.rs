@@ -600,7 +600,9 @@ async fn handle(State(state): State<Arc<EstateHandler>>, request: Request) -> Re
     };
     // The pin's `StreamReader` decodes UTF-8 with replacement and drops one
     // leading byte-order mark; `from_utf8_lossy` is the replacement half and
-    // the strip the mark.
+    // the strip the mark — measured, not assumed: the fixture's two raw-byte
+    // rows carry a wire 0xFF and the pin's recorded answer to it, which the
+    // transport test feeds back over the real handler.
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let call = parse_call(text, state.token.as_deref());
@@ -1654,6 +1656,62 @@ mod tests {
             FAILURE_XML,
             "the replacement character fails Int32.TryParse"
         );
+    }
+
+    /// The fixture's two raw-byte rows over the real transport: the pin's own
+    /// reader answered the recorded replies to a wire body carrying 0xFF, and
+    /// `handle` must answer the pin's bytes over the same wire. The
+    /// fixture's decision-level test runs the parsed text; this runs the
+    /// decode and the transport, so a port that refused an invalid byte — or
+    /// a pin that did — would not match either layer.
+    #[tokio::test]
+    async fn the_recorded_raw_byte_rows_answer_over_the_transport() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/estate-handler/cases.json");
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the fixture reads"))
+                .expect("the fixture is JSON");
+        let config = enabled_config();
+        let (base, _server) = serving(&config, None).await;
+        let client = reqwest::Client::new();
+        let mut compared = 0_usize;
+        for case in value["cases"].as_array().expect("the cases array") {
+            let Some(hex) = case["body_hex"].as_str() else {
+                continue;
+            };
+            let name = case["name"].as_str().expect("a case without a name");
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("the hex decodes"))
+                .collect();
+            let response = client
+                .post(format!("{base}{ESTATE_PATH}"))
+                .body(bytes)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                case["status"].as_i64().expect("a status") as u16,
+                "{name}: the status differs from the pin's"
+            );
+            assert_eq!(
+                response.headers().get("connection").map(|v| v.as_bytes()),
+                Some("close".as_bytes()),
+                "{name}: KeepAlive = false on every answer (59)"
+            );
+            let reply = response.bytes().await.unwrap();
+            assert_eq!(
+                reply.as_ref(),
+                case["reply"].as_str().expect("a reply").as_bytes(),
+                "{name}: the reply bytes differ from the pin's"
+            );
+            compared += 1;
+        }
+        // The count guard: the raw-byte rows are this test's whole
+        // measurement, and a fixture that lost them must not read as green
+        // over zero rows.
+        assert!(compared >= 2, "only {compared} raw-byte rows compared");
     }
 
     /// A region naming another handler registers no route: `Initialise`

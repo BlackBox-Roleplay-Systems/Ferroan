@@ -114,6 +114,29 @@ static class EstateCases
             cases.Add(new { name, method, body, token = configured, status, keep_alive = keepAlive, reply });
         }
 
+        // The raw-byte form: the wire bytes go to the pin's real reader as
+        // they are, and the recorded row carries them as hex because a JSON
+        // string cannot hold an invalid byte. `body` keeps the decoded text.
+        void AddRaw(string name, string method, byte[] body, string configured = token)
+        {
+            Harness harness = new(module, configured);
+            var (status, reply, keepAlive) = harness.Post(method, body);
+            cases.Add(new
+            {
+                name,
+                method,
+                body = Encoding.UTF8.GetString(body),
+                body_hex = Convert.ToHexString(body).ToLowerInvariant(),
+                token = configured,
+                status,
+                keep_alive = keepAlive,
+                reply,
+            });
+        }
+
+        byte[] WithBadByte(string head, byte bad, string tail) =>
+            [.. Encoding.ASCII.GetBytes(head), bad, .. Encoding.ASCII.GetBytes(tail)];
+
         // The five methods the estate's other regions post (the connector's
         // forms), each answering over the empty scene list.
         Add("update_covenant happy", "POST",
@@ -189,15 +212,18 @@ static class EstateCases
         // The reader: the StreamReader drops one leading byte-order mark and
         // trims nothing itself (the handler trims), and decodes invalid UTF-8
         // with replacement — into the text fields harmlessly, into a parsed
-        // field as a refusal. The two lossy rows carry the decoded text the
-        // pin saw (the raw byte 0xFF cannot live in JSON); the Rust side
-        // feeds it the same string.
+        // field as a refusal. The two lossy rows send the raw byte 0xFF
+        // itself, which a JSON string cannot carry: `body_hex` records the
+        // wire bytes and `body` the decoded text, and the Rust side feeds the
+        // wire bytes over the real transport, so the recorded replies measure
+        // what the pin's own reader does with an invalid byte and a port that
+        // answered otherwise would not match.
         Add("bom prefix", "POST", $"\uFEFFMETHOD=update_estate&TOKEN={token}&EstateID=120\r\n");
         Add("trailing CRLF", "POST", $"METHOD=update_estate&TOKEN={token}&EstateID=120\r\n");
-        Add("bad byte in Message", "POST",
-            $"METHOD=estate_message&TOKEN={token}&FromID={from}&FromName=Bob&Message=the\uFFFDmeeting&EstateID=120");
-        Add("bad byte in EstateID", "POST",
-            $"METHOD=update_estate&TOKEN={token}&EstateID=12\uFFFD0");
+        AddRaw("bad byte in Message", "POST",
+            WithBadByte($"METHOD=estate_message&TOKEN={token}&FromID={from}&FromName=Bob&Message=the", 0xff, "meeting&EstateID=120"));
+        AddRaw("bad byte in EstateID", "POST",
+            WithBadByte($"METHOD=update_estate&TOKEN={token}&EstateID=12", 0xff, "0"));
 
         // The non-POST answer: the 404 before any body is read, the
         // connection closed the way line 59 closes it.

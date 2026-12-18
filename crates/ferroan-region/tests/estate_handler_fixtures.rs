@@ -66,11 +66,13 @@ fn every_recorded_request_answers_the_pins_bytes() {
         let body = case["body"].as_str().expect("a case without a body");
         let token = case["token"].as_str().expect("a case without a token");
         let reply = case["reply"].as_str().expect("a case without a reply");
-        // The fixture's body is the raw wire body. The pin's StreamReader
-        // drops one leading byte-order mark while decoding, so the handler's
-        // parse never sees it; `handle` does the same strip before
-        // `parse_call`, and the decision runs here on what the handler's
-        // parse would have received.
+        // The fixture's body is the decoded text the pin's parse saw; the two
+        // raw-byte rows also carry their wire bytes in `body_hex`, which the
+        // crate's transport test feeds over the real handler. The pin's
+        // StreamReader drops one leading byte-order mark while decoding, so
+        // the handler's parse never sees it; `handle` does the same strip
+        // before `parse_call`, and the decision runs here on what the
+        // handler's parse would have received.
         let body = body.strip_prefix('\u{feff}').unwrap_or(body);
         // The pin's scene list is empty here, so the decision runs over the
         // same empty list: a parsed method answers True over loops that run
