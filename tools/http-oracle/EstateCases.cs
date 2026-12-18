@@ -224,6 +224,16 @@ static class EstateCases
             WithBadByte($"METHOD=estate_message&TOKEN={token}&FromID={from}&FromName=Bob&Message=the", 0xff, "meeting&EstateID=120"));
         AddRaw("bad byte in EstateID", "POST",
             WithBadByte($"METHOD=update_estate&TOKEN={token}&EstateID=12", 0xff, "0"));
+        // The decode-expansion row: six thousand invalid bytes keep the wire
+        // (6,113 bytes, as the recorded body_hex counts) inside the 16,384
+        // bound while the replacement characters push the decoded text
+        // (18,113 bytes) past it, so the pin's uncapped parse answers the
+        // message True and a port that charges the parser the wire bound
+        // answers False where the pin answers True.
+        byte[] badRun = new byte[6_000];
+        Array.Fill(badRun, (byte)0xff);
+        AddRaw("bad bytes decoding past the wire bound", "POST",
+            [.. Encoding.ASCII.GetBytes($"METHOD=estate_message&TOKEN={token}&FromID={from}&FromName=Bob&Message="), .. badRun, .. Encoding.ASCII.GetBytes("&EstateID=120")]);
 
         // The non-POST answer: the 404 before any body is read, the
         // connection closed the way line 59 closes it.

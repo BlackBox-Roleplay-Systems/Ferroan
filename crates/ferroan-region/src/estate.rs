@@ -1678,10 +1678,12 @@ mod tests {
         );
     }
 
-    /// The fixture's two raw-byte rows over the real transport: the pin's own
-    /// reader answered the recorded replies to a wire body carrying 0xFF, and
-    /// `handle` must answer the pin's bytes over the same wire. The
-    /// fixture's decision-level test runs the parsed text; this runs the
+    /// The fixture's three raw-byte rows over the real transport: the pin's
+    /// own reader answered the recorded replies to a wire body carrying 0xFF,
+    /// and `handle` must answer the pin's bytes over the same wire — the
+    /// decode-expansion row included, where a port charging the parser the
+    /// wire bound answers False where the pin's uncapped parse answers True.
+    /// The fixture's decision-level test runs the parsed text; this runs the
     /// decode and the transport, so a port that refused an invalid byte — or
     /// a pin that did — would not match either layer.
     #[tokio::test]
@@ -1728,10 +1730,10 @@ mod tests {
             );
             compared += 1;
         }
-        // The count guard: the raw-byte rows are this test's whole
+        // The count guard: the three raw-byte rows are this test's whole
         // measurement, and a fixture that lost them must not read as green
         // over zero rows.
-        assert!(compared >= 2, "only {compared} raw-byte rows compared");
+        assert!(compared >= 3, "only {compared} raw-byte rows compared");
     }
 
     /// A region naming another handler registers no route: `Initialise`
