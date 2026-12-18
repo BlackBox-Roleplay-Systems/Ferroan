@@ -292,7 +292,7 @@ async fn item_branch(
         .await
     {
         tracing::warn!(
-            "ferroan-region: the move of item {} failed: {error}; the pin ignores the answer and sends the update",
+            "ferroan-region: the move of item {} failed: {error}; the pin's connector rethrows here and sends nothing, so the update Ferroan sends is its own folding of the outage (docs/found/Q665.md)",
             item.id
         );
     }
@@ -341,7 +341,7 @@ async fn folder_branch(
         moved.parent_id = destination;
         if let Err(error) = inventory.move_folder(&moved).await {
             tracing::warn!(
-                "ferroan-region: the move of folder {} failed: {error}; the pin ignores the answer and walks it",
+                "ferroan-region: the move of folder {} failed: {error}; the pin's connector rethrows here and sends nothing, so the walk Ferroan sends is its own folding of the outage (docs/found/Q665.md)",
                 moved.id
             );
         }
@@ -1458,12 +1458,15 @@ mod tests {
     /// throw). A 500 on the move drives both roads; the mock's standing
     /// `RESULT True` at 200 drove neither, so a worker that stopped the job on
     /// a failed move — the pin's own throw road — would have passed every
-    /// test in the crate.
+    /// test in the crate. The two logged lines carry the pin's truth — the
+    /// connector rethrows here, the packets are Ferroan's folding — and the
+    /// test pins the wording from both sides, as the trash read's does.
     #[tokio::test]
     async fn a_failed_move_still_answers_the_create_update_and_still_walks() {
         {
             // The item branch: the move fails, the log names the pin's
-            // discard, and the create-update answers the trash move anyway.
+            // rethrow and Ferroan's folding, and the create-update answers
+            // the trash move anyway.
             let mock = MockResponse::new();
             *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
             lock(&mock.items).insert(COPY_ITEM, item_reply(COPY_ITEM, OBJECT_FOLDER));
@@ -1494,8 +1497,12 @@ mod tests {
             let out = captured(&lines);
             assert!(
                 out.contains("the move of item")
-                    && out.contains("the pin ignores the answer and sends the update"),
-                "the item road logs its own line: {out}"
+                    && out.contains("the pin's connector rethrows here"),
+                "the item road logs its own line, the pin's truth for it: {out}"
+            );
+            assert!(
+                !out.contains("ignores the answer"),
+                "the pin's throw road sends nothing, so the line must never claim the pin sends the update: {out}"
             );
         }
         {
@@ -1535,8 +1542,12 @@ mod tests {
             let out = captured(&lines);
             assert!(
                 out.contains("the move of folder")
-                    && out.contains("the pin ignores the answer and walks it"),
-                "the folder road logs its own line: {out}"
+                    && out.contains("the pin's connector rethrows here"),
+                "the folder road logs its own line, the pin's truth for it: {out}"
+            );
+            assert!(
+                !out.contains("ignores the answer"),
+                "the pin's throw road walks nothing, so the line must never claim the pin walks the folder: {out}"
             );
         }
     }
