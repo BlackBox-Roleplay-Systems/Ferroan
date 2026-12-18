@@ -40,7 +40,7 @@
 //     (the whole file: the override, its LLSD codec, Get/Put,
 //      GetRenderMaterial, SetRenderMaterial, Edit and the schedule)
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
-//     (InventoryName, IsFullPerm, AssetKeyIfFullPerm,
+//     (InventoryName, IsFullPerm, AssetKeyIfFullPerm, KeyOrName 7132-7146,
 //      ConditionalTextureNameOrUUID, ConditionalMaterialNameOrUUID,
 //      RenderMaterialAsSeen and the eight G12.8 function bodies the frame
 //      handlers cite)
@@ -745,8 +745,10 @@ fn asset_key_if_full_perm(asset_id: Uuid, owner_mask: u32) -> String {
 
 /// `ConditionalTextureNameOrUUID` with `namesFrom` the part itself: its name
 /// when the asset is in the prim's inventory, else its key on a full-perm
-/// object, else `NULL_KEY`.
-fn conditional_texture_name_or_uuid(part: &ObjectPart, asset_id: Uuid) -> String {
+/// object, else `NULL_KEY`. Q505's render-material reads and Q500's
+/// `llGetTexture` (`LSLSystemAPI.cs` 9540 at Pin10 7dbaf74dd6) both run it, so
+/// it is the shared rule and not the material row's.
+pub fn conditional_texture_name_or_uuid(part: &ObjectPart, asset_id: Uuid) -> String {
     if asset_id.is_nil() {
         return nil_key();
     }
@@ -802,6 +804,27 @@ pub fn resolve_render_material(part: &ObjectPart, name: &str) -> Option<Uuid> {
     }
     // `UUID.TryParse(name, out material)`: a key resolves even to the zero key.
     omv_try_uuid(name)
+}
+
+/// `KeyOrName` (`LSLSystemAPI.cs` 7132-7146 at Pin10 7dbaf74dd6): the asset a
+/// texture call names — an inventory item of the script's prim matched by name,
+/// else a key, else `UUID.Zero`. The pin filters no asset type here (unlike
+/// [`resolve_render_material`]'s `AssetType.Material` test and
+/// `TextureKeyOrName` 7155-7167), so any item of that name resolves, and a name
+/// match answers the item's asset id even when that id is the zero key. Q500's
+/// `llSetTexture` and `llSetLinkTexture` run it against the script's own prim —
+/// the pin's `KeyOrName` reads `m_host.TaskInventory`, not the target part's —
+/// and `SetTexture` returns without writing on a `UUID.Zero` (7217).
+pub fn key_or_name(part: &ObjectPart, name: &str) -> Uuid {
+    if name.is_empty() {
+        return Uuid::nil();
+    }
+    if let Some(item) = part.items.iter().find(|item| item.name == name) {
+        return item.asset_id;
+    }
+    // `UUID.TryParse(name, out id) ? id : UUID.Zero`: a key resolves even to the
+    // zero key, so a parse that answers nil is the nil the pin answers.
+    omv_try_uuid(name).unwrap_or_default()
 }
 
 #[cfg(test)]

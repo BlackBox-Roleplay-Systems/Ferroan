@@ -72,7 +72,9 @@
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
 //     (Q499's ColorOf 9488-9513, GetAlpha 7306-7321, SetColor 7254-7263 and
-//      SetAlpha 7266-7299)
+//      SetAlpha 7266-7299; Q500's SetTexture 7213-7251, ScaleTexture 7442-7471,
+//      OffsetTexture 7474-7503 and RotateTexture 7506-7529, and the four
+//      llGetTexture face reads 9528-9541, 9593-9603, 9605-9615 and 9617-9626)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //     Q499 read LSLSystemAPI.cs and SceneObjectPart.cs at this second
 //     revision, the pin this row uses. Both files are byte-identical at
@@ -690,6 +692,190 @@ pub(crate) fn set_face_alpha(entry: &mut TextureEntry, sides: i32, face: i32, al
             let (r, g, b) = (view.rgba.r, view.rgba.g, view.rgba.b);
             write_default_rgba(entry, (r, g, b, alpha));
         }
+    }
+}
+
+// ── The texture rules of the G12.6 row (Q500) ────────────────────────────────
+//
+// The pin's six bodies over one parsed texture entry and the part's own side
+// count, at Pin10 7dbaf74dd6: `llGetTexture` (`LSLSystemAPI.cs` 9528-9541,
+// over `ConditionalTextureNameOrUUID` 9552-9562), `llGetTextureOffset`
+// (9593-9603), `llGetTextureScale` (9605-9615), `llGetTextureRot`
+// (9617-9626), `SetTexture` (7213-7251, the write `llSetTexture` makes at
+// 9522-9526 and `llSetLinkTexture` at 9640-9645), `ScaleTexture` (7442-7471),
+// `OffsetTexture` (7474-7503) and `RotateTexture` (7506-7529). Every face a
+// read here answers is the effective one, as the G12.5 section above:
+// `TextureEntry.GetFace` never answers null for an ordinary entry, so a face
+// the wire leaves out reads the default face, as [`effective_face`] gives.
+//
+// The three getters share one shape and differ from `ColorOf`/`GetAlpha`:
+// `ALL_SIDES` reads face zero (it does not average or sum), and a face outside
+// `[0, sides)` answers the zero the pin's null-entry branch answers. The
+// texture-id read stops at the asset id; the name-or-key rule is the frame's,
+// over the part's own inventory and owner mask.
+
+/// `llGetTextureOffset`'s face rule (`LSLSystemAPI.cs` 9593-9603 at Pin10):
+/// ALL_SIDES reads face zero, a face outside `[0, sides)` answers <0, 0, 0>,
+/// and a face inside answers that face's OffsetU and OffsetV with a zero Z.
+pub(crate) fn texture_offset_of(entry: &TextureEntry, sides: i32, face: i32) -> [f32; 3] {
+    texture_face_field(entry, sides, face, |view| {
+        [view.offset_u, view.offset_v, 0.0]
+    })
+}
+
+/// `llGetTextureScale`'s face rule (`LSLSystemAPI.cs` 9605-9615 at Pin10):
+/// the same shape, answering RepeatU and RepeatV with a zero Z.
+pub(crate) fn texture_scale_of(entry: &TextureEntry, sides: i32, face: i32) -> [f32; 3] {
+    texture_face_field(entry, sides, face, |view| {
+        [view.repeat_u, view.repeat_v, 0.0]
+    })
+}
+
+/// `llGetTextureRot`'s face rule (`LSLSystemAPI.cs` 9617-9626 at Pin10): the
+/// same shape, answering the face's Rotation, or zero outside the side count.
+pub(crate) fn texture_rot_of(entry: &TextureEntry, sides: i32, face: i32) -> f32 {
+    texture_face_field(entry, sides, face, |view| [view.rotation, 0.0, 0.0])[0]
+}
+
+/// The shared face rule of the three getters: ALL_SIDES reads face zero, a
+/// face outside `[0, sides)` answers `zero`, and a face inside answers
+/// `field`'s read of the effective face — `GetFace`'s default inheritance, as
+/// [`effective_face`] gives, with the zero for a degenerate entry that carries
+/// neither that face nor a default.
+fn texture_face_field(
+    entry: &TextureEntry,
+    sides: i32,
+    face: i32,
+    field: impl FnOnce(&TextureFaceView) -> [f32; 3],
+) -> [f32; 3] {
+    let zero = [0.0f32; 3];
+    let effective = if face == ALL_SIDES { 0 } else { face };
+    if effective < 0 || effective >= sides {
+        return zero;
+    }
+    effective_face(entry, effective as usize).map_or(zero, |view| field(&view))
+}
+
+/// The asset id `llGetTexture` reads off a face (`LSLSystemAPI.cs` 9528-9541 at
+/// Pin10): ALL_SIDES reads face zero, a face outside `[0, sides)` leaves the
+/// pin's `UUID.Zero`, and a face inside answers that face's TextureID through
+/// the effective face. The name-or-key rule the frame then runs is the pin's
+/// `ConditionalTextureNameOrUUID`, over the part's inventory and owner mask.
+pub(crate) fn texture_id_at(entry: &TextureEntry, sides: i32, face: i32) -> Uuid {
+    let effective = if face == ALL_SIDES { 0 } else { face };
+    if effective < 0 || effective >= sides {
+        return Uuid::nil();
+    }
+    effective_face(entry, effective as usize).map_or(Uuid::nil(), |view| view.texture_id)
+}
+
+/// One face's texture field set written back through the entry's own setters,
+/// so a face the wire leaves out is created (`CreateFace`) and each attribute
+/// bit is set only where the value differs from the inherited one, as
+/// `TextureEntryFace`'s setters do. As [`write_face_rgba`], the `let _` keeps
+/// [`TextureEntry::apply_face`]'s limit readout and drops only the value: every
+/// caller bounds the index by the part's side count and [`number_of_sides`]
+/// answers at most nine.
+fn write_face_set(entry: &mut TextureEntry, index: usize, set: &TextureFaceSet) {
+    let _ = entry.apply_face(index, set);
+}
+
+/// The default texture's field set written back through its own setter, when
+/// the entry carries a default face to write — the pin's `DefaultTexture !=
+/// null` test in all four bodies.
+fn write_default_set(entry: &mut TextureEntry, set: &TextureFaceSet) {
+    if entry.default_view().is_some() {
+        entry.apply_default(set);
+    }
+}
+
+/// `SetTexture` (`LSLSystemAPI.cs` 7213-7251 at Pin10): the texture id applied
+/// to a face or all faces. A face inside `[0, sides)` is created and written —
+/// the pin's own `TextureID != textureID` test is the setter's compare with the
+/// inherited value, so an entry that already holds it is left alone — and
+/// ALL_SIDES writes every face the wire created and the default texture's, the
+/// pin testing `FaceTextures[i] != null` here as [`set_face_colour`] does; any
+/// other face writes nothing. A nil id is the pin's early return (7217), so
+/// nothing is written for one.
+pub(crate) fn set_face_texture_id(
+    entry: &mut TextureEntry,
+    sides: i32,
+    face: i32,
+    texture_id: Uuid,
+) {
+    if texture_id.is_nil() {
+        return;
+    }
+    let set = TextureFaceSet {
+        texture_id: Some(texture_id),
+        ..TextureFaceSet::default()
+    };
+    if face >= 0 && face < sides {
+        write_face_set(entry, face as usize, &set);
+    } else if face == ALL_SIDES {
+        for index in 0..sides.max(0) as usize {
+            if entry.has_face(index) {
+                write_face_set(entry, index, &set);
+            }
+        }
+        write_default_set(entry, &set);
+    }
+}
+
+/// `ScaleTexture` (`LSLSystemAPI.cs` 7442-7471 at Pin10): the repeat applied to
+/// a face or all faces. A face inside `[0, sides)` is created and written;
+/// ALL_SIDES creates and writes every face below the count and then the
+/// default texture's, the pin's `CreateFace(i)` loop — unlike [`set_face_colour`]
+/// this creates a face the wire left out, as [`set_face_alpha`] does; any other
+/// face writes nothing.
+pub(crate) fn set_face_repeat(entry: &mut TextureEntry, sides: i32, face: i32, u: f32, v: f32) {
+    let set = TextureFaceSet {
+        repeat_u: Some(u),
+        repeat_v: Some(v),
+        ..TextureFaceSet::default()
+    };
+    if face >= 0 && face < sides {
+        write_face_set(entry, face as usize, &set);
+    } else if face == ALL_SIDES {
+        for index in 0..sides.max(0) as usize {
+            write_face_set(entry, index, &set);
+        }
+        write_default_set(entry, &set);
+    }
+}
+
+/// `OffsetTexture` (`LSLSystemAPI.cs` 7474-7503 at Pin10): the offset applied
+/// to a face or all faces, in [`set_face_repeat`]'s shape.
+pub(crate) fn set_face_offset(entry: &mut TextureEntry, sides: i32, face: i32, u: f32, v: f32) {
+    let set = TextureFaceSet {
+        offset_u: Some(u),
+        offset_v: Some(v),
+        ..TextureFaceSet::default()
+    };
+    if face >= 0 && face < sides {
+        write_face_set(entry, face as usize, &set);
+    } else if face == ALL_SIDES {
+        for index in 0..sides.max(0) as usize {
+            write_face_set(entry, index, &set);
+        }
+        write_default_set(entry, &set);
+    }
+}
+
+/// `RotateTexture` (`LSLSystemAPI.cs` 7506-7529 at Pin10): the rotation
+/// (radians) applied to a face or all faces, in [`set_face_repeat`]'s shape.
+pub(crate) fn set_face_rotation(entry: &mut TextureEntry, sides: i32, face: i32, rotation: f32) {
+    let set = TextureFaceSet {
+        rotation: Some(rotation),
+        ..TextureFaceSet::default()
+    };
+    if face >= 0 && face < sides {
+        write_face_set(entry, face as usize, &set);
+    } else if face == ALL_SIDES {
+        for index in 0..sides.max(0) as usize {
+            write_face_set(entry, index, &set);
+        }
+        write_default_set(entry, &set);
     }
 }
 
