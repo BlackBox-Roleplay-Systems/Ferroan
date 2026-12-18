@@ -47,9 +47,15 @@
 // FERROAN_SCENE_* enum sit above. build.rs scans this directory and generates
 // the enum, the registration and the Rust dispatch from the two markers below,
 // so no shared file lists this binding.
+//
+// The `lsl=` key is the name the engine's compiler looks up, and the
+// default table's prefix is cut before it looks: `tables=ll` entries carry
+// the stripped name (Q375's is `lsl=GetNotecardLine`), while `tables=ossl`
+// entries carry the whole one. Spelling it whole here compiles, registers
+// and then refuses every script that calls it.
 
-// ferroan-binding id=37601 name=FIND_NOTECARD_TEXT_SYNC args=ssii result=int lsl=llFindNotecardTextSync cfn=ll_find_notecard_text_sync tables=ll scene=read
-// ferroan-binding id=37602 name=FIND_NOTECARD_TEXT_SYNC_LIST args=ssiil result=list lsl=llFindNotecardTextSync cfn=ll_find_notecard_text_sync tables=ll scene=read
+// ferroan-binding id=37601 name=FIND_NOTECARD_TEXT_SYNC args=ssii result=int lsl=FindNotecardTextSync cfn=ll_find_notecard_text_sync tables=ll scene=read
+// ferroan-binding id=37602 name=FIND_NOTECARD_TEXT_SYNC_LIST args=ssiil result=list lsl=FindNotecardTextSync cfn=ll_find_notecard_text_sync tables=ll scene=read
 
 int ll_find_notecard_text_sync(lua_State *L) {
     // The two arities of `Defaults.cs` 3924-3930 and 6916-6922 and nothing

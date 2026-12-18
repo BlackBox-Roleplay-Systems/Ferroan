@@ -37,8 +37,14 @@
 // above. build.rs scans this directory and generates the enum, the
 // registration and the Rust dispatch from the marker below, so no shared file
 // lists this binding.
+//
+// The `lsl=` key is the name the engine's compiler looks up, and the
+// default table's prefix is cut before it looks: `tables=ll` entries carry
+// the stripped name (Q375's is `lsl=GetNotecardLine`), while `tables=ossl`
+// entries carry the whole one. Spelling it whole here compiles, registers
+// and then refuses every script that calls it.
 
-// ferroan-binding id=37603 name=FIND_NOTECARD_TEXT_COUNT args=ssl result=key lsl=llFindNotecardTextCount cfn=ll_find_notecard_text_count tables=ll scene=read
+// ferroan-binding id=37603 name=FIND_NOTECARD_TEXT_COUNT args=ssl result=key lsl=FindNotecardTextCount cfn=ll_find_notecard_text_count tables=ll scene=read
 
 int ll_find_notecard_text_count(lua_State *L) {
     FerroanSceneArgs args{};

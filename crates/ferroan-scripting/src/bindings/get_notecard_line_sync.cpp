@@ -32,8 +32,14 @@
 // dispatch from the marker below, so no shared file lists this binding, and a
 // scene binding's row edits no shared Rust file at all: the answer is the
 // frame's handler.
+//
+// The `lsl=` key is the name the engine's compiler looks up, and the
+// default table's prefix is cut before it looks: `tables=ll` entries carry
+// the stripped name (Q375's is `lsl=GetNotecardLine`), while `tables=ossl`
+// entries carry the whole one. Spelling it whole here compiles, registers
+// and then refuses every script that calls it.
 
-// ferroan-binding id=37600 name=GET_NOTECARD_LINE_SYNC args=si result=text lsl=llGetNotecardLineSync cfn=ll_get_notecard_line_sync tables=ll scene=read
+// ferroan-binding id=37600 name=GET_NOTECARD_LINE_SYNC args=si result=text lsl=GetNotecardLineSync cfn=ll_get_notecard_line_sync tables=ll scene=read
 
 int ll_get_notecard_line_sync(lua_State *L) {
     FerroanSceneArgs args{};
