@@ -136,6 +136,7 @@ mod mindelay;
 mod number;
 mod object;
 mod ossl_gate;
+mod part_facts;
 mod permissions;
 mod routing;
 mod runtime;
@@ -257,7 +258,12 @@ pub mod scene_ids {
 }
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start.
-pub use service::{EMAIL_POST_BYTES, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+pub use service::{
+    EMAIL_POST_BYTES, EmailSend, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail,
+};
+/// The prim facts a service-lane email body asks the frame for (Q370), and the
+/// seat the frame installs to answer them: `docs/decisions/D-Q370-service-lane-prim-facts-request.md`.
+pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 // P4.24c (Q279): the YEngine state document — the XML wrapper around the

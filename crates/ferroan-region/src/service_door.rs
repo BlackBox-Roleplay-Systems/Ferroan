@@ -44,12 +44,13 @@
 //! `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`); no code is copied. The module
 //! itself is the Q332 port in [`crate::email`].
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use ferroan_scripting::{ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
+use ferroan_scripting::{EmailSend, ServiceDoor, ServiceDoorSource, ServiceHost, ServiceMail};
 use uuid::Uuid;
 
-use crate::email::EmailModule;
+use crate::email::{EmailModule, SendRequest};
 
 /// The seconds the email module charges its throttles and its queue expiry
 /// against (`GetNextEmail` 580-634 sweeps three hourly maps and expires the
@@ -179,6 +180,58 @@ impl ServiceDoor for ScriptServiceDoor {
     fn account_email(&self, id: Uuid) -> Option<Vec<u8>> {
         let services = self.services.upgrade()?;
         services.accounts.as_ref()?.email_of(id)
+    }
+
+    fn email_send(&self, request: &EmailSend) -> Option<&'static str> {
+        // A region already gone answers the pin's missing module, as every reach
+        // here does: the worker that calls this is a lane worker.
+        let services = self.services.upgrade()?;
+        let email = services.email.as_ref()?;
+        let now = services.now.as_ref()?;
+        let address = text(&request.address)?;
+        let subject = text(&request.subject)?;
+        let body = text(&request.body)?;
+        let facts = &request.facts;
+        // The pin reads two clocks and this door has one of them: `now` is
+        // `Util.GetTimeStamp()`, a `Stopwatch` reading the throttles and the
+        // queue expiry run on (`EmailModule.cs` 384), while a queued
+        // inter-object mail's `time` text is `Util.UnixTimeSinceEpoch()`
+        // (`Util.cs` 1143-1148, read at `EmailModule.cs` 549), the wall clock.
+        // `RegionServices` supplies the first and no production path supplies
+        // either yet, so the second is read here; a fixed-value proof of that
+        // text is Q370b's, which supplies the module and its config
+        // (`docs/found/Q273a.md` records the gap).
+        let unix_time = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_secs())
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        let local: BTreeSet<Uuid> = facts.local.iter().copied().collect();
+        let stamp = now();
+        match lock(email).send(SendRequest {
+            object_id: request.object_id,
+            owner_id: request.owner_id,
+            address: &address,
+            subject: &subject,
+            body: &body,
+            name: &facts.name,
+            position: &facts.position,
+            region: &facts.region,
+            present: facts.present,
+            now: stamp,
+            unix_time,
+            local: &local,
+        }) {
+            // The module's own refusal under one of its caps reports on that
+            // cap's limit id and sends nothing, which is the pin's `SendEmail`
+            // returning after it logs the same refusal (`EmailModule.cs`
+            // 379-382, 415-419, 421-425): neither is observable to a script
+            // beyond the sleep its caller's `finally` carries.
+            Ok(outcome) => Some(outcome),
+            Err(_) => None,
+        }
     }
 }
 

@@ -3348,11 +3348,17 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     }
 }
 
-// The generated host bindings of Q432b and Q432c: the function ids, the
-// trampolines from src/bindings/ and register_pure and register_scene, from
-// the one marker scan build.rs runs. A binding row adds a file under
-// src/bindings/ and edits nothing here; the file is regenerated under
-// OUT_DIR whenever the scan's inputs change.
+// The lane registration the generated `register_lane_bindings` calls (Q370).
+// It is defined below this include, beside `ferroan_lane_call`, which is the
+// one C entry every deferred call shares; the declaration is what lets the
+// generated table name it from above.
+void register_lane(lua_State *L, const char *table, const char *lsl_name, const char *short_name);
+
+// The generated host bindings of Q432b, Q432c and Q370's lane kind: the
+// function ids, the trampolines from src/bindings/, and register_pure,
+// register_scene and register_lane_bindings, from the one marker scan build.rs
+// runs. A binding row adds a file under src/bindings/ and edits nothing here;
+// the file is regenerated under OUT_DIR whenever the scan's inputs change.
 #include "ferroan_bindings.inc"
 
 // The F1.2 integer conversion and modular power family (Q336). Phlox at
@@ -10680,6 +10686,15 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
     register_lane(L, "ll", "llGetNextEmail", "GetNextEmail");
     register_lane(L, "llcompat", "llGetNextEmail", "GetNextEmail");
+    // Q370's three calls, from their own binding files under src/bindings/
+    // rather than from the hand-written list above: `llEmail` on the async lane
+    // as `Shim_llEmail` routes it (SyscallShim.cs 2331-2343), and both
+    // `llTargetedEmail` forms on the service lane as their two `Defer` shims do
+    // (6350-6356 and 7148-7155). The generated table carries one registration
+    // per LSL name, so the two overloads of `llTargetedEmail` share the engine's
+    // one name and the body reads the arity off the wire.
+    register_lane_bindings(L, "ll");
+    register_lane_bindings(L, "llcompat");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory

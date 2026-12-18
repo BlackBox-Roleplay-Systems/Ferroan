@@ -2950,6 +2950,38 @@ impl StoredScene {
         (!self.hidden(local_id)).then_some(local_id)
     }
 
+    /// The part UUIDs the region holds, the set the pin's `IsLocal` answers for
+    /// (Q370): `EmailModule.IsLocal(objectID)` walks every scene the module was
+    /// initialised with and asks `GetSceneObjectPart` (`EmailModule.cs`
+    /// 316-327 at Pin10 `7dbaf74dd6`), which in one region is this store. A
+    /// hidden part is absent, as every live read here is.
+    ///
+    /// The pin bounds nothing — the walk is per lookup over the whole population
+    /// — and this copies it across a channel, so the caller passes the cap and
+    /// the second answer is the population when it passed it: `Some(n)` is the
+    /// region holding `n` parts against a cap of [`ferroan_scripting::LOCAL_PRIM_CAP`],
+    /// which the frame reports on `email.local-prims` and answers with the first
+    /// `cap` visible UUIDs in the store's own order. `None` is a population the
+    /// cap carries whole.
+    pub(crate) fn local_prims(&self, cap: usize) -> (Vec<Uuid>, Option<usize>) {
+        // The population the cap is measured against is the store's whole map,
+        // hidden parts included: the cap bounds what crosses the channel, and
+        // the pin's walk answers for every part a scene holds, so a region that
+        // holds more than the cap has passed it whether or not the extra parts
+        // are hidden.
+        let population = self.by_uuid.len();
+        let mut out = Vec::with_capacity(population.min(cap));
+        for (uuid, local_id) in &self.by_uuid {
+            if out.len() >= cap {
+                break;
+            }
+            if !self.hidden(*local_id) {
+                out.push(*uuid);
+            }
+        }
+        (out, (population > cap).then_some(population))
+    }
+
     /// The scale the addressed part reports to its own script (Q432c's
     /// `llGetScale`: `m_host.Scale`, `LSLSystemAPI.cs` 2033 — the pin's
     /// `m_host` is the part itself, so a child answers the child's scale).

@@ -396,6 +396,10 @@ impl ServiceDoor for CountingDoor {
     fn account_email(&self, id: Uuid) -> Option<Vec<u8>> {
         self.inner.account_email(id)
     }
+
+    fn email_send(&self, request: &ferroan_scripting::EmailSend) -> Option<&'static str> {
+        self.inner.email_send(request)
+    }
 }
 
 /// The region's door source behind one recording door per session.
