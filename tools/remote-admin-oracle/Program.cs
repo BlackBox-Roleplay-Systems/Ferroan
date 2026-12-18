@@ -2643,20 +2643,37 @@ static class Program
     /// </summary>
     static JsonNode CreateRegionCases(string revision)
     {
-        CultureInfo.CurrentCulture = new CultureInfo("en-US");
-        CultureInfo.CurrentUICulture = new CultureInfo("en-US");
-        LoggerProvider.LoggerFactory = s_createLogs;
-
-        var root = new JsonObject
+        // The create cases format floats through the pin's own converters in
+        // the current culture, so the recording runs under en-US and says so
+        // in its own `culture` node. The ambient culture goes back before the
+        // method returns: an ordinal outputs order runs create-region.json
+        // before messages.json (Q691), and the messages recording captures
+        // `CurrentCulture` as the culture the version text formatted under —
+        // the ambient one, not this section's.
+        var ambientCulture = CultureInfo.CurrentCulture;
+        var ambientUICulture = CultureInfo.CurrentUICulture;
+        try
         {
-            ["revision"] = revision,
-            ["culture"] = "en-US",
-        };
-        var cases = new JsonArray();
-        foreach (var spec in CreateCaseList())
-            cases.Add(RunCreateCase(spec));
-        root["cases"] = cases;
-        return root;
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_createLogs;
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+            };
+            var cases = new JsonArray();
+            foreach (var spec in CreateCaseList())
+                cases.Add(RunCreateCase(spec));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = ambientCulture;
+            CultureInfo.CurrentUICulture = ambientUICulture;
+        }
     }
 
     /// <summary>One seeded scene in the manager before the call.</summary>
