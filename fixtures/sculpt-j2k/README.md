@@ -59,10 +59,12 @@ The headline recording: the pin revision, the two package versions read back fro
 the `csproj` (so a version bump fails `verify` until it is re-recorded), the
 pattern digest both sides checked before comparing anything, one line per preset
 carrying the oracle's own `plane_equals_raw` and `diff_from_source` readings, the
-stock totals with their denominators, the strict-parse, warning and reach counts
-over all 54 streams, the criterion the row states and the absence of any
-tolerance, the divergent-stream count, and the verdict, which is `blocked` for as
-long as any stream diverges and `exact` only when none does.
+stock totals with their denominators — the two signed counts on that line name
+directions, not magnitudes, because `maximum` beside them is the size of every
+difference and a bucket's size never reaches the totals — the strict-parse,
+warning and reach counts over all 54 streams, the criterion the row states and the
+absence of any tolerance, the divergent-stream count, and the verdict, which is
+`blocked` for as long as any stream diverges and `exact` only when none does.
 
 ## probe-cases/
 

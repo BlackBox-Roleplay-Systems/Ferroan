@@ -14,7 +14,7 @@ stock_files 51
 stock_lossless 3 files, 73728 samples, 0 differ
 stock_lossy 48 files, 30 of them differ, 905 of their own 25021440 RGB samples differ, maximum 1
 stock_rgb_samples 25095168 over all 51 stock files
-totals over the 3 presets and 51 stock files, 3710 of 25132032 RGB samples differ, maximum 1, 1444 at -1 and 2266 at +1
+totals over the 3 presets and 51 stock files, 3710 of 25132032 RGB samples differ, maximum 1, 1444 below CoreJ2K and 2266 above CoreJ2K
 strict_parse_errors 1
 decode_warnings_not_none 1
 reach_incomplete 0

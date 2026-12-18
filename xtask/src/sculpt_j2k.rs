@@ -1055,7 +1055,16 @@ fn summary_text(
     )?;
     record!(
         out,
-        "totals over the {} presets and {} stock files, {} of {} RGB samples differ, maximum {}, {} at -1 and {} at +1\n",
+        // The two counts are directions, not magnitudes: `negative` and
+        // `positive` sum every bucket below and above CoreJ2K whatever its size,
+        // so the line names no delta and the `maximum` beside them is what a
+        // reader has to read for the size. An earlier cut of this line said
+        // "at -1" and "at +1", which is true of the streams committed here and
+        // false of any stream that differed by more, understating the divergence
+        // in the one line a reader takes away — and this harness exists to
+        // record divergence, so the headline is the last place it may soften one.
+        // The per-magnitude counts stay in each row's `histogram` column.
+        "totals over the {} presets and {} stock files, {} of {} RGB samples differ, maximum {}, {} below CoreJ2K and {} above CoreJ2K\n",
         rows.len() - stock.len(),
         stock.len(),
         lossless_diffs + lossy_diffs,
@@ -1456,7 +1465,7 @@ mod tests {
         assert!(
             summary.contains(
                 "totals over the 0 presets and 2 stock files, 3 of 200 RGB samples differ, \
-                 maximum 1, 2 at -1 and 1 at +1\n"
+                 maximum 1, 2 below CoreJ2K and 1 above CoreJ2K\n"
             ),
             "the totals are not the sums of the rows' counts:\n{summary}"
         );
@@ -1474,7 +1483,7 @@ mod tests {
         assert!(
             summary.contains(
                 "totals over the 0 presets and 2 stock files, 0 of 200 RGB samples differ, \
-                 maximum 0, 0 at -1 and 0 at +1\n"
+                 maximum 0, 0 below CoreJ2K and 0 above CoreJ2K\n"
             ),
             "{summary}"
         );
