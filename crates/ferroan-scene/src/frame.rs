@@ -15744,10 +15744,17 @@ impl Scene {
     /// on every other parcel walk ([`Self::return_objects_in_parcel`], and
     /// docs/found/Q657.md), and the enumeration order is this frame's, which no
     /// viewer read depends on because each `BuyObject` is one object's own move.
-    /// An attachment is not walked: 1897 takes the `UUID` overload
-    /// (`Scene.Permissions.cs` 383-397 over `PermissionsModule.cs`
-    /// 1891-1922), and that rule refuses an attachment at 1900-1901 before any
-    /// owner comparison, so the filter answers the same.
+    /// The position filter drops the attached as well: the pin's rebuild of
+    /// `primsOverMe` never lists them (LandManagementModule.cs 1205,
+    /// `!sog.IsDeleted && !sog.IsAttachment`), and the walk 1893-1900 runs over
+    /// that rebuild cannot sell what the rebuild does not hold. The permission
+    /// answer behind [`Self::allows_by_id`] does not drop them on this path:
+    /// the UUID overload's attachment refusal (PermissionsModule.cs 1900-1901)
+    /// reads the `IsAttachment` bit, and [`Self::with_target`] builds every
+    /// target with `attachment: false`, so the bit never reaches the rule — the
+    /// filter carries the drop itself, as [`Self::autoreturn_sweep`] already
+    /// does with the same candidate flag. docs/found/Q713.md records the review
+    /// that found it.
     fn sell_parcel_objects(&self, previous: &crate::parcels::Parcel, local_id: i32) {
         let Some(sold) = self
             .parcels
@@ -15761,6 +15768,14 @@ impl Scene {
             .return_candidates()
             .iter()
             .filter(|candidate| {
+                // 1205's `!sog.IsAttachment`: the rebuild never lists a worn
+                // group, so the walk sells only what it lists. The permission
+                // answer behind cannot drop a worn object on this path — the
+                // target hides the bit the refusal at 1900-1901 reads — so the
+                // filter carries the drop, as the autoreturn sweep's does.
+                if candidate.attachment {
+                    return false;
+                }
                 self.parcels.as_ref().is_some_and(|map| {
                     map.at_metres(candidate.position[0], candidate.position[1])
                         .is_some_and(|parcel| parcel.local_id == local_id)
@@ -54950,6 +54965,536 @@ mod tests {
         assert!(
             out.contains(crate::parcels::buy::SELL_BUYER_ABSENT),
             "the frame logs the pin's own refusal text; what it emitted was: {out}"
+        );
+    }
+
+    /// The owner a [`SaleBox`] carries, in the three shapes the pin's own
+    /// permission terms read: the parcel's previous owner (1914's own
+    /// comparison), a group the box is deeded to — its owner is that group,
+    /// as the group branch at 1917-1919 asks and the part's constructor
+    /// writes the creator into `OwnerID` (SceneObjectPart.cs 486) — or the
+    /// nil UUID the pin's nil-actor case owns its prim with, against the
+    /// `userID.IsZero()` refusal at 1896.
+    #[derive(Clone, Copy)]
+    enum SaleBoxOwner {
+        Previous,
+        Deeded(Uuid),
+        Nil,
+    }
+
+    /// One box the [`sale_walk`] rig seeds: the frame's local id for its
+    /// root — the fixture's prims carry their own ids, which no comparison
+    /// can span — the owner it carries, and whether it is worn.
+    struct SaleBox {
+        root: u32,
+        owner: SaleBoxOwner,
+        worn: bool,
+    }
+
+    /// What one run of [`sale_walk`] left behind.
+    struct SaleWalkRun {
+        /// The parcel's owner before the buy — the `previousOwner` 764 hands
+        /// `SellLandObjects` and 1897 asks `CanSellObjectByUserID` about.
+        previous: Uuid,
+        /// The agent that bought the parcel.
+        buyer: Uuid,
+        /// The parcel's stored owner after the transfer: the fact the
+        /// record's `after.ownerId` answers for the pin.
+        parcel_owner: Uuid,
+        /// Each seeded box's root and the owner it holds after the buy.
+        owners: Vec<(u32, Uuid)>,
+        /// The land-sale seam's ordered record of the buy: the sale's calls
+        /// with the arguments `sell_parcel_objects` passed, and every overlay
+        /// chunk and parcel element the frame sent, in the frame's own order.
+        seam: Vec<SaleSeamRecord>,
+    }
+
+    /// One buy on a parcel carrying the `SellParcelObjects` bit with the
+    /// boxes the caller seeds. `admin_previous` makes the previous owner an
+    /// administrator — account level 200, the answer `IsGridAdministrator`
+    /// (641-660) reads from the account service — by installing the parcel
+    /// map's administrator rule: the seat where the region passes the
+    /// permissions god rule, which the frame's `is_administrator` reads and
+    /// the actor carries as `administrator`. `previous_groups` fills the
+    /// previous owner's login group map, the `login_groups` read that
+    /// `allows_by_id` wires into the group service's powers. `nil_owner`
+    /// empties the parcel's stored owner before the scene is built. The
+    /// buyer arrives as every sale case needs (1887), and a worn box's
+    /// wearer arrives with it: [`Self::add_attachment`] is the one place
+    /// Ferroan writes both halves of the attach, the group-side flag the
+    /// return-candidate walk reads and the presence's list.
+    async fn sale_walk(
+        boxes: &[SaleBox],
+        admin_previous: bool,
+        previous_groups: &[(Uuid, u64)],
+        nil_owner: bool,
+    ) -> SaleWalkRun {
+        let mut parcels = for_sale_with_object_bit(500).await;
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        if nil_owner {
+            let mut current = parcels.by_local_id(local_id).cloned().unwrap();
+            current.owner = Uuid::nil();
+            parcels = Arc::new(parcels.replaced(local_id, current).unwrap());
+        }
+        let mut scene = scene_with(&parcels);
+        let previous = free_by_local_id(&scene, local_id).owner;
+        if admin_previous {
+            parcels.set_administrator(Arc::new(move |agent: Uuid| agent == previous));
+        }
+        if !previous_groups.is_empty() {
+            let (_feed, _) = open_viewer_flags(&mut scene, previous, true, 1 << 7);
+            let mut rights = DeleteRights::default();
+            for (group, powers) in previous_groups {
+                rights.groups.insert(*group, *powers);
+            }
+            apply(
+                Inbound::DeleteRights {
+                    agent: previous,
+                    rights,
+                },
+                &mut scene,
+            );
+        }
+        let buyer = Uuid::from_u128(71320);
+        let (_feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+        let wearer = Uuid::from_u128(71321);
+        if boxes.iter().any(|spec| spec.worn) {
+            // The wearer holds a presence only: `add_attachment` needs one,
+            // and the pin's rebuild reads the group's flag, not the wearer's
+            // inventory.
+            arrive_in(&mut scene, wearer, [128.0, 128.0, 25.0]);
+        }
+        for spec in boxes {
+            let mut part = crate::xml::blank_part();
+            part.uuid = Uuid::from_u128(u128::from(spec.root));
+            part.local_id = spec.root;
+            part.name = format!("the box the sale walk seeds {}", spec.root);
+            match spec.owner {
+                SaleBoxOwner::Previous => {
+                    part.owner_id = previous;
+                    part.last_owner_id = previous;
+                }
+                SaleBoxOwner::Deeded(group) => {
+                    part.owner_id = group;
+                    part.last_owner_id = group;
+                    part.group_id = group;
+                }
+                SaleBoxOwner::Nil => {
+                    part.owner_id = Uuid::nil();
+                    part.last_owner_id = Uuid::nil();
+                }
+            }
+            part.group_position = [128.0, 128.0, 25.0];
+            part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            part.next_owner_mask = 0;
+            part.everyone_mask = 0;
+            part.group_mask = 0;
+            part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+            let linkset = LinksetPermissions::from_parts(&part, &[]);
+            let update = StoredPrimUpdate::from_rez(&part, &linkset, spec.root, false);
+            let flags = crate::stored_scene::rezzed_update_flags(&part);
+            scene.objects.insert_runtime(part, update, flags, false);
+            if spec.worn {
+                scene
+                    .add_attachment(wearer, spec.root, 1)
+                    .expect("the wearer holds a presence and the box a stored part");
+            }
+        }
+        let seam = record_sale_seam(&mut scene);
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+        let owners = boxes
+            .iter()
+            .map(|spec| {
+                let stored = scene
+                    .objects
+                    .view(spec.root)
+                    .expect("the seeded box stays stored");
+                (spec.root, stored.part.owner_id)
+            })
+            .collect();
+        let parcel_owner = scene
+            .parcels
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id))
+            .map(|parcel| parcel.owner)
+            .expect("the bought parcel stays stored");
+        SaleWalkRun {
+            previous,
+            buyer,
+            parcel_owner,
+            owners,
+            seam: sale_seam_records(&seam),
+        }
+    }
+
+    /// The rig's recorded prims as `(tag, localId)`, the pairs the
+    /// `objectSales[].localId` values name.
+    fn recorded_prims(case: &str) -> Vec<(String, u64)> {
+        recorded_observed(case)["prims"]
+            .as_array()
+            .expect("the rig's prims")
+            .iter()
+            .map(|prim| {
+                (
+                    prim["tag"].as_str().expect("the tag").to_owned(),
+                    prim["localId"].as_u64().expect("the local id"),
+                )
+            })
+            .collect()
+    }
+
+    /// The seam's `BuyObject` records as `(root, sale_type)`.
+    fn seam_sales(run: &SaleWalkRun) -> Vec<(u32, u8)> {
+        run.seam
+            .iter()
+            .filter_map(|record| match record {
+                SaleSeamRecord::BuyObject {
+                    root, sale_type, ..
+                } => Some((*root, *sale_type)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// FIX 1's walk rule: a worn box over the bought parcel is not sold with
+    /// the land. The pin's `primsOverMe` rebuild never lists it
+    /// (LandManagementModule.cs 1205, `!sog.IsDeleted && !sog.IsAttachment`),
+    /// and `CanSellObjectByUserID` refuses an attachment at 1900-1901 ahead of
+    /// the owner comparison, so the pin's walk sells only the ground box —
+    /// which `p538-sell-worn-skipped` records, its one sale naming the ground
+    /// prim. Ferroan's walk reads positions instead of the rebuild's table,
+    /// and the permission answer behind it cannot drop a worn object: the
+    /// refusal reads the `IsAttachment` bit and `with_target` builds every
+    /// target with `attachment: false`, so the bit is hidden and 1914's own
+    /// comparison admits the box. The walk's filter carries the drop, as the
+    /// autoreturn sweep's does. Before the fix the worn box moved; here it
+    /// stays with its owner while the ground box changes hands.
+    #[tokio::test]
+    async fn the_sale_walk_leaves_the_worn_boxes_with_their_owner() {
+        let run = sale_walk(
+            &[
+                SaleBox {
+                    root: 71311,
+                    owner: SaleBoxOwner::Previous,
+                    worn: true,
+                },
+                SaleBox {
+                    root: 71312,
+                    owner: SaleBoxOwner::Previous,
+                    worn: false,
+                },
+            ],
+            false,
+            &[],
+            false,
+        )
+        .await;
+        let observed = recorded_observed("p538-sell-worn-skipped");
+        let sales = observed["objectSales"]
+            .as_array()
+            .expect("the object sales");
+        assert_eq!(
+            sales.len(),
+            1,
+            "the pin sold the ground box and not the worn one: {sales:?}"
+        );
+        let prims = recorded_prims("p538-sell-worn-skipped");
+        let ground = prims
+            .iter()
+            .find(|(tag, _)| tag == "ground")
+            .expect("the ground prim")
+            .1;
+        assert_eq!(
+            sales[0]["localId"].as_u64(),
+            Some(ground),
+            "the pin's one sale names the ground box, and with the single entry \
+             the worn prim's absence is the record's other half"
+        );
+        assert_eq!(
+            i64::from(crate::buy::SALE_TYPE_ORIGINAL),
+            sales[0]["saleType"]
+                .as_i64()
+                .expect("the recorded sale type"),
+            "SaleType.Original as the recorded byte, as 1898 passes it"
+        );
+        assert_ne!(
+            run.previous, run.buyer,
+            "the two owners differ, so keeping the previous one is not a tautology"
+        );
+        assert_eq!(
+            run.owners,
+            vec![(71311, run.previous), (71312, run.buyer)],
+            "1205's exclusion left the worn box with its owner and 1898 handed \
+             the ground box to the buyer, who is the parcel's new owner"
+        );
+        assert_eq!(
+            run.parcel_owner, run.buyer,
+            "the buy itself stored: the gate reads the packet's buyer, whatever \
+             the sale refused"
+        );
+        assert_eq!(
+            seam_sales(&run),
+            vec![(71312, crate::buy::SALE_TYPE_ORIGINAL)],
+            "the frame called BuyObject once, for the ground box, at the sale \
+             type 1898 passes"
+        );
+    }
+
+    /// The administrator's sale, and the order the attachment refusal holds
+    /// in it: `IsAdministrator(userID)` (1903) answers before the owner masks
+    /// and the owner, so the grid-administrator seller — account level 200,
+    /// the answer `IsGridAdministrator` (641-660) reads from the account
+    /// service, as `buy-resale-admin-owner` makes one for the land itself —
+    /// moves the ground box through 1903, but the attachment refusal (1900)
+    /// is ahead of it, so the worn box stays. `p538-sell-worn-admin` records
+    /// exactly that pair. Ferroan's `privileged` is the administrator answer
+    /// the actor carries, and it returns true before any mask or owner term —
+    /// a port that read the administrator before the attachment, or that
+    /// never saw the attachment bit, sells both here. Before the fix the worn
+    /// box moved.
+    #[tokio::test]
+    async fn the_sale_walk_leaves_the_worn_box_when_the_seller_is_an_administrator() {
+        let run = sale_walk(
+            &[
+                SaleBox {
+                    root: 71311,
+                    owner: SaleBoxOwner::Previous,
+                    worn: true,
+                },
+                SaleBox {
+                    root: 71312,
+                    owner: SaleBoxOwner::Previous,
+                    worn: false,
+                },
+            ],
+            true,
+            &[],
+            false,
+        )
+        .await;
+        let observed = recorded_observed("p538-sell-worn-admin");
+        let sales = observed["objectSales"]
+            .as_array()
+            .expect("the object sales");
+        assert_eq!(
+            sales.len(),
+            1,
+            "the administrator sold the ground box and not the worn one: {sales:?}"
+        );
+        let prims = recorded_prims("p538-sell-worn-admin");
+        let ground = prims
+            .iter()
+            .find(|(tag, _)| tag == "ground")
+            .expect("the ground prim")
+            .1;
+        assert_eq!(
+            sales[0]["localId"].as_u64(),
+            Some(ground),
+            "the recorded sale names the ground box"
+        );
+        assert_ne!(
+            run.previous, run.buyer,
+            "the two owners differ, so keeping the previous one is not a tautology"
+        );
+        assert_eq!(
+            run.owners,
+            vec![(71311, run.previous), (71312, run.buyer)],
+            "1903 moved the ground box for the administrator and 1900 refused \
+             the worn one"
+        );
+        assert_eq!(
+            seam_sales(&run),
+            vec![(71312, crate::buy::SALE_TYPE_ORIGINAL)],
+            "the frame called BuyObject once, for the ground box"
+        );
+    }
+
+    /// FIX 2a's acceptance: the deeded box the previous owner may sell with
+    /// the land moves to the buyer. The land sale asks the user-id overload
+    /// (LandObject.cs 1897 over Scene.Permissions.cs 383-397), and its group
+    /// branch (1917-1921) reaches `IsGroupMember(sog.GroupID, userID,
+    /// GroupPowers.ObjectSetForSale)`, which reads `GroupsModule.
+    /// GetMembershipData` (530-541) — the group service, not the seller's
+    /// client cache; the cache read at 1955 belongs to the presence overload
+    /// `ObjectBuy` reaches and the land sale does not. Ferroan's actor is
+    /// wired that way — `allows_by_id` sets `membership` to none and wires
+    /// `login_groups` into the group service's powers — and the arm now reads
+    /// the slot `by_id` names. `p538-sell-group-deeded` records the pin
+    /// selling the deeded box; the frame's previous owner holds the same
+    /// power (1 << 39, `OBJECT_SET_FOR_SALE`, dumped from the OpenMetaverse
+    /// 1.2.9 package the pin binds and recorded in `docs/found/Q713.md`) in
+    /// his login groups. Before the fix the arm read the empty membership
+    /// slot and refused every deeded object on this path.
+    #[tokio::test]
+    async fn the_sale_walk_carries_a_deeded_box_when_the_seller_holds_the_sale_power() {
+        let group = Uuid::from_u128(71330);
+        let run = sale_walk(
+            &[SaleBox {
+                root: 71313,
+                owner: SaleBoxOwner::Deeded(group),
+                worn: false,
+            }],
+            false,
+            &[(group, crate::client_flags::OBJECT_SET_FOR_SALE)],
+            false,
+        )
+        .await;
+        let observed = recorded_observed("p538-sell-group-deeded");
+        let sales = observed["objectSales"]
+            .as_array()
+            .expect("the object sales");
+        assert_eq!(sales.len(), 1, "the pin sold the deeded box: {sales:?}");
+        let prims = recorded_prims("p538-sell-group-deeded");
+        assert_eq!(
+            sales[0]["localId"].as_u64(),
+            Some(prims[0].1),
+            "the recorded sale names the deeded box"
+        );
+        assert_ne!(
+            run.previous, group,
+            "the seller is not the group, so 1914's own comparison cannot carry \
+             the sale"
+        );
+        assert_eq!(run.parcel_owner, run.buyer, "the buy itself stored");
+        assert_eq!(
+            run.owners,
+            vec![(71313, run.buyer)],
+            "1921's membership answer admitted the sale and 1898 moved the box"
+        );
+        assert_eq!(
+            seam_sales(&run),
+            vec![(71313, crate::buy::SALE_TYPE_ORIGINAL)],
+            "the frame called BuyObject once, for the deeded box"
+        );
+    }
+
+    /// FIX 2a's refusal side, the guard against a fix that sells every deeded
+    /// object: a member with no powers is refused. `IsGroupMember`'s second
+    /// clause (539) asks `(GroupPowers & powers) == powers`, so a membership
+    /// whose powers are 0 answers nothing for the sale power, and
+    /// `p538-sell-group-deeded-without-power` records the pin selling nothing
+    /// while the buy itself stores — its `after.ownerId` is the buyer
+    /// viewer's agent, the same fact the frame's stored parcel answers. This
+    /// test is green before the fix too, the empty membership slot refusing
+    /// the sale as well; that is the point — it reddens if the arm drops the
+    /// powers term, which the mutation battery measures.
+    #[tokio::test]
+    async fn the_sale_walk_leaves_a_deeded_box_when_the_seller_holds_no_sale_power() {
+        let group = Uuid::from_u128(71330);
+        let run = sale_walk(
+            &[SaleBox {
+                root: 71313,
+                owner: SaleBoxOwner::Deeded(group),
+                worn: false,
+            }],
+            false,
+            &[(group, 0)],
+            false,
+        )
+        .await;
+        let observed = recorded_observed("p538-sell-group-deeded-without-power");
+        let sales = observed["objectSales"]
+            .as_array()
+            .expect("the object sales");
+        assert!(
+            sales.is_empty(),
+            "the pin sold nothing: a member without the power is refused, \
+             {sales:?}"
+        );
+        let viewer = observed["viewers"]
+            .as_array()
+            .expect("the viewers")
+            .iter()
+            .find(|viewer| viewer["tag"] == serde_json::json!("buyer"))
+            .expect("the record holds the buyer viewer");
+        assert_eq!(
+            viewer["agent"], observed["after"]["ownerId"],
+            "the recording's stored parcel is the buyer's"
+        );
+        assert_eq!(
+            run.parcel_owner, run.buyer,
+            "the buy itself stored, so the empty sale list is the refusal and \
+             not a refused buy"
+        );
+        assert_eq!(
+            run.owners,
+            vec![(71313, group)],
+            "the deeded box stays with the group"
+        );
+        assert!(
+            seam_sales(&run).is_empty(),
+            "the frame called BuyObject for nothing: {:?}",
+            run.seam
+        );
+    }
+
+    /// FIX 2b's refusal: the nil actor sells nothing. `CanSellObjectByUserID`
+    /// returns false on `userID.IsZero()` at 1896, ahead of the attachment
+    /// refusal (1900) and the administrator answer (1903), so a parcel whose
+    /// owner is the nil UUID sells nothing — not even the nil-owned box,
+    /// whose owner comparison alone would admit it (1914: `own` is true when
+    /// the actor equals the owner, and nil equals nil).
+    /// `p538-sell-nil-previous-owner` records the pin's empty sale list
+    /// beside a buy that stores: its `after.ownerId` is the buyer viewer's
+    /// agent. Ferroan's by-id path carried no nil guard, so `own` admitted
+    /// the box and the frame sold it; the presence overload takes a presence
+    /// and carries no such term, so the guard is the by-id arm's alone.
+    #[tokio::test]
+    async fn the_sale_walk_moves_nothing_for_a_nil_previous_owner() {
+        let run = sale_walk(
+            &[SaleBox {
+                root: 71314,
+                owner: SaleBoxOwner::Nil,
+                worn: false,
+            }],
+            false,
+            &[],
+            true,
+        )
+        .await;
+        assert_eq!(
+            run.previous,
+            Uuid::nil(),
+            "the parcel's owner is the nil UUID 764's read hands the walk"
+        );
+        let observed = recorded_observed("p538-sell-nil-previous-owner");
+        let sales = observed["objectSales"]
+            .as_array()
+            .expect("the object sales");
+        assert!(
+            sales.is_empty(),
+            "1896 refuses the nil actor before any comparison, {sales:?}"
+        );
+        let viewer = observed["viewers"]
+            .as_array()
+            .expect("the viewers")
+            .iter()
+            .find(|viewer| viewer["tag"] == serde_json::json!("buyer"))
+            .expect("the record holds the buyer viewer");
+        assert_eq!(
+            viewer["agent"], observed["after"]["ownerId"],
+            "the recording's stored parcel is the buyer's"
+        );
+        assert_eq!(
+            run.parcel_owner, run.buyer,
+            "the buy itself stored: the gate reads the packet's buyer"
+        );
+        assert_eq!(
+            run.owners,
+            vec![(71314, Uuid::nil())],
+            "the nil-owned box stays with its owner"
+        );
+        assert!(
+            seam_sales(&run).is_empty(),
+            "the frame called BuyObject for nothing: {:?}",
+            run.seam
         );
     }
 
