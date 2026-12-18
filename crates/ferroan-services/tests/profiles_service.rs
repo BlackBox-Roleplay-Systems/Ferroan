@@ -26,17 +26,20 @@
 //! the loopback) across all eighteen registered names, the section checks the
 //! connector's constructor makes before anything loads, the cast texts the
 //! `cast_errors` array of `fixtures/profiles/scalars.json` records for a
-//! `params` that is not a map, the account provider this build degrades to the
-//! pin's settings-error answer, the route's own body bound, and the five
-//! strict-constructor sites' refusals.
+//! `params` that is not a map — the whole `-32604` reply each earns from the
+//! pin's server the trust recording carries and this file replays — the
+//! account provider this build degrades to the pin's settings-error answer,
+//! the route's own body bound, and the five strict-constructor sites'
+//! refusals.
 //!
-//! Three of them read a second recording, `fixtures/profiles/trust.json`, for
+//! Four of them read a second recording, `fixtures/profiles/trust.json`, for
 //! the observations the 61 steps carry none of: what the pin's server answers
 //! with an empty JSON-RPC handler table and with the connector a section that
 //! is not enabled builds, what the trust gate sees when the request body
-//! carries the two caller keys the dispatch places itself, and what the five
+//! carries the two caller keys the dispatch places itself, what the five
 //! `new UUID(request["<key>"].AsString())` sites answer when the key they read
-//! is absent or is not a UUID.
+//! is absent or is not a UUID, and what the server's catch answers each of the
+//! six non-map `params` bodies the hard `(OSDMap)` cast throws for.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -839,11 +842,16 @@ async fn a_strict_uuid_site_answers_the_recorded_refusal() {
 }
 
 /// The cast form end-to-end: a `params` that is present but not a map reaches
-/// the ten `ContainsKey` handlers' hard cast, and the reply is the `-32604`
-/// the server's catch formats (BaseHttpServer.cs 1471-1477) with the pin's own
-/// `InvalidCastException` text — the `cast_errors` array
-/// `fixtures/profiles/scalars.json` records, each body driven through
-/// `classified_delete` whole. The UUID form and the accepted map are not
+/// the ten `ContainsKey` handlers' hard cast, and the reply is the whole
+/// `-32604` envelope the pin's own server answers — `fixtures/profiles/trust.json`
+/// records each of the six `cast_errors` bodies (`fixtures/profiles/scalars.json`,
+/// the same literals) posted to `classified_delete` through the enabled
+/// connector, and this test replays the recorded steps byte for byte: status,
+/// content type and reply exact. The wrapper's wording and its composition are
+/// therefore the pin's, not a string this test formats from its own reading of
+/// `BaseHttpServer.cs` 1471-1477, and each recorded reply is also checked to
+/// carry the `InvalidCastException` text the scalars record measured, so the
+/// two records cannot drift apart. The UUID form and the accepted map are not
 /// bodies; the arm loop in `handlers.rs` drives those two. The TryGetValue
 /// form beside it answers the ParseError the capture's step 18 records, so the
 /// two params-check forms are witnessed side by side.
@@ -855,6 +863,7 @@ async fn a_non_map_params_answers_the_cast_text_the_record_carries() {
     let app = http.into_router();
     let peer = SocketAddr::from(([127, 0, 0, 1], 8080));
     let scalars = scalars();
+    let trust = trust_capture();
     let rows = scalars["cast_errors"]
         .as_array()
         .expect("cast_errors is an array");
@@ -865,19 +874,40 @@ async fn a_non_map_params_answers_the_cast_text_the_record_carries() {
         let Some(literal) = row["params_literal"].as_str() else {
             continue;
         };
-        let request = format!(
-            r#"{{"jsonrpc":"2.0","id":"1","method":"classified_delete","params":{literal}}}"#
+        // The trust recording carries this same body — the row's own literal
+        // inside the envelope, posted to the pin's real server — and the whole
+        // `-32604` reply the pin's server answered it.
+        let step = recorded_step(&trust, &format!("cast params {label}"));
+        let body = step["body"].as_str().expect("body");
+        // The body really does carry the row's literal as its `params`, so the
+        // comparison below cannot pass on a body the cast never saw.
+        assert!(
+            body.contains(&format!(r#""params":{literal}"#)),
+            "{label}: the recorded body does not carry the scalars literal: {body}"
         );
-        let (status, _content_type, body) = call(&app, peer, &request).await;
-        assert_eq!(status, 200, "{label}");
-        let expected = format!(
-            r#"{{"id":"1","jsonrpc":"2.0","error":{{"code":-32604,"message":"[BASE HTTP SERVER]: Json-Rpc Handler Error method classified_delete - {}"}}}}"#,
-            row["message"].as_str().expect("message")
+        let (status, content_type, reply) = call(&app, peer, body).await;
+        let context = format!("{label}: ");
+        assert_eq!(
+            status,
+            step["status"].as_u64().expect("status") as u16,
+            "{context}status"
         );
         assert_eq!(
-            std::str::from_utf8(&body).expect("text"),
-            expected,
-            "{label}"
+            content_type,
+            step["contentType"].as_str().expect("contentType"),
+            "{context}content type"
+        );
+        assert_eq!(
+            hex(&reply),
+            step["reply"].as_str().expect("reply"),
+            "{context}reply"
+        );
+        // The pin's reply carries the cast text the scalars record measured,
+        // so the two records cannot drift apart.
+        let text = std::str::from_utf8(&reply).expect("text");
+        assert!(
+            text.contains(row["message"].as_str().expect("message")),
+            "{label}: the recorded reply does not carry the cast text: {text}"
         );
         driven += 1;
     }

@@ -1424,17 +1424,19 @@ pub fn profiles_service_verify() -> ExitCode {
     }
 }
 
-/// `cargo xtask profiles trust-verify`: the five caller-state observations
+/// `cargo xtask profiles trust-verify`: the seventeen observations
 /// re-recorded from the pin as it runs today, replayed through the Rust service
 /// and compared with `fixtures/profiles/trust.json`.
 ///
-/// The five are the two questions Q34e's first-pass review raised, and neither
-/// is a reply the 61-step capture carries: what the pin's `POST /` answers while
-/// its JSON-RPC handler table is empty (before any connector touches the server,
-/// and after the connector a section that is not enabled builds), and what the
-/// trust gate sees when the request body carries the two caller keys the dispatch
-/// places itself. No step of this fixture carries a wall-clock stamp, so the
-/// comparison is a whole-reply byte compare.
+/// None of them is a reply the 61-step capture carries: what the pin's `POST /`
+/// answers while its JSON-RPC handler table is empty (before any connector
+/// touches the server, and after the connector a section that is not enabled
+/// builds), what the trust gate sees when the request body carries the two
+/// caller keys the dispatch places itself, the whole `-32604` envelope the
+/// server's catch answers the five strict-constructor sites' refusals, and the
+/// whole envelope it answers each of the six non-map `params` bodies'
+/// `InvalidCastException`. No step of this fixture carries a wall-clock stamp,
+/// so the comparison is a whole-reply byte compare.
 pub fn profiles_trust_verify() -> ExitCode {
     let root = crate::repo_root();
     let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {

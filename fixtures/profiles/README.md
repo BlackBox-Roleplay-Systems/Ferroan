@@ -27,13 +27,14 @@ equivalents) compute both from `DateTime.Now`, seven days out when `Flags` is
 2 and 365 days otherwise. A comparison pins the Rust clock to `clock` and then
 compares every other byte exactly, so a wrong duration rule still fails.
 
-`trust.json` is the same shape and the same revision, and records the eleven
+`trust.json` is the same shape and the same revision, and records the seventeen
 observations `service.json` carries none of
 (`ProfilesOracle.dll trust generate <pin> <port> <path>`, one loopback
-`BaseHttpServer`, four phases): the five caller-state observations, and the six
+`BaseHttpServer`, five phases): the five caller-state observations, the six
 strict-constructor refusals the handlers' five
 `new UUID(request["<key>"].AsString())` sites answer
-(`UserProfilesHandlers.cs` 88, 145, 199, 277 and 499):
+(`UserProfilesHandlers.cs` 88, 145, 199, 277 and 499), and the six cast
+refusals the ten `ContainsKey` handlers' hard `(OSDMap)` cast answers:
 
 | step | what it measures |
 | --- | --- |
@@ -48,6 +49,12 @@ strict-constructor refusals the handlers' five
 | `strict uuid picks_delete pickId missing` | the same for `picks_delete` reading its absent `pickId` |
 | `strict uuid image_assets_request avatarId missing` | the same for `image_assets_request` reading its absent `avatarId` |
 | `strict uuid avatarclassifiedsrequest creatorId not a uuid` | the same refusal for a `creatorId` whose text is not a UUID |
+| `cast params array` | the whole `-32604` envelope the pin answers `classified_delete` with a `params` of `[1,2]`, whose hard cast throws |
+| `cast params string` | the same for a `params` of `"text"` |
+| `cast params integer` | the same for a `params` of `7` |
+| `cast params real` | the same for a `params` of `7.5` |
+| `cast params boolean` | the same for a `params` of `true` |
+| `cast params null` | the same for a `params` of `null` |
 
 The first two are byte-identical, which is the measurement behind
 `a_disabled_section_registers_nothing`: `POST /` is the server's route
@@ -60,9 +67,15 @@ envelope the server's catch (`BaseHttpServer.cs` 1471-1477) formats around the
 constructor's own `Invalid UUID` message, so
 `a_strict_uuid_site_answers_the_recorded_refusal` compares the pin's answer
 byte for byte; every one of those bodies is refused before the store is
-reached. No step of this file carries a wall-clock stamp, so
-`cargo xtask profiles trust-verify` compares the replies as recorded and masks
-nothing.
+reached. The cast six carry the same whole envelope around the
+`InvalidCastException` each `params` form throws at the cast (`UserProfilesHandlers.cs`
+144), so `a_non_map_params_answers_the_cast_text_the_record_carries` compares
+the wrapper's wording and composition against the pin's bytes and not against a
+string it formats from its own reading of the catch; the bodies are
+`scalars.json`'s `cast_errors` literals and the oracle posts `ScalarCases.CastBodies`,
+the same six, so the two records cannot drift. No step of this file carries a
+wall-clock stamp, so `cargo xtask profiles trust-verify` compares the replies as
+recorded and masks nothing.
 
 `service-mysql.json` and `service-postgres.json` do not exist yet. The
 `service-mysql` and `service-postgres` modes of the oracle write them, and the
@@ -316,11 +329,11 @@ other fifty-two steps and the eighteen handlers themselves are replayed by
 `cargo xtask profiles service-verify` re-records this file from the pin and
 compares the two with the wall-clock stamps normalised — the six stamped steps'
 `clock` and `expiration` fields are what make that byte compare possible.
-`trust.json` is read by the three tests at the top of
+`trust.json` is read by the four tests at the top of
 `crates/ferroan-services/tests/profiles_service.rs` — the disabled section
-against its recorded reply, the three forged bodies from both peers, and the
-six strict-constructor refusals byte for byte — and
-`cargo xtask profiles trust-verify` re-records it from the pin.
+against its recorded reply, the three forged bodies from both peers, the
+six strict-constructor refusals byte for byte, and the six cast refusals byte
+for byte — and `cargo xtask profiles trust-verify` re-records it from the pin.
 `conv.json` is read by `convert.rs`'s tests, and `members.json` and
 `scalars.json` by the wire layer's member and scalar tests, each through
 `include_str!`, so a missing file fails the build rather than skipping the
@@ -328,7 +341,8 @@ check. `scalars.json`'s `uuid_text` array is read by `convert.rs`'s tests as
 well, so both UUID readers are proved against the record and not only against
 the literals beside their assertions; `cast_errors` is read twice — by the arm
 loop in `handlers.rs` through `include_str!` and by the cast test in
-`profiles_service.rs` through the file, which checks the whole replies the
-texts land in; every array in `members.json` and
+`profiles_service.rs` through the file, which drives each literal's recorded
+body from `trust.json` and compares the whole reply the pin answers, checking
+the reply also carries the row's message; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.

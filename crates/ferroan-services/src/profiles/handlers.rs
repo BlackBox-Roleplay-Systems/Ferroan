@@ -848,8 +848,9 @@ mod tests {
     /// six bodies the oracle read through the pin's own reader and the UUID
     /// form it built in code — and the map the cast accepts. A reworded arm
     /// goes red here, and in the end-to-end test in `tests/profiles_service.rs`
-    /// that drives one body through a `ContainsKey` handler and compares the
-    /// whole reply the server's catch would format.
+    /// that drives each recorded body through a `ContainsKey` handler and
+    /// compares the whole reply the pin's own server answered, byte for byte
+    /// as `fixtures/profiles/trust.json` records it.
     #[test]
     fn every_cast_arm_answers_the_recorded_text() {
         let scalars: serde_json::Value =

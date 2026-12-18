@@ -1,15 +1,18 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The two caller-state questions Q34e's first-pass review raised and the
-// strict-constructor question Q34e's review round raised, answered by the pin's
-// own server. One loopback BaseHttpServer, four phases: what `POST /` answers
+// The two caller-state questions Q34e's first-pass review raised, the
+// strict-constructor question Q34e's review round raised, and the cast-envelope
+// question the first-pass review at eed336ec2c raised, answered by the pin's
+// own server. One loopback BaseHttpServer, five phases: what `POST /` answers
 // while its JSON-RPC handler table carries nothing (before any connector
 // touches it, and after the connector a section that is not enabled builds),
 // what the trust gate sees when the request body carries the two caller keys
-// the dispatch places itself, and what the five strict-constructor sites answer
-// when the key they read is absent or is not a UUID. stdout is one JSON object;
-// the connection strings are not printed.
+// the dispatch places itself, what the five strict-constructor sites answer
+// when the key they read is absent or is not a UUID, and what the server's
+// catch answers when a `ContainsKey` handler's hard `(OSDMap)` cast of a
+// non-map `params` throws. stdout is one JSON object; the connection strings
+// are not printed.
 //
 // Read from OpenSim-Tranquillity at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a:
 // BaseHttpServer.cs 639-701 (the `"/"` branch and its content-type switch),
@@ -133,6 +136,31 @@ static class TrustCases
                 "strict uuid avatarclassifiedsrequest creatorId not a uuid",
                 ServiceCases.Rpc("avatarclassifiedsrequest",
                     "{\"creatorId\":\"not-a-uuid\"}"))));
+
+            // Phase five: the cast form end-to-end — the six non-map `params`
+            // bodies `fixtures/profiles/scalars.json`'s `cast_errors` array
+            // carries (`ScalarCases.CastBodies`, the same literals), each posted
+            // to `classified_delete`, one of the ten `ContainsKey` handlers
+            // whose hard `(OSDMap)` cast (`UserProfilesHandlers.cs` 144, after
+            // the check at 137) throws when `params` is present but not a map.
+            // The server's catch (BaseHttpServer.cs 1471-1477) wraps the throw
+            // in the `-32604` envelope; recording the whole reply is the point:
+            // the Rust test replays these steps and compares the pin's bytes
+            // instead of a string it formats from its own reading of the catch,
+            // so a wrong wrapper wording, another code, and a message the
+            // handler altered all fail on the recorded bytes. Every body fails
+            // before the store is reached, so no step here carries a
+            // wall-clock stamp.
+            foreach ((string label, string body) in ScalarCases.CastBodies)
+            {
+                // The member's own JSON text, what a request envelope carries:
+                // the body minus its wrapper on both ends, the same extraction
+                // `ScalarCases.CastErrorRows` records beside it.
+                string literal = body["{\"params\":".Length..^1];
+                steps.Add(ServiceCases.Post(client, port, ServiceCases.case_body(
+                    $"cast params {label}",
+                    ServiceCases.Rpc("classified_delete", literal))));
+            }
         }
         finally
         {

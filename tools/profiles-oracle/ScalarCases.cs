@@ -349,7 +349,9 @@ static class ScalarCases
     /// `params_literal`, the JSON text of the member, so an end-to-end test can
     /// put the same value in a whole request envelope. The UUID form and the
     /// map the cast accepts are not bodies and are added by `CastErrorRows`.
-    static readonly (string Label, string Body)[] CastBodies =
+    /// `TrustCases` posts these same six bodies to the pin's own server, so
+    /// the two records cannot drift: the literals live here and only here.
+    internal static readonly (string Label, string Body)[] CastBodies =
     {
         ("array", @"{""params"":[1,2]}"),
         ("string", @"{""params"":""text""}"),
