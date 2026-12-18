@@ -17,7 +17,10 @@ ferroan-diag = { path = "../ferroan-diag" }
 ferroan-http = { path = "../ferroan-http" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-log = { path = "../ferroan-log" }
+ferroan-outbound = { path = "../ferroan-outbound" }
+ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-scene = { path = "../ferroan-scene" }
+ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-services = { path = "../ferroan-services" }
 ferroan-types = { path = "../ferroan-types" }
 tracing = "0.1"
@@ -35,6 +38,10 @@ workspace = true
 
 [dev-dependencies]
 ferroan-capture = { path = "../ferroan-capture" }
-ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-testkit = { path = "../ferroan-testkit" }
+# The monitor figures fixture's recorded types (Q700). `serde` is already in
+# the lock through `serde_json`; this adds no package to the graph.
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["test-util"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }

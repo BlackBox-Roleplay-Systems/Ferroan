@@ -1,0 +1,195 @@
+# Q616 region-write oracle: the pinned estate module, permissions gate,
+# OSD coercions and parser sniff. en-US culture pinned.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+convert260 int16(decimal [100]) -> 100
+convert260 int16(decimal [20]) -> 20
+convert260 int16(decimal [32767]) -> 32767
+convert260 int16(decimal [32768]) -> EX:OverflowException
+convert260 int16(decimal [-32768]) -> -32768
+convert260 int16(decimal [-32769]) -> EX:OverflowException
+convert260 int16(decimal [32767.6]) -> EX:OverflowException
+convert260 int16(decimal [32767.5]) -> EX:OverflowException
+convert260 int16(decimal [32767.4]) -> 32767
+convert260 int16(decimal [32767.4999]) -> 32767
+convert260 int16(decimal [-32768.5]) -> -32768
+convert260 int16(decimal [-32768.4]) -> -32768
+convert260 int16(decimal [-32768.6]) -> EX:OverflowException
+convert260 int16(decimal [-32767.5]) -> -32768
+convert260 int16(decimal [32766.6]) -> 32767
+convert260 int16(decimal [-32767.6]) -> -32768
+convert260 int16(decimal [40000]) -> EX:OverflowException
+convert260 int16(decimal [-40000]) -> EX:OverflowException
+convert260 int16(decimal [2147483647]) -> EX:OverflowException
+convert260 int16(decimal [2147483648]) -> EX:OverflowException
+convert260 int16(decimal [1000000,000000]) -> EX:OverflowException
+convert260 int16(decimal [79228162514264337593543950335]) -> EX:OverflowException
+convert260 int16(decimal [12345678901234567890123456789.5]) -> EX:OverflowException
+convert260 int16(decimal [340282350000000000000000000000]) -> EX:OverflowException
+convert260 int16(decimal [99999999999999999999999999999]) -> EX:OverflowException
+convert260 int16(decimal [79228162514264337593543950336]) -> EX:OverflowException
+convert260 int16(decimal [1,000]) -> 1000
+convert260 int16(decimal [1,00]) -> 100
+convert260 int16(decimal [10,00]) -> 1000
+convert260 int16(decimal [1,000,]) -> 1000
+convert260 int16(decimal [1,,00]) -> 100
+convert260 int16(decimal [1,2,3]) -> 123
+convert260 int16(decimal [5,,]) -> 5
+convert260 int16(decimal [0,0]) -> 0
+convert260 int16(decimal [+5,]) -> 5
+convert260 int16(decimal [+5,000.5]) -> 5000
+convert260 int16(decimal [+5]) -> 5
+convert260 int16(decimal [5.]) -> 5
+convert260 int16(decimal [.5]) -> 0
+convert260 int16(decimal [-.5]) -> 0
+convert260 int16(decimal [0.]) -> 0
+convert260 int16(decimal [+.5]) -> 0
+convert260 int16(decimal [1.5]) -> 2
+convert260 int16(decimal [5.55]) -> 6
+convert260 int16(decimal [5.9]) -> 6
+convert260 int16(decimal [00.50]) -> 0
+convert260 int16(decimal [007]) -> 7
+convert260 int16(decimal [-007]) -> -7
+convert260 int16(decimal [-0]) -> 0
+convert260 int16(decimal [ 12 ]) -> 12
+convert260 int16(decimal [\t5]) -> 5
+convert260 int16(decimal [5\n]) -> 5
+convert260 int16(decimal [1.00000000000000000000000000001]) -> 1
+convert260 int16(decimal [0.00000000000000000000000000001]) -> 0
+convert260 int16(decimal [1,000,000]) -> EX:OverflowException
+convert260 int16(decimal [,100]) -> EX:FormatException
+convert260 int16(decimal [+,100]) -> EX:FormatException
+convert260 int16(decimal [-,100]) -> EX:FormatException
+convert260 int16(decimal [,5]) -> EX:FormatException
+convert260 int16(decimal [,,5]) -> EX:FormatException
+convert260 int16(decimal [1.000,5]) -> EX:FormatException
+convert260 int16(decimal [1,000.5,]) -> EX:FormatException
+convert260 int16(decimal [.]) -> EX:FormatException
+convert260 int16(decimal [1.5.5]) -> EX:FormatException
+convert260 int16(decimal [1.2.3]) -> EX:FormatException
+convert260 int16(decimal []) -> EX:FormatException
+convert260 int16(decimal [ ]) -> EX:FormatException
+convert260 int16(decimal [--1]) -> EX:FormatException
+convert260 int16(decimal [+-1]) -> EX:FormatException
+convert260 int16(decimal [+]) -> EX:FormatException
+convert260 int16(decimal [-]) -> EX:FormatException
+convert260 int16(decimal [1e2]) -> EX:FormatException
+convert260 int16(decimal [.,]) -> EX:FormatException
+convert260 int16(decimal [abc]) -> EX:FormatException
+convert260 int16(decimal [5-]) -> -5
+convert260 int16(decimal [20-]) -> -20
+convert260 int16(decimal [5+]) -> 5
+convert260 int16(decimal [ 5- ]) -> -5
+convert260 int16(decimal [5 -]) -> -5
+convert260 int16(decimal [5- ]) -> -5
+convert260 int16(decimal [5 - ]) -> -5
+convert260 int16(decimal [ 5 -]) -> -5
+convert260 int16(decimal [1.5-]) -> -2
+convert260 int16(decimal [1,000-]) -> -1000
+convert260 int16(decimal [5.-]) -> -5
+convert260 int16(decimal [-5-]) -> EX:FormatException
+convert260 int16(decimal [+5+]) -> EX:FormatException
+convert260 int16(decimal [5-5]) -> EX:FormatException
+convert260 int16(decimal [- 5-]) -> EX:FormatException
+convert260 int16(decimal [5--]) -> EX:FormatException
+convert260 int16(decimal [5 - -]) -> EX:FormatException
+convert260 int16(decimal [-5 -]) -> EX:FormatException
+convert260 int16(decimal [5 - 5]) -> EX:FormatException
+convert260 int16(decimal [5 5]) -> EX:FormatException
+convert260 float-decimal [1.5] -> 1.5
+convert260 float-decimal [2.0] -> 2
+convert260 float-decimal [-0.5] -> -0.5
+convert260 float-decimal [0.1] -> 0.1
+convert260 float-decimal [16777217] -> 16777216
+convert260 float-decimal [0.0000001] -> 1E-07
+convert260 float-decimal [1.0000000000000000000000000001] -> 1
+convert260 float-decimal [0.30000000000000004] -> 0.3
+convert260 float-decimal [12345678901234567890] -> 1.2345679E+19
+convert260 float-decimal [79228162514264337593543950335] -> 7.9228163E+28
+convert260 float-decimal [-79228162514264337593543950335] -> -7.9228163E+28
+convert260 float-decimal [340282350000000000000000000000] -> EX:OverflowException
+convert260 float-decimal [12345678901234567890123456789.5] -> 1.2345679E+28
+convert260 float-decimal [99999999999999999999999999999] -> EX:OverflowException
+convert260 float-decimal [79228162514264337593543950336] -> EX:OverflowException
+convert260 float-decimal [5-] -> -5
+convert260 float-decimal [1.5-] -> -1.5
+convert260 float-decimal [5+] -> 5
+convert260 float-decimal [ 5- ] -> -5
+convert260 float-decimal [-5-] -> EX:FormatException
+convert260 float-decimal [1,000-] -> -1000
+convert260 decimal [12345678901234567890123456789.5] -> 12345678901234567890123456790
+convert260 decimal [12345678901234567890123456788.5] -> 12345678901234567890123456788
+convert260 decimal [1234567890123456789012345678.95] -> 1234567890123456789012345679.0
+convert260 decimal [79228162514264337593543950335.5] -> EX:OverflowException
+convert260 decimal [79228162514264337593543950335.4] -> 79228162514264337593543950335
+convert260 decimal [1.00000000000000000000000000006] -> 1.0000000000000000000000000001
+convert260 decimal [340282350000000000000000000000.5] -> EX:OverflowException
+convert260 decimal [12345678901234567890123456789.123456789012345678901234567890123456789] -> 12345678901234567890123456789
+convert260 decimal [12345678901234567890123456789.59999999999999999999999999999] -> 12345678901234567890123456790
+convert260 decimal [1.49999999999999999999999999995] -> 1.5000000000000000000000000000
+convert260 decimal [1.00000000000000000000000000005000000000] -> 1.0000000000000000000000000000
+convert260 decimal [79228162514264337593543950335.00000000000000000000000000001] -> 79228162514264337593543950335
+convert260 decimal [7922816251426433759354395033.70000000000000000000000000001] -> 7922816251426433759354395034
+convert260 decimal [5-] -> -5
+convert260 decimal [1.5-] -> -1.5
+convert260 decimal [5+] -> 5
+convert260 decimal [ 5- ] -> -5
+convert260 decimal [1,000-] -> -1000
+convert260 decimal [5.-] -> -5
+convert260 int16 [20] -> 20
+convert260 int16 [ 20 ] -> 20
+convert260 int16 [+20] -> 20
+convert260 int16 [-20] -> -20
+convert260 int16 [32767] -> 32767
+convert260 int16 [-32768] -> -32768
+convert260 int16 [007] -> 7
+convert260 int16 [\t5] -> 5
+convert260 int16 [5\n] -> 5
+convert260 int16 [5 ] -> 5
+convert260 int16 [ 5] -> 5
+convert260 int16 [1,000] -> EX:FormatException
+convert260 int16 [0x10] -> EX:FormatException
+convert260 int16 [twenty] -> EX:FormatException
+convert260 int16 [] -> EX:FormatException
+convert260 int16 [   ] -> EX:FormatException
+convert260 int16 [5.0] -> EX:FormatException
+convert260 int16 [.] -> EX:FormatException
+convert260 int16 [-] -> EX:FormatException
+convert260 int16 [+] -> EX:FormatException
+convert260 int16 [5.9] -> EX:FormatException
+convert260 int16 [1e2] -> EX:FormatException
+convert260 int16 [１２] -> EX:FormatException
+convert260 int16 [٢٠] -> EX:FormatException
+convert260 int16 [2０] -> EX:FormatException
+convert260 int16 [32768] -> EX:OverflowException
+convert260 int16 [-32769] -> EX:OverflowException
+convert260 int16 [9223372036854775807] -> EX:OverflowException
+convert260 int16 [9223372036854775808] -> EX:OverflowException
+convert260 int16 [10000000000000000000000000000000000000000] -> EX:OverflowException
+convert260 int16 [5-] -> EX:FormatException
+convert260 int16 [ 5- ] -> EX:FormatException
+convert260 int16 [5 -] -> EX:FormatException
+convert260 int16 [\u300020] -> EX:FormatException
+convert260 int16 [\u00A020] -> EX:FormatException
+convert260 int16 [\u200320] -> EX:FormatException
+convert260 int16 [\u000B5] -> 5
+convert260 int16 [\u000C5] -> 5
+convert260 int16(decimal [\u00A05]) -> EX:FormatException
+convert260 int16(decimal [5\u00A0]) -> EX:FormatException
+convert260 int16(decimal [\u30005]) -> EX:FormatException
+convert260 float-decimal [\u00A05] -> EX:FormatException
+convert260 float-decimal [\u30005] -> EX:FormatException
+convert260 int16(decimal [<infty>]) -> EX:FormatException
+convert260 int16 [<infty>] -> EX:FormatException
+convert260 float-decimal [<infty>] -> EX:FormatException
+convert260 int16(decimal [-<infty>]) -> EX:FormatException
+convert260 int16 [-<infty>] -> EX:FormatException
+convert260 float-decimal [-<infty>] -> EX:FormatException
+convert260 int16(decimal [+<infty>]) -> EX:FormatException
+convert260 int16 [+<infty>] -> EX:FormatException
+convert260 float-decimal [+<infty>] -> EX:FormatException
+convert260 int16(decimal [NaN]) -> EX:FormatException
+convert260 int16 [NaN] -> EX:FormatException
+convert260 float-decimal [NaN] -> EX:FormatException
+convert260 int16(decimal [\u00A0NaN]) -> EX:FormatException
+convert260 int16 [\u00A0NaN] -> EX:FormatException
+convert260 float-decimal [\u00A0NaN] -> EX:FormatException

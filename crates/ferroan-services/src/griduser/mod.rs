@@ -30,7 +30,7 @@
 //   Source/OpenSim.Data.PGSQL/PGSQLGridUserData.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 1d7abb8337a477842fe1d7dd84beffe389ee52ac
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Grid-user rows, the grid-user service, and `POST /griduser`.
 //!
@@ -55,8 +55,8 @@ pub use http::GridUserHttp;
 pub use model::{BATCH_SIZE, DATA_COLUMNS, DEFAULT_REALM, GridUser, ONLINE_TRUE};
 pub use open::GridUserError;
 pub use store::{GridUserStore, StoreError};
-pub use wire::format_f32;
 pub(crate) use wire::{FAILURE_XML, SUCCESS_XML};
+pub use wire::{Vec3, format_f32, parse_vector};
 
 #[cfg(test)]
 mod service_tests;

@@ -1,0 +1,2639 @@
+{
+  "tool": "tools/xfer-upload-oracle",
+  "sources": [
+    "Source/OpenSim.Region.CoreModules/World/Estate/EstateTerrainXferHandler.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/OutgoingPacket.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Source/OpenSim.Framework/IClientAPI.cs"
+  ],
+  "agent": "00000000-0000-4000-8000-000000000736",
+  "session": "00000000-0000-4000-8000-000000000737",
+  "region": "00000000-0000-4000-8000-000000000738",
+  "pattern": "byte i of the file is (i % modulus) as a byte; the modulus names the pattern",
+  "cases": [
+    {
+      "name": "packets_in_order",
+      "why": "RequestStartXfer asks with the name and the process-wide id (78-82); packet 0 starts with the file\u0027s size as a four-byte little-endian signed integer (112-119); packets 1 and 2 append after it (127); the high bit on 2 is the last packet (130-134) and fires TerrainUploadDone with the six bytes assembled (147-150, 153-156). Each taken packet is confirmed with the number the viewer sent (129).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 29,
+              "datagram": "c00000000000ffff00019c881300060c7465727261696e2e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5000,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "terrain.raw",
+          "max": 1000,
+          "id": 5000,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000138813000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5000,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5000,
+          "number": 0,
+          "data": "060000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001388130006010003"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": false,
+            "bytes": 4,
+            "xfer_id": 5000,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5000,
+          "number": 1,
+          "data": "0304",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000138813000602000280"
+            }
+          ],
+          "state": {
+            "next_packet": 3,
+            "done": true,
+            "bytes": 6,
+            "xfer_id": 5000,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5000,
+          "number": 2147483650,
+          "data": "0506",
+          "completed": {
+            "name": "terrain.raw",
+            "len": 6,
+            "bytes": "010203040506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "repeat_packet_confirmed_not_appended",
+      "why": "A packet already taken is confirmed again with the number it was sent with and not appended (99-105), because appending it twice would corrupt the file; a packet ahead of the next one waits, sending nothing (108-109); once the last packet is taken m_done is set (132) and every later packet takes the 101 branch. The assembled file is the four bytes 1 2 3 4 (127).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 29,
+              "datagram": "c00000000000ffff00019c891300060c7465727261696e2e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5001,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "terrain.raw",
+          "max": 1000,
+          "id": 5001,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000138913000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5001,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5001,
+          "number": 0,
+          "data": "040000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000138913000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5001,
+            "dropped": false
+          },
+          "reply": "reconfirmed",
+          "op": "packet",
+          "id": 5001,
+          "number": 0,
+          "data": "040000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5001,
+            "dropped": false
+          },
+          "reply": "awaited",
+          "op": "packet",
+          "id": 5001,
+          "number": 2147483650,
+          "data": "09",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000138913000601000280"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": true,
+            "bytes": 4,
+            "xfer_id": 5001,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5001,
+          "number": 2147483649,
+          "data": "0304",
+          "completed": {
+            "name": "terrain.raw",
+            "len": 4,
+            "bytes": "01020304"
+          },
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000138913000601000280"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": true,
+            "bytes": 4,
+            "xfer_id": 5001,
+            "dropped": false
+          },
+          "reply": "reconfirmed",
+          "op": "packet",
+          "id": 5001,
+          "number": 2147483649,
+          "data": "0304",
+          "completed": null,
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "packet_ahead_waits_silently",
+      "why": "Packet 1 arrives before packet 0, so it is ahead of the one expected: the viewer waits for the confirm of the packet before it, the region sends nothing and appends nothing (108-109). Packet 0 then arrives and is taken (125-129), and packet 1 again is the one expected now and is taken (127-129), completing the file (130-134).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c8a13000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5002,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 1000,
+          "id": 5002,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5002,
+            "dropped": false
+          },
+          "reply": "awaited",
+          "op": "packet",
+          "id": 5002,
+          "number": 1,
+          "data": "0304",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000138a13000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5002,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5002,
+          "number": 0,
+          "data": "040000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000138a13000601000280"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": true,
+            "bytes": 4,
+            "xfer_id": 5002,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5002,
+          "number": 2147483649,
+          "data": "0304",
+          "completed": {
+            "name": "t.raw",
+            "len": 4,
+            "bytes": "01020304"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "declared_size_over_max_refused",
+      "why": "The first packet declares 11 bytes against a maximum of 10 (117-118): the upload is done (138), the hand-built AbortXfer goes out (144, LLClientView.SendAbortXferPacket 3047-3060) and TerrainUploadFailed fires with the reason that names both numbers (118, 145). Nothing is appended and no file completes.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 29,
+              "datagram": "c00000000000ffff00019c8b1300060c7465727261696e2e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5003,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "terrain.raw",
+          "max": 10,
+          "id": 5003,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 22,
+              "datagram": "400000000000ffff009d8b1300000000000000000000"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": true,
+            "bytes": 0,
+            "xfer_id": 5003,
+            "dropped": false
+          },
+          "reply": "refused",
+          "op": "packet",
+          "id": 5003,
+          "number": 0,
+          "data": "0b0000000102",
+          "completed": null,
+          "failed": [
+            "The terrain file is too large for this region (11 bytes, 10 at most)."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "negative_declared_size_refused",
+      "why": "Utils.BytesToInt reads the first packet\u0027s four bytes as a signed little-endian integer (117), so a negative declaration is refused by the \u0060declared \u003C 0\u0060 half of the test and the reason text carries the negative number itself: \u0022The terrain file is too large for this region (-5 bytes, 1000 at most).\u0022 (118). An unsigned read would say 4294967291 and take the other half of the test.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 29,
+              "datagram": "c00000000000ffff00019c8c1300060c7465727261696e2e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5004,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "terrain.raw",
+          "max": 1000,
+          "id": 5004,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 22,
+              "datagram": "400000000000ffff009d8c1300000000000000000000"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": true,
+            "bytes": 0,
+            "xfer_id": 5004,
+            "dropped": false
+          },
+          "reply": "refused",
+          "op": "packet",
+          "id": 5004,
+          "number": 0,
+          "data": "fbffffff0102",
+          "completed": null,
+          "failed": [
+            "The terrain file is too large for this region (-5 bytes, 1000 at most)."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "grown_past_max_refused",
+      "why": "Packet 0 declares 4 and carries 2 bytes, which fit (122). Packet 1 would take the file to 5 against a maximum of 4, so the second refusal fires with its own text, which names only the maximum (123): \u0022The terrain file is too large for this region (4 bytes at most).\u0022 The abort goes out (144), the two bytes already taken stay (127 ran once) and no file completes.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c8d13000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5005,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 4,
+          "id": 5005,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000138d13000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5005,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5005,
+          "number": 0,
+          "data": "040000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 22,
+              "datagram": "400000000000ffff009d8d1300000000000000000000"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5005,
+            "dropped": false
+          },
+          "reply": "refused",
+          "op": "packet",
+          "id": 5005,
+          "number": 2147483649,
+          "data": "030405",
+          "completed": null,
+          "failed": [
+            "The terrain file is too large for this region (4 bytes at most)."
+          ]
+        }
+      ]
+    },
+    {
+      "name": "first_packet_too_short_refused",
+      "why": "Packet 0 carries two bytes, under the four the file\u0027s size needs (115-116): the upload is done (138), the abort goes out (144) and TerrainUploadFailed fires \u0022The terrain file was not sent correctly.\u0022 (145). The next packet then takes the 101 branch, because m_done is set: it is confirmed again and appended to nothing (101-105).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c8e13000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5006,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 1000,
+          "id": 5006,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "length": 22,
+              "datagram": "400000000000ffff009d8e1300000000000000000000"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": true,
+            "bytes": 0,
+            "xfer_id": 5006,
+            "dropped": false
+          },
+          "reply": "refused",
+          "op": "packet",
+          "id": 5006,
+          "number": 2147483648,
+          "data": "0102",
+          "completed": null,
+          "failed": [
+            "The terrain file was not sent correctly."
+          ]
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c00000000000138e130006010003"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": true,
+            "bytes": 0,
+            "xfer_id": 5006,
+            "dropped": false
+          },
+          "reply": "reconfirmed",
+          "op": "packet",
+          "id": 5006,
+          "number": 1,
+          "data": "07",
+          "completed": null,
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "abort_ends_it",
+      "why": "An AbortXfer (Low 157) whose id is not the upload\u0027s leaves it running, so packet 1 is still taken (EstateManagementModule.AbortTerrainXferHandler 1722-1727). The abort with the upload\u0027s own id releases it: the handler is unsubscribed (1808) and the packet after it reaches nothing, appends nothing and is confirmed by nobody. The pin\u0027s alert at 1728 is P5.18g\u0027s and is not recorded here.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c8f13000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5007,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 1000,
+          "id": 5007,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000138f13000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5007,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5007,
+          "number": 0,
+          "data": "040000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5007,
+            "dropped": false
+          },
+          "reply": "left_running",
+          "op": "abort",
+          "id": 5008,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c00000000000138f130006010003"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": false,
+            "bytes": 3,
+            "xfer_id": 5007,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5007,
+          "number": 1,
+          "data": "03",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [],
+          "state": {
+            "next_packet": 2,
+            "done": false,
+            "bytes": 3,
+            "xfer_id": 5007,
+            "dropped": true
+          },
+          "reply": "ended",
+          "op": "abort",
+          "id": 5007,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [],
+          "state": {
+            "next_packet": 2,
+            "done": false,
+            "bytes": 3,
+            "xfer_id": 5007,
+            "dropped": true
+          },
+          "reply": "gone",
+          "op": "packet",
+          "id": 5007,
+          "number": 2,
+          "data": "04",
+          "completed": null,
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "foreign_xfer_id_dropped",
+      "why": "A packet carrying another upload\u0027s id returns at 89-90 before the lock: nothing is sent, not even a confirm, and nothing is appended. The packet with this upload\u0027s own id is then taken (125-129); it is packet 0 and carries no last-packet bit, so the upload stays open \u2014 the recording carries \u0060done\u0060 false, \u0060next_packet\u0060 1, no completed file and the two bytes 7 8 held (127-128). Completing the file is 130-134 and this case does not reach it.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c9013000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5008,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 1000,
+          "id": 5008,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5008,
+            "dropped": false
+          },
+          "reply": "foreign",
+          "op": "packet",
+          "id": 5009,
+          "number": 0,
+          "data": "040000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000139013000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5008,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5008,
+          "number": 0,
+          "data": "040000000708",
+          "completed": null,
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "empty_file_one_packet",
+      "why": "Packet 0 declares 0 and carries nothing after its four size bytes (114-119, 127 with offset 4), and its number carries the last-packet bit (130): the upload is done and TerrainUploadDone fires with an empty file (153-156). One confirm goes out (129).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c9113000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5009,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 16,
+          "id": 5009,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139113000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 0,
+            "xfer_id": 5009,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5009,
+          "number": 2147483648,
+          "data": "00000000",
+          "completed": {
+            "name": "t.raw",
+            "len": 0,
+            "bytes": ""
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "single_packet_whole_file",
+      "why": "One packet carries the size, the three bytes and the last-packet bit at once (112-119, 127, 130-134): the file is the three bytes 7 8 9 and the upload is done after one confirm (129).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c9213000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5010,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 1000,
+          "id": 5010,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139213000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 3,
+            "xfer_id": 5010,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5010,
+          "number": 2147483648,
+          "data": "03000000070809",
+          "completed": {
+            "name": "t.raw",
+            "len": 3,
+            "bytes": "070809"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "max_size_exact_boundary",
+      "why": "Both comparisons are strict: a declared size above the maximum is refused (117-118) and the accumulated length above it is refused (122-123), so declaring exactly 6 against a maximum of 6 and growing to exactly 6 bytes are both taken. The file is the six bytes 1 2 3 4 5 6 and the upload completes (130-134).",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 23,
+              "datagram": "c00000000000ffff00019c9313000606742e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5011,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "t.raw",
+          "max": 6,
+          "id": 5011,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000139313000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 2,
+            "xfer_id": 5011,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5011,
+          "number": 0,
+          "data": "060000000102",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000139313000601000280"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": true,
+            "bytes": 6,
+            "xfer_id": 5011,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5011,
+          "number": 2147483649,
+          "data": "03040506",
+          "completed": {
+            "name": "t.raw",
+            "len": 6,
+            "bytes": "010203040506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "many_packets_in_order",
+      "why": "Forty packets of 100 bytes, packet 0 carrying the size and packet 39 carrying the last-packet bit (112-119, 127, 130-134). Every packet is confirmed with the number it was sent with (129), m_nextPacket counts to 40 (128) and the assembled file is the whole 4000 bytes in order, which is what the row means by the bytes assembled matching the pin\u0027s.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 26,
+              "datagram": "c00000000000ffff00019c94130006096d616e792e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "many.raw",
+          "max": 4000,
+          "id": 5012,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 11,
+              "datagram": "c00000000000139413000a"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": false,
+            "bytes": 100,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 0,
+          "data": "a00f0000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60616263",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006010003"
+            }
+          ],
+          "state": {
+            "next_packet": 2,
+            "done": false,
+            "bytes": 200,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 1,
+          "data": "6465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006020003"
+            }
+          ],
+          "state": {
+            "next_packet": 3,
+            "done": false,
+            "bytes": 300,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 2,
+          "data": "c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006030003"
+            }
+          ],
+          "state": {
+            "next_packet": 4,
+            "done": false,
+            "bytes": 400,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 3,
+          "data": "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f9091929394",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006040003"
+            }
+          ],
+          "state": {
+            "next_packet": 5,
+            "done": false,
+            "bytes": 500,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 4,
+          "data": "95969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006050003"
+            }
+          ],
+          "state": {
+            "next_packet": 6,
+            "done": false,
+            "bytes": 600,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 5,
+          "data": "f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006060003"
+            }
+          ],
+          "state": {
+            "next_packet": 7,
+            "done": false,
+            "bytes": 700,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 6,
+          "data": "62636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006070003"
+            }
+          ],
+          "state": {
+            "next_packet": 8,
+            "done": false,
+            "bytes": 800,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 7,
+          "data": "c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006080003"
+            }
+          ],
+          "state": {
+            "next_packet": 9,
+            "done": false,
+            "bytes": 900,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 8,
+          "data": "2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006090003"
+            }
+          ],
+          "state": {
+            "next_packet": 10,
+            "done": false,
+            "bytes": 1000,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 9,
+          "data": "939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300060a0003"
+            }
+          ],
+          "state": {
+            "next_packet": 11,
+            "done": false,
+            "bytes": 1100,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 10,
+          "data": "f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300060b0003"
+            }
+          ],
+          "state": {
+            "next_packet": 12,
+            "done": false,
+            "bytes": 1200,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 11,
+          "data": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300060c0003"
+            }
+          ],
+          "state": {
+            "next_packet": 13,
+            "done": false,
+            "bytes": 1300,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 12,
+          "data": "c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300060d0003"
+            }
+          ],
+          "state": {
+            "next_packet": 14,
+            "done": false,
+            "bytes": 1400,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 13,
+          "data": "2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300060e0003"
+            }
+          ],
+          "state": {
+            "next_packet": 15,
+            "done": false,
+            "bytes": 1500,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 14,
+          "data": "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300060f0003"
+            }
+          ],
+          "state": {
+            "next_packet": 16,
+            "done": false,
+            "bytes": 1600,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 15,
+          "data": "f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006100003"
+            }
+          ],
+          "state": {
+            "next_packet": 17,
+            "done": false,
+            "bytes": 1700,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 16,
+          "data": "5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006110003"
+            }
+          ],
+          "state": {
+            "next_packet": 18,
+            "done": false,
+            "bytes": 1800,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 17,
+          "data": "c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006120003"
+            }
+          ],
+          "state": {
+            "next_packet": 19,
+            "done": false,
+            "bytes": 1900,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 18,
+          "data": "2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006130003"
+            }
+          ],
+          "state": {
+            "next_packet": 20,
+            "done": false,
+            "bytes": 2000,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 19,
+          "data": "8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006140003"
+            }
+          ],
+          "state": {
+            "next_packet": 21,
+            "done": false,
+            "bytes": 2100,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 20,
+          "data": "f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006150003"
+            }
+          ],
+          "state": {
+            "next_packet": 22,
+            "done": false,
+            "bytes": 2200,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 21,
+          "data": "5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006160003"
+            }
+          ],
+          "state": {
+            "next_packet": 23,
+            "done": false,
+            "bytes": 2300,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 22,
+          "data": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006170003"
+            }
+          ],
+          "state": {
+            "next_packet": 24,
+            "done": false,
+            "bytes": 2400,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 23,
+          "data": "292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006180003"
+            }
+          ],
+          "state": {
+            "next_packet": 25,
+            "done": false,
+            "bytes": 2500,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 24,
+          "data": "8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006190003"
+            }
+          ],
+          "state": {
+            "next_packet": 26,
+            "done": false,
+            "bytes": 2600,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 25,
+          "data": "f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50515253545556575859",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300061a0003"
+            }
+          ],
+          "state": {
+            "next_packet": 27,
+            "done": false,
+            "bytes": 2700,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 26,
+          "data": "5a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbd",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300061b0003"
+            }
+          ],
+          "state": {
+            "next_packet": 28,
+            "done": false,
+            "bytes": 2800,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 27,
+          "data": "bebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300061c0003"
+            }
+          ],
+          "state": {
+            "next_packet": 29,
+            "done": false,
+            "bytes": 2900,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 28,
+          "data": "2728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300061d0003"
+            }
+          ],
+          "state": {
+            "next_packet": 30,
+            "done": false,
+            "bytes": 3000,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 29,
+          "data": "8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedee",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300061e0003"
+            }
+          ],
+          "state": {
+            "next_packet": 31,
+            "done": false,
+            "bytes": 3100,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 30,
+          "data": "eff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f5051525354555657",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c0000000000013941300061f0003"
+            }
+          ],
+          "state": {
+            "next_packet": 32,
+            "done": false,
+            "bytes": 3200,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 31,
+          "data": "58595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babb",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006200003"
+            }
+          ],
+          "state": {
+            "next_packet": 33,
+            "done": false,
+            "bytes": 3300,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 32,
+          "data": "bcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006210003"
+            }
+          ],
+          "state": {
+            "next_packet": 34,
+            "done": false,
+            "bytes": 3400,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 33,
+          "data": "25262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006220003"
+            }
+          ],
+          "state": {
+            "next_packet": 35,
+            "done": false,
+            "bytes": 3500,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 34,
+          "data": "898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebec",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006230003"
+            }
+          ],
+          "state": {
+            "next_packet": 36,
+            "done": false,
+            "bytes": 3600,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 35,
+          "data": "edeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006240003"
+            }
+          ],
+          "state": {
+            "next_packet": 37,
+            "done": false,
+            "bytes": 3700,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 36,
+          "data": "565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006250003"
+            }
+          ],
+          "state": {
+            "next_packet": 38,
+            "done": false,
+            "bytes": 3800,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 37,
+          "data": "babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 14,
+              "datagram": "c000000000001394130006260003"
+            }
+          ],
+          "state": {
+            "next_packet": 39,
+            "done": false,
+            "bytes": 3900,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 38,
+          "data": "232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80818283848586",
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000139413000627000280"
+            }
+          ],
+          "state": {
+            "next_packet": 40,
+            "done": true,
+            "bytes": 4000,
+            "xfer_id": 5012,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5012,
+          "number": 2147483687,
+          "data": "8788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9ea",
+          "completed": {
+            "name": "many.raw",
+            "len": 4000,
+            "bytes": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fa000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9ea"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_encoding",
+      "why": "RequestStartXfer puts Utils.StringToBytes(m_name) in the RequestXfer\u0027s variable Filename field (81, LLClientView.SendXferRequest 6047-6057), and the name is whatever the viewer\u0027s estate tool typed (LLClientView.cs 11253-11255). This case names the file with a two-byte and a three-byte character so the recording carries the encoding the pin actually writes; the replay reads the same bytes out of the ask datagram it compares.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 35,
+              "datagram": "c00000000000ffff00019c951300061274657272c3a961696e2de4b8ad2e7261770016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5013,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "terr\u00E9ain-\u4E2D.raw",
+          "max": 1000,
+          "id": 5013,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139513000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5013,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5013,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "terr\u00E9ain-\u4E2D.raw",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_empty",
+      "why": "The name is empty, so \u0060Utils.StringToBytes(m_name)\u0060 (81) answers its first empty return and the ask\u0027s \u0060Filename\u0060 field goes out with a length of 0 and nothing behind it \u2014 not the one-byte \u006000\u0060 the plain \u0027the text plus one NUL\u0027 writes. The pinned assembly\u0027s own answer is \u0060fixtures/region-write/cases/stringtobytes.txt\u0060\u0027s \u0060stringtobytes empty -\u003E len=0\u0060, and the datagram here is the pinned handler\u0027s; the fields behind the name align only when the lengths happen to match, so a one-byte field would shift every one of them. One packet with the size and the last-packet bit then completes the upload, and the recording carries the name \u0060TerrainUploadDone\u0060 fires with (155): the empty one.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000ffff00019c9613001c"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5014,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "",
+          "max": 1000,
+          "id": 5014,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139613000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5014,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5014,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_trailing_nul",
+      "why": "The name is \u0060ab\u0060 plus one U\u002B0000 and the pin\u0027s counted length does not carry that last character: \u0060Utils.StringToBytes\u0060 answers the three bytes \u0060616200\u0060 \u2014 the pinned assembly\u0027s own row, \u0060fixtures/region-write/cases/stringtobytes.txt\u0060\u0027s \u0060stringtobytes trailing-nul -\u003E len=3 hex=616200\u0060 \u2014 where appending one NUL to the whole text would answer the four \u006061620000\u0060. Both the field\u0027s length byte and its body differ from the plain append, and the variable fields behind it in the coded body shift with the length.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 20,
+              "datagram": "c00000000000ffff00019c971300060361620016"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5015,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "ab\u0000",
+          "max": 1000,
+          "id": 5015,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139713000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5015,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5015,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "ab\u0000",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_embedded_nul",
+      "why": "The name carries U\u002B0000 in the middle: the pin\u0027s copy stops at it and the rest of the allocation keeps its zero initialiser, so \u0060Utils.StringToBytes\u0060 answers the six bytes \u0060616200000000\u0060 (\u0060stringtobytes embedded-nul -\u003E len=6 hex=616200000000\u0060). Copying every byte and appending one NUL gives \u0060616200636400\u0060 \u2014 the same length, so the fields behind it still align, and a different body: \u0060cd\u0060 where the pin writes the allocation\u0027s zeros.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 20,
+              "datagram": "c00000000000ffff00019c981300060661620019"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5016,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "ab\u0000cd",
+          "max": 1000,
+          "id": 5016,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139813000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5016,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5016,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "ab\u0000cd",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_lone_nul",
+      "why": "The name is one U\u002B0000. The counted length shrinks to 0, which is the helper\u0027s second empty return \u2014 the \u0060nbytes == 0\u0060 test after the count \u2014 so the field goes out with a length of 0 like the empty name\u0027s and not the one-byte \u006000\u0060 the plain append writes. No \u0060stringtobytes\u0060 row carries it: the Q616a rows that carry a U\u002B0000 are \u0060ab\u0060 plus a trailing one and \u0060ab\u0060 plus an embedded one, and a lone U\u002B0000 is the shape the review\u0027s fix named, measured here off the pinned handler\u0027s own ask.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 15,
+              "datagram": "c00000000000ffff00019c9913001c"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5017,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "\u0000",
+          "max": 1000,
+          "id": 5017,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139913000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5017,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5017,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "\u0000",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    },
+    {
+      "name": "name_two_trailing_nuls",
+      "why": "The name is \u0060a\u0060 plus two U\u002B0000, and the counted length shrinks by the one the last character takes and not by both: the pinned ask carries the length \u006003\u0060 and the field \u0060610000\u0060 \u2014 \u0060a\u0060 and the allocation\u0027s two zeros \u2014 where a count trimming every trailing U\u002B0000 would answer the two bytes \u00606100\u0060 under a length of \u006002\u0060. This is the case that tells the two rules apart, and the pin\u0027s is the shrink by the one; the plain append would have answered the four bytes \u006061000000\u0060.",
+      "steps": [
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 19,
+              "datagram": "c00000000000ffff00019c9a13000603610017"
+            }
+          ],
+          "state": {
+            "next_packet": 0,
+            "done": false,
+            "bytes": 0,
+            "xfer_id": 5018,
+            "dropped": false
+          },
+          "reply": "asked",
+          "op": "ask",
+          "file": "a\u0000\u0000",
+          "max": 1000,
+          "id": 5018,
+          "completed": null,
+          "failed": null
+        },
+        {
+          "sent": [
+            {
+              "slot": 6,
+              "category": 6,
+              "flags": 192,
+              "sequence": 0,
+              "extra": 0,
+              "length": 12,
+              "datagram": "c00000000000139a13000980"
+            }
+          ],
+          "state": {
+            "next_packet": 1,
+            "done": true,
+            "bytes": 2,
+            "xfer_id": 5018,
+            "dropped": false
+          },
+          "reply": "taken",
+          "op": "packet",
+          "id": 5018,
+          "number": 2147483648,
+          "data": "020000000506",
+          "completed": {
+            "name": "a\u0000\u0000",
+            "len": 2,
+            "bytes": "0506"
+          },
+          "failed": null
+        }
+      ]
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}

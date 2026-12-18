@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Authentication and authorization.
 //!
@@ -10,7 +10,7 @@
 //! and OpenId are not this service.
 
 mod authorize;
-mod hash;
+pub(crate) mod hash;
 mod http;
 mod model;
 mod open;

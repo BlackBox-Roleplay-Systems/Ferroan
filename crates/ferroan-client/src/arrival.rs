@@ -58,7 +58,7 @@
 //   OpenMetaverse.Types/UtilsConversions.cs (StringToBytes, osUTF8GetBytesCount)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The arrival notification for a root login. The region supplies the position
 //! `MakeRootAgent` would use: the login start, lifted to terrain height when a
@@ -123,6 +123,13 @@ pub struct ArrivalConfig {
     /// Child update and the promotion back to root. Absent on a circuit that
     /// cannot be a teleport destination.
     pub return_slot: Option<crate::return_hop::ReturnSlot>,
+    /// The region's listener for this circuit's completed moves. The circuit
+    /// raises one [`MovementComplete`](crate::MovementComplete) per
+    /// `CompleteAgentMovement` packet whose circuit code matches, with no
+    /// root-or-child guard and no dedup, as the pin raises
+    /// `OnCompleteMovementToRegion` (`LLClientView.cs` 9456–9463). Absent on
+    /// a circuit the region did not arm with one.
+    pub movement: Option<tokio::sync::mpsc::Sender<crate::MovementComplete>>,
     /// Entity updates the region queues for this viewer. Absent in tests and
     /// on a circuit the region has not attached to its frame.
     pub updates: Option<crate::EntityFeed>,
@@ -164,6 +171,7 @@ impl Default for ArrivalConfig {
             teleport: None,
             source_hop: None,
             return_slot: None,
+            movement: None,
             updates: None,
             bake: None,
         }

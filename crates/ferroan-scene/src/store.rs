@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The `terrain` and `bakedterrain` rows for one region, and the startup
 //! that writes them when the store has no heightmap.
@@ -177,6 +177,13 @@ pub struct WorldMap {
     pub source: TerrainSource,
     /// `true` when this start wrote the `bakedterrain` row.
     pub stored_baked: bool,
+    /// The store's `bakedterrain` row when the store had one, before this
+    /// start wrote one (Q624). `None` is the pin's null `Scene.Bakedmap`:
+    /// the region's frame copies the loaded map into its baseline
+    /// (`TerrainModule.UpdateBakedMap`, `TerrainModule.cs` 752-758). The
+    /// region installs the row through `TerrainFrame::set_baked_terrain`
+    /// when this is `Some`.
+    pub baked: Option<Heightmap>,
 }
 
 /// `None` when the store has no terrain row. A damaged blob is an error.
@@ -485,6 +492,7 @@ pub async fn world_map(
         map,
         source,
         stored_baked,
+        baked,
     })
 }
 
@@ -513,6 +521,7 @@ pub async fn load_world_map(
                 map: initial.generate(width, height)?,
                 source: TerrainSource::GeneratedUnstored,
                 stored_baked: false,
+                baked: None,
             });
         }
     }
@@ -602,14 +611,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_region_file_has_no_terrain() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-terrain-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-terrain-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("URI=file:{};UseUTF16Encoding=True", path.display());
         let map = open_terrain(&connection, Uuid::nil(), 256, 256, ObjectStoreKind::Sqlite)
             .await
@@ -640,17 +643,9 @@ mod tests {
         pool.close().await;
     }
 
-    fn scratch_store(name: &str) -> (std::path::PathBuf, String) {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-worldmap-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+    fn scratch_store(name: &str) -> (ferroan_testkit::TempDir, String) {
+        let dir = ferroan_testkit::TempDir::new(&format!("ferroan-worldmap-{name}"));
+        let path = dir.path().join("RegionStore.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/RegionStore.db");
         std::fs::copy(&fixture, &path).unwrap();
@@ -695,7 +690,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_store_gets_the_island_as_both_rows() {
-        let (dir, connection) = scratch_store("empty");
+        let (_dir, connection) = scratch_store("empty");
         let first = load_world_map(
             &connection,
             ObjectStoreKind::Sqlite,
@@ -752,12 +747,11 @@ mod tests {
         assert_eq!(second.source, TerrainSource::Stored);
         assert!(!second.stored_baked);
         assert!(same_cells(&second.map, &csharp));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn the_terrain_tick_stores_the_loaded_map() {
-        let (dir, connection) = scratch_store("oar-tick");
+        let (_dir, connection) = scratch_store("oar-tick");
         let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
             .await
             .unwrap();
@@ -824,12 +818,11 @@ mod tests {
         assert!(!save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_terrain_row_without_a_baked_row_gets_the_baked_row() {
-        let (dir, connection) = scratch_store("terrain-only");
+        let (_dir, connection) = scratch_store("terrain-only");
         let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
             .await
             .unwrap();
@@ -848,12 +841,11 @@ mod tests {
         assert!(same_cells(&baked, &flat));
         assert_eq!(rows(&pool, "terrain", REGION).await.len(), 1);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_baked_row_without_a_terrain_row_is_copied() {
-        let (dir, connection) = scratch_store("baked-only");
+        let (_dir, connection) = scratch_store("baked-only");
         let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
             .await
             .unwrap();
@@ -874,12 +866,11 @@ mod tests {
         // The baked row is left as it was.
         assert_eq!(rows(&pool, "bakedterrain", REGION).await, before);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn an_oversized_or_null_cell_is_refused_before_it_is_read() {
-        let (dir, connection) = scratch_store("oversized");
+        let (_dir, connection) = scratch_store("oversized");
         let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
             .await
             .unwrap();
@@ -918,19 +909,12 @@ mod tests {
         .unwrap();
         assert_eq!(count, 2);
         pool.close().await;
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn a_missing_store_runs_the_island_without_writing() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-worldmap-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-worldmap-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("URI=file:{};UseUTF16Encoding=True", path.display());
         let loaded = load_world_map(
             &connection,
@@ -959,7 +943,7 @@ mod tests {
             return;
         }
         let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
-        let (dir, connection) = scratch_store("oracle");
+        let (_dir, connection) = scratch_store("oracle");
         let loaded = load_world_map(
             &connection,
             ObjectStoreKind::Sqlite,
@@ -1028,7 +1012,6 @@ mod tests {
                 row["csharp_blob_is_stored_blob"]
             );
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
