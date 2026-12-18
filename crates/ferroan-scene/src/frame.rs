@@ -66951,25 +66951,13 @@ mod tests {
                 })
         });
         assert_eq!(arrived, walk);
-        std::thread::sleep(Duration::from_millis(100));
-        // The claim is the message: the region's own coarse-location update
-        // reaches every attached viewer on its tick, so the check reads the
-        // kind it names rather than the feed's emptiness — and pins the kind
-        // set to the one packet the record measured, the empty one-shot
-        // `Coarse`, so a wrong send from the task accept of any other kind
-        // reddens the check too.
-        let landed = giver_feed.take_avatar_packets(64);
-        assert!(
-            landed.iter().all(|p| matches!(
-                p,
-                AvatarPacket::Coarse(c)
-                    if c.locations.is_empty()
-                        && c.you == -1
-                        && c.prey == -1
-                        && c.agents.is_empty()
-            )),
-            "the task accept sends no message: the giver's feed carries only the region's one-shot empty coarse update, got {landed:?}"
-        );
+        // The claim is the message, and the observation rides the same bounded
+        // window the five sites above ride: it takes the region's one-shot
+        // empty coarse update and nothing else, so a wrong send from the task
+        // accept reddens the site's own message inside the window — where a
+        // single drain after a fixed sleep passes a send that lands after the
+        // drain, the shape the five sites above just left.
+        feed_takes_no_packet("the task accept sends no message", &giver_feed);
     }
 
     /// Q665: the frame's own bound on admitted responses. C# has no queue —
