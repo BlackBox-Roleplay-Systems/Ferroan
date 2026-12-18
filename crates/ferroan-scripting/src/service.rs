@@ -70,9 +70,10 @@
 //! `Source/InWorldz.Phlox/Glue/SyscallShim.cs`,
 //! `Source/OpenSim.Region.Framework/Interfaces/IEmailModule.cs`,
 //! `Source/Phlox.ScriptEngine/PhloxEngine.cs`); no code is copied. The
-//! recordings that prove the match are `fixtures/script-oracle/service-email.txt`
-//! and `fixtures/script-oracle/email-sends.txt`, replayed by
-//! `crates/ferroan-region/tests/service_email.rs`.
+//! recordings that prove the match are `fixtures/script-oracle/service-email.txt`,
+//! replayed by `crates/ferroan-region/tests/service_email.rs`, and
+//! `fixtures/script-oracle/email-sends.txt`, replayed by this file's own
+//! `the_email_sends_recording_matches_the_p4_f3_6_row`.
 
 use std::sync::Arc;
 
