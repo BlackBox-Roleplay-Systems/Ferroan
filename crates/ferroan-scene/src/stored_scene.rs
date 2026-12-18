@@ -12620,6 +12620,67 @@ mod local_prim_cap_tests {
         assert_eq!(sorted.len(), 3, "the walk answered a prim twice");
     }
 
+    /// A hidden part counts toward the population and not toward the set, which
+    /// is the divergence the function's own comment states and
+    /// `docs/limits/email.local-prims.md` records: the cap bounds what crosses
+    /// the frame's request channel and the walk answers for every part a scene
+    /// holds, hidden or not. Nothing in the case above has one, so a walk that
+    /// pushed hidden parts into the set, or one that left them out of the
+    /// population, passed all of it — and the two answers then disagree about
+    /// what the set means with nothing to show for it.
+    ///
+    /// The readout firing while nothing was truncated is the shape this pins and
+    /// not a defect to repair: the frame's call site reports and answers the set
+    /// either way (`frame.rs`, the `ferroan_diag::refuse` beside
+    /// `local_prims`), and at the real cap the branch cannot fire at all, since
+    /// `LOCAL_PRIM_CAP` is `MAX_REGION_OBJECTS`, a store whose prim count passes
+    /// `region.objects` is refused at load (D42) and every creation path checks
+    /// the count. What is reachable is the seam, and this holds it.
+    #[test]
+    fn a_hidden_part_counts_in_the_population_and_not_in_the_set() {
+        let scene = admitted(3);
+        // The store's map is keyed by UUID and answers the part's local id, and
+        // it is the local id the hidden set holds.
+        let hidden_uuid = Uuid::from_u128(3);
+        let hidden = *scene
+            .by_uuid
+            .get(&hidden_uuid)
+            .expect("the third admitted prim is in the store's map");
+        scene
+            .removed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(hidden);
+
+        // A cap of two under a population of three: the report fires, and the
+        // set is the two visible parts with nothing cut from it — the walk ran
+        // to the end and found two.
+        let (collected, past) = scene.local_prims(2);
+        assert_eq!(
+            collected.len(),
+            2,
+            "the two visible parts are the whole set under a cap of two"
+        );
+        assert!(
+            !collected.contains(&hidden_uuid),
+            "the hidden part crossed the channel: {collected:?}"
+        );
+        assert_eq!(
+            past,
+            Some(3),
+            "the population is the store's map, and counts the hidden part"
+        );
+
+        // A cap at the population: nothing past it, hidden part or not, and the
+        // set is still the two visible parts.
+        let (all, at) = scene.local_prims(3);
+        assert_eq!(all.len(), 2, "the walk skips the hidden part under any cap");
+        assert_eq!(
+            at, None,
+            "a population at the cap is not past it, hidden part or not"
+        );
+    }
+
     /// The cap and the region's own object ceiling are one number written twice,
     /// in two crates: `LOCAL_PRIM_CAP` in `ferroan-scripting`, where the ask the
     /// lane bodies make is declared, and `MAX_REGION_OBJECTS` here, where the
