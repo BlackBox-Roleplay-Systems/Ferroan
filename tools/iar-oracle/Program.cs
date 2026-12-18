@@ -13,7 +13,7 @@
 // AddItem arguments in call order, the notices, the returned loaded nodes and
 // the asset stores. A store row is recorded for an `_object.xml` member and
 // for no other: the pin's `LoadAsset` stores every asset that passes the
-// analysis (563), while this port keeps only the member it rewrote, so the
+// analysis (564), while this port keeps only the member it rewrote, so the
 // cases whose archives carry a non-object member leave Part B off (Q686's
 // recorded boundary, `tools/iar-oracle/README.md`).
 //
@@ -1028,7 +1028,7 @@ sealed class Oracle
             state.Stores.Add(row);
             // `IAssetService.Store` answers the asset's id, or `string.Empty`
             // when it failed (IAssetService.cs 90-96), and the load discards it
-            // (563). Returning anything else makes the dispatch proxy's cast to
+            // (564). Returning anything else makes the dispatch proxy's cast to
             // the declared type throw, and `Execute` swallows that: the store is
             // recorded and the run stops before its summary line.
             return asset.FullID.ToString();
