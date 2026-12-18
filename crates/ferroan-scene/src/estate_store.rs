@@ -54,7 +54,12 @@
 //! `FERROAN_ESTATE_ADO_MYSQL` or `FERROAN_ESTATE_ADO_POSTGRES` names a live
 //! backend already holding the `EstateStore` schema — run the create paths
 //! against MySQL and PostgreSQL each. `cargo xtask estate cross` is the MySQL
-//! and PostgreSQL evidence for the read, write and link paths.
+//! and PostgreSQL evidence for the read, write, link and create paths: its
+//! create phase runs the store's own `CreateNewEstate(0)` on the throwaway
+//! containers and compares Ferroan's `create_new_estate`,
+//! `load_estate_by_id` and `estates_by_name` against the pin's reads of the
+//! row it created, the two creates' raw rows and the auto-increment's next
+//! id included (Q689's first-pass review).
 
 use ferroan_db::Pool;
 use sqlx::Acquire;
