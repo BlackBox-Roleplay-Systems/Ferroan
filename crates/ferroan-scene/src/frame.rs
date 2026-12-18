@@ -51690,10 +51690,22 @@ mod tests {
                 "viewer {index}: the snap flag is the request's, not the sequence's: {xml}"
             );
         }
+        // The clock the pin's own land object holds after the walk, read off the
+        // rig case whose walk ends as this one does. Both endings store the same
+        // value, but only one witnesses the property this asserts: a snap send
+        // reuses what is stored and stores nothing (511-513), so a walk that
+        // *ends* on a snap send and still holds the middle send's value proves
+        // the snap was silent. `p538-last-seq-seeded` ends on its storing send,
+        // so its -10000 would survive a snap that stored its own 0.
+        let stored_by_the_pin = recorded_observed("p538-walk-order")["lastSequence"]
+            .as_i64()
+            .expect("the rig case records the stored sequence")
+            as i32;
         assert_eq!(
             scene.parcel_seq.get(&local_id).copied(),
-            Some(-10000),
-            "the snap reads store nothing and the -10000 send stored itself"
+            Some(stored_by_the_pin),
+            "the clock holds the pin's stored sequence: the snap read stored \
+             nothing and the middle send stored itself"
         );
     }
 
