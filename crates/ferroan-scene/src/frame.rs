@@ -1578,6 +1578,15 @@ pub(crate) enum Request {
         allow: bool,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionSettings.AllowLandJoinDivide` for `JoinDivideAllowed`
+    /// (LandManagementModule.cs 1331-1336), the first gate `Subdivide` (1230)
+    /// and `Join` (1348) read. A missing row leaves the pin's initializer,
+    /// true (RegionSettings.cs 169). `Some` installs the value and `None`
+    /// reads the stored one back, as `AllowLandResell` does.
+    AllowLandJoinDivide {
+        allow: Option<bool>,
+        reply: oneshot::Sender<bool>,
+    },
     /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
     /// A missing row leaves the pin's initializer, true. `Some` installs the
     /// value and `None` reads the stored one back, as `AllowDamage` does.
@@ -3541,6 +3550,31 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads
+    /// `RegionInfo.RegionSettings.AllowLandJoinDivide` before `Subdivide`
+    /// (1230) and `Join` (1348) do anything else: with it on every caller
+    /// passes the first gate, and with it off only an estate manager or an
+    /// administrator does. The region calls this when a settings row was
+    /// loaded; a missing row keeps the pin's initializer, true
+    /// (`RegionSettings.cs` 169).
+    pub fn set_allow_land_join_divide(&self, allow: bool) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandJoinDivide {
+            allow: Some(allow),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The `AllowLandJoinDivide` the scene holds, read back through the door
+    /// [`set_allow_land_join_divide`](Self::set_allow_land_join_divide) installs
+    /// with, as [`allow_land_resell`](Self::allow_land_resell) reads its own.
+    pub fn allow_land_join_divide(&self) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandJoinDivide { allow: None, reply })?;
+        Ok(answer)
+    }
+
     /// Install the permissions module's mode the parcel edit gate reads
     /// (Q647). The region folds `StaffPermissions` into it: enforcement keeps
     /// the folded rules, and bypass (`serverside_object_permissions = false`)
@@ -4705,6 +4739,27 @@ impl TerrainFrame {
     /// (`DwellModule.cs` 92-106).
     pub fn parcel_dwell_request(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
         self.push(Inbound::ParcelDwellRequest { agent, local_id })
+    }
+
+    /// `ParcelDivide` (Q649). One inbound slot, no answer: the pin's
+    /// `HandleParcelDivide` sends nothing back on a refusal, and a selection
+    /// that is the whole parcel or that crosses a border returns with no alert
+    /// (`LandManagementModule.cs` 1230-1323).
+    pub fn parcel_divide(
+        &self,
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelDivide {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        })
     }
 
     /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
@@ -6808,6 +6863,12 @@ fn answer(
         Request::AllowGodFunctions { allow, reply } => {
             scene.allow_god_functions = allow;
             let _ = reply.send(());
+        }
+        Request::AllowLandJoinDivide { allow, reply } => {
+            if let Some(allow) = allow {
+                scene.allow_land_join_divide = allow;
+            }
+            let _ = reply.send(scene.allow_land_join_divide);
         }
         Request::AllowLandResell { allow, reply } => {
             if let Some(allow) = allow {
@@ -13841,6 +13902,123 @@ impl Scene {
                 },
             }),
         );
+    }
+
+    /// `LandManagementModule.Subdivide` (1229-1324) through
+    /// `ClientOnParcelDivideRequest` (1695-1698), which passes
+    /// `remote_client.AgentId` as `attempting_user_id`.
+    ///
+    /// The three sends run after the map is swapped in and in the pin's order:
+    /// the new parcel's properties to the avatars over it (1320), then the
+    /// parent's (1321), then the overlay to every client (1322). A selection
+    /// the pin refuses stores nothing and sends nothing, and sends no alert.
+    ///
+    /// The pin's `TriggerParcelPrimCountTainted` (1318) is not fired. Its only
+    /// subscriber is `PrimCountModule` (`PrimCountModule.cs` 89), whose handler
+    /// (139-146) sets `m_Tainted` — the flag that makes that module ignore
+    /// incremental adds and removes (116, 130) and forces every prim-count
+    /// getter to recount from scratch (259-425) — so it distrusts the module's
+    /// own deltas and nothing on the wire reads it. Ferroan keeps no
+    /// incremental counter: `recount_simwide_areas`
+    /// (`crates/ferroan-scene/src/parcels/divide.rs` 496) recomputes every
+    /// owner's total from the stored parcels once, which is the answer the flag
+    /// would have forced. docs/found/Q649.md records it.
+    fn apply_parcel_divide(&mut self, agent: Uuid, west: i32, south: i32, east: i32, north: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // Key presence is membership, as `apply_parcel_properties` reads it.
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, _estate, _resell) = self.edit_answers(&map, agent);
+        let Some(outcome) = map.subdivided(
+            west,
+            south,
+            east,
+            north,
+            &crate::parcels::divide::DivideContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_join_divide: self.allow_land_join_divide,
+            },
+        ) else {
+            return;
+        };
+        let created = outcome.created.local_id;
+        let parent = outcome.parent.local_id;
+        self.parcels = Some(Arc::new(outcome.map));
+        self.send_land_update_over(created);
+        self.send_land_update_over(parent);
+        for (agent, _local) in self.viewer_order() {
+            self.send_parcel_overlay(agent);
+        }
+    }
+
+    /// `LandObject.SendLandUpdateToAvatarsOverMe` (1007-1026): to every root
+    /// standing on this parcel, that parcel's properties at sequence 0 with no
+    /// snap and `LAND_RESULT_SINGLE`, and the presence's stored parcel id.
+    ///
+    /// `ForEachRootScenePresence` skips a child and a deleted presence
+    /// (`SceneGraph.cs`), and the method skips an NPC at 1011; Ferroan seats no
+    /// NPC with a viewer circuit, so the viewer walk needs neither test (the
+    /// note at `send_land_update`'s 11333-11337). `ContainsPoint` is read off
+    /// the one grid, which after the split already carries the new parcel's
+    /// cells.
+    ///
+    /// Two writes of the pin's are not here. `avatar.Invulnerable` (1013-1016,
+    /// and again inside `SendLandProperties` 489-493) has no write on this
+    /// path: `AvatarHealth` is Q572's and the sibling `send_land_update`
+    /// leaves it alone too. docs/found/Q649.md records both.
+    ///
+    /// `parcel_hide` is set with the id even though the pin writes no such
+    /// field here: it is Ferroan's derived `!SeeAVs`, and leaving the old
+    /// parcel's value beside a new parcel's id would feed the next crossing
+    /// check a flag from the parcel the avatar has left.
+    fn send_land_update_over(&mut self, local_id: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        let id = parcel.id;
+        let hide = !parcel.see_avs;
+        // `(int)avatar.AbsolutePosition.X` truncates toward zero, as the pin's
+        // cast does; a NaN component answers 0 there and here, and an infinite
+        // one saturates to the `int` limits in both — the probe recording's own
+        // three rows at `tools/parcel-divide-oracle/probe/round.txt` 2-4, which
+        // the rounding entry in `docs/found/Q649.md` records in full.
+        let standing: Vec<Uuid> = self
+            .viewer_order()
+            .into_iter()
+            .filter(|(agent, _local)| {
+                self.presences.get(agent).is_some_and(|avatar| {
+                    !avatar.body.is_child()
+                        && map.contains_point(
+                            local_id,
+                            avatar.pose.position[0] as i32,
+                            avatar.pose.position[1] as i32,
+                        )
+                })
+            })
+            .map(|(agent, _local)| agent)
+            .collect();
+        for agent in standing {
+            if let Some(avatar) = self.presences.get_mut(&agent) {
+                avatar.parcel = Some(id);
+                avatar.parcel_hide = hide;
+            }
+            // `SendLandUpdateClient` runs `TriggerParcelPrimCountUpdate`
+            // (997) before the send, which recomputes `SimwideArea`
+            // (1157-1193); `ParcelMap::subdivided` already recounted it, so
+            // the element carries the same figures.
+            let seq = self.land_sequence(local_id, 0, false);
+            if let Some(element) = self.parcel_element_with(local_id, seq, false) {
+                self.emit_parcel(agent, &element);
+            }
+        }
     }
 
     /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2373,
@@ -26380,6 +26558,7 @@ mod tests {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
@@ -48119,6 +48298,7 @@ mod tests {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
@@ -49915,6 +50095,329 @@ mod tests {
     /// parcel's owner.
     fn default_parcel_owner() -> Uuid {
         uuid::uuid!("4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55")
+    }
+
+    /// One parcel covering the 256 m region, owned by `owner`, whose estate is
+    /// that same agent. Q649's frame tests start from it.
+    fn divide_cover(owner: Uuid) -> Arc<crate::parcels::ParcelMap> {
+        Arc::new(crate::parcels::test_parcel_cover(
+            owner,
+            crate::parcels::edit::flags::ALLOW_FLY
+                | crate::parcels::edit::flags::CREATE_OBJECTS
+                | crate::parcels::edit::flags::SHOW_DIRECTORY,
+        ))
+    }
+
+    /// Q649: the UDP `ParcelDivide` reaches the frame through
+    /// `ClientOnParcelDivideRequest` (LandManagementModule.cs 1695-1698) and
+    /// makes the pin's three sends after it stores (1320-1322). The two
+    /// property sends are disjoint by construction — `SendLandUpdateToAvatarsOverMe`
+    /// (LandObject.cs 1007-1026) walks the roots standing on *that* parcel — so
+    /// the owner over the cut hears the new parcel and nobody hears both, which
+    /// is also why the pin's order between 1320 and 1321 is not observable to a
+    /// viewer. The overlay goes to every client, the child included.
+    #[tokio::test]
+    async fn a_parcel_divide_stores_both_parcels_and_sends_the_pin_s_three() {
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(31);
+        let child = Uuid::from_u128(33);
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        // The owner stands inside the half being cut and the stranger in the
+        // half the parent keeps.
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        arrive_in(&mut scene, stranger, [200.0, 64.0, 25.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([64.0, 64.0, 25.0]),
+                owner,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        sent.lock().unwrap().clear();
+        for feed in [&owner_feed, &stranger_feed, &child_feed] {
+            feed.take_avatar_packets(usize::MAX);
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        let map = scene.parcels.as_ref().unwrap();
+        assert_eq!(map.parcels().len(), 2, "the parent and the cut");
+        let parent = map.by_local_id(1).unwrap();
+        let created = map.by_local_id(2).unwrap();
+        assert_eq!(parent.area, 32768);
+        assert_eq!(created.area, 32768);
+        assert_ne!(parent.id, created.id, "UUID.Random (1275)");
+        assert_eq!(created.dwell, 0.0);
+        assert_eq!(
+            created.flags & crate::parcels::edit::flags::SHOW_DIRECTORY,
+            0
+        );
+        assert_ne!(
+            parent.flags & crate::parcels::edit::flags::SHOW_DIRECTORY,
+            0
+        );
+        // The grid moved: the cut is the new parcel's.
+        assert!(map.contains_point(2, 64, 64));
+        assert!(map.contains_point(1, 200, 64));
+
+        let elements = |agent: Uuid| -> Vec<String> {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter(|(to, _)| *to == agent)
+                .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+                .collect()
+        };
+        let owner_elements = elements(owner);
+        assert_eq!(
+            owner_elements.len(),
+            1,
+            "the avatar over the cut hears once"
+        );
+        assert!(
+            owner_elements[0].contains("<key>LocalID</key><integer>2</integer>"),
+            "{}",
+            owner_elements[0]
+        );
+        assert!(owner_elements[0].contains("<key>Area</key><integer>32768</integer>"));
+        assert!(
+            // The element writes a zero integer as an empty one, as it does
+            // for AuctionID and ClaimPrice.
+            owner_elements[0].contains("<key>SequenceID</key><integer />")
+                && owner_elements[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
+            "SendLandProperties(0, false, 0) (997): {}",
+            owner_elements[0]
+        );
+        let stranger_elements = elements(stranger);
+        assert_eq!(stranger_elements.len(), 1);
+        assert!(
+            stranger_elements[0].contains("<key>LocalID</key><integer>1</integer>"),
+            "{}",
+            stranger_elements[0]
+        );
+        assert!(
+            elements(child).is_empty(),
+            "a child is not a root (SceneGraph.ForEachRootScenePresence)"
+        );
+
+        // The overlay goes to every client, four packets for 4096 cells.
+        let after = overlays(&owner_feed);
+        for (name, feed) in [("stranger", &stranger_feed), ("child", &child_feed)] {
+            let chunks = overlays(feed);
+            assert_eq!(chunk_sequences(&chunks), vec![0, 1, 2, 3], "{name}");
+        }
+        assert_eq!(chunk_sequences(&after), vec![0, 1, 2, 3], "owner");
+
+        // What the cut changes in the viewer's own map is a parcel boundary:
+        // column 32 is the first cell the parent keeps and its west neighbour
+        // is now the new parcel, so it gains the west-border bit (overlay.rs
+        // 106). Both halves have the same owner and flags, so the type byte
+        // alone would not show the split.
+        let baseline: Vec<[u8; 1024]> = parcels
+            .overlay(owner, |_| false)
+            .map(|chunk| chunk.data)
+            .collect();
+        let index = 16 * 64 + 32;
+        assert_eq!(
+            baseline[index / 1024][index % 1024],
+            3,
+            "the owner's own byte"
+        );
+        assert_eq!(
+            after[index / 1024].1[index % 1024],
+            3 | 0x40,
+            "the cell east of the cut gained its west border"
+        );
+        // A cell inside the cut did not: its west neighbour is the same parcel.
+        let inside = 16 * 64 + 16;
+        assert_eq!(after[inside / 1024].1[inside % 1024], 3);
+    }
+
+    /// Q649: a selection the pin refuses stores nothing and sends nothing, and
+    /// sends no alert. The whole parcel (1264-1269), a selection across a
+    /// border (1245-1262) and a selection with no whole cell (1288-1289) are
+    /// the three the row names.
+    #[tokio::test]
+    async fn a_parcel_divide_the_pin_refuses_stores_and_sends_nothing() {
+        // Serialises these two pre-walk refusals against the readout test's
+        // exact counter delta in `parcels::divide`.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        sent.lock().unwrap().clear();
+        feed.take_avatar_packets(usize::MAX);
+
+        for selection in [
+            (0, 0, 256, 256),
+            (0, 0, 300, 256),
+            // The degenerate pair: North at or below South with East saturated
+            // at `i32::MAX`, which `divide_bound` answers for a +Inf field, and
+            // which the pre-walk bound refuses without counting the outer range
+            // (docs/found/Q649.md).
+            (0, 0, i32::MAX, 0),
+            (1, 0, 3, 4),
+            (8, 8, 9, 9),
+        ] {
+            apply(
+                Inbound::ParcelDivide {
+                    agent: owner,
+                    west: selection.0,
+                    south: selection.1,
+                    east: selection.2,
+                    north: selection.3,
+                },
+                &mut scene,
+            );
+        }
+
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 1);
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(overlays(&feed).is_empty());
+    }
+
+    /// Q649: `JoinDivideAllowed` (1331-1336) is the first gate. With the
+    /// region's `AllowLandJoinDivide` off an ordinary parcel owner is refused
+    /// by it, while an estate manager and an administrator pass — and the
+    /// manager only when they own the parcel, because
+    /// `CanEditParcelProperties` drops its `allowManager` argument (TB233).
+    #[tokio::test]
+    async fn the_first_gate_reads_the_region_setting_and_the_estate() {
+        let owner = default_parcel_owner();
+        let manager = Uuid::from_u128(41);
+        let stranger = Uuid::from_u128(42);
+
+        // A parcel whose owner is not on the estate: the first gate refuses
+        // them when the setting is off.
+        let parcels = divide_cover(owner);
+        parcels.set_estate(Some(Uuid::from_u128(99)), vec![manager], false);
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandJoinDivide {
+                allow: Some(false),
+                reply
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(!scene.allow_land_join_divide);
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 1);
+        assert!(sent.lock().unwrap().is_empty());
+
+        // The estate manager owns a parcel of their own and passes both gates.
+        let owned = divide_cover(manager);
+        owned.set_estate(Some(Uuid::from_u128(99)), vec![manager], false);
+        let mut scene = scene_with(&owned);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, manager, true, 1 << 7);
+        arrive_in(&mut scene, manager, [64.0, 64.0, 25.0]);
+        shut_the_gate(&mut scene);
+        feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::ParcelDivide {
+                agent: manager,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 2);
+        // The manager stands over the cut, so they hear the new parcel and the
+        // overlay reaches them.
+        let heard: Vec<String> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(to, _)| *to == manager)
+            .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+            .collect();
+        assert_eq!(heard.len(), 1);
+        assert!(
+            heard[0].contains("<key>LocalID</key><integer>2</integer>"),
+            "{heard:?}"
+        );
+        assert_eq!(chunk_sequences(&overlays(&feed)), vec![0, 1, 2, 3]);
+
+        // The same manager, on a parcel they do not own: the first gate admits
+        // them and the second refuses (TB233).
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        shut_the_gate(&mut scene);
+        apply(
+            Inbound::ParcelDivide {
+                agent: manager,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 1);
+        assert!(sent.lock().unwrap().is_empty());
+        let _ = stranger;
+    }
+
+    /// Turn the region's `AllowLandJoinDivide` off through the door the region
+    /// installs it with, and read it back as the scene holds it.
+    fn shut_the_gate(scene: &mut Scene) {
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandJoinDivide {
+                allow: Some(false),
+                reply
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(!scene.allow_land_join_divide);
     }
 
     /// An owner's edit over UDP stores the parcel and sends it the way the

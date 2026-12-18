@@ -136,6 +136,18 @@ pub(super) enum Inbound {
         agent: Uuid,
         local_id: i32,
     },
+    /// `ParcelDivide` (Q649): chop a proper subset of one parcel out. The four
+    /// bounds are whole metres, as `HandleParcelDivide` (LLClientView.cs
+    /// 10883-10890) rounds them. The frame stores the parent and the new
+    /// parcel, sends each one's properties to the avatars over it and the
+    /// overlay to every client (`LandManagementModule.cs` 1320-1322).
+    ParcelDivide {
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -665,6 +677,13 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::ParcelDwellRequest { agent, local_id } => {
             scene.answer_parcel_dwell(agent, local_id)
         }
+        Inbound::ParcelDivide {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        } => scene.apply_parcel_divide(agent, west, south, east, north),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }

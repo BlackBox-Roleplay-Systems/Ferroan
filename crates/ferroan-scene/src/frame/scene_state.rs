@@ -344,6 +344,12 @@ pub(super) struct Scene {
     /// a stored row is installed: the pin's field initializer is true
     /// (`RegionSettings.cs` 162).
     pub(super) allow_land_resell: bool,
+    /// `RegionInfo.RegionSettings.AllowLandJoinDivide`, which
+    /// `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads before
+    /// `Subdivide` (1230) and `Join` (1348) do anything else. True until a
+    /// stored row is installed: the pin's field initializer is true
+    /// (`RegionSettings.cs` 169).
+    pub(super) allow_land_join_divide: bool,
     /// The permissions module's mode the parcel edit gate reads (Q647), which
     /// the region installs from `StaffPermissions`: enforcement keeps the
     /// folded rules, bypass and no module answer through the edit's mode arms
