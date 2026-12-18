@@ -5269,20 +5269,29 @@ impl StoredScene {
         };
         let view = self.view(local_id)?;
         let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
-        let item = owned.items.iter_mut().find(|item| item.item_id == item_id)?;
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
         item.perms_granter = granter;
         item.perms_mask = mask;
-        let mut runtime = self.runtime();
-        if let Some(prim) = runtime.parts.get_mut(&local_id) {
-            prim.part = owned;
-        } else if self.by_local_id.contains_key(&local_id) {
-            runtime.posed.insert(
-                local_id,
-                PosedPart {
-                    part: Arc::new(owned),
-                    update: Arc::clone(&view.update),
-                },
-            );
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant, and a second `self.runtime()` under the first
+        // guard deadlocks the frame thread (`Self::set_object_perm_mask`
+        // scopes its guard the same way, inside its loop).
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
         }
         let window = self.persist_sample();
         self.stamp_changed(&mut self.runtime(), root, window);
