@@ -534,10 +534,13 @@ fn drain_ready_notes(rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<HostSay>
 /// word, and the `control` event `SendControlsToScripts` fans out
 /// (`ScenePresence.cs` 6679-6741) posts through Q432d's
 /// `ScriptThread::post_control` to the session held by the item id, where the
-/// script's `control` handler says the held and changed words it was handed.
-/// This is the post the recording replay drives through the engine; the
-/// hand-written script and the hand-driven agent update observe the same
-/// delivery, with the pin's `held`/`changed`/agent fields the handler reads.
+/// script's `control` handler says the agent key and the held and changed
+/// words it was handed. A second, zero-flag update drives the released edge
+/// through the same session, so both the held and the released word the row
+/// names are observed end to end. This is the post the recording replay drives
+/// through the engine; the hand-written script and the hand-driven agent
+/// update observe the same delivery, with the pin's agent key and
+/// `held`/`changed` fields the handler reads.
 #[test]
 fn the_control_event_reaches_the_taking_scripts_handler() {
     let frame = ctrl_frame(PERM_TAKE);
@@ -557,7 +560,7 @@ fn the_control_event_reaches_the_taking_scripts_handler() {
         "    }\n",
         "    control(key id, integer held, integer chg)\n",
         "    {\n",
-        "        llSay(0, \"control \" + (string)held + \" \" + (string)chg);\n",
+        "        llSay(0, \"control \" + (string)id + \" \" + (string)held + \" \" + (string)chg);\n",
         "    }\n",
         "}\n",
     );
@@ -597,9 +600,10 @@ fn the_control_event_reaches_the_taking_scripts_handler() {
         "the script never said it took the controls: {says:?}"
     );
 
-    // The agent update the registration waits for. The frame posts the
-    // control event to the item's session; the script thread runs the
-    // handler, which says, and the pump hands the say over.
+    // The held edge: the agent update the registration waits for. The frame
+    // posts the control event to the item's session; the script thread runs
+    // the handler, which says the agent key and the two words, and the pump
+    // hands the say over.
     frame
         .agent_update(
             agent,
@@ -608,18 +612,40 @@ fn the_control_event_reaches_the_taking_scripts_handler() {
         .expect("the frame is running");
     wait_frames(&frame, 2);
     let report = thread.set_region_clock(None).expect("the clock was set");
-    assert!(!report.capped, "the pump hit a cap after the update");
+    assert!(!report.capped, "the pump hit a cap after the held update");
     says.extend(drain_ready_notes(&rx));
 
-    let control = says
+    // The released edge: a zero-flag update recovers the last mouse state
+    // (none held), so the forward word falls and the fan-out posts the
+    // release — held 0, changed 1 — through the same session, the edge the
+    // held-only update above cannot witness.
+    frame
+        .agent_update(agent, walking_update(clock_ms(Instant::now()), 3, 0))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let report = thread.set_region_clock(None).expect("the clock was set");
+    assert!(
+        !report.capped,
+        "the pump hit a cap after the release update"
+    );
+    says.extend(drain_ready_notes(&rx));
+
+    // Both edges reach the handler in order, each carrying the granter's key
+    // (the agent the fan-out built the post over, `frame.rs` `send_controls_
+    // to_scripts`) and the pin's held and changed words (6717-6735).
+    let control: Vec<String> = says
         .iter()
-        .find(|say| {
+        .filter(|say| {
             say.channel == 0 && String::from_utf8_lossy(&say.message).starts_with("control ")
         })
-        .unwrap_or_else(|| panic!("the control event never reached the handler: {says:?}"));
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
     assert_eq!(
-        String::from_utf8_lossy(&control.message),
-        "control 1 1",
-        "the handler is handed the pin's held and changed words (6722-6735)"
+        control,
+        vec![
+            format!("control {} 1 1", agent),
+            format!("control {} 0 1", agent),
+        ],
+        "the held and released edges each reach the handler with the granter's key and the pin's words"
     );
 }
