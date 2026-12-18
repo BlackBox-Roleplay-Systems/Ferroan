@@ -378,6 +378,14 @@ pub(super) enum Inbound {
         agent: Uuid,
         blocks: Vec<crate::terrain_brush::BrushInput>,
     },
+    /// The viewer's terrain `bake` (Q739): an `EstateOwnerMessage` (260)
+    /// whose method is `terrain` and whose first parameter block is `bake`
+    /// (`LLClientView.cs` 11235-11247). One post, no answer: the pin's
+    /// delegate returns nothing to the viewer. Both gates have already run
+    /// on the region side — the packet's estate-command gate (11236) and
+    /// `client_OnBakeTerrain`'s owner gate (`TerrainModule.cs` 1551) — so
+    /// the frame thread runs `UpdateBakedMap` (752-759) and nothing else.
+    BakeTerrain,
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
     /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
@@ -702,6 +710,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
+        Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::ParcelSelectObjects {
             agent,
             local_id,

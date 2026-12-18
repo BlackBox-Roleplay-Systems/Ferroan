@@ -501,12 +501,12 @@ pub(super) struct Scene {
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
     pub(super) update_terrain_every_n_frames: u64,
-    /// Tainted heightmaps bound for the region's store worker, one per due
-    /// tick that found the save flag set.
-    pub(super) terrain_tx: tokio::sync::mpsc::Sender<Heightmap>,
+    /// Heightmaps bound for the region's store worker: one per due tick
+    /// that found the save flag set, and one baked copy per bake (Q739).
+    pub(super) terrain_tx: tokio::sync::mpsc::Sender<TerrainSaveJob>,
     /// Keeps the terrain channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
-    pub(super) _terrain_hold: Option<tokio::sync::mpsc::Receiver<Heightmap>>,
+    pub(super) _terrain_hold: Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>,
     /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
     pub(super) take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
     /// Keeps the take channel open when no region task has taken the receiver.
