@@ -42,7 +42,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ferroan_scripting::{DEBUG_CHANNEL, ExecError, ScriptThread};
+use ferroan_scripting::{DEBUG_CHANNEL, EngineThrottles, ExecError, ScriptThread};
 use sha2::{Digest, Sha256};
 
 /// The pin the recording is of (`docs/REFERENCES.md`, `OpenSim-Tranquillity`).
@@ -508,5 +508,149 @@ fn the_length_sleep_is_the_pins() {
             .all(|say| say.channel != 0 || say.message.is_empty()),
         "the sleep script said something it should not have: {:?}",
         run.says
+    );
+}
+
+/// A 1,000-unit input under a codec `HasCodec` does not know: the length sleep
+/// the pin arms at `HalcyonStringCodec.cs` 99-101, then the shout the unknown
+/// name raises. This is `stringcodec.txt` case 27's own call — codec `rot13`,
+/// operation 1, `input gen ascii 1000`, no parameters — written the way the
+/// sleep script above writes its input, so the two drives differ only in the
+/// codec name and in the switch.
+const LONG_SHOUT: &str = r#"default
+{
+    state_entry()
+    {
+        integer i;
+        string s;
+        for (i = 0; i < 100; i++) s += "0123456789";
+        iwStringCodec(s, "rot13", 1, []);
+    }
+}
+"#;
+
+/// The same shout with no length sleep armed: two units of input, so none of
+/// the pin's three length thresholds is reached and the call's only sleep
+/// candidate is the chat pause.
+const SHORT_SHOUT: &str = r#"default
+{
+    state_entry()
+    {
+        iwStringCodec("hi", "rot13", 1, []);
+    }
+}
+"#;
+
+/// The unknown codec's shout text, as `stringcodec.txt` case 27 records it and
+/// as case 24 records it for the same name on a one-unit input.
+const UNKNOWN_CODEC_SHOUT: &str = "Script error: LSL Runtime Error: Error: \"rot13\" \
+is not a valid codec for iwStringCodec!";
+
+/// One drive under one switch pair, the way the region's frame configures the
+/// thread: `ScriptThread::set_engine_throttles` carries the region's
+/// `[InWorldz.Phlox]` booleans to the script thread, where
+/// `executor::set_engine_throttles` stores them for the calls that follow.
+fn run_under(
+    source: &str,
+    throttles: EngineThrottles,
+    name: &str,
+) -> ferroan_scripting::HostScriptRun {
+    let mut worker = ScriptThread::start().unwrap();
+    worker.set_engine_throttles(throttles).unwrap();
+    let result = worker.run_script_says(source.as_bytes(), true);
+    worker.stop().unwrap();
+    match result {
+        Ok(run) => run,
+        Err(ExecError::Compile(message)) => {
+            panic!(
+                "{name} was refused at compile, so the binding or the declaration is out: {message}"
+            )
+        }
+        Err(other) => panic!("{name} failed another way: {other:?}"),
+    }
+}
+
+/// The shout's pause is the pin's `ChatSleep`, and `ChatSleep` writes nothing
+/// without `[InWorldz.Phlox] ChatThrottle` (`LSLSystemAPI.cs` 258-261 at Pin10
+/// `7dbaf74dd6`): `ScriptShoutError` (269-272) is `ShoutError` then `ChatSleep`,
+/// and `CodecHost.LSLError` (15780) is what the codec's refusal reaches, so a
+/// codec shout pauses only under that switch. The switch is the region's, read
+/// once where the pin reads it (`PhloxEngine.cs` 304, default `true` at 185).
+///
+/// The three numbers below are the pin's, captured, and the middle one is the
+/// review's FIX:
+///
+/// - 15 ms with the switch on, for a 1,000-unit input that both arms a length
+///   sleep and shouts: `stringcodec.txt` case 27, `length-sleep-then-shout`,
+///   records `sleep 15` — the pause replacing the length sleep, a later
+///   `ScriptSleep` overwriting `NextWakeup` (241-250).
+/// - 50 ms with the switch off, for that same call: `ChatSleep` returns without
+///   calling `ScriptSleep`, so the length sleep the input arms stands, and 50 is
+///   the number `stringcodec.txt` case 25 records for the same 1,000-unit input
+///   and `codec-binding.txt`'s `sleepcase 1 length-1000 50 Sleeping` records
+///   through this very binding.
+/// - 0 ms with the switch off and no length sleep armed: no `ScriptSleep` runs at
+///   all, which is what `stringcodec.txt` records for its nineteen cases that
+///   write no sleep.
+///
+/// The shout itself is unchanged by the switch, so each drive also asserts the
+/// DEBUG_CHANNEL line the pin recorded for it.
+#[test]
+fn the_chat_pause_is_written_only_under_the_chat_throttle() {
+    let on = EngineThrottles::defaults();
+    let off = EngineThrottles {
+        format_string_throttle: true,
+        chat_throttle: false,
+    };
+
+    let long_on = run_under(LONG_SHOUT, on, "the long shout with the switch on");
+    assert_eq!(
+        long_on.sleep_ms, 15,
+        "the switch on did not carry the pin's 15 ms pause over the length sleep"
+    );
+    assert_shout(&long_on, "the long shout with the switch on");
+
+    let long_off = run_under(LONG_SHOUT, off, "the long shout with the switch off");
+    assert_eq!(
+        long_off.sleep_ms, 50,
+        "with the switch off the shout wrote a pause over the length sleep the \
+         same input arms; the pin leaves 50 (stringcodec.txt cases 25 and 27)"
+    );
+    assert_shout(&long_off, "the long shout with the switch off");
+
+    let short_off = run_under(SHORT_SHOUT, off, "the short shout with the switch off");
+    assert_eq!(
+        short_off.sleep_ms, 0,
+        "with the switch off and no length sleep armed the run carried a pause \
+         the pin does not write; ChatSleep calls ScriptSleep only under the switch"
+    );
+    assert_shout(&short_off, "the short shout with the switch off");
+
+    // The switch on answers the short input the same pause, so the two off
+    // drives above differ from it in the switch alone and not in the input.
+    let short_on = run_under(SHORT_SHOUT, on, "the short shout with the switch on");
+    assert_eq!(
+        short_on.sleep_ms, 15,
+        "the short shout with the switch on is not the pin's 15 ms"
+    );
+}
+
+/// The one DEBUG_CHANNEL line the drive shouted, and its text the recording's.
+fn assert_shout(run: &ferroan_scripting::HostScriptRun, name: &str) {
+    let shouts: Vec<String> = run
+        .says
+        .iter()
+        .filter(|say| say.channel == DEBUG_CHANNEL)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
+    assert_eq!(
+        shouts.len(),
+        1,
+        "{name} shouted {} times, the pin's call shouts once: {shouts:?}",
+        shouts.len()
+    );
+    assert_eq!(
+        shouts[0], UNKNOWN_CODEC_SHOUT,
+        "{name} shouted a text the pin did not record"
     );
 }

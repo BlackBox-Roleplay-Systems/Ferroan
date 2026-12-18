@@ -1645,7 +1645,8 @@ thread_local! {
     /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
     static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
-    /// over-limit shout's `ChatSleep`.
+    /// over-limit shout's and the codec shout's `ChatSleep`
+    /// ([`chat_throttle`]).
     static CHAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// The `iwFormatString` walk's clock on this thread: `None` runs the real
     /// monotonic one ([`crate::functions::engine_now_ms`]), the binding's
@@ -1702,6 +1703,19 @@ fn engine_throttles() -> (bool, bool) {
     let format_string_throttle = FORMAT_THROTTLE.with(|value| value.get());
     let chat_throttle = CHAT_THROTTLE.with(|value| value.get());
     (format_string_throttle, chat_throttle)
+}
+
+/// The region's `[InWorldz.Phlox] ChatThrottle` on this thread (Q349).
+///
+/// The pin's `ChatSleep` tests this switch before it calls `ScriptSleep(15)`
+/// (`LSLSystemAPI.cs` 258-261 at Pin10 `7dbaf74dd6`), and `ChatSleep` is what
+/// `ScriptShoutError` (269-272) reaches after its shout — so every shout that
+/// pauses reads the cell here: the format walk's over-limit shout
+/// (`functions/formatstrings.rs` 321-336) and the codec's (`halcyon.rs`'s
+/// `EngineHost`). A thread that never got them runs both on, the pin's defaults
+/// (`PhloxEngine.cs` 185 and 203-204).
+pub(crate) fn chat_throttle() -> bool {
+    CHAT_THROTTLE.with(|value| value.get())
 }
 
 /// Install (or clear, with `None`) the `iwFormatString` walk's clock on this

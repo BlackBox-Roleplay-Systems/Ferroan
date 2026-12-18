@@ -60,7 +60,8 @@
 //! `Display` is the .NET Framework message the script owner saw when the script stopped;
 //! the caught `ascii` decode error instead shouts and returns empty. [`CodecHost`] is
 //! Halcyon's `IHost`: `ls_error` shouts on the debug channel and takes the 15 ms chat
-//! pause, `script_sleep` sets the wake a later sleep replaces.
+//! pause under `[InWorldz.Phlox] ChatThrottle`, `script_sleep` sets the wake a later
+//! sleep replaces.
 //!
 //! The golden vectors (Tests/InWorldz.Phlox.Tests/Golden/iwStringCodec-vectors.jsonl,
 //! Halcyon's own code on .NET Framework 4.8.1) are the proof; the cases this row carries
@@ -118,8 +119,9 @@ const CRLF: &str = "\r\n";
 /// Halcyon's `IHost` (HalcyonStringCodec.cs 65-69), as the engine adapts it
 /// (LSLSystemAPI.cs 15776-15782). `ls_error` is Halcyon's `LSLError`: the adapter
 /// shouts `LSL Runtime Error: ` plus the text on the debug channel and takes the 15 ms
-/// chat pause, and the call goes on. `script_sleep` is Halcyon's `ScriptSleep`: a later
-/// sleep replaces an earlier one, so the last wake before the script runs on counts.
+/// chat pause the engine's `ChatThrottle` switch admits, and the call goes on.
+/// `script_sleep` is Halcyon's `ScriptSleep`: a later sleep replaces an earlier one, so
+/// the last wake before the script runs on counts.
 pub trait CodecHost {
     /// The message text, without the `LSL Runtime Error: ` prefix the adapter adds.
     fn ls_error(&mut self, message: &[u16]);
@@ -1465,9 +1467,10 @@ pub fn iw_string_codec(
 const CODEC_NO_SLEEP: i32 = -1;
 
 /// The pin's `ChatSleep`: 15 ms after a shout on DEBUG_CHANNEL, and only while
-/// the engine's chat throttle is on (`LSLSystemAPI.cs` 258-262 at Pin10
-/// `7dbaf74dd6`). The recording runs with the throttle on, as the pin's own
-/// golden tests do, so the number is the one a region records.
+/// the engine's chat throttle is on (`LSLSystemAPI.cs` 258-261 at Pin10
+/// `7dbaf74dd6`), the switch `EngineHost::ls_error` reads off the script thread
+/// before writing the number. The recording runs with the throttle on, as the
+/// pin's own golden tests do, so the number is the one a region records.
 const CHAT_SLEEP_MS: i32 = 15;
 
 /// The text of [`CodecError::Untranscodable`], the one refusal the binding
@@ -1514,9 +1517,12 @@ pub(crate) fn codec_sleep_take() -> i32 {
 /// `ls_error` is Halcyon's `LSLError`, which the pin answers with
 /// `ScriptShoutError("LSL Runtime Error: " + msg)` (275-279): the text on
 /// DEBUG_CHANNEL behind `Script error: ` (`ShoutError` 658-662) and then
-/// `ChatSleep`'s 15 ms (258-261). `script_sleep` is the pin's `ScriptSleep`
-/// (241-250), which ignores a delay of 0 or less and whose later call replaces
-/// an earlier one, so the number left here is the one the run records.
+/// `ChatSleep`, which calls `ScriptSleep(15)` only while the engine's
+/// `ChatThrottle` is on (258-261) and does nothing without it, so with the
+/// switch off the sleep an earlier call already wrote stands. `script_sleep` is
+/// the pin's `ScriptSleep` (241-250), which ignores a delay of 0 or less and
+/// whose later call replaces an earlier one, so the number left here is the one
+/// the run records.
 ///
 /// The codec shouts at most once per call: each of the four `ls_error` sites in
 /// [`iw_string_codec`] is the last thing its arm does, the `ascii` decode error
@@ -1538,7 +1544,17 @@ impl CodecHost for EngineHost {
             full.extend_from_slice(message);
             self.shout = Some(full);
         }
-        self.script_sleep(CHAT_SLEEP_MS);
+        // The pause is `ChatSleep`, and `ChatSleep` writes its 15 ms only while
+        // the engine's chat throttle is on (`LSLSystemAPI.cs` 258-261 at Pin10
+        // `7dbaf74dd6`): the shout above goes out either way, and with the
+        // switch off this reads the cell and leaves the sleep the call already
+        // wrote — a length sleep from 99-101, or none at all — standing. The
+        // same gate the format walk's over-limit shout applies
+        // (`functions/formatstrings.rs` 321-336), and the cell the script thread
+        // carries from the region's `[InWorldz.Phlox]` booleans.
+        if crate::executor::chat_throttle() {
+            self.script_sleep(CHAT_SLEEP_MS);
+        }
     }
 
     fn script_sleep(&mut self, delay: i32) {
