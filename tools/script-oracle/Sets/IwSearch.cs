@@ -197,6 +197,15 @@ internal static partial class Program
         ("refused_count", "L(iwSearchLinkInventory(LINK_SET, 7, \"a\", 3))"),
         ("refused_count_regex", "L(iwSearchLinkInventory(LINK_SET, 7, \"a\", 4))"),
         ("refused_above", "L(iwSearchLinkInventory(LINK_SET, 7, \"a\", 5))"),
+        // The same refusal at type 5 with the pattern empty, which is the only
+        // shape that tells the pin's refusal apart from a search that ran and
+        // found nothing: 5962-5967 returns the empty list for every type above
+        // 2 before `SortedInventoryNames` is reached, and a fall-through with an
+        // empty pattern would answer the whole selection, because
+        // `String.IsNullOrEmpty(pattern)` keeps every name before the matcher
+        // runs (5968-5969). `refused_above` above cannot show the difference —
+        // "a" matches no name at any type, so both answers are the empty list.
+        ("refused_above_empty", "L(iwSearchLinkInventory(LINK_SET, 7, \"\", 5))"),
     };
 
     // The link section's cases: the two functions, each over its own text, each

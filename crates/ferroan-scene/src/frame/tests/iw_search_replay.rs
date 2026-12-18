@@ -823,6 +823,12 @@ fn the_refusal_pauses_with_the_chat_throttle_and_the_silent_one_does_not() {
         // The silent refusal. A plain `Value` is the whole assertion: the pin
         // measures this one at 0 ms, and a `ValueDelayed` with `sleep_ms: 0`
         // would carry a shout the pin does not speak.
+        //
+        // This case witnesses the pause and not the refusal. The owner is gone,
+        // so a search that ran instead of being refused would answer the empty
+        // list here too and this assertion would still hold; what reddens a
+        // fall-through is the recording's `refused_above_empty`, whose owner is
+        // a live part holding names an empty pattern keeps.
         let answer = iws_call_answer(
             &frame,
             SceneCall {

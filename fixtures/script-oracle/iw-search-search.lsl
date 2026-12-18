@@ -24,5 +24,6 @@ default
         llSay(0, "refused_count " + L(iwSearchLinkInventory(LINK_SET, 7, "a", 3)));
         llSay(0, "refused_count_regex " + L(iwSearchLinkInventory(LINK_SET, 7, "a", 4)));
         llSay(0, "refused_above " + L(iwSearchLinkInventory(LINK_SET, 7, "a", 5)));
+        llSay(0, "refused_above_empty " + L(iwSearchLinkInventory(LINK_SET, 7, "", 5)));
     }
 }

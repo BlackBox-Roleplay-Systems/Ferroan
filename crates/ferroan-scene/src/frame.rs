@@ -19514,10 +19514,13 @@ impl Scene {
         (kept, stopped, timed_out)
     }
 
-    /// The two inventory searches' refused match type (5962-5967): 3 and 4 each
-    /// speak Halcyon's text through `LSLError` (277, "LSL Runtime Error: " +
-    /// the message) and every type above 4 speaks nothing, the answer an empty
-    /// list with the script going on. The pin's own test records all three
+    /// The text one of the two inventory searches' refusals speaks (5962-5967):
+    /// 3 and 4 each speak Halcyon's through `LSLError` (277, "LSL Runtime
+    /// Error: " + the message) and every type above 4 speaks nothing. `None` is
+    /// the pin's silence and not a permission to search — the caller has
+    /// already refused every type above 2 and answers the empty list for all of
+    /// them, and this only decides whether that refusal speaks and, with it,
+    /// whether it pauses. The pin's own test records all three
     /// (`LinkInventoryOrderTests.cs` 117-124).
     fn search_inventory_refusal(match_type: i32) -> Option<String> {
         let body = match match_type {
@@ -19604,7 +19607,24 @@ impl Scene {
         pattern: &[u8],
         match_type: i32,
     ) -> SceneAnswer {
-        if let Some(shout) = Self::search_inventory_refusal(match_type) {
+        // 5962-5967: the pin refuses **every** match type above 2 and answers
+        // the empty list for all of them, speaking only for the two counting
+        // types. The silence above 4 is not a fall-through to the search — the
+        // pin returns before `SortedInventoryNames` is reached — and an empty
+        // pattern is where the difference shows: `pattern_kept` keeps every
+        // candidate before the matcher runs, as 5968-5969's
+        // `String.IsNullOrEmpty(pattern)` short-circuit does, so a search that
+        // ran at type 5 would answer the whole selection where the pin answers
+        // nothing. A pattern that matches nothing cannot show it, which is why
+        // the recording carries both shapes.
+        if match_type > 2 {
+            let Some(shout) = Self::search_inventory_refusal(match_type) else {
+                // Nothing to speak, so no `ValueDelayed` and no pause: the pin
+                // measures this one at 0 ms (`LinkInventoryOrderTests.cs`
+                // 121-124), and `ChatSleep` rides the shout's own error, which
+                // there is none of.
+                return SceneAnswer::Value(SceneValue::List(Vec::new()));
+            };
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::List(Vec::new()),
                 // `LSLError` (277) is a `ScriptShoutError` (269-273), and its
