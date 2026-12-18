@@ -17,6 +17,12 @@
 //! here; the crate's decision unit tests carry them from the source, and
 //! `docs/found/Q663.md` records the gap. The non-POST row records the pin's
 //! 404; the route-level answers are the crate's transport tests.
+//!
+//! The same command records `teleport-flags.json`, the pin's compiled
+//! `Constants.TeleportFlags` read by reflection: the two home methods end at
+//! a pre-start whose flag byte the estate handler passes as the literal 16,
+//! and the last test below binds Ferroan's constant for it to that measured
+//! value rather than to the constant's own declaration.
 
 use std::fs;
 use std::path::PathBuf;
@@ -110,4 +116,82 @@ fn every_reply_is_one_of_the_pins_two_documents() {
             case["name"].as_str().expect("name")
         );
     }
+}
+
+/// The pre-start's flag constant is the pin's measured `ViaLocation`.
+///
+/// `crates/ferroan-region/src/estate.rs` 792 hands `VIA_LOCATION` to the
+/// seat as the pre-start: the byte the pin's two home methods put on the wire
+/// as the literal 16 (`EstateRequestHandler.cs` 162 and 196 at Pin10
+/// `7dbaf74dd6`), which `LLClientView.SendTeleportStart` (2299-2307) assigns
+/// to `Info.TeleportFlags` unchanged. The circuit carries whatever the caller
+/// passed
+/// (`a_pre_start_command_sends_the_callers_start_packet_verbatim`), so the
+/// one link no test measured was the constant's own number: every test in
+/// `ferroan-client` compares the wire byte against `VIA_LOCATION` itself, and
+/// a constant drifting away from the pin - towards some other enum's
+/// `ViaLocation`, say - would leave all of them green while changing the
+/// packet. The fixture records the pin's compiled enum by reflection, and
+/// this binds the constants to that measurement.
+#[test]
+fn the_pre_start_flag_constant_is_the_pins_measured_via_location() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/estate-handler/teleport-flags.json");
+    let value: Value = serde_json::from_str(
+        &fs::read_to_string(path).expect("the teleport flags fixture is readable"),
+    )
+    .expect("the teleport flags fixture is JSON");
+    assert!(
+        value["revision"].as_str().is_some_and(|r| r.len() == 40),
+        "the fixture carries the pin it was measured at"
+    );
+    // `Type.FullName` keeps the nesting separator .NET uses for a nested
+    // type, so the member is `Constants+TeleportFlags` inside
+    // `OpenSim.Framework`.
+    assert_eq!(
+        value["enum"].as_str(),
+        Some("OpenSim.Framework.Constants+TeleportFlags"),
+        "the fixture measures the enum the pin's teleport flags come from"
+    );
+    assert_eq!(
+        value["underlying_type"].as_str(),
+        Some("System.UInt32"),
+        "the pin's enum is unsigned, as the packet field it feeds is"
+    );
+    let members = value["members"].as_array().expect("the members array");
+    // The count guard, so an emptied or truncated array cannot read as
+    // all-green over zero rows: the pin's enum holds twenty-two members at
+    // this revision.
+    assert!(
+        members.len() >= 22,
+        "only {} members recorded",
+        members.len()
+    );
+    let measured = |name: &str| -> u64 {
+        let member = members
+            .iter()
+            .find(|recorded| recorded["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the pin's enum has no {name}"));
+        member["value"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name} records no number"))
+    };
+    // The literal the pin's two call sites pass, crossed against the measured
+    // member. The enum and the call site are two readings of one byte, so a
+    // pin that moved either fails here instead of passing silently.
+    assert_eq!(
+        measured("ViaLocation"),
+        16,
+        "the pin's ViaLocation is no longer the 16 the estate handler passes"
+    );
+    assert_eq!(
+        u64::from(ferroan_client::VIA_LOCATION),
+        measured("ViaLocation"),
+        "the estate pre-start's constant is not the pin's ViaLocation"
+    );
+    assert_eq!(
+        u64::from(ferroan_client::IS_FLYING),
+        measured("IsFlying"),
+        "the flying bit the frame adds is not the pin's IsFlying"
+    );
 }

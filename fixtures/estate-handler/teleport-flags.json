@@ -1,0 +1,95 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "enum": "OpenSim.Framework.Constants\u002BTeleportFlags",
+  "underlying_type": "System.UInt32",
+  "members": [
+    {
+      "name": "Default",
+      "value": 0
+    },
+    {
+      "name": "SetHomeToTarget",
+      "value": 1
+    },
+    {
+      "name": "SetLastToTarget",
+      "value": 2
+    },
+    {
+      "name": "ViaLure",
+      "value": 4
+    },
+    {
+      "name": "ViaLandmark",
+      "value": 8
+    },
+    {
+      "name": "ViaLocation",
+      "value": 16
+    },
+    {
+      "name": "ViaHome",
+      "value": 32
+    },
+    {
+      "name": "ViaTelehub",
+      "value": 64
+    },
+    {
+      "name": "ViaLogin",
+      "value": 128
+    },
+    {
+      "name": "ViaGodlikeLure",
+      "value": 256
+    },
+    {
+      "name": "Godlike",
+      "value": 512
+    },
+    {
+      "name": "NineOneOne",
+      "value": 1024
+    },
+    {
+      "name": "DisableCancel",
+      "value": 2048
+    },
+    {
+      "name": "ViaRegionID",
+      "value": 4096
+    },
+    {
+      "name": "IsFlying",
+      "value": 8192
+    },
+    {
+      "name": "ResetHome",
+      "value": 16384
+    },
+    {
+      "name": "ForceRedirect",
+      "value": 32768
+    },
+    {
+      "name": "FinishedViaLure",
+      "value": 67108864
+    },
+    {
+      "name": "FinishedViaNewSim",
+      "value": 268435456
+    },
+    {
+      "name": "FinishedViaSameSim",
+      "value": 536870912
+    },
+    {
+      "name": "ViaHGLogin",
+      "value": 1073741824
+    },
+    {
+      "name": "notViaHGLogin",
+      "value": 201326591
+    }
+  ]
+}

@@ -50,6 +50,10 @@ static class Program
             if (args[0].StartsWith("estate-", StringComparison.Ordinal))
             {
                 EstateCases.Run(directory, revision, args[0] == "estate-generate");
+                // The estate handler's two home methods end at a pre-start
+                // whose flag byte is the pin's `ViaLocation`; that value is
+                // measured here beside the handler's answers (Q663).
+                TeleportFlagValues.Run(directory, revision, args[0] == "estate-generate");
                 return 0;
             }
             if (args[0].StartsWith("status-", StringComparison.Ordinal))
