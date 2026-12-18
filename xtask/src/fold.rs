@@ -991,6 +991,30 @@ mod tests {
     }
 
     #[test]
+    fn the_real_tree_holds_no_entry_the_fold_would_refuse() {
+        // The structural refusals — a stray file in a region folder, a name
+        // without the three-digit prefix, an entry whose text is empty, an
+        // entry spanning more than one line in a region that joins one entry
+        // per line, a missing or empty folder — must redden the pull request
+        // that adds the defect, not the next day's fold. The gated test above
+        // and the `fold-entries --check` step are both off for a pull request
+        // that adds entry files only, and `an_entry_name_without_its_prefix_is_refused`
+        // walks the names but not the entry texts, so this ungated walk of
+        // the same folders is what catches a malformed entry before it
+        // lands. It asserts only that the fold succeeds, never what it
+        // produces, so an entry file added and not yet folded does not fail
+        // it: the fold reads every entry through the same `region_text` the
+        // tool runs, and every refusal names the folder and the file.
+        let root = crate::repo_root();
+        for doc in DOCS {
+            match fold(&root, doc) {
+                Ok(_) => {}
+                Err(error) => panic!("{} holds an entry the fold would refuse: {error}", doc.path),
+            }
+        }
+    }
+
+    #[test]
     fn rebasing_a_link_is_reversible_and_leaves_the_other_targets_alone() {
         // `deep` stands for an entry folder and `docs` for the folder of
         // the document that folds it, the two ends a Q797 entry moves
