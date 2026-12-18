@@ -21298,10 +21298,21 @@ impl Scene {
 
     /// `llSetAgentRot` (`LSLSystemAPI.cs` 21144-21167 at Pin10): the
     /// trigger-permission gate, then the granter presence's rotation. The
-    /// missing-bit refusal is the pin's `ShoutError` on DEBUG_CHANNEL, which
-    /// the bridge has no answer to carry (`docs/found/Q482.md` records it,
-    /// as the Q470 and Q476 shouts are recorded); the zero granter, the
-    /// absent presence and the child presence are the pin's silent branches.
+    /// pin tests the mask before the granter and `ShoutError`s the missing
+    /// bit on DEBUG_CHANNEL (21148-21153); this handler answers that refusal
+    /// silently, and the reason is the gate's shape and not a missing
+    /// channel — `SceneAnswer::ValueDelayed` carries a shout and the notecard
+    /// and inventory handlers fill it (19373 and 22444), but
+    /// [`Scene::scene_script_grant`] (21038-21046) collapses the pin's null
+    /// item and zero granter into one `None` ahead of the mask test, so the
+    /// branch the pin shouts on is not one this handler reaches with the
+    /// granter still zero. Shouting on the branch it does reach would answer
+    /// the recording's `error` counts as `[0, 0, 11, 0, 0]` against the pin's
+    /// `[11, 0, 11, 0, 0]`, so closing the gap means reordering the gate to
+    /// the pin's and teaching the replay to tell a DEBUG_CHANNEL line from a
+    /// channel-0 say; `docs/found/Q482.md` records both. The zero granter,
+    /// the absent presence and the child presence are the pin's silent
+    /// branches.
     ///
     /// `relative != 0` multiplies by `sp.Rotation * rot` — OpenMetaverse's
     /// `operator*`, whose identity short-circuit (`|W| > 0.999999f` answers

@@ -75,9 +75,10 @@
 //! content-gated with no time term (`terse.rs` 206-228), the immediate send
 //! stores the moved avatar's state as sent, and the feeds are drained to
 //! quiescence before the run. The DEBUG_CHANNEL shouts the pin makes where
-//! Ferroan's bridge carries none are recorded as `error` lines and held here
+//! this handler answers silently are recorded as `error` lines and held here
 //! as each section's expected count, as the animation replay's are; the
-//! missing shout is `docs/found/Q482.md`'s.
+//! missing shout is `docs/found/Q482.md`'s, which records the gate order
+//! behind it and the replay work closing it would need.
 //!
 //! The rules the recording cannot carry are tested beside the replay: the
 //! child granter's silence and the root's answer once the flag drops, the
@@ -129,9 +130,11 @@ const AGENT_ROT_SAYS: usize = 13;
 /// writes' mask refusals, each "llSetAgentRot: script does not have
 /// PERMISSION_TRIGGER_ANIMATION" through the pin's `ShoutError`
 /// (`LSLSystemAPI.cs` 21150-21153), in the two sections whose mask lacks the
-/// bit. Ferroan's bridge carries no shout — the found note records the text
-/// — so these are the recording's counts held as the expectation, never a
-/// Ferroan output compared against.
+/// bit. The handler answers that refusal silently, through the pin's gate
+/// order rather than for want of a channel (`SceneAnswer::ValueDelayed`
+/// carries one and other handlers fill it), so these are the recording's
+/// counts held as the expectation, never a Ferroan output compared against;
+/// `docs/found/Q482.md` records the text, the reason and the work.
 const AGENT_ROT_ERRORS: [usize; 5] = [11, 0, 11, 0, 0];
 
 /// The entity updates each seated client receives: one per write that

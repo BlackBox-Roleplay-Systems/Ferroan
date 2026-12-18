@@ -22,9 +22,12 @@
 // matching ISystemAPI.cs 1065 and the pin's compiler table Defaults.cs
 // 4503-4509 (TableIndex 637). The frame thread answers this call (D39): the
 // handler in crates/ferroan-scene/src/frame.rs runs that rule against the
-// stored part and the presence, and the pin's ShoutError has no counterpart
-// in the bridge (docs/found/Q482.md records it, as the Q470 and Q476 shouts
-// are recorded).
+// stored part and the presence. The pin's ShoutError does have a counterpart
+// the bridge can carry - `SceneAnswer::ValueDelayed`'s shout field, which the
+// notecard and inventory handlers fill - but the pin tests the mask before
+// the granter while Ferroan's grant resolution collapses the null item and
+// the zero granter ahead of the mask test, so the handler answers that
+// refusal silently rather than half-way (docs/found/Q482.md records it).
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and
