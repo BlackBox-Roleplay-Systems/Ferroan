@@ -363,8 +363,19 @@ impl ExperienceCaps {
         // creator), which cannot fail, and a groups-service failure here
         // degrades to the empty group list the pin answers for an agent it
         // holds no powers for. Deviation 8 in `docs/found/Q643.md` records the
-        // difference.
-        let powers = self.groups.memberships(agent).await.unwrap_or_default();
+        // difference, and the log records which of the two this was: a failure
+        // says so rather than passing for an agent that really holds no groups.
+        let powers = self
+            .groups
+            .memberships(agent)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    "ferroan-region: the groups read for {agent} failed and this cap \
+                 answered as if the agent held no groups: {error}"
+                );
+                std::collections::BTreeMap::new()
+            });
         let groups: Vec<Uuid> = powers
             .iter()
             .filter(|(_, value)| *value & bit != 0)
@@ -485,8 +496,20 @@ impl ExperienceCaps {
         // powers for. Ferroan holds no such cache and reads the groups service,
         // so a failure here degrades to the false the pin answers for an agent
         // with no groups; the deviation is deviation 8 in
-        // `docs/found/Q643.md`.
-        let powers = self.groups.memberships(agent).await.unwrap_or_default();
+        // `docs/found/Q643.md`, and the log records which of the two this was
+        // rather than the false passing for an agent that really holds no
+        // groups.
+        let powers = self
+            .groups
+            .memberships(agent)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    "ferroan-region: the groups read for {agent} failed and this cap \
+                 answered as if the agent held no powers: {error}"
+                );
+                std::collections::BTreeMap::new()
+            });
         Ok(powers
             .get(&info.group_id)
             .is_some_and(|value| value & bit != 0))
@@ -1582,10 +1605,18 @@ mod tests {
         /// capture recorded for this one: the deviation is in the answer and
         /// not in the calls, so what is compared is still the pin's own output.
         Captured(&'static str),
-        /// What this module answers and posts, written out because no captured
-        /// row says it. The row measures a piece of the pin this crate does not
-        /// carry, and the literals are what make the difference fail rather than
-        /// pass silently if this module's own behaviour moves under it.
+        /// What this module answers and posts, written out because the capture
+        /// records the pin's answer for these rows and not this one's: the row
+        /// measures a piece of the pin this crate does not carry, and the
+        /// literals are what make the difference fail rather than pass silently
+        /// if this module's own behaviour moves under it. They are regression
+        /// guards on this module and not conformance proofs — no captured row
+        /// states what this module owes until the row that owns the missing
+        /// piece lands, and deriving them from a captured row that happens to
+        /// carry the same bytes would claim an equivalence the fixture does not
+        /// establish. Two of the three do coincide that way:
+        /// `admin powers without presence` with `admin owned only`, and
+        /// `is-admin powers without presence` with `is-admin power holder`.
         Written {
             body: &'static str,
             forms: &'static [&'static str],
