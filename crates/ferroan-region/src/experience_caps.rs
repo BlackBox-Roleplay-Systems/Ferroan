@@ -1198,11 +1198,11 @@ mod tests {
         assert_eq!(parse_i32("2147483647"), Some(i32::MAX));
         assert_eq!(parse_i32("-2147483648"), Some(i32::MIN));
         // The trailing NUL .NET takes, and the order it takes it in: a NUL
-        // before whitespace, or whitespace before a leading NUL, refuses.
+        // that is not last refuses, and so does a NUL in front of the digits.
         assert_eq!(parse_i32("3\0"), Some(3));
         assert_eq!(parse_i32("3 \0"), Some(3));
         assert_eq!(parse_i32("3\0 "), None);
-        assert_eq!(parse_i32("\03"), None);
+        assert_eq!(parse_i32("\u{0}3"), None);
         // Whitespace outside the six, which `str::trim()` would strip.
         assert_eq!(parse_i32("3\u{0085}"), None);
         assert_eq!(parse_i32("\u{00a0}3"), None);
