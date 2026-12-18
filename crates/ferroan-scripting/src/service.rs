@@ -64,7 +64,9 @@ use std::sync::Arc;
 use ferroan_diag::{Kind, drop_bound};
 use uuid::Uuid;
 
-use crate::lane::{LaneAnswer, LaneArg, LaneBody, LaneFault, LaneKind, LaneOutcome, LaneRegistration};
+use crate::lane::{
+    LaneAnswer, LaneArg, LaneBody, LaneFault, LaneKind, LaneOutcome, LaneRegistration,
+};
 use crate::part_facts::{PartFacts, PartFactsAsk};
 
 /// The bytes the four texts of one posted `email` event may carry together
@@ -422,11 +424,17 @@ fn targeted_units(subject: &[u8], message: &[u8]) -> usize {
 /// `ferroan_lane_call`). A wire that does not carry them is a wiring bug no
 /// running script can reach, and it is reported as the lane's own fault rather
 /// than guessed at, as `two_strings` reports `llGetNextEmail`'s.
-fn send_strings<'a>(
-    args: &'a [LaneArg],
-    function: &str,
-) -> Result<(&'a [u8], &'a [u8], &'a [u8]), LaneFault> {
-    let [LaneArg::String(first), LaneArg::String(second), LaneArg::String(third)] = args else {
+/// One send call's three texts in the order the pin reads them: address,
+/// subject and message (`LSLSystemAPI.cs` 15432-15450, 21574-21612).
+type SendTexts<'a> = (&'a [u8], &'a [u8], &'a [u8]);
+
+fn send_strings<'a>(args: &'a [LaneArg], function: &str) -> Result<SendTexts<'a>, LaneFault> {
+    let [
+        LaneArg::String(first),
+        LaneArg::String(second),
+        LaneArg::String(third),
+    ] = args
+    else {
         return Err(LaneFault {
             message: format!("{function}'s wire does not carry three string arguments"),
         });
@@ -540,23 +548,31 @@ pub(crate) fn targeted_email_body(
         // its second a string, and the three-argument form's is too, so the
         // arity is the only thing that tells them apart.
         let delay = match args {
-            [LaneArg::Int(target), LaneArg::String(subject), LaneArg::String(message)] => {
-                three_arg_targeted(door.as_ref(), ask.as_ref(), host, *target, subject, message)
-            }
+            [
+                LaneArg::Int(target),
+                LaneArg::String(subject),
+                LaneArg::String(message),
+            ] => three_arg_targeted(door.as_ref(), ask.as_ref(), host, *target, subject, message),
             [
                 LaneArg::Int(target_type),
                 LaneArg::String(address),
                 LaneArg::String(subject),
                 LaneArg::String(message),
-            ] => {
-                four_arg_targeted(door.as_ref(), ask.as_ref(), host, *target_type, address, subject, message)
-            }
+            ] => four_arg_targeted(
+                door.as_ref(),
+                ask.as_ref(),
+                host,
+                *target_type,
+                address,
+                subject,
+                message,
+            ),
             _ => {
                 return Err(LaneFault {
                     message: "llTargetedEmail's wire carries neither of its two declared \
                               arities"
                         .to_owned(),
-                })
+                });
             }
         };
         Ok(LaneOutcome {
@@ -935,7 +951,10 @@ mod tests {
         }
 
         fn asked_accounts(&self) -> Vec<Uuid> {
-            self.accounts.lock().unwrap_or_else(|p| p.into_inner()).clone()
+            self.accounts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
         }
     }
 
@@ -1013,12 +1032,11 @@ mod tests {
         let door = SendDoor::new(true);
         let ask: Arc<dyn PartFactsAsk> = Arc::new(FixedAsk(Some(facts())));
         let outcome = run(
-            &email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::clone(&ask))),
-            &[
-                text("sender@example.invalid"),
-                text("sub"),
-                text("body"),
-            ],
+            &email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::clone(&ask)),
+            ),
+            &[text("sender@example.invalid"), text("sub"), text("body")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS, "15446-15449");
         assert_eq!(outcome.value, LaneAnswer::Void);
@@ -1048,15 +1066,24 @@ mod tests {
     fn ll_email_sleeps_twenty_seconds_with_no_module_and_with_no_frame() {
         let no_module = SendDoor::new(false);
         let outcome = run(
-            &email_body(Arc::clone(&no_module) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
+            &email_body(
+                Arc::clone(&no_module) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
             &[text("a@example.invalid"), text("s"), text("b")],
         );
-        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS, "the finally sleeps either way");
+        assert_eq!(
+            outcome.delay_ms, EMAIL_SLEEP_MS,
+            "the finally sleeps either way"
+        );
         assert!(no_module.taken().is_empty(), "15438-15439 sends nothing");
 
         let gone = SendDoor::new(true);
         let outcome = run(
-            &email_body(Arc::clone(&gone) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(None)))),
+            &email_body(
+                Arc::clone(&gone) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(None))),
+            ),
             &[text("a@example.invalid"), text("s"), text("b")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
@@ -1071,9 +1098,10 @@ mod tests {
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
         assert!(seatless.taken().is_empty());
 
-        let fault = email_body(SendDoor::new(true) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts())))))(
-            &[text("only-one")],
-        );
+        let fault = email_body(
+            SendDoor::new(true) as Arc<dyn ServiceDoor>,
+            Some(Arc::new(FixedAsk(Some(facts())))),
+        )(&[text("only-one")]);
         assert!(fault.is_err(), "a wire that is not three strings faults");
     }
 
@@ -1083,13 +1111,19 @@ mod tests {
     fn the_three_argument_form_mails_the_object_owner() {
         let door = SendDoor::new(true);
         let outcome = run(
-            &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
             &[LaneArg::Int(2), text("sub"), text("msg")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
         let sends = door.taken();
         assert_eq!(sends.len(), 1);
-        assert_eq!(sends[0].address, b"recipient@example.invalid", "21599, 21602");
+        assert_eq!(
+            sends[0].address, b"recipient@example.invalid",
+            "21599, 21602"
+        );
         assert_eq!(
             sends[0].owner_id,
             facts().group_owner,
@@ -1110,7 +1144,10 @@ mod tests {
         group_owned.group_id = group_owned.group_owner;
         let door = SendDoor::new(true);
         let outcome = run(
-            &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(group_owned))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(group_owned)))),
+            ),
             &[LaneArg::Int(2), text("s"), text("m")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
@@ -1122,18 +1159,27 @@ mod tests {
         other.item_creator = Uuid::from_u128(0x370_0009);
         let door = SendDoor::new(true);
         let outcome = run(
-            &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(other))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(other)))),
+            ),
             &[LaneArg::Int(1), text("s"), text("m")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
-        assert!(door.taken().is_empty(), "21593 is upstream's creator-spam guard");
+        assert!(
+            door.taken().is_empty(),
+            "21593 is upstream's creator-spam guard"
+        );
 
         // Target 1 with no item at all is the same return.
         let mut no_item = facts();
         no_item.item_present = false;
         let door = SendDoor::new(true);
         run(
-            &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(no_item))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(no_item)))),
+            ),
             &[LaneArg::Int(1), text("s"), text("m")],
         );
         assert!(door.taken().is_empty(), "item == null (21593)");
@@ -1142,12 +1188,18 @@ mod tests {
         let door = SendDoor::new(true);
         for target in [0, 3, -1] {
             let outcome = run(
-                &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
+                &targeted_email_body(
+                    Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                    Some(Arc::new(FixedAsk(Some(facts())))),
+                ),
                 &[LaneArg::Int(target), text("s"), text("m")],
             );
             assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS, "target {target}");
         }
-        assert!(door.taken().is_empty(), "21596 returns for every other target");
+        assert!(
+            door.taken().is_empty(),
+            "21596 returns for every other target"
+        );
 
         // An account with no email, which `SendDoor`'s fixed account cannot be:
         // the miss is proved through a door that answers none, the same `None`
@@ -1184,7 +1236,10 @@ mod tests {
         // 4096 units exactly: the cap is `> 4096`, so this one sends.
         let at_cap = "a".repeat(4096);
         let outcome = run(
-            &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
             &[LaneArg::Int(2), text(&at_cap), text("")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
@@ -1199,7 +1254,10 @@ mod tests {
             }
         }
         let outcome = run(
-            &targeted_email_body(Arc::clone(&over) as Arc<dyn ServiceDoor>, Some(Arc::new(CountingAsk))),
+            &targeted_email_body(
+                Arc::clone(&over) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(CountingAsk)),
+            ),
             &[LaneArg::Int(2), text(&"a".repeat(4097)), text("")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS, "21608-21610");
@@ -1208,12 +1266,11 @@ mod tests {
         // An astral character counts as two units, the way `string.Length` does.
         let wide = SendDoor::new(true);
         let outcome = run(
-            &targeted_email_body(Arc::clone(&wide) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
-            &[
-                LaneArg::Int(2),
-                text(&"a".repeat(4095)),
-                text("\u{1f600}"),
-            ],
+            &targeted_email_body(
+                Arc::clone(&wide) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
+            &[LaneArg::Int(2), text(&"a".repeat(4095)), text("\u{1f600}")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
         assert!(
@@ -1229,7 +1286,10 @@ mod tests {
     fn the_four_argument_form_doubles_the_sleep_for_type_two() {
         let door = SendDoor::new(true);
         let outcome = run(
-            &targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
             &[
                 LaneArg::Int(2),
                 text("external@example.invalid"),
@@ -1253,7 +1313,10 @@ mod tests {
         for target_type in [0, 1, 3] {
             let stub = SendDoor::new(true);
             let outcome = run(
-                &targeted_email_body(Arc::clone(&stub) as Arc<dyn ServiceDoor>, Some(Arc::new(FixedAsk(Some(facts()))))),
+                &targeted_email_body(
+                    Arc::clone(&stub) as Arc<dyn ServiceDoor>,
+                    Some(Arc::new(FixedAsk(Some(facts())))),
+                ),
                 &[
                     LaneArg::Int(target_type),
                     text("external@example.invalid"),
@@ -1309,14 +1372,7 @@ mod tests {
         let body = targeted_email_body(door, Some(Arc::new(FixedAsk(Some(facts())))));
         let two = body(&[LaneArg::Int(2), text("s")]);
         assert!(two.is_err(), "neither arity");
-        let five = body(&[
-            LaneArg::Int(2),
-            text("a"),
-            text("b"),
-            text("c"),
-            text("d"),
-        ]);
+        let five = body(&[LaneArg::Int(2), text("a"), text("b"), text("c"), text("d")]);
         assert!(five.is_err(), "and not three of them");
     }
-
 }

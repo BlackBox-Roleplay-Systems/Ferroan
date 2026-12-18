@@ -164,5 +164,4 @@ mod tests {
         assert!(!facts.item_present);
         assert_eq!(facts.item_creator, Uuid::nil());
     }
-
 }

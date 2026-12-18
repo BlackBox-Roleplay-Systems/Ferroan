@@ -210,28 +210,28 @@ impl ServiceDoor for ScriptServiceDoor {
         .unwrap_or_default();
         let local: BTreeSet<Uuid> = facts.local.iter().copied().collect();
         let stamp = now();
-        match lock(email).send(SendRequest {
-            object_id: request.object_id,
-            owner_id: request.owner_id,
-            address: &address,
-            subject: &subject,
-            body: &body,
-            name: &facts.name,
-            position: &facts.position,
-            region: &facts.region,
-            present: facts.present,
-            now: stamp,
-            unix_time,
-            local: &local,
-        }) {
-            // The module's own refusal under one of its caps reports on that
-            // cap's limit id and sends nothing, which is the pin's `SendEmail`
-            // returning after it logs the same refusal (`EmailModule.cs`
-            // 379-382, 415-419, 421-425): neither is observable to a script
-            // beyond the sleep its caller's `finally` carries.
-            Ok(outcome) => Some(outcome),
-            Err(_) => None,
-        }
+        // The module's own refusal under one of its caps reports on that cap's
+        // limit id and sends nothing, which is the pin's `SendEmail` returning
+        // after it logs the same refusal (`EmailModule.cs` 379-382,
+        // 415-419, 421-425): neither is observable to a script beyond the
+        // sleep its caller's `finally` carries, so the refusal reads as the
+        // pin's `emailModule?.SendEmail` no-op and the error text goes with it.
+        lock(email)
+            .send(SendRequest {
+                object_id: request.object_id,
+                owner_id: request.owner_id,
+                address: &address,
+                subject: &subject,
+                body: &body,
+                name: &facts.name,
+                position: &facts.position,
+                region: &facts.region,
+                present: facts.present,
+                now: stamp,
+                unix_time,
+                local: &local,
+            })
+            .ok()
     }
 }
 

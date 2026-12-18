@@ -156,10 +156,10 @@ use crate::lane::{
     LaneRegistration, LaneStats, parse_request,
 };
 use crate::ossl_gate::{CallContext, GateFacts, NoWorld, OsslError, OsslGate, ThreatLevel};
+use crate::part_facts::PartFactsAsk;
 use crate::routing::{Refusal, RezRouting, StartRouting, refuse_yengine_only_if};
 use crate::runtime::SharedRuntime;
 use crate::scene::{SceneBridge, SceneOwner, SessionId, drive_context};
-use crate::part_facts::PartFactsAsk;
 use crate::service::{
     ServiceDoorSource, ServiceHost, ServiceMail, admit_email_post, email_next_body,
     email_registrations, no_services_door,
@@ -6142,10 +6142,9 @@ fn script_main(
                             // (D-Q370), so a start with no ask boxes the bodies
                             // with `None` and they answer the pin's
                             // `World == null`.
-                            for (function, registration) in email_registrations(
-                                door.clone(),
-                                part_facts_ask.clone(),
-                            ) {
+                            for (function, registration) in
+                                email_registrations(door.clone(), part_facts_ask.clone())
+                            {
                                 lane.register_for(item, function, registration);
                             }
                             // The run-time mark goes in before the first

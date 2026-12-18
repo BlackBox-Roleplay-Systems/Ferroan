@@ -140,16 +140,48 @@ use ferroan_scripting::scene_ids::{
     SCENE_WHISPER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, DetectVars, EngineLayout, EngineThrottles, ExecError, HostSay,
-    ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
+    CallContext,
+    DataserverPost,
+    DetectVars,
+    EngineLayout,
+    EngineThrottles,
+    ExecError,
+    HostSay,
+    ItemFacts,
+    LinkMessagePost,
+    ListValue,
+    NoWorld,
+    OsslError,
+    OsslGate,
+    POST_DATASERVER_BYTES,
+    POST_LINK_TEXT_BYTES,
     // Aliased: `crate::stored_scene::PartFacts` is the store's own four-field
     // part view and is imported below under its own name (Q370's email facts
     // are a different struct crossing the request channel).
-    PartFacts as EmailPartFacts, POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock,
-    RegionSink, RemoteDataPost, RezError,
-    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
-    lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
+    PartFacts as EmailPartFacts,
+    RegionClock,
+    RegionSink,
+    RemoteDataPost,
+    RezError,
+    RezRouting,
+    SceneAnswer,
+    SceneBridge,
+    SceneCall,
+    SceneOwner,
+    SceneValue,
+    ScriptThread,
+    SharedRuntime,
+    ThreatLevel,
+    WallNow,
+    WallclockZone,
+    ZoneLookup,
+    date_text,
+    gmt_seconds,
+    lookup_zone,
+    parse_openmetaverse_uuid,
+    timestamp_text,
+    unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -9673,11 +9705,7 @@ fn answer(
                 grid: scene.sim_grid.clone(),
             }));
         }
-        Request::PartFacts {
-            prim,
-            item,
-            reply,
-        } => {
+        Request::PartFacts { prim, item, reply } => {
             // Q370: the prim facts the email family's lane bodies read, on the
             // Q460 pattern — the pin's `EmailModule.SendEmail` resolves them
             // from `m_Scenes` inside the call (`EmailModule.cs` 316-360, 424-425
@@ -22690,9 +22718,7 @@ impl Scene {
             name: part.name.clone(),
             position: format!(
                 "({}, {}, {})",
-                position[0] as i32,
-                position[1] as i32,
-                position[2] as i32
+                position[0] as i32, position[1] as i32, position[2] as i32
             ),
             region: format!(
                 "{} ({}, {})",
