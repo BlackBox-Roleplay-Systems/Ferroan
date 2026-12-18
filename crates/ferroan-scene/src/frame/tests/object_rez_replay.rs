@@ -1039,16 +1039,8 @@ fn the_object_rez_recording_is_what_the_row_names() {
             .iter()
             .map(|cast| cast.prim.to_string())
             .collect();
-        let held = prims.len();
         prims.sort();
         prims.dedup();
-        assert!(
-            !prims.is_empty() && prims.len() <= held,
-            "the {} section's {} prims are not its {} scripts'",
-            section.name,
-            prims.len(),
-            held
-        );
         for (owner, prim) in &parts {
             if *owner == section.name {
                 continue;
@@ -1060,6 +1052,61 @@ fn the_object_rez_recording_is_what_the_row_names() {
                 owner
             );
         }
+        // The grouping the replay declares for this section, checked against the
+        // shape its name carries: `sibling`'s two prims are the one linkset the
+        // oracle linked, its root the prim the post names, and every other
+        // section's prims are separate objects of one part each. The prims the
+        // groups carry are then the recording's own, once each — a section
+        // grouped wrong, a prim dropped or a foreign one carried answers here
+        // rather than in a replay whose post went to a prim the recording never
+        // named.
+        let groups = objrez_groups(section);
+        let want = if section.name == "sibling" {
+            1
+        } else {
+            prims.len()
+        };
+        assert_eq!(
+            groups.len(),
+            want,
+            "the {} section's {} distinct prims built {} groups and the replay knows {}",
+            section.name,
+            prims.len(),
+            groups.len(),
+            want
+        );
+        if section.name == "sibling" {
+            assert_eq!(
+                groups
+                    .first()
+                    .and_then(|group| group.parts.first())
+                    .map(|part| part.uuid),
+                Some(section.posted_prim()),
+                "the {} section's linkset root is not the prim the post names",
+                section.name
+            );
+        }
+        let mut carried: Vec<String> = Vec::new();
+        for group in &groups {
+            for part in &group.parts {
+                assert!(
+                    prims.contains(&part.uuid.to_string()),
+                    "the {} section's group holds {}, a prim the recording names no script in",
+                    section.name,
+                    part.uuid
+                );
+                carried.push(part.uuid.to_string());
+            }
+        }
+        carried.sort();
+        carried.dedup();
+        assert_eq!(
+            carried,
+            prims,
+            "the {} section's {} groups carry these prims and the recording names these",
+            section.name,
+            groups.len()
+        );
     }
     // The two shapes the row's reach is about, on the recording's side: one prim
     // holding three scripts, and two prims each holding one.
