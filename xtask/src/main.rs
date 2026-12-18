@@ -234,6 +234,17 @@
 //! Nerdbank.GitVersioning, which `tools/terrain-image-oracle/README.md` says
 //! how to arrange. It does not start the live harness.
 //!
+//! `terrain-terragen generate` and `verify` rebuild the terrain Terragen
+//! oracle at the pin (P5.18p, Q732). It calls the pinned `Terragen` loader
+//! over eleven hand-built `.ter` bodies and over the bytes the pin's own saver
+//! wrote, and `TerrainModule.LoadFromStream` / `SaveToStream` over the same,
+//! and records what each answered: the channel a load returned and its
+//! digest and cells, the exact bytes a save wrote, the shorts the tie map's
+//! half-integer elevations landed on, and the exception every refusal threw.
+//! The eleven bodies under `fixtures/terrain-terragen/` that are inputs are
+//! committed and read in both modes, so a fixture cannot be regenerated
+//! against bytes the run invented. It does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -403,6 +414,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
        cargo xtask viewer-cache verify
+       cargo xtask xfer-upload generate
+       cargo xtask xfer-upload verify
        cargo xtask script-engine generate
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
@@ -498,6 +511,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask terrain-image generate|verify   (terrain JPEG and TIFF loaders, Q730)
+       cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore inertia
@@ -537,6 +551,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask dwell generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask parcel-media generate|verify
        cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
        cargo xtask access-list generate|verify
@@ -729,6 +744,12 @@ fn main() -> ExitCode {
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
         }
+        ["parcel-media", "generate"] => {
+            access_oracle::run("parcel-media", "ParcelMediaOracle", true)
+        }
+        ["parcel-media", "verify"] => {
+            access_oracle::run("parcel-media", "ParcelMediaOracle", false)
+        }
         ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
         ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
@@ -907,6 +928,18 @@ fn main() -> ExitCode {
             "viewer-cache",
             "ViewerCacheOracle.csproj",
             &repo_root().join("fixtures/viewer-cache"),
+            "verify",
+        ),
+        ["xfer-upload", "generate"] => fixture_oracle::run(
+            "xfer-upload",
+            "XferUploadOracle.csproj",
+            &repo_root().join("fixtures/xfer-upload"),
+            "generate",
+        ),
+        ["xfer-upload", "verify"] => fixture_oracle::run(
+            "xfer-upload",
+            "XferUploadOracle.csproj",
+            &repo_root().join("fixtures/xfer-upload"),
             "verify",
         ),
         ["script-engine", "generate"] => fixture_oracle::run(
@@ -1112,6 +1145,12 @@ fn main() -> ExitCode {
         }
         ["terrain-image", "verify"] => {
             access_oracle::run("terrain-image", "TerrainImageOracle", false)
+        }
+        ["terrain-terragen", "generate"] => {
+            access_oracle::run("terrain-terragen", "TerrainTerragenOracle", true)
+        }
+        ["terrain-terragen", "verify"] => {
+            access_oracle::run("terrain-terragen", "TerrainTerragenOracle", false)
         }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),

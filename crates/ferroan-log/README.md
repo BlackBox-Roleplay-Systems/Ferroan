@@ -2,7 +2,7 @@
 
 Logging hooks for `ferroan-region` and `ferroan-robust`.
 
-Stdout and stderr are always on, so a container's logging driver can take them as they are. `LOGDIR` adds a UTC daily file. `LogFormat = json` writes one JSON object per line. `[Monitoring] OtlpEndpoint` exports OTLP/HTTP JSON. `[Network] ConsoleUser` turns on Tranquillity's remote console. Nothing is exported, and the console is not served, unless those settings are present.
+Stdout and stderr are always on, so a container's logging driver can take them as they are. `LOGDIR` adds a UTC daily file. `LogFormat = json` writes one JSON object per line. `[Monitoring] OtlpEndpoint` exports OTLP/HTTP JSON. `[Network] ConsoleUser` turns on Tranquillity's remote console. Nothing is exported, and the console is not served, unless those settings are present. A registered command's answer becomes a scrollback line only when it is not empty, because the pin's own handlers are free to print nothing and the estate setters do (`EstateManagementCommands.cs` 89–243 at Pin10 `7dbaf74dd6`, Q727): a blank row for each would be text the reference does not write.
 
 Warning and error lines, redacted, also go into the recent-event ring of [`ferroan-diag`](../ferroan-diag/README.md); limit hits and handled errors are written there by that crate.
 

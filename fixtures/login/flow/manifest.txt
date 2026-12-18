@@ -60,6 +60,21 @@ The oversized welcome body is recorded as its byte length and its digest,
 not as a megabyte of text: a message over 256 characters is carried as that
 prefix with welcome_truncated true beside its byte length and digest.
 
+destination.json is the destination decision, recorded beside the
+admissions and not through a Login reply, because the launch that
+consumes it is past the admission's boundary and the reply is a later
+row's. The oracle drives the pin's private FindDestination by reflection
+over each case's start and records the destination, where, position,
+lookAt and flags the method answered, beside the call sequence it made.
+Every region row the grid stub answers carries a loopback internal
+endpoint that no recording carries: 618-620's debug line evaluates
+destination.ExternalEndPoint, whose getter reads
+m_internalEndPoint.Port before Util.getEndPoint can return null for a
+blank host, so a row with the default constructor's null endpoint throws
+a NullReferenceException there and the case answers InternalError before
+the launch. The endpoint keeps the stub robust to that line; it is not a
+recorded member.
+
 A loopback port is replaced by the token <port> wherever one appears. The
 operating system hands the listener its port out and it differs on every run,
 so it is host-local metadata in a byte-compared fixture the way
