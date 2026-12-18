@@ -1,0 +1,5 @@
+# `iar.object-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `iar.object-bytes` | 64 MiB | `crates/ferroan-scene/src/iar/load.rs` | hard | no | One `assets/` member whose path ends `_object.xml` in an IAR load — the one extension `LoadAsset` (496–567) sends into `SceneObjectSerializer.ModifySerializedObject` (536–557), which decodes the body, parses it into a full scene-object tree, rewrites every part's and task item's owner and creator and reserializes it. The other twenty-one known extensions are inert path analysis and keep no body, so they stay under `iar.member-bytes` alone. The pin caps nothing and `iar.member-bytes` allows 1536 MiB, which is far above an object XML. 64 MiB is the `oar.object-bytes` figure, the same member class on the other archive. Ferroan refuses on the declared size before the body is read, as `iar.item-bytes` does; a negative size is left for the read, which reports the pin's count text. |

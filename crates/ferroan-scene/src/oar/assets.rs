@@ -62,6 +62,15 @@
 //! processing instruction with an empty target, and nesting past
 //! `oar.xml-depth` store nothing. Each distinct namespace URI is kept once,
 //! and the names on one element are a set.
+//!
+//! [`read_object_asset`] and [`write_object_asset`] are the two halves of
+//! `ModifySerializedObject` with the modifier left out, because the IAR load
+//! reaches the same function through the same two readers and only the
+//! modifier it hands differs: `InventoryArchiveReadRequest.cs` 536 rewrites
+//! every part's and task item's owner to the loading user and its creator from
+//! the map `LoadItem` 482 kept, and leaves the group, the last owner and the
+//! script state alone. This module's route reports `oar.xml-depth` under `oar`
+//! and the IAR load's reports `iar.xml-depth` under `iar`.
 
 use ferroan_diag::{Kind, OAR_XML_DEPTH};
 use std::collections::{HashMap, HashSet};
@@ -73,6 +82,7 @@ use uuid::Uuid;
 use super::tar::TYPE_DIRECTORY;
 use super::{OarSource, SimulatorRegion, load_oar_with};
 use crate::oar_owners::{OwnerLookups, OwnerResolver};
+use crate::objects::ObjectGroup;
 
 const ASSETS_PATH: &str = "assets/";
 const BATCH: usize = 32;
@@ -214,20 +224,72 @@ where
     load
 }
 
-/// `ModifySerializedObject` for one object asset. `None` means the upload
-/// fails and nothing is stored.
-pub async fn rewrite_object_asset<L: OwnerLookups>(
-    resolver: &mut OwnerResolver<L>,
-    data: &[u8],
-) -> Option<Vec<u8>> {
-    let xml = crate::xml::sanitize_object_xml(&bytes_to_string(data));
+/// The depth bound the tail reader reports, under one archive's own id and
+/// route. The OAR load's object assets report `oar.xml-depth` under `oar`;
+/// the IAR load's `_object.xml` members reach the same reader through the
+/// same `ModifySerializedObject` and report `iar.xml-depth` under `iar`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct XmlRoute {
+    pub depth_id: &'static str,
+    pub route: &'static str,
+}
+
+/// The OAR load's route.
+pub(crate) const OAR_XML_ROUTE: XmlRoute = XmlRoute {
+    depth_id: OAR_XML_DEPTH,
+    route: "oar",
+};
+
+/// One object asset read by `ModifySerializedObject`'s first half: the groups
+/// its modifier sees, in the order it sees them, and the format its second
+/// half writes them back in. The pin's `sceneObjects` list and its `coa`
+/// variable sit between the two halves.
+#[derive(Clone, Debug)]
+pub(crate) struct ParsedObject {
+    pub(crate) groups: Vec<ObjectGroup>,
+    coalesced: bool,
+}
+
+/// Why `ModifySerializedObject`'s first half stopped. The pin has exactly two
+/// aborts and each names its own line, so a caller that logs does so with the
+/// reason; the OAR load stores nothing on either and logs neither.
+#[derive(Debug)]
+pub(crate) enum ObjectRead {
+    /// The document was read and its groups are ready for the modifier.
+    Parsed(ParsedObject),
+    /// `TryFromXml` accepted the document and it held zero components
+    /// (`SceneObjectSerializer.cs` 392–396).
+    EmptyCoalesced,
+    /// Neither reader could finish the document (400–413): `TryFromXml` was
+    /// false and `FromOriginalXmlFormat` answered null, which for that method
+    /// happens only through the catch at 63–72.
+    Unreadable,
+}
+
+/// `Utils.BytesToString` then `ExternalRepresentationUtils.SanitizeXml`: the
+/// text both object readers see. `ModifySerializedObject` sanitizes at 387 and
+/// `FromOriginalXmlFormat` again at 58, and the second pass is idempotent, so
+/// one reading serves both and the IAR load's failure log names the same text.
+pub(crate) fn sanitized_object_text(data: &[u8]) -> String {
+    crate::xml::sanitize_object_xml(&bytes_to_string(data))
+}
+
+/// `ModifySerializedObject` up to the modifier: the sanitizer, the two NUL
+/// checks, the root's end, the tail classification and the chosen format's
+/// reader.
+pub(crate) fn read_object_asset(data: &[u8], limits: XmlRoute) -> ObjectRead {
+    let xml = sanitized_object_text(data);
     // Pin9 `CheckCharacters` throws on U+0000 while the reader is still inside
     // the root. That fails before either format is chosen.
     if nul_before_root_end(&xml) {
-        return None;
+        return ObjectRead::Unreadable;
     }
-    let root_at = root_end(xml.as_bytes())?;
-    let tail = xml.get(root_at..)?;
+    let Some(root_at) = root_end(xml.as_bytes()) else {
+        return ObjectRead::Unreadable;
+    };
+    let Some(tail) = xml.get(root_at..) else {
+        return ObjectRead::Unreadable;
+    };
     // `ModifySerializedObject` stores the coalesced rewrite only when
     // `TryFromXml` accepts the document. `LoadXml` accepts whitespace, a
     // comment, a processing instruction whose target is not `xml`, and a NUL
@@ -236,7 +298,7 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     // with an empty target, the literal `]]>` in element text, a default
     // namespace of `http://www.w3.org/2000/xmlns/`, or an element the
     // fragment reader cannot finish fails both readers, so nothing is
-    // stored. Nesting past `oar.xml-depth` is refused before the reader
+    // stored. Nesting past the route's depth id is refused before the reader
     // descends. Namespace values are expanded before the `xmlns:xml` check,
     // the reserved-namespace check and the duplicate-name check. A child
     // with no prefix declarations reuses the inherited prefix scope. Any
@@ -244,25 +306,58 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     // and `FromOriginalXmlFormat` then stores the first group when its
     // fragment reader can finish, including a top-level CDATA section. A NUL
     // after whitespace fails that reader too.
-    let tail_kind = classify_tail(tail);
+    let tail_kind = classify_tail(tail, limits);
     if root_is_coalesced(xml.as_bytes()) && matches!(tail_kind, Tail::Document) {
-        let slice = xml.get(..root_at)?;
-        let mut groups = crate::xml::from_coalesced_xml(slice)?;
+        let Some(slice) = xml.get(..root_at) else {
+            return ObjectRead::Unreadable;
+        };
+        let Some(groups) = crate::xml::from_coalesced_xml(slice) else {
+            return ObjectRead::Unreadable;
+        };
         if groups.is_empty() {
-            return None;
+            return ObjectRead::EmptyCoalesced;
         }
-        for group in &mut groups {
-            resolver.modify_scene_object(group).await;
-        }
-        let written = crate::xml::to_coalesced_xml(&groups)?;
-        return Some(string_to_bytes(&written));
+        return ObjectRead::Parsed(ParsedObject {
+            groups,
+            coalesced: true,
+        });
     }
     if matches!(tail_kind, Tail::Rejected) {
-        return None;
+        return ObjectRead::Unreadable;
     }
-    let mut group = crate::xml::first_stored_group(&xml)?;
-    resolver.modify_scene_object(&mut group).await;
-    Some(string_to_bytes(&crate::xml::to_original_xml(&group)))
+    let Some(group) = crate::xml::first_stored_group(&xml) else {
+        return ObjectRead::Unreadable;
+    };
+    ObjectRead::Parsed(ParsedObject {
+        groups: vec![group],
+        coalesced: false,
+    })
+}
+
+/// `ModifySerializedObject` after the modifier: the chosen format's writer.
+/// `None` means the upload fails and nothing is stored.
+pub(crate) fn write_object_asset(parsed: &ParsedObject) -> Option<Vec<u8>> {
+    if parsed.coalesced {
+        let written = crate::xml::to_coalesced_xml(&parsed.groups)?;
+        return Some(string_to_bytes(&written));
+    }
+    let group = parsed.groups.first()?;
+    Some(string_to_bytes(&crate::xml::to_original_xml(group)))
+}
+
+/// `ModifySerializedObject` for one object asset. `None` means the upload
+/// fails and nothing is stored.
+pub async fn rewrite_object_asset<L: OwnerLookups>(
+    resolver: &mut OwnerResolver<L>,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let ObjectRead::Parsed(mut parsed) = read_object_asset(data, OAR_XML_ROUTE) else {
+        return None;
+    };
+    for group in &mut parsed.groups {
+        resolver.modify_scene_object(group).await;
+    }
+    write_object_asset(&parsed)
 }
 
 struct Parsed {
@@ -461,7 +556,7 @@ enum Tail {
     Rejected,
 }
 
-fn classify_tail(tail: &str) -> Tail {
+fn classify_tail(tail: &str, limits: XmlRoute) -> Tail {
     let bytes = tail.as_bytes();
     let mut names = NsTable::new();
     let scope = xml_scope(&names);
@@ -504,7 +599,8 @@ fn classify_tail(tail: &str) -> Tail {
             continue;
         }
         if byte == b'<' {
-            let Some(next) = skip_well_formed_element(bytes, index, &scope, &mut names, 1) else {
+            let Some(next) = skip_well_formed_element(bytes, index, &scope, &mut names, 1, limits)
+            else {
                 return Tail::Rejected;
             };
             kind = Tail::Fragment;
@@ -683,14 +779,15 @@ fn skip_well_formed_element(
     scope: &PrefixScope<'_>,
     names: &mut NsTable,
     depth: usize,
+    limits: XmlRoute,
 ) -> Option<usize> {
     if depth > MAX_TAIL_DEPTH {
         ferroan_diag::refuse(
-            OAR_XML_DEPTH,
+            limits.depth_id,
             Kind::Hard,
             MAX_TAIL_DEPTH as u64,
             depth as u64,
-            "oar",
+            limits.route,
         );
         return None;
     }
@@ -735,7 +832,7 @@ fn skip_well_formed_element(
             return Some(next);
         }
         if bytes[index] == b'<' {
-            index = skip_well_formed_element(bytes, index, child_scope, names, depth + 1)?;
+            index = skip_well_formed_element(bytes, index, child_scope, names, depth + 1, limits)?;
             continue;
         }
         index = skip_char_data(bytes, index)?;
@@ -1236,6 +1333,14 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
     use std::path::Path;
+
+    /// The OAR route every tail case below classifies under. The local name
+    /// shadows the glob-imported one, so the cases keep their one-argument
+    /// calls; the IAR load's own route is reached through `parse_object_asset`
+    /// and exercised by the IAR replay.
+    fn classify_tail(tail: &str) -> Tail {
+        super::classify_tail(tail, OAR_XML_ROUTE)
+    }
 
     struct NoLookups;
 

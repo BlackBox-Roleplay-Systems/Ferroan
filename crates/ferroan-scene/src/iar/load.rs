@@ -49,14 +49,17 @@
 //!
 //! Q682 stores no asset body: `LoadAsset` runs as far as the path analysis and
 //! the counters, and a passing analysis counts as a restore because the pin's
-//! `Store` never fails. The object-asset creator rewrite behind
-//! `AssetType.Object` is Q686.
+//! `Store` never fails. Q686 carries the `AssetType.Object` branch: the
+//! `m_creatorIdForAssetId` map `LoadItem` 482 keeps, the rewrite
+//! `ModifySerializedObject` 536 applies to it, and the `Store` at 564. The
+//! other twenty-one known extensions still store nothing here — a row that
+//! owns them is not this one's — and still count as restores.
 
 use std::collections::{HashMap, HashSet};
 
 use ferroan_diag::{
-    IAR_CONTROL_BYTES, IAR_ITEM_BYTES, IAR_LINK_BYTES, IAR_LOAD_FOLDERS, IAR_LOAD_ITEMS, Kind,
-    refuse,
+    IAR_CONTROL_BYTES, IAR_ITEM_BYTES, IAR_LINK_BYTES, IAR_LOAD_FOLDERS, IAR_LOAD_ITEMS,
+    IAR_OBJECT_BYTES, Kind, refuse,
 };
 use flate2::read::MultiGzDecoder;
 use uuid::Uuid;
@@ -65,11 +68,13 @@ use super::items;
 use super::ospa::{self, OspaNotices};
 use super::path;
 use super::{
-    ASSET_TYPE_LINK, ASSETS_PATH, CONTROL_FILE_PATH, FOLDER_TYPE_MY_OUTFITS, FOLDER_TYPE_NONE,
-    FOLDER_TYPE_OUTFIT, INVENTORY_PATH, IarAccounts, IarFolder, IarInventory, IarItem, IarUser,
-    Level, LoadError, LoadedNode, MAX_CONTROL_BYTES, MAX_ITEM_BYTES, MAX_LINK_BYTES,
-    MAX_LOAD_FOLDERS, MAX_LOAD_ITEMS, NodeKind, Notice, ascii_decode, iar_caps,
+    ASSET_TYPE_LINK, ASSET_TYPE_OBJECT, ASSETS_PATH, CONTROL_FILE_PATH, FOLDER_TYPE_MY_OUTFITS,
+    FOLDER_TYPE_NONE, FOLDER_TYPE_OUTFIT, IAR_XML_ROUTE, INVENTORY_PATH, IarAccounts,
+    IarAssetStore, IarFolder, IarInventory, IarItem, IarStoredAsset, IarUser, Level, LoadError,
+    LoadedNode, MAX_CONTROL_BYTES, MAX_ITEM_BYTES, MAX_LINK_BYTES, MAX_LOAD_FOLDERS,
+    MAX_LOAD_ITEMS, MAX_OBJECT_BYTES, NodeKind, Notice, OBJECT_EXTENSION, ascii_decode, iar_caps,
 };
+use crate::oar::assets::{ObjectRead, read_object_asset, write_object_asset};
 
 /// `GZipStream`'s refusal of input whose magic is not a gzip header. Input
 /// shorter than two bytes reads as the end of the stream in the pin, so it
@@ -82,6 +87,20 @@ const MAX_MAJOR: i32 = 1;
 const NULL_REFERENCE: &str = "Object reference not set to an instance of an object.";
 /// The integer-overflow message `int.Parse` throws.
 const OVERFLOW: &str = "Value was either too large or too small for an Int32.";
+/// `AssetBase`'s second constructor argument (`InventoryArchiveReadRequest.cs`
+/// 561): every asset an IAR load stores carries the pin's literal.
+const STORE_NAME: &str = "From IAR";
+/// `AssetBase`'s fourth constructor argument, `UUID.Zero.ToString()`, which
+/// `AssetBase.cs` 106–124 keeps as `AssetMetadata.CreatorID`. It is not a
+/// local id and not the owner.
+const STORE_CREATOR: &str = "00000000-0000-0000-0000-000000000000";
+/// `Util.LogFailedXML` (4574–4590) cuts the document it names at this many
+/// characters and appends these three.
+const FAILED_XML_CHARS: usize = 250;
+const FAILED_XML_ELLIPSIS: &str = "...";
+/// What `Util.LogFailedXML` writes when the document carries a control
+/// character, in place of the cut text.
+const FAILED_XML_BINARY: &str = "Unprintable binary data";
 
 /// Everything one `Execute` accumulates: the pin's request fields.
 pub(super) struct State {
@@ -98,6 +117,12 @@ pub(super) struct State {
     inv_links: Vec<IarItem>,
     /// `m_invLinksFolders`.
     inv_links_folders: HashMap<Uuid, IarFolder>,
+    /// `m_creatorIdForAssetId` (119): the asset id to the creator id `LoadItem`
+    /// 482 resolved for it, keyed by the archive's own asset id. The pin caps
+    /// this nowhere; `iar.load-items` bounds the items that write it, so one
+    /// load keeps at most `MAX_LOAD_ITEMS` entries, and a second item over the
+    /// same key overwrites the first as the dictionary indexer does.
+    creator_ids: HashMap<Uuid, Uuid>,
     /// `m_successfulAssetRestores` and `m_failedAssetRestores`.
     pub assets_ok: u64,
     pub assets_failed: u64,
@@ -132,6 +157,7 @@ impl State {
             item_ids: HashMap::new(),
             inv_links: Vec::new(),
             inv_links_folders: HashMap::new(),
+            creator_ids: HashMap::new(),
             assets_ok: 0,
             assets_failed: 0,
             items_ok: 0,
@@ -169,6 +195,7 @@ pub(super) fn execute(
     state: &mut State,
     inventory: &mut impl IarInventory,
     accounts: &mut impl IarAccounts,
+    assets: &mut impl IarAssetStore,
     notices: &mut Vec<Notice>,
 ) -> Result<ExecuteOutcome, LoadError> {
     let candidates = path::find_user_folders_by_path(inventory, state.user.id, inv_path);
@@ -196,7 +223,7 @@ pub(super) fn execute(
         if p == CONTROL_FILE_PATH {
             load_control_file(&data, notices)?;
         } else if p.starts_with(ASSETS_PATH) {
-            load_asset_file(&p, notices, state)?;
+            load_asset_file(&p, &data, notices, state, assets)?;
         } else if p.starts_with(INVENTORY_PATH) {
             load_inventory_file(
                 &p, is_dir, &data, &root, state, inventory, accounts, notices,
@@ -214,12 +241,14 @@ pub(super) fn execute(
     Ok(ExecuteOutcome::Completed(state.items_ok))
 }
 
-/// The IAR per-class caps: `archive.xml` under `iar.control-bytes` and an
-/// `inventory/` member under `iar.item-bytes`, refused on the declared size
-/// before the body is read. A negative size is left for the read, which
-/// reports the pin's count text, as the OAR walk's `kept_limit` leaves it.
-/// Other paths, `assets/` included, carry no class cap: Q682 retains no
-/// asset body and the generic `iar.member-bytes` bounds every one.
+/// The IAR per-class caps: `archive.xml` under `iar.control-bytes`, an
+/// `inventory/` member under `iar.item-bytes` and an `_object.xml` asset
+/// member under `iar.object-bytes`, each refused on the declared size before
+/// the body is read. A negative size is left for the read, which reports the
+/// pin's count text, as the OAR walk's `kept_limit` leaves it. Other paths,
+/// and the `assets/` members whose extension is not `_object.xml`, carry no
+/// class cap: this load retains no body of theirs and the generic
+/// `iar.member-bytes` bounds every one.
 fn class_limit(path: &str, size: i32) -> Result<(), LoadError> {
     if size < 0 {
         return Ok(());
@@ -229,6 +258,8 @@ fn class_limit(path: &str, size: i32) -> Result<(), LoadError> {
         (IAR_CONTROL_BYTES, MAX_CONTROL_BYTES)
     } else if path.starts_with(INVENTORY_PATH) {
         (IAR_ITEM_BYTES, MAX_ITEM_BYTES)
+    } else if path.starts_with(ASSETS_PATH) && path.ends_with(OBJECT_EXTENSION) {
+        (IAR_OBJECT_BYTES, MAX_OBJECT_BYTES)
     } else {
         return Ok(());
     };
@@ -543,9 +574,16 @@ fn load_item(
 
     // The pin records the creator beside the item's asset id here
     // (`m_creatorIdForAssetId`, 482) for the `_object.xml` rewrite to read
-    // (534–549). Q682 stores no asset body and nothing reads that map, so
-    // the port does not carry it; Q686 (P5.69, TB164) owns it and the
-    // rewrite.
+    // (534–549). It runs after the OSPA resolution and the owner assignment
+    // above and before `AddItem`, so an item the service refuses still records
+    // its creator, and a link item never reaches it: the link branch above
+    // returns first, and a link's asset id is the linked item's old id and not
+    // an asset's. `CreatorIdAsUuid` (InventoryItemBase.cs 95–105) is this
+    // item's creator text read as a UUID, and the zero id where it is not one,
+    // so a recorded value can be the zero id while its key is present: the
+    // rewrite's guard at 534 and 548 is a key test and not a value test.
+    let creator = items::uuid_parsed(item.creator_id.as_deref().unwrap_or("")).unwrap_or_default();
+    state.creator_ids.insert(item.asset_id, creator);
     if state.item_adds >= MAX_LOAD_ITEMS {
         return Err(refuse_load(
             IAR_LOAD_ITEMS,
@@ -619,14 +657,49 @@ fn load_inventory_links(
 
 /// `LoadAssetFile`. The counters run exactly as the pin's do, including the
 /// `successful % 50` line that fires on the first failure, and
-/// `assets_loaded` is set even when the analysis failed.
-fn load_asset_file(p: &str, notices: &mut Vec<Notice>, state: &mut State) -> Result<(), LoadError> {
+/// `assets_loaded` is set even when the analysis failed. The store runs before
+/// the count, as `LoadAsset` 564 stores before `LoadAssetFile` 686 counts, and
+/// a store whose answer the pin discards is still a store.
+fn load_asset_file(
+    p: &str,
+    data: &[u8],
+    notices: &mut Vec<Notice>,
+    state: &mut State,
+    assets: &mut impl IarAssetStore,
+) -> Result<(), LoadError> {
     if !state.inventory_nodes_loaded {
         return Err(LoadError::new(format!(
             "The IAR you are trying to load does not list all {INVENTORY_PATH} before {ASSETS_PATH}.  Aborting load"
         )));
     }
-    if analyze_asset(p, notices) {
+    let mut stored = None;
+    let restored = match analyze_asset(p, notices) {
+        None => false,
+        // The pin stores these bodies unchanged and counts them as restores.
+        // Storing them is the row Q682's review deferred to the manager and no
+        // row owns, not this one's, so the member counts and nothing is
+        // stored: `LoadAsset` 558–564 builds the `AssetBase` for every type
+        // that passes the analysis, and this row carries the rewrite branch
+        // alone.
+        Some(analyzed) if !analyzed.object => true,
+        Some(analyzed) => match rewrite_iar_object(&analyzed, data, state, notices) {
+            Some(body) => {
+                stored = Some(IarStoredAsset {
+                    id: analyzed.id,
+                    name: STORE_NAME.to_owned(),
+                    creator_id: STORE_CREATOR.to_owned(),
+                    type_code: ASSET_TYPE_OBJECT,
+                    data: body,
+                });
+                true
+            }
+            None => false,
+        },
+    };
+    if let Some(asset) = stored {
+        assets.store(&asset);
+    }
+    if restored {
         state.assets_ok += 1;
     } else {
         state.assets_failed += 1;
@@ -644,15 +717,24 @@ fn load_asset_file(p: &str, notices: &mut Vec<Notice>, state: &mut State) -> Res
     Ok(())
 }
 
-/// `LoadAsset` up to the store. The extension table decides the type; the pin
-/// never maps an extension to `AssetType.Unknown`, so its unknown-type warning
-/// is dead code and is not carried. The `AssetType.Object` creator rewrite is
-/// Q686's; the analysis counts a passing asset as a restore because the pin's
-/// `Store` returns nothing that can fail.
-fn analyze_asset(p: &str, notices: &mut Vec<Notice>) -> bool {
+/// What `LoadAsset`'s path analysis answers: the asset's id and whether its
+/// extension is the one the rewrite takes.
+struct Analyzed {
+    id: Uuid,
+    object: bool,
+}
+
+/// `LoadAsset` up to the rewrite. The extension table decides the type; the
+/// pin never maps an extension to `AssetType.Unknown`, so its unknown-type
+/// warning at 525–529 is dead code and is not carried. A passing analysis
+/// counts as a restore because the pin's `Store` returns nothing the load
+/// reads.
+fn analyze_asset(p: &str, notices: &mut Vec<Notice>) -> Option<Analyzed> {
     let filename = &p[ASSETS_PATH.len()..];
     let separator = match filename.rfind('_') {
-        // `indx < 32` refuses a short uuid part, and no separator at all.
+        // `indx < 32` refuses a short uuid part, and no separator at all. A
+        // bare `assets/` directory member reaches here with an empty filename
+        // and fails this gate as a failed restore, as the pin's does.
         Some(index) if index >= 32 => index,
         _ => {
             notices.push(Notice::new(
@@ -661,7 +743,7 @@ fn analyze_asset(p: &str, notices: &mut Vec<Notice>) -> bool {
                     "[INVENTORY ARCHIVER]: Could not find extension information in asset path {p} since it's missing the separator _.  Skipping"
                 ),
             ));
-            return false;
+            return None;
         }
     };
     let extension = &filename[separator..];
@@ -672,13 +754,125 @@ fn analyze_asset(p: &str, notices: &mut Vec<Notice>) -> bool {
                 "[INVENTORY ARCHIVER]: Tried to dearchive data with path {p} with an unknown type extension {extension}"
             ),
         ));
-        return false;
+        return None;
     }
-    items::uuid_parses(&filename[..separator])
+    // `UUID.TryParse` at 522 answers false with no line, and the id it would
+    // have answered with is not used.
+    let id = items::uuid_parsed(&filename[..separator])?;
+    Some(Analyzed {
+        // `_object.xml` is the one key `EXTENSION_TO_ASSET_TYPE` gives
+        // `AssetType.Object` (ArchiveConstants.cs 141), so the extension is the
+        // type's test at 531 and the stored type is the constant beside it.
+        id,
+        object: extension == OBJECT_EXTENSION,
+    })
 }
 
-/// `EXTENSION_TO_ASSET_TYPE`'s keys. The values decide the stored type, which
-/// Q682 never stores; Q686 carries them with the rewrite.
+/// `InventoryArchiveReadRequest.cs` 531–557: the object asset's rewrite, and
+/// `None` is the pin's `return false` at 556, reached only after
+/// `ModifySerializedObject` answered null and logged which of its two aborts
+/// fired.
+///
+/// The modifier is the pin's lambda and nothing else. It sets every part's and
+/// every task item's owner to the loading user unconditionally, and a creator
+/// only where the map has the key and the carried `CreatorData` is null or
+/// empty. It does not touch the group, the last owner or the script state, and
+/// it calls no user-management service: the OAR load's modifier does all three,
+/// and the two are not the same rewrite.
+fn rewrite_iar_object(
+    analyzed: &Analyzed,
+    data: &[u8],
+    state: &State,
+    notices: &mut Vec<Notice>,
+) -> Option<Vec<u8>> {
+    let owner = state.user.id;
+    // `doCreatorID` (534) is one key test hoisted out of the part loop, and
+    // the part guard at 542 tests that hoisted flag; the item guard at 548
+    // tests each item's own asset id against the same map.
+    let asset_creator = state.creator_ids.get(&analyzed.id).copied();
+    let mut parsed = match read_object_asset(data, IAR_XML_ROUTE) {
+        ObjectRead::Parsed(parsed) => parsed,
+        ObjectRead::EmptyCoalesced => {
+            notices.push(Notice::warning(format!(
+                "[SERIALIZER]: Aborting load of coalesced object from asset {0} as it has zero loaded components",
+                analyzed.id
+            )));
+            return None;
+        }
+        ObjectRead::Unreadable => {
+            // `FromOriginalXmlFormat(string)`'s catch (63–72) logs its two
+            // lines and answers null, and `ModifySerializedObject` then logs
+            // the abort at 410. The order is the pin's.
+            notices.push(Notice::error(
+                "[SERIALIZER]: Deserialization of xml failed ",
+            ));
+            notices.push(Notice::error(log_failed_xml(
+                "[SERIALIZER]:",
+                &crate::oar::assets::sanitized_object_text(data),
+            )));
+            notices.push(Notice::warning(format!(
+                "[SERIALIZER]: Aborting load of object from asset {0} as deserialization failed",
+                analyzed.id
+            )));
+            return None;
+        }
+    };
+    for group in &mut parsed.groups {
+        for part in &mut group.parts {
+            part.owner_id = owner;
+            if let Some(creator) = asset_creator
+                && creator_is_null_or_empty(part.xml_creator_data.as_deref())
+            {
+                part.creator_id = creator.to_string();
+            }
+            for item in &mut part.items {
+                item.owner_id = owner;
+                if creator_is_null_or_empty(item.xml_creator_data.as_deref())
+                    && let Some(creator) = state.creator_ids.get(&item.asset_id).copied()
+                {
+                    item.creator_id = creator.to_string();
+                }
+            }
+        }
+    }
+    write_object_asset(&parsed)
+}
+
+/// `string.IsNullOrEmpty` on the C# `CreatorData` property, which the reader
+/// fills from the `<CreatorData>` element alone (`ProcessCreatorData` 639–642
+/// and `ProcessTICreatorData` 1233–1236) and which the rewrite never changes.
+/// Ferroan's reader keeps `None` for an element that is absent or empty
+/// (`xml_read.rs` 286 and 482), so `None` is the empty reading and a `Some("")`
+/// stays one too.
+fn creator_is_null_or_empty(text: Option<&str>) -> bool {
+    text.is_none_or(str::is_empty)
+}
+
+/// `Util.LogFailedXML` (4574–4590): the second line the pin logs beside its
+/// deserialization error, naming the document it could not read. The count is
+/// the whole text's character count, which the message calls bytes; the cut is
+/// 250 characters and is taken before the control-character test, so a control
+/// character past the cut does not replace the text; and one anywhere inside
+/// the cut replaces it whole.
+fn log_failed_xml(message: &str, xml: &str) -> String {
+    let length = xml.chars().count();
+    let shown = if length > FAILED_XML_CHARS {
+        let head: String = xml.chars().take(FAILED_XML_CHARS).collect();
+        format!("{head}{FAILED_XML_ELLIPSIS}")
+    } else {
+        xml.to_owned()
+    };
+    let shown = if shown.chars().any(|character| u32::from(character) < 0x20) {
+        FAILED_XML_BINARY.to_owned()
+    } else {
+        shown
+    };
+    format!("{message} Failed XML ({length} bytes) = {shown}")
+}
+
+/// `EXTENSION_TO_ASSET_TYPE`'s keys. The values decide the stored type; this
+/// row stores the `AssetType.Object` member alone and tests its extension
+/// directly, because that key is the only one the table gives the type.
 fn known_asset_extension(extension: &str) -> bool {
     matches!(
         extension,
@@ -715,7 +909,9 @@ fn refuse_load(id: &'static str, configured: u64, observed: u64) -> LoadError {
 #[cfg(test)]
 mod tests {
     use super::super::testrig::limit_hits;
-    use super::super::testrig::{CallRecord, LIMIT_TEST, RecordingInventory, TestAccounts};
+    use super::super::testrig::{
+        CallRecord, LIMIT_TEST, RecordingAssets, RecordingInventory, TestAccounts,
+    };
     use super::*;
     use flate2::write::GzEncoder;
     use std::io::Write;
@@ -819,6 +1015,7 @@ mod tests {
         let mut state = State::new(false, user.clone());
         let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
         let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
         let mut notices = Vec::new();
         let before = hits(ferroan_diag::IAR_PATH_BYTES);
         let error = execute(
@@ -827,6 +1024,7 @@ mod tests {
             &mut state,
             &mut inventory,
             &mut accounts,
+            &mut assets,
             &mut notices,
         )
         .unwrap_err();
@@ -849,6 +1047,7 @@ mod tests {
         state.folder_adds = MAX_LOAD_FOLDERS;
         let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
         let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
         let mut notices = Vec::new();
         let mut body = control_member();
         body.extend(dir_member(
@@ -861,6 +1060,7 @@ mod tests {
             &mut state,
             &mut inventory,
             &mut accounts,
+            &mut assets,
             &mut notices,
         )
         .unwrap_err();
@@ -883,6 +1083,7 @@ mod tests {
         state.item_adds = MAX_LOAD_ITEMS;
         let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
         let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
         let mut notices = Vec::new();
         let mut body = control_member();
         body.extend(member(
@@ -896,6 +1097,7 @@ mod tests {
             &mut state,
             &mut inventory,
             &mut accounts,
+            &mut assets,
             &mut notices,
         )
         .unwrap_err();
@@ -959,6 +1161,7 @@ mod tests {
             let mut state = State::new(false, user.clone());
             let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
             let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+            let mut assets = RecordingAssets::new();
             let mut notices = Vec::new();
             let block = header(path, octal_field(declared).as_bytes(), b'0');
             let archive = gzipped(&block);
@@ -969,6 +1172,7 @@ mod tests {
                 &mut state,
                 &mut inventory,
                 &mut accounts,
+                &mut assets,
                 &mut notices,
             )
             .unwrap_err();
@@ -994,6 +1198,7 @@ mod tests {
         state.link_bytes = MAX_LINK_BYTES - 8;
         let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
         let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
         let mut notices = Vec::new();
         let name = "x".repeat(32);
         let xml = format!(
@@ -1020,6 +1225,7 @@ mod tests {
             &mut state,
             &mut inventory,
             &mut accounts,
+            &mut assets,
             &mut notices,
         )
         .unwrap_err();
@@ -1043,6 +1249,7 @@ mod tests {
         let mut state = State::new(false, user.clone());
         let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
         let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
         let mut notices = Vec::new();
         let alpha = concat!(
             "<InventoryItem>",
@@ -1079,6 +1286,7 @@ mod tests {
             &mut state,
             &mut inventory,
             &mut accounts,
+            &mut assets,
             &mut notices,
         )
         .expect("the link charge refused the load");
@@ -1122,6 +1330,7 @@ mod tests {
             }],
             Vec::new(),
         );
+        let mut assets = RecordingAssets::new();
         let mut notices = Vec::new();
         let creator = format!("ospa:{}|n=First Last", "x|".repeat(4_095));
         let items = [("Thing", 1u32), ("Thing2", 2)];
@@ -1155,6 +1364,7 @@ mod tests {
             &mut state,
             &mut inventory,
             &mut accounts,
+            &mut assets,
             &mut notices,
         )
         .expect("the notice ceiling refused the load");

@@ -10,8 +10,11 @@
 //! pre-runs listed by the case run first, and only the tree they leave behind
 //! carries into the recorded run. Part B runs the request alone through
 //! `load_iar` against the recording stub and compares the service calls, the
-//! notices, and the loaded nodes; the pin recorded no asset stores, which is
-//! Q682's boundary.
+//! notices, the loaded nodes and the assets the pin stored. Q682 recorded no
+//! asset stores and asserted it; Q686 stores the rewritten object asset, so the
+//! stores compare row by row — the id, the name, the type, the creator, the
+//! body's length and its SHA-256, and the document's owners, creators and
+//! groups read back through the port's own object reader.
 //!
 //! The fixture rows already carry the oracle's tokens: a seeded id stays
 //! literal and a minted id reads `<uuid:N>` in first-appearance order, so the
@@ -37,12 +40,13 @@ use super::push::{
     FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets, item_event,
 };
 use super::testrig::{
-    CallRecord, DumpRow, MemoryInventory, RecordingInventory, TestAccounts, Tokenizer,
+    CallRecord, DumpRow, MemoryInventory, RecordingAssets, RecordingInventory, TestAccounts,
+    Tokenizer,
 };
 use super::{
-    ASSET_TYPE_LINK, FetchError, FetchReply, IarFetch, IarFolder, IarInventory, IarItem,
-    IarOutcome, IarUser, NodeKind, Notice, SourceError, load_iar, load_iar_command,
-    load_iar_command_source, open_load_path,
+    ASSET_TYPE_LINK, ASSET_TYPE_OBJECT, FetchError, FetchReply, IarFetch, IarFolder, IarInventory,
+    IarItem, IarOutcome, IarStoredAsset, IarUser, NodeKind, Notice, SourceError, load_iar,
+    load_iar_command, load_iar_command_source, open_load_path,
 };
 
 /// The revision the fixture recorded.
@@ -408,6 +412,7 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
         inventory.seed_folder(folder.clone());
     }
     let mut accounts = TestAccounts::new(seed.users.clone(), seed.passwords.clone());
+    let mut assets = RecordingAssets::new();
     // The unrecorded runs the case lists, in order: the merge-after case
     // loads plainly first so the recorded merge resolves names against the
     // folders that run left. Their logs and events drop with the run; only
@@ -422,7 +427,13 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
             .iter()
             .map(|argument| text_field(argument, &context))
             .collect();
-        load_iar_command(&pre_argv, archive, &mut inventory, &mut accounts);
+        load_iar_command(
+            &pre_argv,
+            archive,
+            &mut inventory,
+            &mut accounts,
+            &mut assets,
+        );
     }
 
     // Q683: the fixture folds the oracle's machine state — its scratch
@@ -460,7 +471,13 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
             })
             .collect();
         let argv: Vec<&str> = resolved.iter().map(String::as_str).collect();
-        let report = load_iar_command_source(&argv, &mut inventory, &mut accounts, &mut fetch);
+        let report = load_iar_command_source(
+            &argv,
+            &mut inventory,
+            &mut accounts,
+            &mut fetch,
+            &mut assets,
+        );
         let _ = std::fs::remove_dir_all(&scratch_dir);
         // The path survives the run for folding the run's own text back
         // into the fixture's tokens.
@@ -468,7 +485,7 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
         report
     } else {
         let argv: Vec<&str> = command.iter().map(String::as_str).collect();
-        load_iar_command(&argv, archive, &mut inventory, &mut accounts)
+        load_iar_command(&argv, archive, &mut inventory, &mut accounts, &mut assets)
     };
 
     // The machine-state tokens fold back out of the run's own text before
@@ -740,6 +757,7 @@ fn run_part_b(case: &Value, part_b: &Value, seed: &Seed, archive: &[u8], name: &
         .collect();
     let mut recording = RecordingInventory::new(&seed.folders, refuse_items);
     let mut accounts = TestAccounts::new(seed.users.clone(), seed.passwords.clone());
+    let mut assets = RecordingAssets::new();
     let merge = case["merge"]
         .as_bool()
         .unwrap_or_else(|| panic!("{context}: merge is missing"));
@@ -751,6 +769,7 @@ fn run_part_b(case: &Value, part_b: &Value, seed: &Seed, archive: &[u8], name: &
         inv_path,
         &mut recording,
         &mut accounts,
+        &mut assets,
     );
     let mut tokenizer = Tokenizer::new(&seed.seed_ids);
     let calls: Vec<Value> = recording
@@ -778,14 +797,93 @@ fn run_part_b(case: &Value, part_b: &Value, seed: &Seed, archive: &[u8], name: &
         })
         .collect();
     compare_rows(&part_b["loaded"], &loaded, &format!("{context}: loaded"));
-    let stores = part_b["stores"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{context}: stores is missing"));
-    assert!(
-        stores.is_empty(),
-        "{context}: the pin recorded {} stores; Q682 stores no asset bodies",
-        stores.len()
-    );
+    let stored: Vec<Value> = assets.stores.iter().map(store_json).collect();
+    compare_rows(&part_b["stores"], &stored, &format!("{context}: stores"));
+}
+
+/// One recorded `IAssetService.Store` argument, in the fields the oracle's
+/// stub records. The pin discards `Store`'s answer, so the row is the asset
+/// and nothing the service said back.
+///
+/// `data_sha256` is the byte-exact half of the comparison: the pin's stored
+/// bytes and the port's must be the same bytes, which is what makes the
+/// rewrite's result — every owner, creator and group the pin's writer left in
+/// the document — compare without this side decoding the document a second
+/// time. The `object` row beside it is the evidence a reader checks: it names
+/// each part's and each task item's owner, creator and group, and says whether
+/// the stored document still carries the `GroupScriptStates` the archive's
+/// member brought ([TB164]).
+fn store_json(asset: &IarStoredAsset) -> Value {
+    let mut row = json!({
+        "asset_id": asset.id.to_string(),
+        "name": asset.name,
+        "type": asset.type_code,
+        "creator_id": asset.creator_id,
+        "data_length": asset.data.len(),
+        "data_sha256": sha256_hex(&asset.data),
+    });
+    if asset.type_code == ASSET_TYPE_OBJECT {
+        row["object"] = json!(object_rows(&asset.data));
+    }
+    row
+}
+
+/// The stored document's owners, creators and groups, read back through the
+/// port's own object reader: a field the rewrite missed, or one it changed
+/// where the pin leaves it alone, shows here as a value that differs from the
+/// pin's record. `group_script_states` counts the elements the document still
+/// carries, which is the drop [TB164] describes.
+fn object_rows(data: &[u8]) -> Value {
+    let text = String::from_utf8_lossy(data.strip_suffix(&[0]).unwrap_or(data));
+    // The coalesced form nests its groups under `<CoalescedObject>`. The
+    // fixture's object cases carry the original form, which is what an IAR's
+    // `assets/` member is; a coalesced member compares as the flag alone rather
+    // than as a part list this reader would have to slice the document to reach.
+    if text.contains("<CoalescedObject") {
+        return json!({ "coalesced": true });
+    }
+    let Some(group) = crate::xml::first_stored_group(&text) else {
+        return json!({ "unreadable": true });
+    };
+    let parts: Vec<Value> = group
+        .parts
+        .iter()
+        .map(|part| {
+            json!({
+                "uuid": part.uuid.to_string(),
+                "owner_id": part.owner_id.to_string(),
+                "creator_id": part.creator_id,
+                "creator_data": part.xml_creator_data,
+                "group_id": part.group_id.to_string(),
+                "last_owner_id": part.last_owner_id.to_string(),
+                "items": part.items.iter().map(|item| json!({
+                    "asset_id": item.asset_id.to_string(),
+                    "owner_id": item.owner_id.to_string(),
+                    "creator_id": item.creator_id,
+                    "creator_data": item.xml_creator_data,
+                    "group_id": item.group_id.to_string(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    json!({
+        "parts": parts,
+        "group_script_states": text.matches("<GroupScriptStates").count(),
+        "saved_script_states": text.matches("<SavedScriptState").count(),
+    })
+}
+
+/// Lowercase hex, the spelling the oar-assets oracle records beside its
+/// stored bytes.
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(data);
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn resolve_user(seed: &Seed, user: &Value, context: &str) -> IarUser {
