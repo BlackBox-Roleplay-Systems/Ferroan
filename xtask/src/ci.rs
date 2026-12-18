@@ -13,10 +13,16 @@
 //! `folded` says whether the `fold-entries` staleness check runs (D-Q797).
 //! It is true on a push, a schedule, a manual run and a missing base, where
 //! every generated section is checked, and on a pull request or a batch only
-//! when the diff touches one of the three documents `fold-entries` writes. A
-//! pull request that adds entry files only therefore never fails on a section
-//! its own diff did not touch: the manager's daily fold pull request, which
-//! touches the documents, and the nightly run carry the check.
+//! when the diff touches one of the three documents `fold-entries` writes or
+//! the fold task's own source `xtask/src/fold.rs`: the gate covers the
+//! producer as well as the products, because a change to the joins, the
+//! entry ordering, the link re-relativisation or the refusals can leave
+//! every document unequal to what its entries fold to while the diff
+//! touches none of them. A pull request that adds entry files only therefore
+//! never fails on a section its own diff did not touch: the manager's daily
+//! fold pull request, which touches the documents, and the nightly run carry
+//! the check. The rest of `xtask/` cannot change what an entry folds to, so
+//! it does not turn the check on.
 //!
 //! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. On a
 //! `merge_group` batch, a push to `main`, a schedule and a manual run it
@@ -121,6 +127,16 @@ pub(crate) fn scope() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The fold task's own source: the producer of every generated section.
+/// The joins, the entry ordering, the link re-relativisation, the refusals
+/// and the document table all live there, so a diff touching it can leave
+/// the three documents no longer equal to what their entries fold to while
+/// touching none of them. The staleness check must run on such a diff, or
+/// the change lands with CI green and the documents only show stale on the
+/// post-merge run or the next daily fold, by which time they have been
+/// silently rewritten.
+const FOLD_PRODUCER: &str = "xtask/src/fold.rs";
+
 /// True when any changed path is one of the documents
 /// `cargo xtask fold-entries` writes. The documents are read from the fold
 /// task's own table, so a document added there is covered here too.
@@ -130,11 +146,23 @@ pub(crate) fn paths_touch_a_folded_document(paths: &str) -> bool {
         .any(|line| crate::fold::DOCS.iter().any(|doc| doc.path == line.trim()))
 }
 
+/// True when any changed path is the fold task's own source. The rest of
+/// `xtask/` is not here: no other source file changes what an entry folds
+/// to, and turning the check on for them would fail an item pull request
+/// that registers its own task and adds its entry file on a section its own
+/// diff did not touch.
+pub(crate) fn paths_touch_the_fold_producer(paths: &str) -> bool {
+    paths.lines().any(|line| line.trim() == FOLD_PRODUCER)
+}
+
 /// Whether the staleness check runs for a pull request or a batch whose diff
-/// is known. A missing diff cannot say whether a generated section is
-/// touched, so the check runs rather than being skipped on a guess.
+/// is known: when the diff touches one of the three documents or the
+/// producer itself. A missing diff cannot say whether a generated section
+/// is touched, so the check runs rather than being skipped on a guess.
 pub(crate) fn needs_fold_check(changed: Option<&str>) -> bool {
-    changed.is_none_or(paths_touch_a_folded_document)
+    changed.is_none_or(|paths| {
+        paths_touch_a_folded_document(paths) || paths_touch_the_fold_producer(paths)
+    })
 }
 
 /// `--no-renames` lists a renamed source file under its old name, so a rename
@@ -418,7 +446,7 @@ mod tests {
     use super::{
         LIVE_JOBS, PROGRAM_READ_FOLDERS, SqliteInstall, db_client_install, documentation_only,
         evaluate, evaluate_for_event, evaluate_pull_request, needs_fold_check, paths_are_docs_only,
-        paths_touch_a_folded_document, sqlite_install,
+        paths_touch_a_folded_document, paths_touch_the_fold_producer, sqlite_install,
     };
 
     #[test]
@@ -451,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fold_staleness_check_runs_only_when_a_folded_document_changes() {
+    fn the_fold_staleness_check_runs_when_a_document_or_the_producer_changes() {
         // Every document the fold writes, read from its own table.
         for doc in crate::fold::DOCS {
             assert!(paths_touch_a_folded_document(doc.path));
@@ -470,6 +498,23 @@ mod tests {
         )));
         assert!(needs_fold_check(Some("ARCHITECTURE.md\n")));
         assert!(needs_fold_check(Some("docs/TESTING.md\ndocs/LIMITS.md\n")));
+        // The producer as well as the products (first-pass review of
+        // dbd74b916a, check 4): a diff that changes the joins, the entry
+        // ordering, the link re-relativisation or the refusals leaves every
+        // document stale while touching none of them, so the check must run
+        // on it. A rename's deletion side carries the old path, so moving
+        // the file does not slip the gate either.
+        assert!(needs_fold_check(Some("xtask/src/fold.rs\n")));
+        assert!(needs_fold_check(Some(
+            "docs/LIMITS.md\nxtask/src/fold.rs\n"
+        )));
+        assert!(paths_touch_the_fold_producer("xtask/src/fold.rs"));
+        // The rest of the task folder cannot change what an entry folds to,
+        // so it does not turn the check on: an item pull request that
+        // registers its own task and adds its own entry file stays exempt.
+        assert!(!needs_fold_check(Some("xtask/src/memory.rs\n")));
+        assert!(!needs_fold_check(Some("xtask/src/main.rs\n")));
+        assert!(!paths_touch_the_fold_producer("xtask/src/fold.rs.bak\n"));
         // A diff that could not be read runs the check rather than skipping
         // it on a guess.
         assert!(needs_fold_check(None));

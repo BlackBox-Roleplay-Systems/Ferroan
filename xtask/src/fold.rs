@@ -23,7 +23,13 @@
 //! With `--check` nothing is written and a stale section fails the run,
 //! naming the document. An item pull request that adds entry files only
 //! never runs the check: `cargo xtask ci scope` reports `folded=false`
-//! for a diff that touches none of the three documents.
+//! for a diff that touches none of the three documents and not this file.
+//! The scope command turns the check on for this file as well as the three
+//! documents, the producer alongside the products: a change to the joins,
+//! the ordering, the re-relativisation or the refusals here can stale
+//! every section at once while the diff touches none of them, and the
+//! check has to run on the pull request that makes it, not on the post-
+//! merge run after the documents have been silently rewritten.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -944,9 +950,9 @@ mod tests {
         // section its own diff did not touch (D-Q797). CI sets
         // FERROAN_FOLD_REAL_TREE wherever the staleness step runs — a push to
         // main, a nightly, a manual run and a pull request whose diff touches
-        // one of the three documents — and the test runs in full there;
-        // everywhere else it skips with a note, and a hand run sets the
-        // variable to check its own tree.
+        // one of the three documents or this file, the producer — and the
+        // test runs in full there; everywhere else it skips with a note, and
+        // a hand run sets the variable to check its own tree.
         let asked = std::env::var("FERROAN_FOLD_REAL_TREE")
             .ok()
             .is_some_and(|value| value == "1" || value == "true");
