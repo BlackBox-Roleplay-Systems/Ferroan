@@ -326,8 +326,8 @@ impl ParcelMap {
         // a reset after the store was lost on restart and visitors to the
         // parent landed on the new parcel.
         if parent.landing_type == landing::LANDING_POINT {
-            // (int) on a float truncates toward zero, and the CLR answers 0
-            // for a non-finite component, which `as i32` gives as well.
+            // (int) on a float truncates toward zero; a NaN answers 0 and an infinite
+            // one saturates in both — `tools/parcel-divide-oracle/probe/round.txt` 2-4
             let x = parent.location[0] as i32;
             let y = parent.location[1] as i32;
             if !contains_after_split(self, start_id, &selection, x, y) {
