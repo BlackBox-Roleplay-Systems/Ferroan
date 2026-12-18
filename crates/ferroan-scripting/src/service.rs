@@ -472,32 +472,38 @@ fn send_strings<'a>(args: &'a [LaneArg], function: &str) -> Result<SendTexts<'a>
 /// observable to a script beyond the sleep, which is why the no-module case is
 /// the case a shipped region runs (Q370b supplies the module).
 ///
-/// The facts are asked for on every call and not only where a send will be
-/// made, which the pin cannot do: it resolves them *inside* `SendEmail`, after
-/// its module lookup (`EmailModule.cs` 424-425), and a door holding no scenes
-/// cannot. The extra round trip is one channel message answered on the frame's
-/// own loop, at a rate the call's own 20-second sleep bounds, and it changes no
-/// answer.
+/// The facts the send carries are the ones the caller already resolved and not a
+/// second ask. The three-argument form judges its recipient rules on them, so a
+/// second read could answer a mail whose name, position, region and membership
+/// are not the ones the rule decided on; and it would copy the local-prim set —
+/// bounded at `LOCAL_PRIM_CAP`, the region's whole prim population — across the
+/// channel twice per call for nothing. `llEmail` and the four-argument form ask
+/// once each, in their own bodies, because they resolve no rule; a frame gone
+/// answers no send on any of the three paths, which is the pin's `World == null`
+/// inside `SendEmail` (`EmailModule.cs` 424-425) and not a refusal a script can
+/// see beyond the sleep.
 fn door_send(
     door: &dyn ServiceDoor,
-    ask: Option<&Arc<dyn PartFactsAsk>>,
+    facts: &PartFacts,
     host: ServiceHost,
     owner: Uuid,
     address: Vec<u8>,
     subject: Vec<u8>,
     body: Vec<u8>,
 ) {
-    let Some(facts) = ask.and_then(|ask| ask.part_facts(host.prim, host.item)) else {
-        return;
-    };
     let _ = door.email_send(&EmailSend {
         object_id: host.prim,
         owner_id: owner,
         address,
         subject,
         body,
-        facts,
+        facts: facts.clone(),
     });
+}
+
+/// The facts one body asks the frame for, or `None` when the frame is gone.
+fn asked(ask: Option<&Arc<dyn PartFactsAsk>>, host: ServiceHost) -> Option<PartFacts> {
+    ask.and_then(|ask| ask.part_facts(host.prim, host.item))
 }
 
 /// The production body of `llEmail` (Q370).
@@ -515,15 +521,19 @@ pub(crate) fn email_body(
     Arc::new(move |args: &[LaneArg]| {
         let (address, subject, body) = send_strings(args, "llEmail")?;
         let host = door.host();
-        door_send(
-            door.as_ref(),
-            ask.as_ref(),
-            host,
-            host.owner,
-            address.to_vec(),
-            subject.to_vec(),
-            body.to_vec(),
-        );
+        // `llEmail` resolves no rule, so this is its one ask — the pin's own
+        // resolution happens inside the module's `SendEmail`.
+        if let Some(facts) = asked(ask.as_ref(), host) {
+            door_send(
+                door.as_ref(),
+                &facts,
+                host,
+                host.owner,
+                address.to_vec(),
+                subject.to_vec(),
+                body.to_vec(),
+            );
+        }
         Ok(LaneOutcome {
             value: LaneAnswer::Void,
             delay_ms: EMAIL_SLEEP_MS,
@@ -621,7 +631,10 @@ fn three_arg_targeted(
     if targeted_units(subject, message) > TARGETED_TEXT_CAP {
         return EMAIL_SLEEP_MS;
     }
-    let Some(facts) = ask.and_then(|ask| ask.part_facts(host.prim, host.item)) else {
+    // One ask for the whole call: the rules below and the send's own five texts
+    // read the same answer, which is what the pin's two reads inside one call
+    // cannot arrange and what a second channel round trip would cost twice.
+    let Some(facts) = asked(ask, host) else {
         return EMAIL_SLEEP_MS;
     };
     // `parent == null` (21583): the region holds no such part.
@@ -649,9 +662,10 @@ fn three_arg_targeted(
     let Some(account) = door.account_email(recipient) else {
         return EMAIL_SLEEP_MS;
     };
+    // The facts the rules above judged on, and not a second read of them.
     door_send(
         door,
-        ask,
+        &facts,
         host,
         facts.group_owner,
         account,
@@ -681,16 +695,19 @@ fn four_arg_targeted(
         return EMAIL_SLEEP_MS;
     }
     // `llEmail(address, subject, message)` (21655), whose own `finally` has
-    // already added the first 20000 (15446-15449).
-    door_send(
-        door,
-        ask,
-        host,
-        host.owner,
-        address.to_vec(),
-        subject.to_vec(),
-        message.to_vec(),
-    );
+    // already added the first 20000 (15446-15449). The four-argument form
+    // resolves no rule either, so this is its one ask.
+    if let Some(facts) = asked(ask, host) {
+        door_send(
+            door,
+            &facts,
+            host,
+            host.owner,
+            address.to_vec(),
+            subject.to_vec(),
+            message.to_vec(),
+        );
+    }
     // TB173: the outer `ScriptSleep(20000)` (21664) on top of the inner one.
     EMAIL_SLEEP_MS * 2
 }
@@ -1191,6 +1208,102 @@ mod tests {
             "still charged to parent.OwnerID (21602)"
         );
         assert_eq!(sends[0].object_id, door.host.prim, "m_host.UUID (21602)");
+    }
+
+    /// An ask that counts, so the number of channel round trips one call costs
+    /// is held and not assumed.
+    struct CountingFacts(std::sync::Mutex<usize>);
+
+    impl PartFactsAsk for CountingFacts {
+        fn part_facts(&self, _prim: Uuid, _item: Uuid) -> Option<PartFacts> {
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+            Some(facts())
+        }
+    }
+
+    fn asks(ask: &CountingFacts) -> usize {
+        *ask.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// One call asks the frame **once** on every path that sends, and a path
+    /// that sends nothing after resolving the part asks once too — the pin reads
+    /// `parent` before it dispatches on the target (21582-21596). The
+    /// three-argument form used to ask twice, once for its recipient rules and
+    /// again inside the send, which cost a second copy of the whole local-prim
+    /// set across the frame's single request channel per call. The counts are
+    /// held here because the send's own answer is what a second read would
+    /// change, and looking only at the send cannot see it.
+    #[test]
+    fn one_call_asks_the_frame_once_on_every_path() {
+        // The three-argument form, target 2: the rules read the facts and the
+        // send mails them.
+        let ask = Arc::new(CountingFacts(std::sync::Mutex::new(0)));
+        let door = SendDoor::new(true);
+        let outcome = run(
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::clone(&ask) as Arc<dyn PartFactsAsk>),
+            ),
+            &[LaneArg::Int(2), text("sub"), text("msg")],
+        );
+        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
+        assert_eq!(door.taken().len(), 1, "the send happened");
+        assert_eq!(asks(&ask), 1, "one call, one ask");
+
+        // `llEmail`, which resolves no rule and so asks once in its own body.
+        let ask = Arc::new(CountingFacts(std::sync::Mutex::new(0)));
+        let door = SendDoor::new(true);
+        let outcome = run(
+            &email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::clone(&ask) as Arc<dyn PartFactsAsk>),
+            ),
+            &[text("addr@example.invalid"), text("sub"), text("msg")],
+        );
+        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
+        assert_eq!(door.taken().len(), 1);
+        assert_eq!(asks(&ask), 1, "one call, one ask");
+
+        // The four-argument form's type 2, which mails the address it was given.
+        let ask = Arc::new(CountingFacts(std::sync::Mutex::new(0)));
+        let door = SendDoor::new(true);
+        let outcome = run(
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::clone(&ask) as Arc<dyn PartFactsAsk>),
+            ),
+            &[
+                LaneArg::Int(2),
+                text("addr@example.invalid"),
+                text("sub"),
+                text("msg"),
+            ],
+        );
+        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS * 2);
+        assert_eq!(door.taken().len(), 1);
+        assert_eq!(asks(&ask), 1, "one call, one ask");
+
+        // A target neither 1 nor 2 resolves the part and then sends nothing
+        // (21596). One ask, no send: the count is not the only thing this path
+        // holds, and a body that moved the ask after the dispatch would still
+        // send here and answer 0.
+        let ask = Arc::new(CountingFacts(std::sync::Mutex::new(0)));
+        let door = SendDoor::new(true);
+        let outcome = run(
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::clone(&ask) as Arc<dyn PartFactsAsk>),
+            ),
+            &[LaneArg::Int(7), text("sub"), text("msg")],
+        );
+        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
+        assert!(door.taken().is_empty());
+        assert_eq!(asks(&ask), 1, "resolved once, sent nothing");
     }
 
     /// The three-argument form's four returns before the send, each carrying
