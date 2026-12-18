@@ -1525,9 +1525,12 @@ WHERE bot_id = ? AND active = 1",
     /// [`Self::bound_active_rows`], which reports `region.bot-persistent-active-
     /// rows` when a file holds more active rows than the cap, so the queue it
     /// builds never exceeds the cap. Each record's `appearance_data` column is
-    /// bounded like the save's write — `charge_appearance` — so a file seeded
-    /// elsewhere with an over-size blob reads as no appearance under the load's
-    /// route instead of pulling an unbounded blob into the queue.
+    /// bounded like the save's write: the SELECT fetches it through
+    /// `substr(appearance_data, 1, APPEARANCE_BYTES + 1)` and
+    /// `charge_appearance` refuses what the fetch carries, so a file seeded
+    /// elsewhere with an over-size blob never materialises it — the column
+    /// reads as no appearance under the load's route, and with the row-count
+    /// bound the load's memory stays bounded.
     pub async fn load_persistent_bots(&self, world: &impl BotPersistenceWorld) -> RespawnPlan {
         if !self.is_enabled() {
             return RespawnPlan::default();
@@ -1540,19 +1543,26 @@ WHERE bot_id = ? AND active = 1",
             return RespawnPlan::default();
         };
         let region = self.region_id.to_string();
+        // The appearance fetch is bounded in SQL: at most one byte past
+        // `APPEARANCE_BYTES`, so an over-size blob in a file seeded elsewhere is
+        // never materialised and the charge below measures a fetch that can
+        // carry at most one byte past the bound — the refuse-before-allocate
+        // shape D160 records for the glob and substitution bounds.
+        let appearance_fetch = i64::try_from(APPEARANCE_BYTES + 1).unwrap_or(i64::MAX);
         let rows = async {
             sqlx::query(
                 "SELECT bot_id, owner_id, creator_script, creator_object, region_id, parcel_id,
        bot_first_name, bot_last_name,
        position_x, position_y, position_z,
        rotation_x, rotation_y, rotation_z, rotation_w,
-       appearance_data, tags, custom_data,
+       substr(appearance_data, 1, ?) AS appearance_data, tags, custom_data,
        created_at, updated_at, expires_at
 FROM persistent_bots
 WHERE region_id = ? AND active = 1
 ORDER BY created_at ASC
 LIMIT ?",
             )
+            .bind(appearance_fetch)
             .bind(&region)
             .bind(self.config.max_per_region.max(0).saturating_add(1))
             .fetch_all(pool)
@@ -1639,9 +1649,13 @@ LIMIT ?",
                 row.try_get::<f64, _>("rotation_z").ok()? as f32,
                 row.try_get::<f64, _>("rotation_w").ok()? as f32,
             ),
-            // The column is bounded like the write side: an over-size blob in a
-            // file seeded elsewhere reads as no appearance — the shape the pin
-            // has for a presence without one (295–296) — and reports.
+            // The column is bounded like the write side, and the fetch is
+            // bounded too: the load's SELECT carries
+            // `substr(appearance_data, 1, APPEARANCE_BYTES + 1)`, so an over-size
+            // blob is never materialised — the charge measures a fetch that can
+            // carry at most one byte past the bound and refuses it. The refused
+            // column reads as no appearance, the shape the pin has for a presence
+            // without one (295–296), and reports.
             appearance: row
                 .try_get::<Option<Vec<u8>>, _>("appearance_data")
                 .ok()
@@ -1795,7 +1809,10 @@ impl std::error::Error for ReadFailure {}
 /// (743–752) and `LoadPersistentBots` reads the column back (917–979) — so this
 /// is Ferroan's bound, the same class as [`BotPersistenceStore::bound_active_rows`]:
 /// a legitimate value is never refused (the test is `>`, and the insert admits
-/// at the bound), and an over-size one never reaches the statement or the record.
+/// at the bound), and an over-size one never reaches the statement or the
+/// record. The load's SELECT fetches the column through
+/// `substr(appearance_data, 1, APPEARANCE_BYTES + 1)`, so the over-size bytes
+/// are never materialised on that path either.
 fn charge_appearance(bytes: Vec<u8>, route: &str) -> Option<Vec<u8>> {
     let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if total > APPEARANCE_BYTES {
