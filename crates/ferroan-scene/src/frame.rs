@@ -3268,15 +3268,30 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
-    /// The `OnLandBuy` delegate list (`EventManager.cs` 1152), which
-    /// `TriggerLandBuy` (2317-2337) runs before every `OnLandBuyTransfer`
-    /// handler, so a handler that charges has recorded the payment before the
-    /// transfer handler reads it (`LandManagementModule.cs` 1802-1804).
-    /// Production keeps it empty until P5.38 subscribes the shipped money
-    /// module's `processLandBuy` (`SampleMoneyModule.cs` 720-728): with no
-    /// handler `economyValidated` and `amountDebited` keep their initial
-    /// values and no buy transfers, price 0 included. The frame's tests stand
-    /// in for the module through this list.
+    /// The `OnValidateLandBuy` handlers the region appended after the money
+    /// module's (`EventManager.cs` 1141), which `TriggerValidateLandBuy`
+    /// (2339-2359) runs before the buy phase. The land module's own validator is
+    /// not in it: it is the core module's handler and
+    /// [`crate::parcels::buy::process_parcel_buy`] calls it directly. The
+    /// shipped money module's `ValidateLandBuy` (`SampleMoneyModule.cs`
+    /// 708-718) is not in it either — [`Self::apply_parcel_buy`] puts it first
+    /// behind `AddRegion`'s `if (m_enabled)` guard (132), so a test frame cannot
+    /// hold an enabled module with its handlers unsubscribed. Production leaves
+    /// this empty; the frame's tests append stand-ins.
+    land_validate_listeners: Vec<crate::parcels::buy::LandBuyListener>,
+    /// The `OnLandBuy` handlers the region appended after the money module's
+    /// (`EventManager.cs` 1152), which `TriggerLandBuy` (2317-2337) runs before
+    /// every `OnLandBuyTransfer` handler, so a handler that charges has recorded
+    /// the payment before the transfer handler reads it
+    /// (`LandManagementModule.cs` 1802-1804). The shipped money module's
+    /// `processLandBuy` (720-728) runs first, put there by
+    /// [`Self::apply_parcel_buy`] behind `AddRegion`'s `if (m_enabled)` guard
+    /// (132), so a region that registered the module validates and debits every
+    /// buy and the transfer gate (1808) has something to read. A region that
+    /// named another module subscribed neither handler: `economyValidated` and
+    /// `amountDebited` keep their initial values and no buy transfers, price 0
+    /// included. Production leaves this empty; the frame's tests append
+    /// stand-ins to both lists.
     land_buy_listeners: Vec<crate::parcels::buy::LandBuyListener>,
     /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
     /// region's config resolved the `[Dwell]` section's `DwellModule` key.
@@ -14797,13 +14812,16 @@ impl Scene {
     /// `ParcelBuy` packet, through
     /// [`crate::parcels::buy::process_parcel_buy`]: the validate trigger
     /// answers `landValidated` and `parcelOwnerID`
-    /// (`LandManagementModule.cs` 1827-1864), the buy phase runs the
-    /// `OnLandBuy` listeners — empty until P5.38 subscribes the money
-    /// module's `processLandBuy` — and the transfer handler
-    /// (1806-1820) stores `UpdateLandSold`'s copy when its gate (1808)
-    /// admits. The transfer's two sends (1818-1819), `SellLandObjects` (768)
-    /// and the prim-count trigger (769) are P5.38's and Q656's, so the stored
-    /// parcel goes out with no packet here.
+    /// (`LandManagementModule.cs` 1827-1864) and the money module's
+    /// `economyValidated`, the buy phase runs the `OnLandBuy` listeners and
+    /// records the debit, and the transfer handler (1806-1820) stores
+    /// `UpdateLandSold`'s copy when its gate (1808) admits.
+    ///
+    /// A stored transfer then does what 1817-1819 and 768 do: the overlay to
+    /// every client (1818), [`Self::send_land_update_to_avatars`] (1819), and
+    /// [`crate::parcels::buy::sell_land_objects`] for the objects the sale
+    /// carries. The prim-count trigger (769) is Q656's and stays unwired: no
+    /// prim-count module is registered.
     fn apply_parcel_buy(&mut self, args: crate::parcels::buy::LandBuyArgs) {
         let map = self.parcels.clone();
         // CanResell's two estate questions ask about the parcel's owner
@@ -14823,6 +14841,28 @@ impl Scene {
         };
         let estate_staff = map.as_ref().is_some_and(|map| map.is_estate_staff(owner));
         let groups = self.login_groups(args.agent_id);
+        // `SampleMoneyModule.AddRegion`'s two subscriptions (168-169) behind its
+        // `if (m_enabled)` guard (132): the module's handlers first, then the
+        // handlers the region appended. A region that named another module
+        // subscribed neither, and the two flags keep their initial values.
+        let mut validate_listeners: Vec<crate::parcels::buy::LandBuyListener> = Vec::new();
+        let mut buy_listeners: Vec<crate::parcels::buy::LandBuyListener> = Vec::new();
+        if self.money.enabled() {
+            let validate = self.money.clone();
+            validate_listeners.push(Arc::new(
+                move |args: &mut crate::parcels::buy::LandBuyArgs| {
+                    validate.validate_land_buy(args);
+                },
+            ));
+            let buy = self.money.clone();
+            buy_listeners.push(Arc::new(
+                move |args: &mut crate::parcels::buy::LandBuyArgs| {
+                    buy.process_land_buy(args);
+                },
+            ));
+        }
+        validate_listeners.extend(self.land_validate_listeners.iter().cloned());
+        buy_listeners.extend(self.land_buy_listeners.iter().cloned());
         let outcome = crate::parcels::buy::process_parcel_buy(
             &|local_id| {
                 map.as_ref()
@@ -14835,15 +14875,195 @@ impl Scene {
                 administrator,
                 memberships: &|group| groups.get(&group).copied(),
             },
-            &self.land_buy_listeners,
+            &validate_listeners,
+            &buy_listeners,
             rez::unix_seconds(),
         );
-        if let Some(stored) = outcome.stored
-            && let Some(next) = map
-                .as_ref()
-                .and_then(|map| map.replaced(stored.local_id, stored))
-        {
+        let stored = outcome.stored;
+        let Some(stored) = stored else {
+            return;
+        };
+        let local_id = stored.local_id;
+        // `UpdateLandSold` (748-770) asks the object move's two questions of
+        // the parcel **before** 766 replaced the land object's data, and hands
+        // `SellLandObjects` (768) the owner it found there (764).
+        let previous = map
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id).cloned());
+        if let Some(next) = map.as_ref().and_then(|map| map.replaced(local_id, stored)) {
             self.parcels = Some(Arc::new(next));
+        }
+        // 1818: the overlay to every client, before the properties.
+        for (agent, _) in self.viewer_order() {
+            self.send_parcel_overlay(agent);
+        }
+        // 1819: `SendLandUpdateToAvatars` (LandObject.cs 1028-1053).
+        self.send_land_update_to_avatars(local_id);
+        // 767-768: the objects the sale carries.
+        if let Some(previous) = previous
+            && crate::parcels::buy::sell_objects_with_land(&previous, &outcome.after_transfer)
+        {
+            self.sell_parcel_objects(&previous, local_id);
+        }
+    }
+
+    /// `LandObject.SendLandUpdateToAvatars` (1028-1053), the send the buy's
+    /// transfer handler makes at 1819.
+    ///
+    /// Every presence gets one `ParcelProperties`: a child at sequence -10000
+    /// with no snap (1035-1039), a root over this parcel at sequence 0 with the
+    /// snap flag (1048), and **every other root — over another parcel or over no
+    /// parcel at all — at -10000 with no snap** (1051). That last term is what
+    /// tells this walk apart from the parcel edit's
+    /// [`Self::send_land_update`], which ports `UpdateLandProperties`
+    /// (1648-1680) and sends nothing to a root over no parcel (1669). An NPC is
+    /// skipped (1032-1033); Ferroan's viewer walk never sees one, because an NPC
+    /// (Q627) seats a presence with no viewer circuit.
+    ///
+    /// `request_result` is `LAND_RESULT_SINGLE` (0) in all three branches
+    /// (LandChannel.cs 46), and the sequence the packet carries is
+    /// [`Self::land_sequence`]'s fold of the snap flag onto the land object's
+    /// last sequence (510-519).
+    ///
+    /// The pin's two presence writes beside the send are not here. `Invulnerable`
+    /// is written at 1042-1045 for a root over the parcel and again by every
+    /// `SendLandProperties` at 492-495, from the parcel's `AllowDamage` bit or
+    /// the region's `AllowDamage` setting; Ferroan holds that flag
+    /// (`AvatarHealth::invulnerable`, `health.rs` 300) and a door that writes it
+    /// (4642), but no land walk does — the parcel edit's
+    /// [`Self::send_land_update`] does not either, so this is not a gap this row
+    /// opens. `currentParcelUUID` (1047) assigns the root over the parcel the id
+    /// it already carries, since `UpdateLandSold` never writes `GlobalID`, so the
+    /// setter takes its `checksame` branch and only recomputes the hide from the
+    /// stored `SeeAVs` and runs `ParcelCrossCheck`
+    /// (`ScenePresence.cs` 210-227); [`Self::recheck_parcel_flags`] is that port
+    /// and the edit's walk reaches it only through the wrapper's own guard at
+    /// 1676. `docs/found/Q713.md` records both.
+    fn send_land_update_to_avatars(&mut self, local_id: i32) {
+        let order = self.viewer_order();
+        for (agent, _) in order {
+            let Some(avatar) = self.presences.get(&agent) else {
+                continue;
+            };
+            let position = avatar.pose.position;
+            let send = if avatar.body.is_child() {
+                Some((-10000, false))
+            } else {
+                let at = self
+                    .parcels
+                    .as_ref()
+                    .and_then(|map| map.at_metres(position[0], position[1]))
+                    .map(|parcel| parcel.local_id);
+                Some(if at == Some(local_id) {
+                    (0, true)
+                } else {
+                    (-10000, false)
+                })
+            };
+            let (sequence, snap) = send.unwrap_or((-10000, false));
+            let seq = self.land_sequence(local_id, sequence, snap);
+            if let Some(element) = self.parcel_element_with(local_id, seq, snap) {
+                self.emit_parcel(agent, &element);
+            }
+        }
+    }
+
+    /// `LandObject.SellLandObjects` (1872-1901), the object move
+    /// `UpdateLandSold` makes at 768 when the sale carries the parcel's objects
+    /// (`sell_objects_with_land`, 762-763).
+    ///
+    /// `previous` is the parcel as 766 found it: its owner is the
+    /// `previousOwner` the walk asks `CanSellObject` about (1897), and the new
+    /// owner — the buyer, since a group sale never reaches here — is the one the
+    /// presence lookup at 1887 asks about.
+    ///
+    /// The parcel's objects come from positions, not from a `primsOverMe` table
+    /// the way the pin's do: Ferroan reads the same steady state from positions
+    /// on every other parcel walk ([`Self::return_objects_in_parcel`], and
+    /// docs/found/Q657.md), and the enumeration order is this frame's, which no
+    /// viewer read depends on because each `BuyObject` is one object's own move.
+    /// An attachment is not walked: 1897 takes the `UUID` overload
+    /// (`Scene.Permissions.cs` 383-397 over `PermissionsModule.cs`
+    /// 1891-1922), and that rule refuses an attachment at 1900-1901 before any
+    /// owner comparison, so the filter answers the same.
+    fn sell_parcel_objects(&self, previous: &crate::parcels::Parcel, local_id: i32) {
+        let Some(sold) = self
+            .parcels
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id).cloned())
+        else {
+            return;
+        };
+        let candidates: Vec<(u32, bool)> = self
+            .objects
+            .return_candidates()
+            .iter()
+            .filter(|candidate| {
+                self.parcels.as_ref().is_some_and(|map| {
+                    map.at_metres(candidate.position[0], candidate.position[1])
+                        .is_some_and(|parcel| parcel.local_id == local_id)
+                })
+            })
+            .map(|candidate| {
+                // 1897 takes the `UUID` overload of `CanSellObject`, not the
+                // presence one [`Self::allows_sell`] ports: the actor is the
+                // parcel's previous owner, who need not be in the scene, and
+                // the pin's UUID rule has no presence guard and reads the
+                // administrator and the group service rather than the god flag
+                // and the client's membership cache (`Scene.Permissions.cs`
+                // 383-397 over `PermissionsModule.cs` 1891-1922). Asking it
+                // through the presence overload answered false for an owner
+                // who had logged out, and the sale then moved nothing.
+                (
+                    candidate.root,
+                    self.allows_by_id(
+                        previous.owner,
+                        candidate.root,
+                        ObjectAction::SellById(crate::buy::SALE_TYPE_ORIGINAL),
+                    ),
+                )
+            })
+            .collect();
+        // `RequestModuleInterface<IBuySellModule>()` (1880) always answers here:
+        // Ferroan holds `BuySellModule.BuyObject` in the frame rather than as a
+        // registrable plugin (Q711's `buy_object`, the region's buy worker), so
+        // the pin's null answer and its "BuySellModule not found" log have no
+        // counterpart in a running region. The oracle records that branch.
+        let ctx = crate::parcels::buy::SellObjectsContext {
+            buy_sell_module: true,
+            buyer_present: self.presences.contains_key(&sold.owner),
+            objects: &candidates,
+        };
+        match crate::parcels::buy::sell_land_objects(&sold, &ctx) {
+            crate::parcels::buy::SellObjects::GroupOwned => {}
+            crate::parcels::buy::SellObjects::NoBuySellModule => {
+                tracing::error!("ferroan-scene: [LAND OBJECT]: BuySellModule not found");
+            }
+            crate::parcels::buy::SellObjects::BuyerNotInScene => {
+                tracing::error!("ferroan-scene: [LAND OBJECT]: New owner is not present in scene");
+            }
+            crate::parcels::buy::SellObjects::Move { buyer, local_ids } => {
+                for root in local_ids {
+                    // `BuyObject`'s own lookup (109-119): a missing part or a
+                    // vanished group buys nothing, silently. The three sale
+                    // checks `ObjectBuy` runs (831-860) are not this path's.
+                    let Some(facts) = self.objects.describe(root) else {
+                        continue;
+                    };
+                    let root = facts.root_local_id;
+                    let Some((root_part, children)) = self.objects.buy_parts(root) else {
+                        continue;
+                    };
+                    self.buy_sell_object(
+                        buyer,
+                        Uuid::nil(),
+                        root,
+                        &root_part,
+                        &children,
+                        crate::buy::SALE_TYPE_ORIGINAL,
+                    );
+                }
+            }
         }
     }
 
@@ -16358,7 +16578,7 @@ impl Scene {
             let root = facts.root_local_id;
             // The group's live readings the module's checks and the branch's
             // gates read. A root that vanished between the description and
-            // the read gets the not-found the pin's group guard (115–117)
+            // the read gets the not-found the pin's group guard (115–116)
             // answers with `false` — unreachable today, both reads run on
             // this thread with nothing between them.
             let Some((root_part, children)) = self.objects.buy_parts(root) else {
@@ -16393,96 +16613,116 @@ impl Scene {
                 );
                 continue;
             }
-            // `BuyObject`'s group guard (115–116): a group in transit buys
-            // nothing, silently. The null and deleted groups are the missing
-            // part above — a deleted group's parts are gone from the scene,
-            // and Ferroan answers that null with the not-found alert (Q10).
-            if self.objects.in_transit(root) {
-                continue;
+            self.buy_sell_object(agent, category, root, &root_part, &children, sale_type);
+        }
+    }
+
+    /// `BuySellModule.BuyObject` (107–275) for one root: the group guard
+    /// (115–116) and the sale type's branch. Two callers reach it and they
+    /// do not share the checks [`Self::buy_object`] runs above: the money
+    /// module's `ObjectBuy` (799–862) runs its two gates and the module's
+    /// three sale checks first, while `LandObject.SellLandObjects` (1898)
+    /// calls this directly with sale type Original and price 0, so neither
+    /// the money gates nor the three checks run on that path (Q713).
+    #[allow(clippy::too_many_arguments)]
+    fn buy_sell_object(
+        &self,
+        agent: Uuid,
+        category: Uuid,
+        root: u32,
+        root_part: &ObjectPart,
+        children: &[ObjectPart],
+        sale_type: u8,
+    ) {
+        // `BuyObject`'s group guard (115–116): a group in transit buys
+        // nothing, silently. The null and deleted groups are the missing
+        // part above — a deleted group's parts are gone from the scene,
+        // and Ferroan answers that null with the not-found alert (Q10).
+        if self.objects.in_transit(root) {
+            return;
+        }
+        let masks = LinksetPermissions::from_parts(root_part, children);
+        match sale_type {
+            crate::buy::SALE_TYPE_ORIGINAL => {
+                // The transfer gate (126–131): the group's effective
+                // owner permissions, the AggregatePerms owner path.
+                if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
+                    self.send(
+                        &agent,
+                        AvatarPacket::AgentAlert(BUY_NOT_FOR_SALE.to_owned()),
+                    );
+                    return;
+                }
+                // `SetOwner(buyer, ActiveGroupId)` (133): the pin's client
+                // here holds no active group and Ferroan's frame tracks
+                // none, so the group id is zero (docs/found). The commit
+                // carries the propagate and bypass the region resolved.
+                let propagated = self.objects.propagate_permissions();
+                let bypass = self.objects.bypass_permissions();
+                if self
+                    .objects
+                    .buy_original(root, agent, Uuid::nil(), propagated, bypass)
+                {
+                    // `SendPropertiesToClient(remoteClient)` (151) and the
+                    // two schedules (154 and `SetOwner`'s 3941): the root's
+                    // properties to the buyer, and the full update to every
+                    // viewer that sees the root. The commit revised the
+                    // root's block at the two steps.
+                    self.offer_properties(agent, root);
+                    self.offer_edit(&[Offer::Full(root)]);
+                }
+                // A `false` here is the unreachable vanished-root case
+                // above: nothing committed, so nothing is offered.
             }
-            let masks = LinksetPermissions::from_parts(&root_part, &children);
-            match sale_type {
-                crate::buy::SALE_TYPE_ORIGINAL => {
-                    // The transfer gate (126–131): the group's effective
-                    // owner permissions, the AggregatePerms owner path.
-                    if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
-                        self.send(
-                            &agent,
-                            AvatarPacket::AgentAlert(BUY_NOT_FOR_SALE.to_owned()),
-                        );
-                        continue;
-                    }
-                    // `SetOwner(buyer, ActiveGroupId)` (133): the pin's client
-                    // here holds no active group and Ferroan's frame tracks
-                    // none, so the group id is zero (docs/found). The commit
-                    // carries the propagate and bypass the region resolved.
-                    let propagated = self.objects.propagate_permissions();
-                    let bypass = self.objects.bypass_permissions();
-                    if self
-                        .objects
-                        .buy_original(root, agent, Uuid::nil(), propagated, bypass)
-                    {
-                        // `SendPropertiesToClient(remoteClient)` (151) and the
-                        // two schedules (154 and `SetOwner`'s 3941): the root's
-                        // properties to the buyer, and the full update to every
-                        // viewer that sees the root. The commit revised the
-                        // root's block at the two steps.
-                        self.offer_properties(agent, root);
-                        self.offer_edit(&[Offer::Full(root)]);
-                    }
-                    // A `false` here is the unreachable vanished-root case
-                    // above: nothing committed, so nothing is offered.
+            crate::buy::SALE_TYPE_COPY => {
+                // The transfer gate (161–166), then the copy gate (168–173).
+                if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
+                    self.send(
+                        &agent,
+                        AvatarPacket::AgentAlert(BUY_NOT_FOR_SALE.to_owned()),
+                    );
+                    return;
                 }
-                crate::buy::SALE_TYPE_COPY => {
-                    // The transfer gate (161–166), then the copy gate (168–173).
-                    if masks.effective_owner & ferroan_types::PERM_TRANSFER == 0 {
-                        self.send(
-                            &agent,
-                            AvatarPacket::AgentAlert(BUY_NOT_FOR_SALE.to_owned()),
-                        );
-                        continue;
-                    }
-                    if masks.effective_owner & ferroan_types::PERM_COPY == 0 {
-                        self.send(
-                            &agent,
-                            AvatarPacket::AgentAlert(BUY_COPY_BLOCKED.to_owned()),
-                        );
-                        continue;
-                    }
-                    self.enqueue_buy_copy(agent, category, root);
+                if masks.effective_owner & ferroan_types::PERM_COPY == 0 {
+                    self.send(
+                        &agent,
+                        AvatarPacket::AgentAlert(BUY_COPY_BLOCKED.to_owned()),
+                    );
+                    return;
                 }
-                crate::buy::SALE_TYPE_CONTENTS => {
-                    // The per-item gate (245–263): any task item that cannot
-                    // transfer refuses the whole move — no owner exclusion
-                    // here, unlike the move's own per-item check (1964). The
-                    // object's own transfer mask is never read: the contents
-                    // branch has no object gate.
-                    let transferable = root_part
-                        .items
-                        .iter()
-                        .all(|item| item.current_permissions & ferroan_types::PERM_TRANSFER != 0);
-                    if !transferable {
-                        self.send(
-                            &agent,
-                            AvatarPacket::AgentAlert(BUY_CONTENTS_REFUSED.to_owned()),
-                        );
-                        continue;
-                    }
-                    if root_part.items.is_empty() {
-                        // `invList.Count > 0` (266–267): an empty task list
-                        // moves nothing, creates no folder and sends no
-                        // packets. The sale and the object stay as they are.
-                        continue;
-                    }
-                    self.enqueue_buy_contents(agent, category, root);
-                }
-                // `default: return false` (270–271): a sale type the switch
-                // does not name buys nothing. The module's checks above admit
-                // only the type the part carries, and a part cannot carry one
-                // of these through the sale path, so this is the pin's dead
-                // default, ported as it stands.
-                _ => {}
+                self.enqueue_buy_copy(agent, category, root);
             }
+            crate::buy::SALE_TYPE_CONTENTS => {
+                // The per-item gate (245–263): any task item that cannot
+                // transfer refuses the whole move — no owner exclusion
+                // here, unlike the move's own per-item check (1964). The
+                // object's own transfer mask is never read: the contents
+                // branch has no object gate.
+                let transferable = root_part
+                    .items
+                    .iter()
+                    .all(|item| item.current_permissions & ferroan_types::PERM_TRANSFER != 0);
+                if !transferable {
+                    self.send(
+                        &agent,
+                        AvatarPacket::AgentAlert(BUY_CONTENTS_REFUSED.to_owned()),
+                    );
+                    return;
+                }
+                if root_part.items.is_empty() {
+                    // `invList.Count > 0` (266–267): an empty task list
+                    // moves nothing, creates no folder and sends no
+                    // packets. The sale and the object stay as they are.
+                    return;
+                }
+                self.enqueue_buy_contents(agent, category, root);
+            }
+            // `default: return false` (270–271): a sale type the switch
+            // does not name buys nothing. The module's checks above admit
+            // only the type the part carries, and a part cannot carry one
+            // of these through the sale path, so this is the pin's dead
+            // default, ported as it stands.
+            _ => {}
         }
     }
 
@@ -26862,6 +27102,7 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
             region_handle: 0,
@@ -46611,6 +46852,7 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
             region_handle: 0,
@@ -51290,6 +51532,340 @@ mod tests {
         );
     }
 
+    /// `LandObject.SendLandUpdateToAvatars` (1028-1053) at the transfer
+    /// handler's 1819, by presence class: sequence 0 with the snap flag to a
+    /// root over the parcel, and -10000 with no snap to a root over another
+    /// parcel, to a root over no parcel at all, and to a child. The third is the
+    /// case that tells this walk apart from the parcel edit's, which ports
+    /// `UpdateLandProperties` (1648-1680) and sends nothing to a root over no
+    /// parcel (1669). An NPC gets nothing (1032-1033), and this walk never sees
+    /// one: an NPC (Q627) seats a presence with no viewer circuit.
+    #[tokio::test]
+    async fn the_buy_sends_properties_by_presence_class() {
+        let parcels = for_sale_parcels(500).await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        // Another parcel of the same region. `loaded_region_parcels` pins the
+        // geometry: "West" sits at 6, 2 and "Your Parcel" at 128, 128.
+        let other = parcels
+            .at_metres(6.0, 2.0)
+            .map(|parcel| (6.0f32, 2.0, parcel.local_id))
+            .filter(|(_, _, id)| *id != local_id)
+            .expect("the region holds a parcel beside the bought one");
+        // A point the region's map does not cover, so the root sits over no
+        // parcel and 1051's branch answers it.
+        let outside = [300.0f32, 300.0, 25.0];
+        assert!(
+            parcels.at_metres(outside[0], outside[1]).is_none(),
+            "the probe point must sit over no parcel"
+        );
+
+        let buyer = Uuid::from_u128(31);
+        let neighbour = Uuid::from_u128(32);
+        let drifter = Uuid::from_u128(33);
+        let child = Uuid::from_u128(34);
+        for agent in [buyer, neighbour, drifter, child] {
+            let _ = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+            arrive_in(&mut scene, agent, [128.0, 128.0, 25.0]);
+        }
+        scene.presences.get_mut(&neighbour).unwrap().pose.position = [other.0, other.1, 25.0];
+        scene.presences.get_mut(&drifter).unwrap().pose.position = outside;
+        scene
+            .presences
+            .get_mut(&child)
+            .unwrap()
+            .body
+            .set_child(true);
+
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+
+        let recorded = sent.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 4, "every presence got exactly one send");
+        for (agent, element) in &recorded {
+            let xml = String::from_utf8_lossy(element);
+            if *agent == buyer {
+                assert!(
+                    xml.contains("<key>SequenceID</key><integer />"),
+                    "a root over the parcel is at sequence 0 (1048): {xml}"
+                );
+                assert!(
+                    xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
+                    "and carries the snap flag (1048): {xml}"
+                );
+            } else {
+                assert!(
+                    xml.contains("<key>SequenceID</key><integer>-10000</integer>"),
+                    "{agent} is not over the parcel (1037, 1051): {xml}"
+                );
+                assert!(
+                    !xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
+                    "and no snap follows -10000: {xml}"
+                );
+            }
+        }
+    }
+
+    /// `LandObject.SendLandProperties`' sequence fold (509-519) across a whole
+    /// walk, which is what the recording's `p538-last-seq-seeded` and
+    /// `p538-walk-order` cases witness. A snap send at 0 reuses the sequence the
+    /// parcel holds and stores nothing (511-514); every other send stores its own
+    /// (517-518). So with the parcel's clock seeded at 77, the root over it hears
+    /// 77, the root over the neighbour stores -10000, and the *next* root over
+    /// the bought parcel hears -10000 **with the snap flag** — the shape no
+    /// hand-written expectation reaches and the one the pin's shared clock makes.
+    #[tokio::test]
+    async fn the_buy_walk_folds_the_sequence_the_way_the_pin_does() {
+        let parcels = for_sale_parcels(500).await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        // Another parcel of the same region, as `loaded_region_parcels` places it.
+        let other = parcels
+            .at_metres(6.0, 2.0)
+            .map(|parcel| (6.0f32, 2.0, parcel.local_id))
+            .filter(|(_, _, id)| *id != local_id)
+            .expect("the region holds a parcel beside the bought one");
+        // `m_lastSeqId` seeded the way the fixture seeds it (52, 513).
+        scene.parcel_seq.insert(local_id, 77);
+
+        let buyer = Uuid::from_u128(41);
+        let neighbour = Uuid::from_u128(42);
+        let third = Uuid::from_u128(43);
+        for agent in [buyer, neighbour, third] {
+            let _ = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+            arrive_in(&mut scene, agent, [128.0, 128.0, 25.0]);
+        }
+        scene.presences.get_mut(&neighbour).unwrap().pose.position = [other.0, other.1, 25.0];
+
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+
+        let recorded = sent.lock().unwrap().clone();
+        let order: Vec<Uuid> = recorded.iter().map(|(agent, _)| *agent).collect();
+        assert_eq!(
+            order,
+            vec![buyer, neighbour, third],
+            "the walk runs in the viewers' local id order (1030)"
+        );
+        let element = |index: usize| String::from_utf8_lossy(&recorded[index].1).into_owned();
+        let sequence = |xml: &str| {
+            xml.split("<key>SequenceID</key><integer>")
+                .nth(1)
+                .and_then(|rest| rest.split('<').next())
+                .map(str::to_owned)
+                .unwrap_or_else(|| "absent".to_owned())
+        };
+        // A root over the parcel: 0 under the snap flag reads the stored 77.
+        assert_eq!(sequence(&element(0)), "77", "{}", element(0));
+        assert!(
+            element(0).contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "{}",
+            element(0)
+        );
+        // A root over another parcel: -10000 with no snap, and it stores.
+        assert_eq!(sequence(&element(1)), "-10000", "{}", element(1));
+        assert!(
+            !element(1).contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "{}",
+            element(1)
+        );
+        // The third root is over the bought parcel, so it asks for 0 with the
+        // snap flag and reads what the neighbour stored.
+        assert_eq!(sequence(&element(2)), "-10000", "{}", element(2));
+        assert!(
+            element(2).contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "the snap flag is the request's, not the sequence's: {}",
+            element(2)
+        );
+        assert_eq!(
+            scene.parcel_seq.get(&local_id).copied(),
+            Some(-10000),
+            "the snap reads store nothing and the -10000 send stored itself"
+        );
+    }
+
+    /// `LandObject.SellLandObjects` (1872-1901) on the production wire: the move
+    /// `UpdateLandSold` makes at 768 reaches `BuySellModule.BuyObject` (1898)
+    /// through the walk this row extracted out of `Scene::buy_object`, so the
+    /// previous owner's box changes hands without the money module's gates and
+    /// without the three sale checks `ObjectBuy` (831-860) runs. The fixture
+    /// records the pin's one sale (`p538-sell-buyer-present`) and the three
+    /// refusals' gates; `parcels::buy::sell_land_objects` answers those as a pure
+    /// decision, and this drives the move through `apply_parcel_buy`.
+    #[tokio::test]
+    async fn the_sale_carries_the_previous_owner_box_to_the_buyer() {
+        let parcels = for_sale_with_object_bit(500).await;
+        let mut scene = scene_with(&parcels);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let previous = free_by_local_id(&scene, local_id).owner;
+        let root = 71301u32;
+
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(71301);
+        part.local_id = root;
+        part.name = "the box the sale carries".to_owned();
+        part.owner_id = previous;
+        part.last_owner_id = previous;
+        part.group_position = [128.0, 128.0, 25.0];
+        part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.owner_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+        part.next_owner_mask = 0;
+        part.everyone_mask = 0;
+        part.group_mask = 0;
+        part.sale_type = crate::buy::SALE_TYPE_ORIGINAL;
+        let linkset = LinksetPermissions::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, root, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&part);
+        scene.objects.insert_runtime(part, update, flags, false);
+
+        let buyer = Uuid::from_u128(71302);
+        let (feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+
+        let stored = scene.objects.view(root).expect("the box the sale carries");
+        assert_eq!(
+            stored.part.owner_id, buyer,
+            "1898 handed the box to the buyer, who is the parcel's new owner"
+        );
+        assert!(
+            !feed.take_avatar_packets(usize::MAX).is_empty(),
+            "BuyObject's 151 and 154 offer the properties and the full update"
+        );
+    }
+
+    /// The production wiring Q659's row left open: the shipped money module is
+    /// registered by default, so a priced buy validates and debits with nothing
+    /// appended to either list, and the parcel changes hands.
+    #[tokio::test]
+    async fn the_shipped_money_module_carries_a_priced_buy_with_no_stand_in() {
+        let parcels = for_sale_parcels(500).await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let buyer = Uuid::from_u128(31);
+        let _ = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+        assert!(
+            scene.land_validate_listeners.is_empty() && scene.land_buy_listeners.is_empty(),
+            "production appends nothing to either list"
+        );
+        assert!(scene.money.enabled(), "the default is the shipped module");
+
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            stored.owner, buyer,
+            "ValidateLandBuy and processLandBuy carried it"
+        );
+        assert_eq!(
+            stored.claim_price, 500,
+            "the claim price is the packet's price"
+        );
+        assert!(!sent.lock().unwrap().is_empty(), "and the transfer sent");
+    }
+
+    /// TB220's two land outcomes on the production path: with `SellEnabled` off
+    /// a priced buy stays unvalidated and nothing transfers, and price 0 is
+    /// still validated and does transfer. The guard is `!m_sellEnabled &&
+    /// e.parcelPrice > 0` (711), so the free buy passes the module and the
+    /// gate's own `parcelPrice <= 0` term admits it.
+    #[tokio::test]
+    async fn sell_enabled_off_refuses_a_price_and_still_admits_zero() {
+        let parcels = for_sale_parcels(500).await;
+        let mut scene = scene_with(&parcels);
+        scene.money = crate::money::MoneyModule::new(crate::money::MoneyModuleConfig {
+            sell_enabled: false,
+            ..Default::default()
+        });
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let buyer = Uuid::from_u128(31);
+        let _ = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+
+        let before = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 500),
+            },
+            &mut scene,
+        );
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            after.owner, before.owner,
+            "a priced buy stays unvalidated (711)"
+        );
+        assert_eq!(after.flags, before.flags, "the sale stays up");
+
+        // Price 0 against a parcel whose sale price is 0: the module validates
+        // it and the gate admits it, so it changes hands.
+        let free = for_sale_parcels(0).await;
+        let mut scene = scene_with(&free);
+        scene.money = crate::money::MoneyModule::new(crate::money::MoneyModuleConfig {
+            sell_enabled: false,
+            ..Default::default()
+        });
+        let local_id = free.at_metres(128.0, 128.0).unwrap().local_id;
+        apply(
+            Inbound::ParcelBuy {
+                args: buy_args(buyer, local_id, 0),
+            },
+            &mut scene,
+        );
+        let stored = free_by_local_id(&scene, local_id);
+        assert_eq!(stored.owner, buyer, "price 0 is still validated");
+    }
+
+    fn free_by_local_id(scene: &Scene, local_id: i32) -> crate::parcels::Parcel {
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap()
+    }
+
     /// A for-sale parcel whose stored fields the buy reads, with the map
     /// already carrying the sale.
     async fn for_sale_parcels(sale_price: i32) -> Arc<crate::parcels::ParcelMap> {
@@ -51297,6 +51873,19 @@ mod tests {
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         let mut current = parcels.by_local_id(local_id).cloned().unwrap();
         current.flags |= crate::parcels::edit::flags::FOR_SALE;
+        current.sale_price = sale_price;
+        Arc::new(parcels.replaced(local_id, current).unwrap())
+    }
+
+    /// `for_sale_parcels` with the `SellParcelObjects` bit the object sale
+    /// reads (LandObject.cs 762): the parcel is still a sale, and the sale
+    /// carries its objects.
+    async fn for_sale_with_object_bit(sale_price: i32) -> Arc<crate::parcels::ParcelMap> {
+        let parcels = loaded_region_parcels().await;
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        let mut current = parcels.by_local_id(local_id).cloned().unwrap();
+        current.flags |= crate::parcels::edit::flags::FOR_SALE
+            | crate::parcels::edit::flags::SELL_PARCEL_OBJECTS;
         current.sale_price = sale_price;
         Arc::new(parcels.replaced(local_id, current).unwrap())
     }
@@ -51310,32 +51899,42 @@ mod tests {
         }
     }
 
-    /// The money module's shape as a listener: `processLandBuy`
-    /// (`SampleMoneyModule.cs` 720-728) charges what the validate phase
-    /// admitted, and P5.38 subscribes it. The listener stands in for the
-    /// module until then; production keeps the list empty.
+    /// A stand-in `OnLandBuy` handler for the tests that need the money half to
+    /// answer something the shipped module would not: a debit short of the price,
+    /// or a validate the module's `SellEnabled` gate refused. The module's own
+    /// `processLandBuy` (`SampleMoneyModule.cs` 720-728) runs before anything
+    /// appended here, so this only ever adds to what it charged.
     fn charging_listener() -> crate::parcels::buy::LandBuyListener {
-        Box::new(|args: &mut crate::parcels::buy::LandBuyArgs| {
+        Arc::new(|args: &mut crate::parcels::buy::LandBuyArgs| {
             args.economy_validated = true;
             args.amount_debited = args.parcel_price;
         })
     }
 
+    /// A region with no money module: the `[Economy]` section naming any other
+    /// module, `None` included, which leaves `AddRegion`'s `if (m_enabled)` guard
+    /// (132) unsubscribed and both land-buy lists empty.
+    fn without_money_module(scene: &mut Scene) {
+        scene.money = crate::money::MoneyModule::new(crate::money::MoneyModuleConfig {
+            enabled: false,
+            ..Default::default()
+        });
+    }
+
     /// The whole buy path on the production wire's destination: the packet's
     /// args through `apply`, the validate handler answering on the stored
-    /// parcel, the listener's money in the args before the transfer handler's
-    /// gate reads them (1802-1804), and `UpdateLandSold`'s copy stored
-    /// (748-770). No packet goes out: the transfer's sends (1818-1819) are
-    /// P5.38's, so the viewers hear nothing this row.
+    /// parcel, the money module's two handlers in the args before the transfer
+    /// handler's gate reads them (1802-1804), `UpdateLandSold`'s copy stored
+    /// (748-770), and the transfer handler's two sends (1818-1819).
     #[tokio::test]
-    async fn an_admitted_buy_stores_the_sold_parcel_and_sends_nothing() {
+    async fn an_admitted_buy_stores_the_sold_parcel_and_sends_the_update() {
         let parcels = for_sale_parcels(500).await;
         let mut scene = scene_with(&parcels);
         let sent = record_parcels_by_agent(&mut scene);
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         let buyer = Uuid::from_u128(31);
-        let _ = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
-        scene.land_buy_listeners.push(charging_listener());
+        let (feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
 
         apply(
             Inbound::ParcelBuy {
@@ -51365,20 +51964,47 @@ mod tests {
             0,
             "the four bits clear (761)"
         );
-        assert!(sent.lock().unwrap().is_empty(), "the sends are P5.38's");
+        // 1818: the overlay to every client. The chunk count is the region's
+        // cell map's, so this asserts the send happened rather than its size.
+        let overlays = feed
+            .take_avatar_packets(usize::MAX)
+            .iter()
+            .filter(|packet| matches!(packet, AvatarPacket::ParcelOverlay { .. }))
+            .count();
+        assert!(overlays > 0, "the overlay went to the client (1818)");
+        // 1819: `SendLandUpdateToAvatars` (LandObject.cs 1028-1053). One root
+        // over the parcel, so one element: sequence 0 with the snap flag (1048),
+        // which `SendLandProperties` folds onto the land object's last sequence
+        // (510-519) — zero here, the parcel's initial.
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1, "one presence, one ParcelProperties");
+        assert_eq!(sent[0].0, buyer);
+        let xml = String::from_utf8_lossy(&sent[0].1);
+        assert!(
+            xml.contains("<key>SequenceID</key><integer />"),
+            "sequence 0 over the parcel: {xml}"
+        );
+        assert!(
+            xml.contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "the snap flag (1048): {xml}"
+        );
     }
 
     /// The row's "with no callback the flags stay false and nothing
-    /// transfers, including price 0": production keeps the listener list
-    /// empty until P5.38, so even a free parcel does not change hands.
+    /// transfers, including price 0", in the state that produces it now P5.38
+    /// subscribes the module: a region whose `[Economy]` section names another
+    /// module registered nothing, so `AddRegion`'s guard (132) left both
+    /// handlers unsubscribed and even a free parcel does not change hands.
     #[tokio::test]
-    async fn a_buy_with_no_callback_stores_nothing_even_at_price_zero() {
+    async fn a_buy_with_no_money_module_stores_nothing_even_at_price_zero() {
         let parcels = for_sale_parcels(0).await;
         let mut scene = scene_with(&parcels);
+        without_money_module(&mut scene);
         let sent = record_parcels_by_agent(&mut scene);
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         let buyer = Uuid::from_u128(31);
         let _ = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
 
         let before = scene
             .parcels

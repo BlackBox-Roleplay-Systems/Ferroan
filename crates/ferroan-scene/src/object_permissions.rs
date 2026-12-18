@@ -111,6 +111,13 @@ pub enum ObjectAction<'a> {
     /// The packet's sale type (CanSellObject): the copy sale needs the Copy
     /// owner mask on top of Transfer; every other value does not.
     Sell(u8),
+    /// The same decision asked about a user id rather than a presence
+    /// (`CanSellObject(UUID, …)`, `Scene.Permissions.cs` 383-397 over
+    /// `PermissionsModule.cs` 1891-1922): the administrator branch instead of
+    /// the god one, the group service's powers instead of the client's
+    /// membership cache, and no presence guard — the pin's UUID overload never
+    /// looks at one. `LandObject.SellLandObjects` (1897) is its caller (Q713).
+    SellById(u8),
 }
 
 /// Inputs resolved for one actor. Group service powers may differ from the client's
@@ -205,7 +212,7 @@ impl ActionPermissions<'_> {
         if self.mode == PermissionMode::NoModule {
             return true;
         }
-        let by_id = matches!(action, EditById | DeleteById | Link | Delink);
+        let by_id = matches!(action, EditById | DeleteById | Link | Delink | SellById(_));
         let bypass = self.mode == PermissionMode::Bypass;
         if by_id && bypass {
             return self.bypass_value;
@@ -255,12 +262,15 @@ impl ActionPermissions<'_> {
             TakeCopy => (!obj.attachment || privileged) && can_copy(mask(), own),
             Duplicate(parcel) => can_copy(mask(), own) && self.can_rez(parcel),
             Edit | EditById | Link | Delink => mask() & PERM_MODIFY != 0,
-            // `CanSellObject` (PermissionsModule.cs 1924–1963): the
+            // `CanSellObject` (PermissionsModule.cs 1924–1963 for the
+            // presence overload, 1891–1922 for the user id one): the
             // attachment refusal runs before god, the owner masks run before
             // the owner, and only a deeded group's members reach the power
             // check. The masks are the group's effective owner perms, which
             // `obj.masks.effective_owner` aggregates the way the pin does.
-            Sell(sale_type) => {
+            // The two overloads share this body; `by_id` above is what tells
+            // them apart.
+            Sell(sale_type) | SellById(sale_type) => {
                 if obj.attachment {
                     return false;
                 }
