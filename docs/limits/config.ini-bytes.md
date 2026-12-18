@@ -1,0 +1,5 @@
+# `config.ini-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `config.ini-bytes` | 16 MiB | `crates/ferroan-config/src/parse.rs` | hard | no | Nini reads a file with no cap. The bound was already in `Config::parse` and `read_bounded` and Q587 gave it a readout, on both the declared file length and the bytes actually read. The two charges are not equally pinned. The declared length is, and only from inside the module: `Config::parse_file` calls `read_bounded` and then `Config::parse`, and both report this id, so at the public entry point a counter delta of one is satisfied by the second site whether or not the first reports at all. The bytes actually read are not reachable by any portable test and none claims to pin them: `take(MAX_TEXT + 1)` caps the read one byte past the bound, so a regular file over the cap always trips the declared length first, and that charge fires only where the declared length understates the file — a file under a writer, or a special file. `docs/found/Q587.md` records both. The same 16 MiB is `config.expand-bytes`'s value. |

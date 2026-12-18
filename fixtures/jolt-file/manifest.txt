@@ -53,6 +53,7 @@ vehicle-step
 console
 sensor
 avatar-status
+vehicle-status
 physics-enabled
 sculpt
 targets

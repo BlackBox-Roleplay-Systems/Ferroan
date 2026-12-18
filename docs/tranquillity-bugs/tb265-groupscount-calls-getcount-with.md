@@ -1,0 +1,5 @@
+# TB265
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB265 | 9 Dec 2026, Q33c | Pin10 `7dbaf74dd6`, `PGSQLGroupsData.cs` `GroupsCount` (103–105) | `GroupsCount` calls `GetCount` with the fragment ` "Location" = ""`, so the statement is `SELECT count(*) FROM os_groups_groups where "Location" = ""`. A zero-length delimited identifier `""` is invalid on every PostgreSQL, so the call fails with `zero-length delimited identifier` (SQLSTATE 42601) wherever it runs. Seen through the oracle on PostgreSQL 16.16. | Nothing in `Source` or `Addons` calls `IGroupsData.GroupsCount`; the estate hits are a different `EstateSettings.EstateGroupsCount`. The bug is latent. | Issues the plugin's statement unchanged, so the call fails with the engine's error rendered as `StoreError::Db`; the cross-read compares that both sides refuse with the same message. Whether Ferroan should answer a count instead is open (docs/found/Q33c.md). | Not filed yet |

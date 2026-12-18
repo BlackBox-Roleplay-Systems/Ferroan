@@ -98,7 +98,7 @@ mod lists;
 mod local_time;
 mod net;
 mod numeric;
-mod omv;
+pub(crate) mod omv;
 // The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
 // read the engine's bytes through.
 mod ossl_aes;
@@ -164,6 +164,18 @@ pub use lists::{
 // walk, both checked against the pin's recordings in Q362.
 pub use net::try_parse_float_component;
 pub use omv::uuid_try_parse;
+
+// The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
+// engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
+// way Q506's rules reach the two parsers above.
+pub use strings::string_to_bytes_no_term;
+
+// The pin's UTF-8 encoder's answer for the string the engine holds (Q364):
+// an unpaired UTF-16 unit leaves as U+FFFD's `EF BF BD` and a joined pair as
+// its four UTF-8 bytes. The scene's chat path reaches it for `llWhisper` and
+// `llShout`, the two calls whose message the frame reads as text; the shim's
+// own `strict_utf8_text` is the same rule on the say's side of the boundary.
+pub use strings::strict_utf8_text;
 
 pub(crate) use regex::{
     ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
@@ -833,7 +845,7 @@ fn display(value: &LslValue) -> String {
 /// the components of a vector and rotation specifier, because the pin keys
 /// those members with `spec.ToString()` under the same culture
 /// (`LSLSystemAPI.cs` 18066–18069, 18108, 18120).
-pub(crate) fn single_text(value: f32, en_us: bool) -> String {
+pub fn single_text(value: f32, en_us: bool) -> String {
     if value.is_nan() {
         return "NaN".to_string();
     }

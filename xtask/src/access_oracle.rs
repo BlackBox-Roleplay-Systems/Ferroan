@@ -132,6 +132,52 @@ fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result
     Ok(())
 }
 
+/// Build one oracle and run an action that is neither `generate` nor `verify`.
+///
+/// [`run`] always ends in the fixture directory and the revision. The IAR save's
+/// cross-direction check hands the oracle a directory of archives Ferroan wrote
+/// and a file to record the trees the pin places from them, which is neither, and
+/// the build it needs is the same one `run` would do.
+pub fn run_action(name: &str, project: &str, program_args: &[String]) -> ExitCode {
+    match run_action_inner(name, project, program_args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("oracle: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_action_inner(name: &str, project: &str, program_args: &[String]) -> Result<(), String> {
+    let root = crate::repo_root();
+    scrub_scratch_clone(&root);
+    let reference =
+        crate::http_oracle::reference_root().and_then(crate::oracle_reference::prepare)?;
+    // The pin is checked even though the action takes no revision: an oracle
+    // built against another checkout would record trees nothing can compare.
+    crate::http_oracle::pinned_and_checked(&root, &reference)?;
+    let artifacts = root.join(format!(".scratch/{name}-oracle/artifacts"));
+    fs::create_dir_all(&artifacts).map_err(|error| error.to_string())?;
+    let project = root.join(format!("tools/{name}-oracle/{project}.csproj"));
+    if !dotnet(&root, &reference, &artifacts, &project, "build", false, &[]) {
+        return Err(after_failure(&reference, "C# build failed"));
+    }
+    restore_clone(&reference)?;
+    if !dotnet(
+        &root,
+        &reference,
+        &artifacts,
+        &project,
+        "run",
+        true,
+        program_args,
+    ) {
+        return Err(after_failure(&reference, "C# observations failed"));
+    }
+    restore_clone(&reference)?;
+    Ok(())
+}
+
 fn after_failure(reference: &Path, message: &str) -> String {
     match restore_clone(reference) {
         Ok(()) => message.to_owned(),
