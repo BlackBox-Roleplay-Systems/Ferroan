@@ -43,6 +43,7 @@ const WAIT: Duration = Duration::from_secs(30);
 // ── The row's own pinned ids, in its 448 block's space ──────────────────────
 
 const EDITS_PART: u128 = 0x4480_0001;
+const EDITS_CHILD: u128 = 0x4480_0002;
 const EDITS_OWNER: u128 = 0x2222;
 const EDITS_SCRIPT_ITEM: u128 = 0x4480_00b1;
 const EDITS_SCRIPT_ASSET: u128 = 0x4480_00a1;
@@ -65,6 +66,17 @@ const INV_LANDMARK: i32 = 3;
 /// `PrimFlags.AllowInventoryDrop`, the bit the aggregation folds the field into
 /// (`SceneObjectPart.cs` 5478-5481) and `objects.rs` 148 carries.
 const FLAG_ALLOW_DROP: u32 = 0x0001_0000;
+
+/// The landmark queue's bound as its own row documents it — `docs/limits/`'s
+/// `region.landmark-fetch-jobs.md`, "16 jobs". This is a literal and not a read
+/// of [`crate::inventory_edits::LANDMARK_JOBS`], and the difference is the
+/// point: a case that takes its own loop bound from the constant it is checking
+/// cannot see the constant move, because raising the constant raises the channel
+/// and the number of admitted calls with it. The mutation that raised
+/// [`crate::inventory_edits::LANDMARK_JOBS`] to 32 admitted 32, refused the 33rd
+/// and left the suite green until this literal went in; the case below asserts
+/// the two agree, so a move off the row's number fails here by name.
+const LANDMARK_ROW_JOBS: usize = 16;
 
 /// A landmark whose fold is exact in a single: the handle's halves are 1000 and
 /// 2000, both representable, and the frame's region handle is 0
@@ -141,15 +153,32 @@ fn edits_part() -> crate::objects::ObjectPart {
     part
 }
 
-/// A frame holding that prim, with the god-function key at `allow` and the
-/// administrator rule answering for the prim's owner when `administrator` — the
-/// hook the oracle's harness installs and the pin's own suite hooks
-/// (`DroppedChecksTests.cs` 452). The rule is installed in every frame and not
-/// only the administrator ones, because the pin's seam answers true when nothing
-/// is attached to it (`Scene.Permissions.cs` 911-923): a frame with no rule
-/// would make every owner an administrator and turn the key-off case into a
-/// write.
-fn edits_frame(allow: bool, administrator: bool) -> TerrainFrame {
+/// The linkset's second prim, so a group's root and a call's part can be told
+/// apart. It carries no items, because none of this row's four bodies reads the
+/// calling part's inventory through it, and `link_num = 2` so the root is the
+/// group's first part the way the pin's own groups are.
+fn edits_child_part() -> crate::objects::ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(EDITS_CHILD);
+    part.link_num = 2;
+    part.name = "Child".to_owned();
+    part.owner_id = owner_uuid();
+    part
+}
+
+/// A frame holding those parts as one group, with the god-function key at
+/// `allow` and the administrator rule answering for the prim's owner when
+/// `administrator` — the hook the oracle's harness installs and the pin's own
+/// suite hooks (`DroppedChecksTests.cs` 452). The rule is installed in every
+/// frame and not only the administrator ones, because the pin's seam answers
+/// true when nothing is attached to it (`Scene.Permissions.cs` 911-923): a frame
+/// with no rule would make every owner an administrator and turn the key-off
+/// case into a write.
+fn edits_group_frame(
+    parts: Vec<crate::objects::ObjectPart>,
+    allow: bool,
+    administrator: bool,
+) -> TerrainFrame {
     let parcels = crate::parcels::ParcelMap::empty([256, 256]).expect("the map builds");
     let owner = owner_uuid();
     parcels.set_administrator(Arc::new(move |candidate| {
@@ -161,7 +190,7 @@ fn edits_frame(allow: bool, administrator: bool) -> TerrainFrame {
         Arc::new(vec![ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
-            parts: vec![edits_part()],
+            parts,
         }]),
         None,
         crate::stored_scene::PhysicsScaleLimits::default(),
@@ -179,6 +208,11 @@ fn edits_frame(allow: bool, administrator: bool) -> TerrainFrame {
     frame
 }
 
+/// The one-prim frame almost every case here runs in.
+fn edits_frame(allow: bool, administrator: bool) -> TerrainFrame {
+    edits_group_frame(vec![edits_part()], allow, administrator)
+}
+
 /// The row's prim's local id.
 fn edits_local(frame: &TerrainFrame) -> u32 {
     frame
@@ -194,6 +228,17 @@ fn edits_stored(frame: &TerrainFrame) -> crate::objects::ObjectPart {
         .objects
         .script_part(edits_local(frame))
         .expect("the row's prim is not live")
+}
+
+/// The same read of whichever part a uuid names, for the linkset case's child.
+fn edits_part_of(frame: &TerrainFrame, part: Uuid) -> crate::objects::ObjectPart {
+    let local = frame
+        .local_id_of_uuid(part)
+        .expect("no live part carries it");
+    frame
+        .objects
+        .script_part(local)
+        .expect("the part is not live")
 }
 
 /// The prim's item names, in the order the part holds them.
@@ -442,8 +487,7 @@ fn the_gone_part_answers_the_pins_null_host() {
 /// The flag goes on the linkset's root and not on the calling part (5695), and
 /// the aggregation's bit rides with it (5698, `SceneObjectPart.cs`
 /// 5478-5481). This prim is its own root, so the two are the same part here;
-/// the child case is the one that tells them apart, and `docs/found/Q448.md`
-/// names it.
+/// the case below is the one that tells them apart.
 #[test]
 fn the_drop_flag_goes_on_with_the_flags_bit_and_off_again() {
     let frame = edits_frame(false, false);
@@ -495,6 +539,56 @@ fn any_nonzero_integer_allows_the_drop() {
             "llAllowInventoryDrop({add}) is nonzero and the pin's test is != 0"
         );
     }
+}
+
+/// The rule the one-prim frames cannot witness: the flag goes on the linkset's
+/// **root** and not on the part the call came from. The pin resolves the group
+/// (`m_host?.ParentGroup`, 5694) and then writes `RootPart.AllowedDrop` (5695),
+/// and `root_local` reads the group's first part (`stored_scene.rs` 4085-4099).
+/// Every other frame here holds one prim, where the calling part *is* the root
+/// and a setter that wrote the part it was called on would pass; this one holds
+/// a root and a child, addresses the call at the child, and requires the root's
+/// field and flags bit to move while the child's do not.
+#[test]
+fn the_drop_flag_goes_on_the_root_and_not_on_the_calling_child() {
+    let root = part_uuid();
+    let child = Uuid::from_u128(EDITS_CHILD);
+    let frame = edits_group_frame(vec![edits_part(), edits_child_part()], false, false);
+
+    let root_before = edits_part_of(&frame, root);
+    let child_before = edits_part_of(&frame, child);
+    assert_ne!(
+        root_before.link_num, child_before.link_num,
+        "the group holds two distinct prims"
+    );
+    assert!(
+        !root_before.allowed_drop && !child_before.allowed_drop,
+        "a blank pair allows no drop"
+    );
+
+    let answer = edits_call_from(&frame, SCENE_ALLOW_INVENTORY_DROP, child, int_args(&[1]));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+
+    let root_after = edits_part_of(&frame, root);
+    let child_after = edits_part_of(&frame, child);
+    assert!(
+        root_after.allowed_drop,
+        "llAllowInventoryDrop called from a child must set the root's field"
+    );
+    assert_ne!(
+        root_after.flags & FLAG_ALLOW_DROP,
+        0,
+        "the root's PrimFlags.AllowInventoryDrop bit must ride with it"
+    );
+    assert!(
+        !child_after.allowed_drop,
+        "the calling child must not carry the field: the pin writes RootPart.AllowedDrop"
+    );
+    assert_eq!(
+        child_after.flags & FLAG_ALLOW_DROP,
+        0,
+        "and not the child's bit either"
+    );
 }
 
 /// The pin's null guards (5694): `m_host?.ParentGroup == null` answers, and so
@@ -835,6 +929,108 @@ fn the_hit_answers_the_query_key_and_queues_the_landmarks_asset() {
     assert_eq!(job.asker, Uuid::from_u128(EDITS_SCRIPT_ITEM));
     assert_eq!(job.asker_part, edits_local(&frame));
     assert_eq!(job.name, "Q448Landmark");
+}
+
+/// The row's one bound, and the promise `docs/limits/region.landmark-fetch-jobs.md`
+/// makes with it: a full queue still answers the query key and still leaves the
+/// second, and reports. Sixteen hits are admitted and none is drained, so the
+/// channel is exactly full; the seventeenth answers the same delayed shape and
+/// moves the id by one, carrying the configured and observed values its row
+/// documents. Every number here is the row's own and not the constant's — see
+/// [`LANDMARK_ROW_JOBS`] for why, and for the mutation that the distinction
+/// caught. The lock is the counter-reading test's own (`crate::parcels::limits_lock`),
+/// as the notecard queue's is.
+#[test]
+fn a_full_landmark_queue_still_answers_the_key_and_reports_the_bound() {
+    let _limits = crate::parcels::limits_lock();
+    assert_eq!(
+        crate::inventory_edits::LANDMARK_JOBS,
+        LANDMARK_ROW_JOBS,
+        "the bound moved off the number `docs/limits/region.landmark-fetch-jobs.md` documents"
+    );
+    let frame = edits_frame(false, false);
+    let before = crate::parcels::limit_hits(REGION_LANDMARK_FETCH_JOBS, "refuse");
+
+    let mut inbox = frame
+        .landmark_inbox()
+        .expect("the frame holds the landmark inbox");
+    for _ in 0..LANDMARK_ROW_JOBS {
+        let answer = edits_call(
+            &frame,
+            SCENE_REQUEST_INVENTORY_DATA,
+            text_args("Q448Landmark"),
+        );
+        assert!(
+            matches!(answer, SceneAnswer::ValueDelayed { sleep_ms: 1000, .. }),
+            "an admitted hit did not answer the delayed shape: {answer:?}"
+        );
+    }
+    assert_eq!(
+        crate::parcels::limit_hits(REGION_LANDMARK_FETCH_JOBS, "refuse"),
+        before,
+        "a queue that is not yet full must not report the bound"
+    );
+
+    let answer = edits_call(
+        &frame,
+        SCENE_REQUEST_INVENTORY_DATA,
+        text_args("Q448Landmark"),
+    );
+    let SceneAnswer::ValueDelayed {
+        value,
+        sleep_ms,
+        shout,
+    } = answer
+    else {
+        panic!("the refused hit must still answer the delayed shape: {answer:?}");
+    };
+    assert!(shout.is_none(), "the refusal is silent to the script");
+    assert_eq!(
+        sleep_ms, 1000,
+        "the refused call still leaves the second (5951)"
+    );
+    let SceneValue::Key(bytes) = value else {
+        panic!("the refused call still answers a key: {value:?}");
+    };
+    let query = Uuid::parse_str(&String::from_utf8(bytes).expect("the key is text"))
+        .expect("the answer is a canonical key");
+    assert_ne!(
+        query,
+        Uuid::nil(),
+        "the refusal drew its own query key and not a zero"
+    );
+
+    assert_eq!(
+        crate::parcels::limit_hits(REGION_LANDMARK_FETCH_JOBS, "refuse"),
+        before + 1,
+        "the full queue did not report the bound"
+    );
+    // The readout's own line: the bound its row documents and the value that
+    // crossed it. Only this case reports the id in the binary, so the line the
+    // ring keeps is this one.
+    let reported = format!(
+        "limit {REGION_LANDMARK_FETCH_JOBS} hard refuse configured={} observed={} route=landmark-fetch",
+        LANDMARK_ROW_JOBS,
+        LANDMARK_ROW_JOBS + 1,
+    );
+    let rendered = ferroan_diag::render();
+    assert!(
+        rendered.contains(&reported),
+        "the readout does not carry the documented bound; looking for\n{reported}\nin\n{rendered}"
+    );
+
+    // The drain runs last, and it has to: emptying the channel before the call
+    // under test would admit it and the bound would never bite, which is what
+    // the first draft of this case did. Sixteen held and the seventeenth dropped
+    // is the promise the row makes, read off the queue itself.
+    let mut queued = 0;
+    while inbox.try_recv().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(
+        queued, LANDMARK_ROW_JOBS,
+        "the channel did not hold exactly the admitted jobs"
+    );
 }
 
 /// The type filter the row's other three bodies do not have: a notecard named
