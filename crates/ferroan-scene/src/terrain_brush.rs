@@ -841,9 +841,13 @@ mod tests {
     }
 
     /// One `StoreBakedTerrain` call. The digest is what the mirror reads —
-    /// the stored map is the baked map — and the region the call stored under
-    /// is the frame replay's claim (`bake_rows_match_the_pin` in
-    /// `crates/ferroan-scene/src/frame.rs`), so this struct does not carry it.
+    /// the stored map is the baked map — and the region the call stored
+    /// under is recorded evidence neither replay compares: the pin's
+    /// `SaveBakedTerrain` passes the scene's `RegionInfo.RegionID`
+    /// (`Scene.cs` 2291-2296), and Ferroan stamps the row's region in the
+    /// store worker, from the id captured at `terrain_save::spawn` — the
+    /// claim `terrain_save.rs`'s worker test reads back from the store — so
+    /// this struct does not carry it.
     #[derive(Deserialize)]
     struct StoreCall {
         digest: String,

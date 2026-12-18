@@ -259,6 +259,17 @@ mod tests {
     /// with a clear save flag still stores: the pin writes the row
     /// unconditionally, and the copy carries the fresh taints
     /// `TerrainData.Clone` (TerrainData.cs 327–333) leaves.
+    ///
+    /// The row's region is this test's claim, read back from the store the
+    /// worker wrote rather than compared against a constant: the pin's
+    /// `SaveBakedTerrain` stores under `RegionInfo.RegionID`
+    /// (`Scene.cs` 2291-2296), and Ferroan's worker stamps the row with the
+    /// region id captured at `spawn` — the region's configured id, which the
+    /// serve wiring passes (`main.rs`). The read-back below queries
+    /// `WHERE RegionUUID` with the id handed to `spawn`, so a worker that
+    /// stamps any other id finds no row and reddens the length assertion.
+    /// The id's value is the file's convention — the row's number — not the
+    /// fixture scene's; the claim reads the flow, not the value.
     #[tokio::test]
     async fn the_worker_stores_the_baked_row_a_bake_handed_off() {
         let (_dir, store) = copied_store("baked");

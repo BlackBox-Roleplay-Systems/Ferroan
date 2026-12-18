@@ -56523,9 +56523,14 @@ mod tests {
         after_brushes: Vec<BakeAfterBrush>,
     }
 
+    /// One `StoreBakedTerrain` call as the fixture records it. The fixture
+    /// also records the call's region — the oracle scene's
+    /// `RegionInfo.RegionID`, the id the pin's `SaveBakedTerrain` passes
+    /// (`Scene.cs` 2291-2296) — as evidence of the pin's write; the replay
+    /// does not read it, the note beside the row-write assertions below
+    /// saying why and where the port's region claim lives.
     #[derive(serde::Deserialize)]
     struct BakeStoreCall {
-        region: String,
         digest: String,
     }
 
@@ -56575,14 +56580,6 @@ mod tests {
     /// The pin the fixture was generated at, the terrain_brush replay's own
     /// constant: a fixture from another revision fails here first.
     const BAKE_FIXTURE_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
-
-    /// The region the oracle's fixture scene runs under: its `RegionInfo`
-    /// carries `RegionID = Id("739")`, and `SaveBakedTerrain`
-    /// (`Scene.cs` 2291-2296) stores every `bakedterrain` row under it. The
-    /// region's own worker test tags its rows with the item's number instead,
-    /// `Uuid::from_u128(0x739)` — the same low bits, not this id, as the
-    /// file's other tests tag theirs with their own row's number.
-    const BAKE_FIXTURE_REGION: &str = "00000000-0000-4000-8000-000000000739";
 
     fn bake_fixture() -> BakeFixture {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56870,11 +56867,20 @@ mod tests {
                 bake.store_calls[0].digest, bake.baked_after,
                 "{id}: the stored map is the baseline's own cells"
             );
-            assert_eq!(
-                bake.store_calls[0].region, BAKE_FIXTURE_REGION,
-                "{id}: the row is stored under the fixture scene's RegionID, \
-                 the id `SaveBakedTerrain` passes (`Scene.cs` 2291-2296)"
-            );
+            // The fixture's store calls also record the region the pin
+            // stored them under — the oracle scene's `RegionInfo.RegionID`,
+            // the id `SaveBakedTerrain` passes (`Scene.cs` 2291-2296) — as
+            // evidence of the pin's write. The replay does not compare it:
+            // neither `Inbound::BakeTerrain` nor `TerrainSaveJob::Baked`
+            // carries a region, so the comparison could only set the
+            // fixture's string against a constant and could not redden on
+            // any port behaviour. Ferroan stamps the row's region in the
+            // store worker, from the id captured at `terrain_save::spawn`
+            // (the serve wiring passes the region's configured id,
+            // `crates/ferroan-region/src/main.rs`), and
+            // `the_worker_stores_the_baked_row_a_bake_handed_off` reads the
+            // row back under that id — the port's region claim lives there,
+            // where the code is observable.
 
             // The after-bake brushes: the baseline moved, and the revert
             // blends toward it. Each waits out the window the brush before
