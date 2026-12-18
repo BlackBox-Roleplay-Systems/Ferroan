@@ -2740,6 +2740,10 @@ pub(crate) struct AgentControlState {
     pub registrations: Vec<(Uuid, u32, u32)>,
     pub ignored_controls: u32,
     pub last_commands: u32,
+    /// The presence's control flags after the ignored-control filter ran over
+    /// the update's words — the value the movement half reads, so a taken
+    /// direction bit shows clear here where the raw update carried it (Q475).
+    pub pose_control_flags: u32,
 }
 
 /// One part's flag state as the recording's flags lines carry it (Q531):
@@ -8814,6 +8818,7 @@ fn answer(
                     .collect(),
                 ignored_controls: avatar.controls.ignored_controls,
                 last_commands: avatar.controls.last_commands,
+                pose_control_flags: avatar.pose.control_flags,
             });
             let _ = reply.send(state);
         }

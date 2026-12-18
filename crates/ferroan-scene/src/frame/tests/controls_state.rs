@@ -396,6 +396,71 @@ fn the_agent_update_maps_the_control_words_onto_the_presence() {
     );
 }
 
+/// The ignored-control filter's wiring into the agent-update path — the
+/// mutation this reddens is the filter itself at the `Inbound::Agent` handler
+/// (`frame.rs`'s `remove_ignored_controls(update.control_flags, ignored)`). A
+/// take with `accept` puts the word in the ignore union
+/// (`ScenePresence.RegisterControlEventsToScript` 6474-6503 at Pin10
+/// 7dbaf74dd6), and the filter over the update's flags
+/// (`RemoveIgnoredControls` 6743-6765, run by `HandleAgentUpdate` 2847) drops
+/// it before the movement half reads them. The first update, with nothing
+/// registered, rides the forward word onto the presence; once FORWARD is
+/// taken, the same `AGENT_CONTROL_AT_POS` update leaves the presence's control
+/// flags clear, so the avatar gets no forward movement from it.
+#[test]
+fn the_ignored_filter_clears_the_taken_forward_before_the_movement_half() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    // The negative control: nothing is registered yet, so nothing is ignored
+    // and the forward word rides through. This is also the frame's first agent
+    // update — login and arrival post a pose, not an update — so the force gap
+    // keeps it significant whatever the words are.
+    frame
+        .agent_update(
+            agent,
+            walking_update(clock_ms(Instant::now()), 1, CONTROL_AT_POS),
+        )
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .pose_control_flags,
+        CONTROL_AT_POS,
+        "with no registration the forward word is not ignored"
+    );
+
+    // Taking FORWARD with `accept` adds it to the ignore union, so the next
+    // update's same forward word is filtered out before the movement half: the
+    // change from the stored word keeps this update significant too.
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    frame
+        .agent_update(
+            agent,
+            walking_update(clock_ms(Instant::now()), 2, CONTROL_AT_POS),
+        )
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent)
+            .expect("the state")
+            .pose_control_flags,
+        0,
+        "the ignored forward word is cleared before the movement half reads it"
+    );
+}
+
 /// Every note the sink has already handed over, the changed replay's read: a
 /// synchronous drive leaves its notes in the channel before its reply.
 fn drain_ready_notes(rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
