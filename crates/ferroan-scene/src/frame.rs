@@ -95,19 +95,21 @@ use ferroan_scripting::scene_ids::{
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION,
-    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
-    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE, SCENE_GET_ENV,
+    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
     SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
     SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
-    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
-    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
+    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
+    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
     SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
     SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
     SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
@@ -124,16 +126,16 @@ use ferroan_scripting::scene_ids::{
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
     SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
     SCENE_WHISPER,
 };
@@ -729,12 +731,31 @@ pub const DEFAULT_UPDATE_TERRAIN_FRAMES: u64 = 1000;
 /// frame test divide by it.
 pub const MAX_TERRAIN_FRAMES: u64 = 1_000_000;
 /// Terrain save jobs the frame's tick has handed off and the region's store
-/// worker has not taken (`region.terrain-saves`). One job is one tainted
-/// heightmap. The pin stores synchronously on the frame thread and never
-/// queues; Ferroan's store is a task of its own (D6), so the hand-off is
-/// bounded like the backup channel's, and a job past this is refused and
-/// reported while the map keeps its save flag for the next due tick.
+/// worker has not taken (`region.terrain-saves`). One job is one heightmap
+/// bound for one of the region store's two terrain rows. The pin stores
+/// synchronously on the calling thread and never queues; Ferroan's store is
+/// a task of its own (D6), so the hand-off is bounded like the backup
+/// channel's, and a job past this is refused and reported while the map
+/// keeps its save flag for the next due tick.
 pub const TERRAIN_SAVE_JOBS: usize = 4;
+
+/// One job for the region's terrain store worker: the live map of a due
+/// tick, or the baked copy of a bake (Q739).
+#[derive(Debug)]
+pub enum TerrainSaveJob {
+    /// `EventManager_OnTerrainTick`'s tainted map (`TerrainModule.cs`
+    /// 949-971): the worker runs [`crate::store::save_terrain_on_tick`],
+    /// which clears the copy's save flag and replaces the region's
+    /// `terrain` row (`Scene.cs` 2283-2286).
+    Tick(Heightmap),
+    /// `UpdateBakedMap`'s baked copy (`TerrainModule.cs` 752-759, Q739):
+    /// the worker runs `StoreBakedTerrain` (`Scene.cs` 2291-2296), which
+    /// replaces the region's `bakedterrain` row. The live map's taints and
+    /// save flag are not this job's: the pin's next tick still writes the
+    /// `terrain` row after a bake, and the baked copy carries fresh taints
+    /// the way `TerrainData.Clone` (TerrainData.cs 327-333) leaves them.
+    Baked(Heightmap),
+}
 
 /// `[Startup] UpdateTerrainEveryNFrames` (`Scene.cs` 1158 at Pin10): the
 /// terrain tick's period, default 1000 (`Scene.cs` 388). The pin's `GetInt`
@@ -1405,8 +1426,8 @@ fn appearance_channel() -> (
 }
 
 fn terrain_channel() -> (
-    tokio::sync::mpsc::Sender<Heightmap>,
-    tokio::sync::mpsc::Receiver<Heightmap>,
+    tokio::sync::mpsc::Sender<TerrainSaveJob>,
+    tokio::sync::mpsc::Receiver<TerrainSaveJob>,
 ) {
     // The guard for the one store worker, sized by [`TERRAIN_SAVE_JOBS`].
     tokio::sync::mpsc::channel(TERRAIN_SAVE_JOBS)
@@ -1470,6 +1491,34 @@ pub(crate) enum Request {
         pose: Presence,
         reply: oneshot::Sender<Option<Presence>>,
     },
+    /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400): the
+    /// root-presence count `XmlRpcGetAgentCount` reports.
+    AdminAgentCount {
+        reply: oneshot::Sender<i32>,
+    },
+    /// `XmlRpcAlertUserMethod`'s lookup and send (Q691,
+    /// `RemoteAdminPlugin.cs` 401–432): the answer is whether the root-presence
+    /// lookup found the agent, the packet itself being the pin's
+    /// `SendAlertMessage` to that presence's client.
+    AdminAlertUser {
+        agent: Uuid,
+        message: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `DialogModule.SendGeneralAlert`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
+    /// presence's client. The answer counts the presences walked.
+    AdminBroadcast {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 458–481): the `AgentAlertMessage` to every root
+    /// presence's client. The answer counts the presences walked.
+    AdminDialog {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
     /// Rewind the region-start stamp so the autoreturn sweep sees a region
     /// that started `seconds` ago (Q707). Test-only: a box the region
     /// admitted at startup carries no `Rezzed` entry, and the sweep measures
@@ -1509,6 +1558,15 @@ pub(crate) enum Request {
     AllowGodFunctions {
         allow: bool,
         reply: oneshot::Sender<()>,
+    },
+    /// `RegionSettings.AllowLandJoinDivide` for `JoinDivideAllowed`
+    /// (LandManagementModule.cs 1331-1336), the first gate `Subdivide` (1230)
+    /// and `Join` (1348) read. A missing row leaves the pin's initializer,
+    /// true (RegionSettings.cs 169). `Some` installs the value and `None`
+    /// reads the stored one back, as `AllowLandResell` does.
+    AllowLandJoinDivide {
+        allow: Option<bool>,
+        reply: oneshot::Sender<bool>,
     },
     /// `RegionSettings.AllowLandResell` for `LandObject.CanResell` (737-742).
     /// A missing row leaves the pin's initializer, true. `Some` installs the
@@ -2794,6 +2852,18 @@ enum Inbound {
         agent: Uuid,
         local_id: i32,
     },
+    /// `ParcelDivide` (Q649): chop a proper subset of one parcel out. The four
+    /// bounds are whole metres, as `HandleParcelDivide` (LLClientView.cs
+    /// 10883-10890) rounds them. The frame stores the parent and the new
+    /// parcel, sends each one's properties to the avatars over it and the
+    /// overlay to every client (`LandManagementModule.cs` 1320-1322).
+    ParcelDivide {
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
     /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
@@ -3024,6 +3094,14 @@ enum Inbound {
         agent: Uuid,
         blocks: Vec<crate::terrain_brush::BrushInput>,
     },
+    /// The viewer's terrain `bake` (Q739): an `EstateOwnerMessage` (260)
+    /// whose method is `terrain` and whose first parameter block is `bake`
+    /// (`LLClientView.cs` 11235-11247). One post, no answer: the pin's
+    /// delegate returns nothing to the viewer. Both gates have already run
+    /// on the region side — the packet's estate-command gate (11236) and
+    /// `client_OnBakeTerrain`'s owner gate (`TerrainModule.cs` 1551) — so
+    /// the frame thread runs `UpdateBakedMap` (752-759) and nothing else.
+    BakeTerrain,
     /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
     /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
     /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
@@ -3625,6 +3703,12 @@ struct Scene {
     /// a stored row is installed: the pin's field initializer is true
     /// (`RegionSettings.cs` 162).
     allow_land_resell: bool,
+    /// `RegionInfo.RegionSettings.AllowLandJoinDivide`, which
+    /// `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads before
+    /// `Subdivide` (1230) and `Join` (1348) do anything else. True until a
+    /// stored row is installed: the pin's field initializer is true
+    /// (`RegionSettings.cs` 169).
+    allow_land_join_divide: bool,
     /// The permissions module's mode the parcel edit gate reads (Q647), which
     /// the region installs from `StaffPermissions`: enforcement keeps the
     /// folded rules, bypass and no module answer through the edit's mode arms
@@ -3776,12 +3860,12 @@ struct Scene {
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
     update_terrain_every_n_frames: u64,
-    /// Tainted heightmaps bound for the region's store worker, one per due
-    /// tick that found the save flag set.
-    terrain_tx: tokio::sync::mpsc::Sender<Heightmap>,
+    /// Heightmaps bound for the region's store worker: one per due tick
+    /// that found the save flag set, and one baked copy per bake (Q739).
+    terrain_tx: tokio::sync::mpsc::Sender<TerrainSaveJob>,
     /// Keeps the terrain channel open when no region task has taken the
     /// receiver. The value is held for its drop, so nothing reads it.
-    _terrain_hold: Option<tokio::sync::mpsc::Receiver<Heightmap>>,
+    _terrain_hold: Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>,
     /// Admitted Take and TakeCopy jobs bound for the region's copy worker.
     take_tx: tokio::sync::mpsc::Sender<crate::take::TakeJob>,
     /// Keeps the take channel open when no region task has taken the receiver.
@@ -4289,10 +4373,10 @@ pub struct TerrainFrame {
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
-    /// Tainted heightmaps the frame's terrain tick has handed off and the
-    /// region's store worker has not taken. Handed out once by
+    /// Heightmaps the frame's terrain tick and bakes have handed off and
+    /// the region's store worker has not taken. Handed out once by
     /// [`Self::terrain_inbox`].
-    terrain_rx: Mutex<Option<tokio::sync::mpsc::Receiver<Heightmap>>>,
+    terrain_rx: Mutex<Option<tokio::sync::mpsc::Receiver<TerrainSaveJob>>>,
     cross_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::crossing::CrossJob>>>,
     /// `RezObject` requests for the region's rez worker, bounded by
     /// [`INVENTORY_REZ_JOBS`].
@@ -4459,6 +4543,59 @@ impl TerrainFrame {
     ) -> Result<Pending<Result<(), ServerTeleportRefusal>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ServerTeleport { agent, spec, reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcAlertUserMethod`'s lookup and send (Q691,
+    /// `RemoteAdminPlugin.cs` 401–432), the request-shaped form of the region's
+    /// admin door. The answer is whether the root-presence lookup found the
+    /// agent — the pin's `success` true/false — and the `AlertMessage` the pin
+    /// sends to that presence's client goes to the presence's viewer feed. A
+    /// stopped frame refuses the question.
+    pub fn admin_alert_user(
+        &self,
+        agent: Uuid,
+        message: String,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminAlertUser {
+            agent,
+            message,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `DialogModule.SendGeneralAlert`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
+    /// presence's viewer feed. The answer counts the presences walked; the
+    /// pin's reply does not carry a count, the frame's own tests read this
+    /// one, and the region's body drops it as the pin drops any count —
+    /// nothing logs it. A stopped frame refuses the question.
+    pub fn admin_broadcast(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminBroadcast { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 458–481): the `AgentAlertMessage` to every root
+    /// presence's viewer feed. The answer counts the presences walked, as
+    /// [`Self::admin_broadcast`]'s does. A stopped frame refuses the question.
+    pub fn admin_dialog(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminDialog { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
+    /// count `XmlRpcGetAgentCount` reports: the root-presence count
+    /// [`Scene::root_agent_count`] reads, which is
+    /// `SceneGraph.m_numRootAgents`'s counterpart. A stopped frame refuses the
+    /// question.
+    pub fn admin_agent_count(&self) -> Result<Pending<i32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminAgentCount { reply })?;
         Ok(answer)
     }
 
@@ -4823,6 +4960,31 @@ impl TerrainFrame {
     pub fn allow_land_resell(&self) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::AllowLandResell { allow: None, reply })?;
+        Ok(answer)
+    }
+
+    /// `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads
+    /// `RegionInfo.RegionSettings.AllowLandJoinDivide` before `Subdivide`
+    /// (1230) and `Join` (1348) do anything else: with it on every caller
+    /// passes the first gate, and with it off only an estate manager or an
+    /// administrator does. The region calls this when a settings row was
+    /// loaded; a missing row keeps the pin's initializer, true
+    /// (`RegionSettings.cs` 169).
+    pub fn set_allow_land_join_divide(&self, allow: bool) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandJoinDivide {
+            allow: Some(allow),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The `AllowLandJoinDivide` the scene holds, read back through the door
+    /// [`set_allow_land_join_divide`](Self::set_allow_land_join_divide) installs
+    /// with, as [`allow_land_resell`](Self::allow_land_resell) reads its own.
+    pub fn allow_land_join_divide(&self) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowLandJoinDivide { allow: None, reply })?;
         Ok(answer)
     }
 
@@ -5965,6 +6127,18 @@ impl TerrainFrame {
         self.push(Inbound::ModifyTerrain { agent, blocks })
     }
 
+    /// The viewer's terrain `bake` (Q739): the `terrain` method of a 260
+    /// whose first parameter block is `bake` (`LLClientView.cs`
+    /// 11243-11246). One inbound slot, no answer: the pin's delegate
+    /// (`client_OnBakeTerrain`, `TerrainModule.cs` 1546-1554) returns
+    /// nothing and the bake replies to no viewer. The region runs the two
+    /// gates before this post; the frame thread runs `UpdateBakedMap`
+    /// (752-759) and hands the `bakedterrain` row write to the store
+    /// worker.
+    pub fn bake_terrain(&self) -> Result<(), TerrainError> {
+        self.push(Inbound::BakeTerrain)
+    }
+
     /// `ParcelBuy` (Q659). One inbound slot, no answer: the buy's outcome is
     /// the stored parcel, and the viewer sends are P5.38's.
     pub fn parcel_buy(&self, args: crate::parcels::buy::LandBuyArgs) -> Result<(), TerrainError> {
@@ -5990,6 +6164,27 @@ impl TerrainFrame {
     /// (`DwellModule.cs` 92-106).
     pub fn parcel_dwell_request(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
         self.push(Inbound::ParcelDwellRequest { agent, local_id })
+    }
+
+    /// `ParcelDivide` (Q649). One inbound slot, no answer: the pin's
+    /// `HandleParcelDivide` sends nothing back on a refusal, and a selection
+    /// that is the whole parcel or that crosses a border returns with no alert
+    /// (`LandManagementModule.cs` 1230-1323).
+    pub fn parcel_divide(
+        &self,
+        agent: Uuid,
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelDivide {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        })
     }
 
     /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
@@ -7911,6 +8106,26 @@ impl TerrainFrame {
         }
         Ok(())
     }
+
+    /// Stops the frame's worker without dropping the frame: the run loop
+    /// answers this request by returning, every later request is refused
+    /// with [`TerrainError::Stopped`], and requests already queued when it
+    /// arrives are dropped without an answer, whose waits answer that error
+    /// too. The frame does not restart, and a second call is harmless.
+    ///
+    /// Production shuts a frame down by dropping it — [`Drop`] sends this
+    /// request and then joins the thread, which finds it finished — and a
+    /// region process holds its frame for the life of the listener that
+    /// reads it, so no production state stops a frame under a caller. The
+    /// method exists for the tests that drive a stopped frame's refusal
+    /// arms: the region's admin bodies answer "the region's scene is not
+    /// running" through the pin's catch shape when a door refuses (Q691's
+    /// review round), and no reachable production state answers that throw.
+    /// [`Self::start_without_map`] is the constructor the same tests build
+    /// the frames with.
+    pub fn stop(&self) {
+        let _ = self.tx.send(Request::Stop);
+    }
 }
 
 impl Drop for TerrainFrame {
@@ -8109,6 +8324,13 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
         Inbound::ParcelDwellRequest { agent, local_id } => {
             scene.answer_parcel_dwell(agent, local_id)
         }
+        Inbound::ParcelDivide {
+            agent,
+            west,
+            south,
+            east,
+            north,
+        } => scene.apply_parcel_divide(agent, west, south, east, north),
         Inbound::ParcelInfoRequest { agent, parcel_id } => {
             scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
         }
@@ -8127,6 +8349,7 @@ fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) 
             entries,
         } => scene.apply_access_list_update(agent, flags, transaction_id, local_id, &entries),
         Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
+        Inbound::BakeTerrain => scene.apply_bake_terrain(map.as_deref()),
         Inbound::ParcelSelectObjects {
             agent,
             local_id,
@@ -8305,6 +8528,22 @@ fn answer(
                 let _ = reply.send(None);
             }
         }
+        Request::AdminAgentCount { reply } => {
+            let _ = reply.send(scene.root_agent_count());
+        }
+        Request::AdminAlertUser {
+            agent,
+            message,
+            reply,
+        } => {
+            let _ = reply.send(scene.admin_alert_user(agent, &message));
+        }
+        Request::AdminBroadcast { message, reply } => {
+            let _ = reply.send(scene.admin_broadcast(&message));
+        }
+        Request::AdminDialog { message, reply } => {
+            let _ = reply.send(scene.admin_dialog(&message));
+        }
         #[cfg(test)]
         Request::AgeRegionStart { seconds, reply } => {
             // The run loop's top stamps this before the first frame (the
@@ -8357,6 +8596,12 @@ fn answer(
         Request::AllowGodFunctions { allow, reply } => {
             scene.allow_god_functions = allow;
             let _ = reply.send(());
+        }
+        Request::AllowLandJoinDivide { allow, reply } => {
+            if let Some(allow) = allow {
+                scene.allow_land_join_divide = allow;
+            }
+            let _ = reply.send(scene.allow_land_join_divide);
         }
         Request::AllowLandResell { allow, reply } => {
             if let Some(allow) = allow {
@@ -11446,6 +11691,18 @@ fn consider_culling(scene: &mut Scene) {
 /// there could never answer the question.
 fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
     script.is_none_or(|thread| caller != thread)
+}
+
+/// What a script's colour or alpha call asks one part's texture entry to do
+/// (Q499): the pin's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
+/// 7dbaf74dd6, into `SceneObjectPart.SetFaceColorAlpha` with a null alpha) and
+/// its `SetAlpha` (7266-7299). The two link forms run the same pair over the
+/// parts their link number selects, one part at a time, as the pin's loops do.
+enum TextureRule {
+    /// `SetColor(part, colour, face)`.
+    Colour { colour: [f32; 3], face: i32 },
+    /// `SetAlpha(part, alpha, face)`.
+    Alpha { alpha: f32, face: i32 },
 }
 
 impl Scene {
@@ -15132,6 +15389,98 @@ impl Scene {
         sent
     }
 
+    /// `XmlRpcAlertUserMethod`'s send (`RemoteAdminPlugin.cs` 401–432, Q691):
+    /// the `SendAlertMessage` (`LLClientView.cs` 3186–3192) one root presence's
+    /// controlling client gets, answered with whether the lookup found the
+    /// presence at all.
+    ///
+    /// The lookup is `SceneManager.TryGetRootScenePresence`
+    /// (`SceneManager.cs` 469–481), which reaches
+    /// `SceneGraph.TryGetSceneRootPresence` (`SceneGraph.cs` 1091–1102): the
+    /// presence map's hit and the `!IsChildAgent` flag. The pin walks every
+    /// scene the manager holds; a Ferroan region process hosts one, so the walk
+    /// is this map and the flag is the frame's root test — the same
+    /// [`Self::is_root`] reads, the one [`Self::root_agent_count`] counts with.
+    /// The pin's `IsDeleted` skip has no counterpart here: a departed presence
+    /// leaves the map with its circuit, so the map is the pin's live list.
+    ///
+    /// The send is the packet the region's viewer glue encodes as the
+    /// `AlertMessage` (134) the pin's `SendAlertMessage` writes: the text as
+    /// `Util.StringToBytes256` cuts it, and an empty `AlertInfo`. An NPC root
+    /// answers found like the pin does — its `NPCAvatar.SendAlertMessage`
+    /// (`NPCAvatar.cs` 920–922) is empty — and [`Self::send`] drops the packet
+    /// when the presence holds no viewer feed, which is the NPC's state here.
+    /// A viewer whose circuit has gone drops it the same way, as the pin's
+    /// `OutPacket` to a closed client does.
+    fn admin_alert_user(&self, agent: Uuid, message: &str) -> bool {
+        if !self.is_root(&agent) {
+            return false;
+        }
+        self.send(&agent, AvatarPacket::Alert(message.to_owned()));
+        true
+    }
+
+    /// `DialogModule.SendGeneralAlert`'s walk (`DialogModule.cs` 112–118), which
+    /// `XmlRpcAlertMethod` (`RemoteAdminPlugin.cs` 434–456) runs through
+    /// `SceneManager.ForEachScene`: the `AlertMessage` to every root presence's
+    /// controlling client.
+    ///
+    /// The walk is `Scene.ForEachRootClient` (`Scene.cs` 5944–5950) into
+    /// `SceneGraph.ForEachRootScenePresence` (`SceneGraph.cs` 1449–1466): every
+    /// presence that is not a child and not deleted, exceptions inside the
+    /// action logged and the walk continuing. The pin's per-presence catch has
+    /// no Ferroan counterpart — [`Self::send`] cannot throw, and a packet to a
+    /// viewer that is gone is dropped, which is the pin's `OutPacket` to a
+    /// closed client. An NPC root is walked like the pin walks it
+    /// (`Scene.cs` 5784–5789's own comment: avatars may be an NPC), and its
+    /// `NPCAvatar.SendAlertMessage` is empty where [`Self::send`] has no feed to
+    /// write to.
+    ///
+    /// The answer counts the presences the walk reached, which is not the pin's
+    /// reply — 444–445 answer `success` true before the walk runs and never
+    /// count — and the frame's own tests read it; the region's body drops it,
+    /// as the pin's reply drops any count, and nothing logs it.
+    fn admin_broadcast(&self, message: &str) -> usize {
+        let mut walked = 0_usize;
+        for (agent, avatar) in &self.presences {
+            if avatar.body.is_child() {
+                continue;
+            }
+            self.send(agent, AvatarPacket::Alert(message.to_owned()));
+            walked = walked.saturating_add(1);
+        }
+        walked
+    }
+
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk
+    /// (`DialogModule.cs` 189–195), which `XmlRpcDialogMethod`
+    /// (`RemoteAdminPlugin.cs` 458–481) runs through
+    /// `SceneManager.ForEachScene`: the `SendAgentAlertMessage`
+    /// (`LLClientView.cs` 3232–3244) to every root presence's controlling
+    /// client, non-modal.
+    ///
+    /// The walk is [`Self::admin_broadcast`]'s, and so are its notes: the two
+    /// methods differ only in the client call, the notification carrying the
+    /// method's own "/" rule and the receiving viewer's agent id, which the
+    /// region's viewer glue stamps when it encodes the `AgentAlertMessage`
+    /// (135). The `fromAvatarID` and `fromAvatarName` the method is handed are
+    /// not read by the pinned body — the packet carries neither — so the walk
+    /// takes the message alone.
+    ///
+    /// The answer counts the presences the walk reached, as
+    /// [`Self::admin_broadcast`]'s does.
+    fn admin_dialog(&self, message: &str) -> usize {
+        let mut walked = 0_usize;
+        for (agent, avatar) in &self.presences {
+            if avatar.body.is_child() {
+                continue;
+            }
+            self.send(agent, AvatarPacket::AgentAlert(message.to_owned()));
+            walked = walked.saturating_add(1);
+        }
+        walked
+    }
+
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
     /// parameters and height. The region's worker re-reads the stored row and
     /// writes it back through `setavatar`. A full queue refuses the job and
@@ -15722,6 +16071,123 @@ impl Scene {
                 },
             }),
         );
+    }
+
+    /// `LandManagementModule.Subdivide` (1229-1324) through
+    /// `ClientOnParcelDivideRequest` (1695-1698), which passes
+    /// `remote_client.AgentId` as `attempting_user_id`.
+    ///
+    /// The three sends run after the map is swapped in and in the pin's order:
+    /// the new parcel's properties to the avatars over it (1320), then the
+    /// parent's (1321), then the overlay to every client (1322). A selection
+    /// the pin refuses stores nothing and sends nothing, and sends no alert.
+    ///
+    /// The pin's `TriggerParcelPrimCountTainted` (1318) is not fired. Its only
+    /// subscriber is `PrimCountModule` (`PrimCountModule.cs` 89), whose handler
+    /// (139-146) sets `m_Tainted` — the flag that makes that module ignore
+    /// incremental adds and removes (116, 130) and forces every prim-count
+    /// getter to recount from scratch (259-425) — so it distrusts the module's
+    /// own deltas and nothing on the wire reads it. Ferroan keeps no
+    /// incremental counter: `recount_simwide_areas`
+    /// (`crates/ferroan-scene/src/parcels/divide.rs` 496) recomputes every
+    /// owner's total from the stored parcels once, which is the answer the flag
+    /// would have forced. docs/found/Q649.md records it.
+    fn apply_parcel_divide(&mut self, agent: Uuid, west: i32, south: i32, east: i32, north: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // Key presence is membership, as `apply_parcel_properties` reads it.
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, _estate, _resell) = self.edit_answers(&map, agent);
+        let Some(outcome) = map.subdivided(
+            west,
+            south,
+            east,
+            north,
+            &crate::parcels::divide::DivideContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_join_divide: self.allow_land_join_divide,
+            },
+        ) else {
+            return;
+        };
+        let created = outcome.created.local_id;
+        let parent = outcome.parent.local_id;
+        self.parcels = Some(Arc::new(outcome.map));
+        self.send_land_update_over(created);
+        self.send_land_update_over(parent);
+        for (agent, _local) in self.viewer_order() {
+            self.send_parcel_overlay(agent);
+        }
+    }
+
+    /// `LandObject.SendLandUpdateToAvatarsOverMe` (1007-1026): to every root
+    /// standing on this parcel, that parcel's properties at sequence 0 with no
+    /// snap and `LAND_RESULT_SINGLE`, and the presence's stored parcel id.
+    ///
+    /// `ForEachRootScenePresence` skips a child and a deleted presence
+    /// (`SceneGraph.cs`), and the method skips an NPC at 1011; Ferroan seats no
+    /// NPC with a viewer circuit, so the viewer walk needs neither test (the
+    /// note at `send_land_update`'s 11333-11337). `ContainsPoint` is read off
+    /// the one grid, which after the split already carries the new parcel's
+    /// cells.
+    ///
+    /// Two writes of the pin's are not here. `avatar.Invulnerable` (1013-1016,
+    /// and again inside `SendLandProperties` 489-493) has no write on this
+    /// path: `AvatarHealth` is Q572's and the sibling `send_land_update`
+    /// leaves it alone too. docs/found/Q649.md records both.
+    ///
+    /// `parcel_hide` is set with the id even though the pin writes no such
+    /// field here: it is Ferroan's derived `!SeeAVs`, and leaving the old
+    /// parcel's value beside a new parcel's id would feed the next crossing
+    /// check a flag from the parcel the avatar has left.
+    fn send_land_update_over(&mut self, local_id: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        let id = parcel.id;
+        let hide = !parcel.see_avs;
+        // `(int)avatar.AbsolutePosition.X` truncates toward zero, as the pin's
+        // cast does; a NaN component answers 0 there and here, and an infinite
+        // one saturates to the `int` limits in both — the probe recording's own
+        // three rows at `tools/parcel-divide-oracle/probe/round.txt` 2-4, which
+        // the rounding entry in `docs/found/Q649.md` records in full.
+        let standing: Vec<Uuid> = self
+            .viewer_order()
+            .into_iter()
+            .filter(|(agent, _local)| {
+                self.presences.get(agent).is_some_and(|avatar| {
+                    !avatar.body.is_child()
+                        && map.contains_point(
+                            local_id,
+                            avatar.pose.position[0] as i32,
+                            avatar.pose.position[1] as i32,
+                        )
+                })
+            })
+            .map(|(agent, _local)| agent)
+            .collect();
+        for agent in standing {
+            if let Some(avatar) = self.presences.get_mut(&agent) {
+                avatar.parcel = Some(id);
+                avatar.parcel_hide = hide;
+            }
+            // `SendLandUpdateClient` runs `TriggerParcelPrimCountUpdate`
+            // (997) before the send, which recomputes `SimwideArea`
+            // (1157-1193); `ParcelMap::subdivided` already recounted it, so
+            // the element carries the same figures.
+            let seq = self.land_sequence(local_id, 0, false);
+            if let Some(element) = self.parcel_element_with(local_id, seq, false) {
+                self.emit_parcel(agent, &element);
+            }
+        }
     }
 
     /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2373,
@@ -18053,8 +18519,8 @@ impl Scene {
         }
     }
 
-    /// One scene call a script made inline (Q432c): the frame's handler for
-    /// the id the binding names. The pin's body is the contract, cited per
+    /// One scene call a script made inline (Q432c, Q499): the frame's handler
+    /// for the id the binding names. The pin's body is the contract, cited per
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
@@ -18072,6 +18538,15 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_GET_COLOUR => self.scene_get_colour(call),
+            SCENE_SET_COLOUR => self.scene_set_colour(call),
+            SCENE_GET_ALPHA => self.scene_get_alpha(call),
+            SCENE_SET_ALPHA => self.scene_set_alpha(call),
+            SCENE_SET_LINK_COLOUR => self.scene_set_link_colour(call),
+            SCENE_SET_LINK_ALPHA => self.scene_set_link_alpha(call),
+            SCENE_GET_NUMBER_OF_SIDES => self.scene_get_number_of_sides(call),
+            SCENE_GET_LINK_NUMBER_OF_SIDES => self.scene_get_link_number_of_sides(call),
+
             SCENE_LOOK_AT => self.scene_look_at(call),
             SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
@@ -18908,6 +19383,236 @@ impl Scene {
         self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The colour and alpha calls of the G12.5 row (Q499) ───────────────────
+    //
+    // The pin's bodies are cited per handler. Every one of them reads or
+    // writes the part the script belongs to, resolved here against the stored
+    // scene as `scene_get_scale` resolves it, and the gone part answers what
+    // the pin's null host answers: a zero colour, a zero alpha, a zero side
+    // count, and nothing at all for a write.
+
+    /// `llGetColor` (Q499): `ColorOf(m_host, face)` (`LSLSystemAPI.cs` 9485 at
+    /// Pin10 7dbaf74dd6, the helper at 9488-9513). A gone part and a part with
+    /// no texture entry answer <0, 0, 0> as the pin's null part and null entry
+    /// do; ALL_SIDES averages every face's RGB over the side count in float
+    /// accumulation order and answers zero when the count is not positive; a
+    /// face inside [0, sides) answers that face; any other face answers zero.
+    fn scene_get_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some(face) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its face is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llGetColor arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(crate::prim_appearance::colour_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetAlpha` (Q499): `GetAlpha(m_host, face)` (`LSLSystemAPI.cs` 9520 at
+    /// Pin10 7dbaf74dd6, the helper at 7306-7321). A gone part and a part with
+    /// no texture entry answer 0; ALL_SIDES sums every face's alpha in a
+    /// `double` and casts the sum once, which is the form the pin's comment
+    /// gives scripts to compare with `llGetNumberOfSides`; a face inside
+    /// [0, sides) answers that face's alpha; any other face answers 0.
+    fn scene_get_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some(face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetAlpha arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::prim_appearance::alpha_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetNumberOfSides` (Q499): `m_host?.GetNumberOfSides() ?? 0`
+    /// (`LSLSystemAPI.cs` 1849 at Pin10 7dbaf74dd6, the body at
+    /// `SceneObjectPart.cs` 4031-4174). A gone part answers 0, as the pin's
+    /// null host does; otherwise the count the part's own shape gives through
+    /// [`crate::prim_appearance::number_of_sides`], the port of that body.
+    fn scene_get_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(sides) = self.objects.part_sides(local_id) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llGetLinkNumberOfSides` (Q499): `LSLSystemAPI.cs` 9468-9476 at Pin10
+    /// 7dbaf74dd6 — 0 for a null host, and otherwise the sum of
+    /// `GetNumberOfSides` over every part `GetLinkParts` (7050-7080) selects,
+    /// the comment there being Halcyon's "the sides of every prim the link
+    /// number selects". A link number past the group's part count selects
+    /// nothing and so answers 0. The sum is saturating: every part contributes
+    /// at most nine and the group is bounded by the region's object cap —
+    /// `region.objects`, the hard 100,000-prim cap of
+    /// `docs/limits/region.objects.md`, recorded under D42 and enforced in
+    /// `objects.rs` and `stored_scene.rs` — so nine times the cap is 900,000,
+    /// far below `i32::MAX`, and the pin's wrapping `+=` cannot be reached.
+    fn scene_get_link_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkNumberOfSides arrived without its link".into());
+        };
+        let parts = self.objects.link_parts(local_id, *link);
+        let mut sides = 0i32;
+        for part in parts {
+            if let Some(count) = self.objects.part_sides(part) {
+                sides = sides.saturating_add(count);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llSetColor` (Q499): `SetColor(m_host, color, face)`
+    /// (`LSLSystemAPI.cs` 9480-9483 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(colour), Some(face)) = (
+            call.args.vectors.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetColor arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Colour { colour, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetAlpha` (Q499): `SetAlpha(m_host, alpha, face)`
+    /// (`LSLSystemAPI.cs` 9515-9518 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(alpha), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetAlpha arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Alpha { alpha, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkColor` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetColor(part, color, face)` for each (`LSLSystemAPI.cs`
+    /// 9634-9638 at Pin10 7dbaf74dd6). A gone part selects nothing, as the
+    /// pin's null host does, and a link number past the group's part count
+    /// selects nothing too: the loop runs over no part and changes nothing.
+    fn scene_set_link_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(colour), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.vectors.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkColor arrived without its arguments".into());
+        };
+        let rule = TextureRule::Colour { colour, face };
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &rule);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkAlpha` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetAlpha(part, alpha, face)` for each (`LSLSystemAPI.cs`
+    /// 9628-9632 at Pin10 7dbaf74dd6), with the same two empty selections.
+    fn scene_set_link_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(alpha), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.floats.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkAlpha arrived without its arguments".into());
+        };
+        let rule = TextureRule::Alpha { alpha, face };
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &rule);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// One part's colour or alpha write (Q499): read the part's stored texture
+    /// entry, run the pin's rule over it, and store the result through the
+    /// scene's own appearance write, which revises the part's viewer update and
+    /// stamps the persistence window as a viewer's texture edit does. The pin's
+    /// `SetColor` then calls `SendFullUpdateToAllClients` (`LSLSystemAPI.cs`
+    /// 7262) and its `SetAlpha` leaves the entry's dirty flags to
+    /// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5413);
+    /// [`crate::prim_appearance::update_texture`]'s effect says which update a
+    /// changed entry produces, and the frame offers it here, so the viewers see
+    /// the change with this frame's offer, in frame order (D39).
+    ///
+    /// The pin makes that send unconditional, so it runs for a colour the face
+    /// already holds and for a face outside `[0, sides)` that left the entry
+    /// untouched too, while the offer below waits for a stored change. The
+    /// alpha form agrees with the pin: `SetAlpha` sends nothing either, and
+    /// `UpdateTextureEntry` returns on a clean entry (`SceneObjectPart.cs`
+    /// 5394-5395). `docs/found/Q499.md` records the divergence and why this
+    /// row does not reproduce it.
+    ///
+    /// The offer half is the viewer-edit path's own shape, `apply_appearance`
+    /// under `if effect.full`. The recording's replay builds its frame with no
+    /// viewer, so what those tests prove is the stored entry and the say lines
+    /// and not the update a viewer receives;
+    /// `a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not`
+    /// in this file's `colour_replay` module is the one that logs a viewer in
+    /// and reads the feed, and killing this call reddens that test and no other
+    /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
+    /// pin sends on a write that stores nothing and why this row does not
+    /// reproduce it.
+    fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
+        let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
+            // The part is gone or hidden: as the pin's null part, nothing runs.
+            return;
+        };
+        match rule {
+            TextureRule::Colour { colour, face } => {
+                crate::prim_appearance::set_face_colour(&mut entry, sides, *face, *colour);
+            }
+            TextureRule::Alpha { alpha, face } => {
+                crate::prim_appearance::set_face_alpha(&mut entry, sides, *face, *alpha);
+            }
+        }
+        let effect = self.objects.apply_appearance(
+            local_id,
+            &crate::AppearanceEdit::Texture {
+                local_id,
+                bytes: entry.to_bytes(),
+            },
+        );
+        if effect.full {
+            self.offer_appearance(local_id, effect.anim);
+        }
     }
 
     /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
@@ -22842,48 +23547,73 @@ impl Scene {
     // changed handler and no delay — and docs/found/Q505.md records each.
 
     /// `GetLinkParts` (`LSLSystemAPI.cs` 7050-7080): the prims a link number
-    /// names, in `LinkNum` order. The host is the script's own part; a link
-    /// that names several prims, one past the last prim, or a gone host names
-    /// none.
+    /// names. The host is the script's own part; a link that names several
+    /// prims, one past the last prim, or a gone host names none. The pin keeps
+    /// two orders apart and so does this: the three set-shaped cases walk
+    /// `group.Parts.OrderBy(p => p.LinkNum)` (7057, 7060 and 7063) and sort,
+    /// while the numeric branch's `GetLinkNumPart` reads `m_parts.GetArray()` —
+    /// the group's storage order, `MapAndArray.cs` 168-179 — for both its
+    /// position check and its scan (`SceneObjectGroup.cs` 4201-4213).
+    /// [`StoredScene::link_parts`] resolves the same function over local ids and
+    /// reads the same two orders, so the two name the same part.
     fn get_link_parts(&self, owner_local: u32, link: i32) -> Vec<ObjectPart> {
         let Some(root_id) = self.objects.root_local(owner_local) else {
             return Vec::new();
         };
         // `group.Parts`: the live group walk, root first, as the pin's group
         // method sees it (Q71). A hidden member fails the view, as a gone part
-        // does.
-        let Some(mut all) = self.live_group_parts(root_id) else {
+        // does. The list is `StoredScene::group_local_ids`, which answers the
+        // store-facing group's own array for a group admitted from storage and
+        // `PartsInLinkOrder` for a runtime linkset; either way it is the same
+        // list [`StoredScene::link_parts`] reads, so the two resolvers of
+        // `GetLinkParts` cannot name different parts, and the sort the three
+        // set-shaped cases apply is the pin's and not this list's.
+        let Some(stored) = self.live_group_parts(root_id) else {
             return Vec::new();
         };
-        // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is admission
-        // order, and the sort is the pin's for a group whose numbers do not
-        // follow its order.
-        all.sort_by_key(|part| part.link_num);
         match link {
-            LINK_SET => all,
-            LINK_ALL_OTHERS => all
-                .into_iter()
-                .filter(|p| p.local_id != owner_local)
-                .collect(),
-            LINK_ALL_CHILDREN => all.into_iter().filter(|p| p.local_id != root_id).collect(),
-            LINK_THIS => all
+            LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN => {
+                // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is
+                // admission order, and the sort is the pin's for a group whose
+                // numbers do not follow its order.
+                let mut all = stored;
+                all.sort_by_key(|part| part.link_num);
+                match link {
+                    LINK_SET => all,
+                    LINK_ALL_OTHERS => all
+                        .into_iter()
+                        .filter(|p| p.local_id != owner_local)
+                        .collect(),
+                    LINK_ALL_CHILDREN => {
+                        all.into_iter().filter(|p| p.local_id != root_id).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            LINK_THIS => stored
                 .into_iter()
                 .filter(|p| p.local_id == owner_local)
                 .collect(),
-            0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
-            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
+            0 | LINK_ROOT => stored
+                .into_iter()
+                .filter(|p| p.local_id == root_id)
+                .collect(),
+            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= stored.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n. The pin's
-                // position check reads the raw parts array
-                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
-                // sorted one; where the link numbers are unique the
-                // by-number scan under either position answers the one part
-                // the number names, and the two converge.
+                // number matches, else the one whose number is n. Both of the
+                // pin's reads are unsorted — the position check
+                // `parts[linknum - 1]` at `SceneObjectGroup.cs` 4201-4207 and
+                // the scan under it at 4209-4213 — so both read `stored`, and
+                // where two parts share a link number this answers the same
+                // part [`StoredScene::link_parts`] does, which reads the same
+                // list. Sorting first would answer a different one, and that is
+                // how the two resolvers disagreed before this row read one order
+                // in both.
                 let at = (n - 1) as usize;
-                let found = if all[at].link_num == n {
-                    Some(all[at].clone())
+                let found = if stored[at].link_num == n {
+                    Some(stored[at].clone())
                 } else {
-                    all.iter().find(|p| p.link_num == n).cloned()
+                    stored.iter().find(|p| p.link_num == n).cloned()
                 };
                 found.into_iter().collect()
             }
@@ -26106,6 +26836,76 @@ impl Scene {
         }
     }
 
+    /// The write half of `client_OnBakeTerrain` (Q739):
+    /// `InterfaceBakeTerrain(null)` (`TerrainModule.cs` 1553, 1611-1614) is
+    /// `UpdateBakedMap()` (752-759). Both gates have already run — the
+    /// packet's estate-command gate (`LLClientView.cs` 11236, the manager
+    /// fold) and the handler's own owner gate (1551, `CanIssueEstateCommand`
+    /// with the owner flag) — so this is the body and nothing else: the
+    /// live map's copy becomes `m_baked`, and `Scene.SaveBakedTerrain`
+    /// (757) writes the `bakedterrain` row.
+    ///
+    /// The pin's `MakeCopy` (`TerrainChannel.cs` 438-445) is
+    /// `TerrainData.Clone` (`TerrainData.cs` 327-333): a fresh map with
+    /// clear taints and the heightfield only, so [`Heightmap::baked_copy`]
+    /// is its counterpart — not the derived `Clone`, which would carry the
+    /// live map's taints and save flag into the baseline. The pin then
+    /// rebuilds `RevertSphere` and `RevertArea` over the new baseline
+    /// (755-756); Ferroan's brush reads `scene.baked` live
+    /// (`paint_point_brush`), so there is no effect dictionary to rebuild
+    /// and the assignment below is the whole of that step. The live map is
+    /// not touched: its cells, taints and save flag stand, and the pin's
+    /// next tick still writes the `terrain` row after a bake.
+    ///
+    /// The row write is the one step the pin runs synchronously on the
+    /// calling thread and the frame thread cannot (D6): the baked copy
+    /// rides the same bounded channel as the tick's save, and the region's
+    /// store worker runs `StoreBakedTerrain` (`Scene.cs` 2291-2296), delete
+    /// then insert. A full queue refuses the hand-off and reports
+    /// `region.terrain-saves` while the bake stands in memory: the pin has
+    /// no queue to fill, so that refusal is Ferroan's own and
+    /// docs/found/Q739.md records it. A closed queue — no store worker, the
+    /// region having no object store to write — drops the write with its
+    /// own log line, as the tick's does.
+    fn apply_bake_terrain(&mut self, map: Option<&Heightmap>) {
+        // The pin's module never exists without its channel (`AddRegion`
+        // 243-250 fills `m_channel`); a frame without a heightmap has
+        // nothing to bake, and the post is dropped as a brush post without
+        // a map paints nothing.
+        let Some(map) = map else {
+            return;
+        };
+        let baked = map.baked_copy();
+        // `m_baked = m_channel.MakeCopy()` (754) and `m_scene.Bakedmap =
+        // m_baked` (757): the estate-limit baseline, the `Revert` brush's
+        // revert map and the next startup's row. The write below carries
+        // this same map, so a refused hand-off still leaves the bake in
+        // memory, as the pin's failed synchronous store would.
+        self.baked = Some(baked.clone());
+        // `m_scene.SaveBakedTerrain()` (757): `Scene.cs` 2291-2296 stores
+        // `Bakedmap.GetTerrainData()` as the region's `bakedterrain` row.
+        match self.terrain_tx.try_send(TerrainSaveJob::Baked(baked)) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_TERRAIN_SAVES,
+                    Kind::Hard,
+                    TERRAIN_SAVE_JOBS as u64,
+                    (TERRAIN_SAVE_JOBS + 1) as u64,
+                    "terrain-saves",
+                );
+                tracing::error!(
+                    "ferroan-scene: the terrain save queue is full; the baked row write was dropped"
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                tracing::error!(
+                    "ferroan-scene: the terrain save queue is closed; the baked row write was dropped without a store worker"
+                );
+            }
+        }
+    }
+
     /// `EventManager_OnTerrainTick` (`TerrainModule.cs` 949-971 at Pin10,
     /// the same at the Pin8 this row cites). The pin gates on `_modifyLock`,
     /// reads `m_tainted`, clears it, pushes the field to physics and stores
@@ -26138,7 +26938,7 @@ impl Scene {
             return;
         }
         let carrier = map.clone();
-        match self.terrain_tx.try_send(carrier) {
+        match self.terrain_tx.try_send(TerrainSaveJob::Tick(carrier)) {
             Ok(()) => {
                 // `m_tainted = false` before the save (957): a store that
                 // fails after the hand-off is not retried on the next tick.
@@ -28022,6 +28822,8 @@ mod tests {
     mod cache_states;
     mod cast_ray_replay;
     mod changed_replay;
+    mod colour_replay;
+
     mod creation_replay;
     mod detected_pose_replay;
     mod dynamic_texture_bounds;
@@ -28180,6 +28982,7 @@ mod tests {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
@@ -37587,6 +38390,278 @@ mod tests {
             None,
         ));
         arrive.blocking_wait().unwrap();
+    }
+
+    // ── The Q691 remote-admin doors ───────────────────────────────────────
+    //
+    // The three message methods and the count (`RemoteAdminPlugin.cs` 401,
+    // 434, 458, 2377 at Pin10 `7dbaf74dd6`) read the presences the same way
+    // the pin reads them: `TryGetRootScenePresence` for the one,
+    // `ForEachRootScenePresence` for the walks and `GetRootAgentCount` for the
+    // number. The delivery itself is the pin's client call — `SendAlertMessage`
+    // and `SendAgentAlertMessage` — which here is the `AvatarPacket` the
+    // region's viewer glue encodes, so these tests read the feeds and the
+    // wire-level rules stay the ferroan-client builders' and captures'.
+
+    /// Seat a child presence through the door the view-child path uses, so the
+    /// flag and the missing actor are the seated state and not a reflection.
+    fn seat_child(answer_scene: &mut Scene, agent: Uuid, owner: Uuid) {
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent,
+                pose: pose_at([130.0, 130.0, 25.0]),
+                owner,
+                reply,
+            },
+            answer_scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        stored.blocking_wait().unwrap();
+    }
+
+    /// Q691: `admin_broadcast` is `DialogModule.SendGeneralAlert`'s walk
+    /// (`DialogModule.cs` 112–118): the `AlertMessage` to every root
+    /// presence's client, the child's skipped (`SceneGraph.cs` 1449–1466), and
+    /// the answer counting the presences walked.
+    #[test]
+    fn admin_broadcast_reaches_the_roots_and_misses_the_child() {
+        let mut scene = bare_scene();
+        let root_a = Uuid::from_u128(6911);
+        let root_b = Uuid::from_u128(6912);
+        let child = Uuid::from_u128(6913);
+        seat_viewer_root(&mut scene, root_a, [128.0, 128.0, 25.0]);
+        seat_viewer_root(&mut scene, root_b, [130.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root_a);
+        let feed_a = open_stored_viewer(&mut scene, root_a);
+        let feed_b = open_stored_viewer(&mut scene, root_b);
+        let feed_child = open_stored_viewer(&mut scene, child);
+
+        let walked = scene.admin_broadcast("the region word");
+        assert_eq!(walked, 2, "the two roots are walked, the child is not");
+        assert_eq!(alert_texts(&feed_a), vec!["the region word".to_owned()]);
+        assert_eq!(alert_texts(&feed_b), vec!["the region word".to_owned()]);
+        assert!(
+            feed_child.take_avatar_packets(usize::MAX).is_empty(),
+            "the child's feed carries nothing at all"
+        );
+    }
+
+    /// Q691: `admin_dialog` is `SendNotificationToUsersInRegion`'s walk
+    /// (`DialogModule.cs` 189–195): the same recipients and the same count,
+    /// carrying the `AgentAlert` the glue encodes as the non-modal
+    /// `AgentAlertMessage` (135).
+    #[test]
+    fn admin_dialog_reaches_the_roots_and_misses_the_child() {
+        let mut scene = bare_scene();
+        let root_a = Uuid::from_u128(6921);
+        let root_b = Uuid::from_u128(6922);
+        let child = Uuid::from_u128(6923);
+        seat_viewer_root(&mut scene, root_a, [128.0, 128.0, 25.0]);
+        seat_viewer_root(&mut scene, root_b, [130.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root_a);
+        let feed_a = open_stored_viewer(&mut scene, root_a);
+        let feed_b = open_stored_viewer(&mut scene, root_b);
+        let feed_child = open_stored_viewer(&mut scene, child);
+
+        let walked = scene.admin_dialog("a notification");
+        assert_eq!(walked, 2);
+        assert_eq!(
+            agent_alert_texts(&feed_a),
+            vec!["a notification".to_owned()]
+        );
+        assert_eq!(
+            agent_alert_texts(&feed_b),
+            vec!["a notification".to_owned()]
+        );
+        assert!(feed_child.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q691: `admin_alert_user` is `XmlRpcAlertUserMethod`'s lookup
+    /// (`RemoteAdminPlugin.cs` 422, `SceneGraph.cs` 1091–1102): the answer is
+    /// the root-presence lookup's, and the packet goes to that presence's
+    /// client only. A child, a stranger and a departed presence all answer
+    /// false with nothing sent — the pin's "User not found or not online".
+    #[test]
+    fn admin_alert_user_answers_the_root_lookup_and_sends_to_that_viewer() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(6931);
+        let child = Uuid::from_u128(6932);
+        let stranger = Uuid::from_u128(6933);
+        seat_viewer_root(&mut scene, root, [128.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root);
+        let feed = open_stored_viewer(&mut scene, root);
+        let child_feed = open_stored_viewer(&mut scene, child);
+
+        assert!(scene.admin_alert_user(root, "for you"));
+
+        assert!(
+            !scene.admin_alert_user(child, "never lands"),
+            "a child presence is not found"
+        );
+        assert!(
+            !scene.admin_alert_user(stranger, "nobody"),
+            "an unknown agent is not found"
+        );
+        assert!(child_feed.take_avatar_packets(usize::MAX).is_empty());
+        // Drained once, after all three calls: a miss that wrote a packet
+        // would show here, and the feed carries the found root's alone.
+        assert_eq!(
+            alert_texts(&feed),
+            vec!["for you".to_owned()],
+            "the two misses wrote nothing to the root's feed either"
+        );
+    }
+
+    /// Q691: `GetRootAgentCount` (`Scene.cs` 5703–5705) counts the root
+    /// presences, NPCs among them (`RecalculateStats`, `SceneGraph.cs`
+    /// 831–853) and children out. An NPC root holds no viewer, so its walked
+    /// send is the pin's empty `NPCAvatar.SendAlertMessage`
+    /// (`NPCAvatar.cs` 920–922): counted, never written.
+    #[test]
+    fn admin_count_and_walks_include_the_npc_and_miss_the_child() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(6941);
+        let child = Uuid::from_u128(6942);
+        let npc = Uuid::from_u128(6943);
+        seat_viewer_root(&mut scene, root, [128.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root);
+        // The whole create (Q628), not `AddNpc`'s partial seat: the pin's
+        // `CreateNPC` runs `CompleteMovement`, and a root NPC is counted in
+        // `m_numRootAgents` like any other root (`SceneGraph.cs` 831–853).
+        let (reply, seated) = pending();
+        assert!(answer(
+            Request::CreateNpc {
+                input: npc_input(Some(npc), "Probe", "Npc", [130.0, 130.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert_eq!(
+            seated.blocking_wait().unwrap(),
+            Some(npc),
+            "the module is enabled in the bare scene"
+        );
+        let feed = open_stored_viewer(&mut scene, root);
+        let child_feed = open_stored_viewer(&mut scene, child);
+
+        assert_eq!(scene.root_agent_count(), 2, "the root and the NPC");
+        assert_eq!(
+            scene.admin_broadcast("to the roots"),
+            2,
+            "the NPC is walked; its send finds no feed"
+        );
+        // Found like the pin finds it — the NPC presence answers the lookup —
+        // and its send writes nowhere, `NPCAvatar.SendAlertMessage` being
+        // empty. Drained once after both calls, so a packet written to the
+        // root's feed by either would show.
+        assert!(scene.admin_alert_user(npc, "an NPC's alert"));
+        assert_eq!(alert_texts(&feed), vec!["to the roots".to_owned()]);
+        assert!(child_feed.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q691 through the frame's own thread and the public doors: the region
+    /// reaches these four the way it reaches every other frame request, and
+    /// the answers come back over the wire the region's HTTP server carries.
+    #[tokio::test]
+    async fn the_admin_doors_answer_over_the_frame_thread() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let root = Uuid::from_u128(6951);
+        let child = Uuid::from_u128(6952);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&root.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(root, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), [0.0; 3])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .seat_view_child(child, pose_at([130.0, 130.0, 25.0]), root)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // Drain the seating traffic first: the arrival's own packets are not
+        // the admin methods', and the order assertion below reads only what
+        // they wrote.
+        feed.take_avatar_packets(usize::MAX);
+
+        assert_eq!(
+            frame.admin_agent_count().unwrap().wait().await.unwrap(),
+            1,
+            "the root counts and the child does not"
+        );
+        assert!(
+            frame
+                .admin_alert_user(root, "one".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !frame
+                .admin_alert_user(child, "none".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            frame
+                .admin_broadcast("two".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            frame
+                .admin_dialog("three".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            1
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let texts: Vec<_> = packets
+            .iter()
+            .map(|packet| match packet {
+                AvatarPacket::Alert(text) => format!("alert:{text}"),
+                AvatarPacket::AgentAlert(text) => format!("agent:{text}"),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "alert:one".to_owned(),
+                "alert:two".to_owned(),
+                "agent:three".to_owned()
+            ],
+            "the three sends arrive in the order the region made them"
+        );
     }
 
     /// Q628: `CreateNPC` with a caller-chosen agent id (`NPCModule.cs`
@@ -49648,6 +50723,7 @@ mod tests {
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
+            allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
             instant_message: None,
@@ -51445,6 +52521,329 @@ mod tests {
     /// parcel's owner.
     fn default_parcel_owner() -> Uuid {
         uuid::uuid!("4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55")
+    }
+
+    /// One parcel covering the 256 m region, owned by `owner`, whose estate is
+    /// that same agent. Q649's frame tests start from it.
+    fn divide_cover(owner: Uuid) -> Arc<crate::parcels::ParcelMap> {
+        Arc::new(crate::parcels::test_parcel_cover(
+            owner,
+            crate::parcels::edit::flags::ALLOW_FLY
+                | crate::parcels::edit::flags::CREATE_OBJECTS
+                | crate::parcels::edit::flags::SHOW_DIRECTORY,
+        ))
+    }
+
+    /// Q649: the UDP `ParcelDivide` reaches the frame through
+    /// `ClientOnParcelDivideRequest` (LandManagementModule.cs 1695-1698) and
+    /// makes the pin's three sends after it stores (1320-1322). The two
+    /// property sends are disjoint by construction — `SendLandUpdateToAvatarsOverMe`
+    /// (LandObject.cs 1007-1026) walks the roots standing on *that* parcel — so
+    /// the owner over the cut hears the new parcel and nobody hears both, which
+    /// is also why the pin's order between 1320 and 1321 is not observable to a
+    /// viewer. The overlay goes to every client, the child included.
+    #[tokio::test]
+    async fn a_parcel_divide_stores_both_parcels_and_sends_the_pin_s_three() {
+        let owner = default_parcel_owner();
+        let stranger = Uuid::from_u128(31);
+        let child = Uuid::from_u128(33);
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (owner_feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        // The owner stands inside the half being cut and the stranger in the
+        // half the parent keeps.
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        arrive_in(&mut scene, stranger, [200.0, 64.0, 25.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([64.0, 64.0, 25.0]),
+                owner,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        sent.lock().unwrap().clear();
+        for feed in [&owner_feed, &stranger_feed, &child_feed] {
+            feed.take_avatar_packets(usize::MAX);
+        }
+
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+
+        let map = scene.parcels.as_ref().unwrap();
+        assert_eq!(map.parcels().len(), 2, "the parent and the cut");
+        let parent = map.by_local_id(1).unwrap();
+        let created = map.by_local_id(2).unwrap();
+        assert_eq!(parent.area, 32768);
+        assert_eq!(created.area, 32768);
+        assert_ne!(parent.id, created.id, "UUID.Random (1275)");
+        assert_eq!(created.dwell, 0.0);
+        assert_eq!(
+            created.flags & crate::parcels::edit::flags::SHOW_DIRECTORY,
+            0
+        );
+        assert_ne!(
+            parent.flags & crate::parcels::edit::flags::SHOW_DIRECTORY,
+            0
+        );
+        // The grid moved: the cut is the new parcel's.
+        assert!(map.contains_point(2, 64, 64));
+        assert!(map.contains_point(1, 200, 64));
+
+        let elements = |agent: Uuid| -> Vec<String> {
+            sent.lock()
+                .unwrap()
+                .iter()
+                .filter(|(to, _)| *to == agent)
+                .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+                .collect()
+        };
+        let owner_elements = elements(owner);
+        assert_eq!(
+            owner_elements.len(),
+            1,
+            "the avatar over the cut hears once"
+        );
+        assert!(
+            owner_elements[0].contains("<key>LocalID</key><integer>2</integer>"),
+            "{}",
+            owner_elements[0]
+        );
+        assert!(owner_elements[0].contains("<key>Area</key><integer>32768</integer>"));
+        assert!(
+            // The element writes a zero integer as an empty one, as it does
+            // for AuctionID and ClaimPrice.
+            owner_elements[0].contains("<key>SequenceID</key><integer />")
+                && owner_elements[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
+            "SendLandProperties(0, false, 0) (997): {}",
+            owner_elements[0]
+        );
+        let stranger_elements = elements(stranger);
+        assert_eq!(stranger_elements.len(), 1);
+        assert!(
+            stranger_elements[0].contains("<key>LocalID</key><integer>1</integer>"),
+            "{}",
+            stranger_elements[0]
+        );
+        assert!(
+            elements(child).is_empty(),
+            "a child is not a root (SceneGraph.ForEachRootScenePresence)"
+        );
+
+        // The overlay goes to every client, four packets for 4096 cells.
+        let after = overlays(&owner_feed);
+        for (name, feed) in [("stranger", &stranger_feed), ("child", &child_feed)] {
+            let chunks = overlays(feed);
+            assert_eq!(chunk_sequences(&chunks), vec![0, 1, 2, 3], "{name}");
+        }
+        assert_eq!(chunk_sequences(&after), vec![0, 1, 2, 3], "owner");
+
+        // What the cut changes in the viewer's own map is a parcel boundary:
+        // column 32 is the first cell the parent keeps and its west neighbour
+        // is now the new parcel, so it gains the west-border bit (overlay.rs
+        // 106). Both halves have the same owner and flags, so the type byte
+        // alone would not show the split.
+        let baseline: Vec<[u8; 1024]> = parcels
+            .overlay(owner, |_| false)
+            .map(|chunk| chunk.data)
+            .collect();
+        let index = 16 * 64 + 32;
+        assert_eq!(
+            baseline[index / 1024][index % 1024],
+            3,
+            "the owner's own byte"
+        );
+        assert_eq!(
+            after[index / 1024].1[index % 1024],
+            3 | 0x40,
+            "the cell east of the cut gained its west border"
+        );
+        // A cell inside the cut did not: its west neighbour is the same parcel.
+        let inside = 16 * 64 + 16;
+        assert_eq!(after[inside / 1024].1[inside % 1024], 3);
+    }
+
+    /// Q649: a selection the pin refuses stores nothing and sends nothing, and
+    /// sends no alert. The whole parcel (1264-1269), a selection across a
+    /// border (1245-1262) and a selection with no whole cell (1288-1289) are
+    /// the three the row names.
+    #[tokio::test]
+    async fn a_parcel_divide_the_pin_refuses_stores_and_sends_nothing() {
+        // Serialises these two pre-walk refusals against the readout test's
+        // exact counter delta in `parcels::divide`.
+        let _limits = crate::parcels::limits_lock();
+        let owner = default_parcel_owner();
+        let parcels = divide_cover(owner);
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, owner, true, 1 << 7);
+        arrive_in(&mut scene, owner, [64.0, 64.0, 25.0]);
+        sent.lock().unwrap().clear();
+        feed.take_avatar_packets(usize::MAX);
+
+        for selection in [
+            (0, 0, 256, 256),
+            (0, 0, 300, 256),
+            // The degenerate pair: North at or below South with East saturated
+            // at `i32::MAX`, which `divide_bound` answers for a +Inf field, and
+            // which the pre-walk bound refuses without counting the outer range
+            // (docs/found/Q649.md).
+            (0, 0, i32::MAX, 0),
+            (1, 0, 3, 4),
+            (8, 8, 9, 9),
+        ] {
+            apply(
+                Inbound::ParcelDivide {
+                    agent: owner,
+                    west: selection.0,
+                    south: selection.1,
+                    east: selection.2,
+                    north: selection.3,
+                },
+                &mut scene,
+            );
+        }
+
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 1);
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(overlays(&feed).is_empty());
+    }
+
+    /// Q649: `JoinDivideAllowed` (1331-1336) is the first gate. With the
+    /// region's `AllowLandJoinDivide` off an ordinary parcel owner is refused
+    /// by it, while an estate manager and an administrator pass — and the
+    /// manager only when they own the parcel, because
+    /// `CanEditParcelProperties` drops its `allowManager` argument (TB233).
+    #[tokio::test]
+    async fn the_first_gate_reads_the_region_setting_and_the_estate() {
+        let owner = default_parcel_owner();
+        let manager = Uuid::from_u128(41);
+        let stranger = Uuid::from_u128(42);
+
+        // A parcel whose owner is not on the estate: the first gate refuses
+        // them when the setting is off.
+        let parcels = divide_cover(owner);
+        parcels.set_estate(Some(Uuid::from_u128(99)), vec![manager], false);
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandJoinDivide {
+                allow: Some(false),
+                reply
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(!scene.allow_land_join_divide);
+        apply(
+            Inbound::ParcelDivide {
+                agent: owner,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 1);
+        assert!(sent.lock().unwrap().is_empty());
+
+        // The estate manager owns a parcel of their own and passes both gates.
+        let owned = divide_cover(manager);
+        owned.set_estate(Some(Uuid::from_u128(99)), vec![manager], false);
+        let mut scene = scene_with(&owned);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, manager, true, 1 << 7);
+        arrive_in(&mut scene, manager, [64.0, 64.0, 25.0]);
+        shut_the_gate(&mut scene);
+        feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::ParcelDivide {
+                agent: manager,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 2);
+        // The manager stands over the cut, so they hear the new parcel and the
+        // overlay reaches them.
+        let heard: Vec<String> = sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(to, _)| *to == manager)
+            .map(|(_, element)| String::from_utf8(element.clone()).unwrap())
+            .collect();
+        assert_eq!(heard.len(), 1);
+        assert!(
+            heard[0].contains("<key>LocalID</key><integer>2</integer>"),
+            "{heard:?}"
+        );
+        assert_eq!(chunk_sequences(&overlays(&feed)), vec![0, 1, 2, 3]);
+
+        // The same manager, on a parcel they do not own: the first gate admits
+        // them and the second refuses (TB233).
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        shut_the_gate(&mut scene);
+        apply(
+            Inbound::ParcelDivide {
+                agent: manager,
+                west: 0,
+                south: 0,
+                east: 128,
+                north: 256,
+            },
+            &mut scene,
+        );
+        assert_eq!(scene.parcels.as_ref().unwrap().parcels().len(), 1);
+        assert!(sent.lock().unwrap().is_empty());
+        let _ = stranger;
+    }
+
+    /// Turn the region's `AllowLandJoinDivide` off through the door the region
+    /// installs it with, and read it back as the scene holds it.
+    fn shut_the_gate(scene: &mut Scene) {
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::AllowLandJoinDivide {
+                allow: Some(false),
+                reply
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert!(!scene.allow_land_join_divide);
     }
 
     /// An owner's edit over UDP stores the parcel and sends it the way the
@@ -56207,9 +57606,12 @@ mod tests {
         }
         frames = tick(&mut scene, Some(&mut map), frames);
         assert_eq!(frames, 4);
-        let carrier = rx
+        let TerrainSaveJob::Tick(carrier) = rx
             .try_recv()
-            .expect("frame 4 hands the tainted map to the store worker");
+            .expect("frame 4 hands the tainted map to the store worker")
+        else {
+            panic!("frame 4 handed off a job that is not the tick's");
+        };
         assert_eq!(
             carrier.cells()[4 * 16 + 3],
             22.0,
@@ -56254,7 +57656,10 @@ mod tests {
         );
         frames = tick(&mut scene, Some(&mut map), frames);
         assert_eq!(frames, 8);
-        let carrier = rx.try_recv().expect("frame 8 hands the map off");
+        let TerrainSaveJob::Tick(carrier) = rx.try_recv().expect("frame 8 hands the map off")
+        else {
+            panic!("frame 8 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 22.0);
     }
 
@@ -56294,7 +57699,10 @@ mod tests {
         for _ in 0..4 {
             frames = tick(&mut scene, Some(&mut map), frames);
         }
-        let carrier = rx.try_recv().expect("frame 4 hands the map off");
+        let TerrainSaveJob::Tick(carrier) = rx.try_recv().expect("frame 4 hands the map off")
+        else {
+            panic!("frame 4 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 22.0);
         for _ in 0..4 {
             frames = tick(&mut scene, Some(&mut map), frames);
@@ -56307,7 +57715,10 @@ mod tests {
         for _ in 0..4 {
             frames = tick(&mut scene, Some(&mut map), frames);
         }
-        let carrier = rx.try_recv().expect("frame 12 hands the new map off");
+        let TerrainSaveJob::Tick(carrier) = rx.try_recv().expect("frame 12 hands the new map off")
+        else {
+            panic!("frame 12 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 22.0);
         assert_eq!(carrier.cells()[6 * 16 + 5], 23.0);
     }
@@ -56326,8 +57737,12 @@ mod tests {
         scene.terrain_tx = tx.clone();
         scene.update_terrain_every_n_frames = 4;
         for _ in 0..TERRAIN_SAVE_JOBS {
-            tx.try_send(Heightmap::from_cells(16, 16, vec![21.0; 256]))
-                .expect("the filler jobs fit the cap");
+            tx.try_send(TerrainSaveJob::Tick(Heightmap::from_cells(
+                16,
+                16,
+                vec![21.0; 256],
+            )))
+            .expect("the filler jobs fit the cap");
         }
         let mut map = tainted_terrain_map();
         let before = crate::parcels::limit_hits("region.terrain-saves", "refuse");
@@ -56446,9 +57861,12 @@ mod tests {
             frames = tick(&mut scene, Some(&mut map), frames);
         }
         assert_eq!(frames, 12);
-        let carrier = rx
+        let TerrainSaveJob::Tick(carrier) = rx
             .try_recv()
-            .expect("frame 12 runs the round the held lock skipped");
+            .expect("frame 12 runs the round the held lock skipped")
+        else {
+            panic!("frame 12 handed off a job that is not the tick's");
+        };
         assert_eq!(carrier.cells()[4 * 16 + 3], 23.0);
     }
 
@@ -56561,9 +57979,12 @@ mod tests {
         // The taint landed on the frame thread, so the next check frame —
         // within four — sees it and the tick hands the map off.
         wait_frames(&frame, 5);
-        let mut carrier = inbox
+        let TerrainSaveJob::Tick(mut carrier) = inbox
             .try_recv()
-            .expect("the frame loop handed the tainted map to the store worker");
+            .expect("the frame loop handed the tainted map to the store worker")
+        else {
+            panic!("the frame loop handed off a job that is not the tick's");
+        };
         assert_eq!(
             carrier.cells()[4 * 256 + 3],
             22.0,
@@ -56915,6 +58336,651 @@ mod tests {
                 "{mode:?}: the centre cell is what {row} records at the pin"
             );
         }
+    }
+
+    // ---- Q739 (P5.18h): the terrain bake. `UpdateBakedMap`
+    // (`TerrainModule.cs` 752-759) behind the packet's `terrain`/`bake`
+    // case (`LLClientView.cs` 11235-11262): the live map's copy becomes the
+    // baseline, the `bakedterrain` row rides the store worker, and the live
+    // map stands still. The fixture reader below carries only the fields the
+    // bake rows record; the gates that decide whether the region posts this
+    // call at all are replayed against the same fixture in ferroan-region's
+    // `bake_terrain`, and the row write itself in `terrain_save`'s worker
+    // test. The generators, the digest and the changed-cell comparison are
+    // the terrain_brush replay's, restated for this reader.
+
+    #[derive(serde::Deserialize)]
+    struct BakeFixture {
+        revision: String,
+        #[serde(rename = "mapSize")]
+        map_size: i32,
+        users: BakeUsers,
+        cases: Vec<BakeRow>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeUsers {
+        parcel_owner: String,
+        estate_owner: String,
+        manager: String,
+        stranger: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeRow {
+        /// The case's own record: the after-bake brushes' specs live here,
+        /// as they do in the input section every row carries.
+        input: BakeInput,
+        observed: BakeObserved,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeInput {
+        after_bake: Option<Vec<BakeBrush>>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeObserved {
+        id: String,
+        map: BakeMapSpec,
+        baked: BakeMapSpec,
+        parcels: Vec<BakeParcel>,
+        actor: String,
+        bypass: bool,
+        no_module: bool,
+        raise_limit: f64,
+        lower_limit: f64,
+        start_digest: String,
+        gates: BakeGates,
+        brushes: Vec<BakeBrush>,
+        bake: Option<BakeBlock>,
+    }
+
+    /// The pin's two `CanIssueEstateCommand` verdicts for the case's actor:
+    /// the packet's `false` flag (`LLClientView.cs` 11236) and the
+    /// handler's `true` flag (`TerrainModule.cs` 1551).
+    #[derive(serde::Deserialize)]
+    struct BakeGates {
+        manager: bool,
+        owner: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeBlock {
+        baked_before: String,
+        baked_after: String,
+        store_calls: Vec<BakeStoreCall>,
+        live_changed: Vec<BakeCell>,
+        live_digest: String,
+        after_brushes: Vec<BakeAfterBrush>,
+    }
+
+    /// One `StoreBakedTerrain` call as the fixture records it. The fixture
+    /// also records the call's region — the oracle scene's
+    /// `RegionInfo.RegionID`, the id the pin's `SaveBakedTerrain` passes
+    /// (`Scene.cs` 2291-2296) — as evidence of the pin's write; the replay
+    /// does not read it, the note beside the row-write assertions below
+    /// saying why and where the port's region claim lives.
+    #[derive(serde::Deserialize)]
+    struct BakeStoreCall {
+        digest: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeAfterBrush {
+        changed: Vec<BakeCell>,
+        digest: String,
+    }
+
+    /// One changed cell as the oracle writes it: `[x, y, bits]`, read
+    /// positionally the way the terrain_brush replay's `Changed` reads it.
+    #[derive(serde::Deserialize, Debug, PartialEq)]
+    struct BakeCell {
+        x: i32,
+        y: i32,
+        bits: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BakeMapSpec {
+        kind: String,
+        value: f32,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeParcel {
+        cells: String,
+        flags: u32,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct BakeBrush {
+        action: u8,
+        height: f32,
+        seconds: f32,
+        brush_size: f32,
+        brush_index: u8,
+        use_extended: bool,
+        north: f32,
+        west: f32,
+        south: f32,
+        east: f32,
+    }
+
+    /// The pin the fixture was generated at, the terrain_brush replay's own
+    /// constant: a fixture from another revision fails here first.
+    const BAKE_FIXTURE_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    fn bake_fixture() -> BakeFixture {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/terrain-brush/observations.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("the fixture parses: {error}"))
+    }
+
+    /// The named generator in the pin's double arithmetic and raster order,
+    /// the terrain_brush replay's `heights` restated for this reader.
+    fn bake_heights(spec: &BakeMapSpec, size: i32) -> Vec<f32> {
+        let mut cells = Vec::with_capacity((size * size) as usize);
+        for y in 0..size {
+            for x in 0..size {
+                let value = match spec.kind.as_str() {
+                    "flat" => f64::from(spec.value),
+                    "slope" => f64::from(spec.value) + f64::from(x) * 0.5,
+                    "bump" => {
+                        if (8..16).contains(&x) && (8..24).contains(&y) {
+                            f64::from(spec.value) + 6.0
+                        } else {
+                            f64::from(spec.value)
+                        }
+                    }
+                    other => panic!("unknown map {other}"),
+                };
+                cells.push(value as f32);
+            }
+        }
+        cells
+    }
+
+    /// SHA-256 over every cell's four little-endian bits in raster order —
+    /// the oracle's digest, so the replay proves the cells that did not
+    /// change as well as the ones that did.
+    fn bake_digest(cells: &[f32]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut bytes = Vec::with_capacity(cells.len() * 4);
+        for cell in cells {
+            bytes.extend_from_slice(&cell.to_le_bytes());
+        }
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The cells whose bits changed, in raster order, with the new value's
+    /// exact bits — the terrain_brush replay's `changed_cells`.
+    fn bake_changed(before: &[f32], after: &[f32], size: i32) -> Vec<BakeCell> {
+        let mut out = Vec::new();
+        for (index, (old, new)) in before.iter().zip(after).enumerate() {
+            if old.to_bits() != new.to_bits() {
+                let index = index as i32;
+                out.push(BakeCell {
+                    x: index % size,
+                    y: index / size,
+                    bits: format!("{:08x}", new.to_bits()),
+                });
+            }
+        }
+        out
+    }
+
+    fn bake_actor(users: &BakeUsers, name: &str) -> Uuid {
+        let text = match name {
+            "owner" => &users.parcel_owner,
+            "estate-owner" => &users.estate_owner,
+            "manager" => &users.manager,
+            "stranger" => &users.stranger,
+            other => panic!("unknown actor {other}"),
+        };
+        text.parse()
+            .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
+    }
+
+    /// `HandlerModifyLand`'s brush-size rule and the event's argument order,
+    /// the terrain_brush replay's `brush_input`.
+    fn bake_brush(spec: &BakeBrush) -> crate::terrain_brush::BrushInput {
+        let brush_size = if spec.use_extended {
+            spec.brush_size
+        } else {
+            f32::from(1u8 << spec.brush_index.min(2))
+        };
+        crate::terrain_brush::BrushInput {
+            action: spec.action,
+            height: spec.height,
+            strength: spec.seconds,
+            brush_size,
+            north: spec.north,
+            west: spec.west,
+            south: spec.south,
+            east: spec.east,
+        }
+    }
+
+    /// Every fixture bake row whose handler gate admits, end to end through
+    /// the shipped frame path: the generators rebuild the pin's maps and
+    /// baseline, the pre-bake brushes paint the pin's cells, the bake copies
+    /// the live map into the baseline with the pin's fresh taints, the
+    /// `bakedterrain` job carries the same cells down the store channel, the
+    /// live map stands still down to its taints and save flag, and the
+    /// after-bake brushes move exactly the pin's cells to exactly the pin's
+    /// bits — the revert baseline the bake installed.
+    ///
+    /// The rows whose handler gate refuses (the manager, the stranger) post
+    /// nothing here: the region's fold is what decides that, and
+    /// ferroan-region's `bake_terrain` replay carries it against the same
+    /// fixture's verdicts.
+    #[test]
+    fn bake_rows_match_the_pin() {
+        let fixture = bake_fixture();
+        assert_eq!(
+            fixture.revision, BAKE_FIXTURE_REVISION,
+            "the fixture was generated at the row's pin"
+        );
+        let size = fixture.map_size;
+        assert_eq!(size, 32);
+        let mut baked_rows = 0;
+        for row in &fixture.cases {
+            let Some(bake) = row.observed.bake.as_ref() else {
+                continue;
+            };
+            let obs = &row.observed;
+            let id = obs.id.as_str();
+            // The handler's own gate is what writes: `client_OnBakeTerrain`
+            // bakes only when the owner-flag chain admits (1551). The packet
+            // gate runs before it at the region, so a row the handler writes
+            // always passes both; the replay drives the write for exactly
+            // the rows the pin wrote.
+            if !obs.gates.owner {
+                assert_eq!(
+                    bake.baked_before, bake.baked_after,
+                    "{id}: the pin's refusing rows record the baseline standing"
+                );
+                assert!(
+                    bake.store_calls.is_empty(),
+                    "{id}: a refusing row stores no bakedterrain row"
+                );
+                continue;
+            }
+            assert!(
+                obs.gates.manager,
+                "{id}: the handler's gate admits only through the packet's"
+            );
+            baked_rows += 1;
+
+            let mut map = Heightmap::from_cells(size, size, bake_heights(&obs.map, size));
+            assert_eq!(
+                bake_digest(map.cells()),
+                obs.start_digest,
+                "{id}: the generators rebuild the pin's map"
+            );
+            let baked = Heightmap::from_cells(size, size, bake_heights(&obs.baked, size));
+            assert_eq!(
+                bake_digest(baked.cells()),
+                bake.baked_before,
+                "{id}: the generators rebuild the pin's baseline"
+            );
+
+            let mut scene = bare_scene();
+            scene.permission_mode = if obs.no_module {
+                PermissionMode::NoModule
+            } else if obs.bypass {
+                PermissionMode::Bypass
+            } else {
+                PermissionMode::Enforce
+            };
+            scene.region_info.settings.block_terraform = false;
+            scene.region_info.settings.terrain_raise_limit = obs.raise_limit;
+            scene.region_info.settings.terrain_lower_limit = obs.lower_limit;
+            // The pin's land channel always exists; the cover keys on the
+            // ACTOR, not the fixture parcel's owner: the one writing bake
+            // row that paints is `bake-then-revert`, whose estate owner is
+            // admitted by the pin's estate override (`CanTerraformLand`'s
+            // `GenericEstatePermission` arm, PermissionsModule.cs
+            // 2034-2036, through `IsEstateManagerOrOwner` at
+            // EstateSettings.cs 376-379), and `test_parcel_cover` installs
+            // its first argument as the estate, so the actor is estate staff
+            // on the replay side exactly as the override makes it there. The
+            // flags still come from the fixture's own parcel; the seven pure
+            // rows paint nothing and reach no admission.
+            let parcel = &obs.parcels[0];
+            assert_eq!(
+                parcel.cells, "all",
+                "{id}: the case's parcel covers the whole map, so the flags \
+                 govern every cell the brush reaches"
+            );
+            scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
+                bake_actor(&fixture.users, &obs.actor),
+                parcel.flags,
+            )));
+            scene.baked = Some(baked);
+            let (tx, mut rx) = terrain_channel();
+            scene.terrain_tx = tx;
+
+            // The pre-bake brushes, each past the window the last stamped.
+            for (index, brush) in obs.brushes.iter().enumerate() {
+                if index > 0 {
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                apply_inbound(
+                    Inbound::ModifyTerrain {
+                        agent: bake_actor(&fixture.users, &obs.actor),
+                        blocks: vec![bake_brush(brush)],
+                    },
+                    &mut scene,
+                    Some(&mut map),
+                );
+            }
+
+            // The bake itself: `Inbound::BakeTerrain` is the post the
+            // region's `bake_terrain` makes past both gates.
+            let before_taint = map.terrain_tick_pending();
+            let before_patches = map.any_patch_tainted();
+            let before_cells = map.cells().to_vec();
+            apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+
+            let installed = scene
+                .baked
+                .as_ref()
+                .unwrap_or_else(|| panic!("{id}: the bake installed no baseline"));
+            assert_eq!(
+                bake_digest(installed.cells()),
+                bake.baked_after,
+                "{id}: the baseline is the live map's copy, cell for cell"
+            );
+            assert!(
+                installed.taints_are_clear(),
+                "{id}: the pin's `TerrainData.Clone` (TerrainData.cs 327-333) \
+                 leaves the copy with fresh taints, and so does `baked_copy`"
+            );
+            assert_eq!(
+                map.terrain_tick_pending(),
+                before_taint,
+                "{id}: the bake does not spend the live map's save flag"
+            );
+            assert_eq!(
+                map.any_patch_tainted(),
+                before_patches,
+                "{id}: the bake does not touch the live map's patch taints"
+            );
+            assert_eq!(
+                bake_changed(&before_cells, map.cells(), size),
+                bake.live_changed,
+                "{id}: the live map stands still through the bake"
+            );
+            assert_eq!(
+                bake_digest(map.cells()),
+                bake.live_digest,
+                "{id}: the live map's digest is the pin's"
+            );
+
+            // The row write: one `Baked` job carrying the same cells, the
+            // worker's `StoreBakedTerrain` (proven in `terrain_save`'s own
+            // test) reading it as the region's `bakedterrain` row.
+            let TerrainSaveJob::Baked(stored) = rx
+                .try_recv()
+                .unwrap_or_else(|error| panic!("{id}: the bake handed no row job: {error}"))
+            else {
+                panic!("{id}: the bake handed off a job that is not the baked row's");
+            };
+            assert_eq!(
+                bake_digest(stored.cells()),
+                bake.baked_after,
+                "{id}: the row job carries the baked map"
+            );
+            assert!(
+                stored.taints_are_clear(),
+                "{id}: the row job's copy carries fresh taints"
+            );
+            assert!(
+                rx.try_recv().is_err(),
+                "{id}: one bake is one row write, and `StoreBakedTerrain` \
+                 (Scene.cs 2291-2296) is the only store call the pin makes"
+            );
+            assert_eq!(
+                bake.store_calls.len(),
+                1,
+                "{id}: the pin recorded {} StoreBakedTerrain calls",
+                bake.store_calls.len()
+            );
+            assert_eq!(
+                bake.store_calls[0].digest, bake.baked_after,
+                "{id}: the stored map is the baseline's own cells"
+            );
+            // The fixture's store calls also record the region the pin
+            // stored them under — the oracle scene's `RegionInfo.RegionID`,
+            // the id `SaveBakedTerrain` passes (`Scene.cs` 2291-2296) — as
+            // evidence of the pin's write. The replay does not compare it:
+            // neither `Inbound::BakeTerrain` nor `TerrainSaveJob::Baked`
+            // carries a region, so the comparison could only set the
+            // fixture's string against a constant and could not redden on
+            // any port behaviour. Ferroan stamps the row's region in the
+            // store worker, from the id captured at `terrain_save::spawn`
+            // (the serve wiring passes the region's configured id,
+            // `crates/ferroan-region/src/main.rs`), and
+            // `the_worker_stores_the_baked_row_a_bake_handed_off` reads the
+            // row back under that id — the port's region claim lives there,
+            // where the code is observable.
+
+            // The after-bake brushes: the baseline moved, and the revert
+            // blends toward it. Each waits out the window the brush before
+            // it stamped, as the oracle does; the bake itself stamps none.
+            // The specs are the case's own record from the input section;
+            // the steps are the pin's observation of them.
+            let after_specs = bake
+                .after_brushes
+                .iter()
+                .zip(row.input.after_bake.iter().flatten())
+                .count();
+            assert_eq!(
+                after_specs,
+                bake.after_brushes.len(),
+                "{id}: every recorded after-bake step carries its spec"
+            );
+            for (index, (step, spec)) in bake
+                .after_brushes
+                .iter()
+                .zip(row.input.after_bake.iter().flatten())
+                .enumerate()
+            {
+                std::thread::sleep(Duration::from_millis(30));
+                let before = map.cells().to_vec();
+                apply_inbound(
+                    Inbound::ModifyTerrain {
+                        agent: bake_actor(&fixture.users, &obs.actor),
+                        blocks: vec![bake_brush(spec)],
+                    },
+                    &mut scene,
+                    Some(&mut map),
+                );
+                assert_eq!(
+                    bake_changed(&before, map.cells(), size),
+                    step.changed,
+                    "{id}: after-bake brush {index} moved the pin's cells to \
+                     the pin's bits — the revert baseline is the one the bake \
+                     installed"
+                );
+                assert_eq!(
+                    bake_digest(map.cells()),
+                    step.digest,
+                    "{id}: after-bake brush {index} leaves the pin's map"
+                );
+            }
+        }
+        assert!(
+            baked_rows >= 6,
+            "the fixture carries {baked_rows} baking rows"
+        );
+    }
+
+    /// The bake's copy semantics on a live map with taints and a raised save
+    /// flag: the baseline takes the cells and fresh taints, the live map
+    /// keeps its own state down to the flag the next tick spends, and the
+    /// row job rides the channel. This is the mutation floor under
+    /// `bake_rows_match_the_pin`: a bake that copied with the derived
+    /// `Clone` (carrying the taints), one that spent the live flag, or one
+    /// that queued a `Tick` job reddens here on a map the fixture's rows
+    /// leave clean.
+    #[test]
+    fn a_bake_keeps_the_live_maps_taints_and_flag_and_clears_the_copies() {
+        let mut scene = bare_scene();
+        let (tx, mut rx) = terrain_channel();
+        scene.terrain_tx = tx;
+        let mut map = Heightmap::from_cells(16, 16, vec![21.0; 256]);
+        map.assign_cell(3, 4, 22.0);
+        // The check's half: the flag up and the patch taints cleared, the
+        // shape a painted map has at a due tick.
+        map.check_terrain_updates();
+        assert!(map.terrain_tick_pending(), "the test map's flag is up");
+        scene.baked = Some(Heightmap::from_cells(16, 16, vec![20.0; 256]));
+
+        apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+
+        let installed = scene.baked.as_ref().expect("the bake installed");
+        assert_eq!(installed.cells()[4 * 16 + 3], 22.0, "the changed cell");
+        assert!(
+            installed.taints_are_clear(),
+            "the copy carries fresh taints, as TerrainData.Clone leaves them"
+        );
+        assert!(
+            map.terrain_tick_pending(),
+            "the live map's save flag stands for the next tick"
+        );
+        assert!(
+            !map.any_patch_tainted(),
+            "the live map's taints are the check's, untouched by the bake"
+        );
+        let TerrainSaveJob::Baked(stored) = rx.try_recv().expect("the row job") else {
+            panic!("the bake handed off a job that is not the baked row's");
+        };
+        assert_eq!(stored.cells()[4 * 16 + 3], 22.0, "the job's cell");
+        assert!(
+            stored.taints_are_clear(),
+            "the job's copy carries fresh taints"
+        );
+    }
+
+    /// A frame without a heightmap bakes nothing: the pin's module never
+    /// exists without its channel (`AddRegion` 243-250), and the post is
+    /// dropped as a brush post without a map paints nothing. The installed
+    /// baseline stands and no job rides the channel.
+    #[test]
+    fn a_bake_without_a_map_does_nothing() {
+        let mut scene = bare_scene();
+        let (tx, mut rx) = terrain_channel();
+        scene.terrain_tx = tx;
+        let standing = Heightmap::from_cells(16, 16, vec![20.0; 256]);
+        scene.baked = Some(standing.clone());
+
+        apply_inbound(Inbound::BakeTerrain, &mut scene, None);
+
+        assert_eq!(
+            bake_digest(scene.baked.as_ref().expect("the baseline stands").cells()),
+            bake_digest(standing.cells()),
+            "the baseline is untouched"
+        );
+        assert!(rx.try_recv().is_err(), "no job rode the channel");
+    }
+
+    /// A full save queue refuses the row write and reports
+    /// `region.terrain-saves`, while the bake stands in memory: the pin's
+    /// `m_baked` is set before its synchronous store (754-757), so a store
+    /// that cannot run leaves the baseline installed — and the pin has no
+    /// queue to fill, so the refusal is Ferroan's own (docs/found/Q739.md).
+    #[test]
+    fn a_full_save_queue_refuses_the_bake_row_write_and_keeps_the_baseline() {
+        let _limits = crate::parcels::limits_lock();
+        let mut scene = bare_scene();
+        let (tx, mut rx) = terrain_channel();
+        scene.terrain_tx = tx.clone();
+        for _ in 0..TERRAIN_SAVE_JOBS {
+            tx.try_send(TerrainSaveJob::Tick(Heightmap::from_cells(
+                16,
+                16,
+                vec![21.0; 256],
+            )))
+            .expect("the filler jobs fit the cap");
+        }
+        let mut map = Heightmap::from_cells(16, 16, vec![18.0; 256]);
+        scene.baked = Some(Heightmap::from_cells(16, 16, vec![20.0; 256]));
+        let before = crate::parcels::limit_hits("region.terrain-saves", "refuse");
+
+        apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+
+        assert!(
+            scene
+                .baked
+                .as_ref()
+                .is_some_and(|baked| bake_digest(baked.cells()) == bake_digest(map.cells())),
+            "the baseline is the live map's copy even though the write was refused"
+        );
+        assert!(
+            crate::parcels::limit_hits("region.terrain-saves", "refuse") > before,
+            "the refusal is counted"
+        );
+        let mut queued = 0;
+        while rx.try_recv().is_ok() {
+            queued += 1;
+        }
+        assert_eq!(
+            queued, TERRAIN_SAVE_JOBS,
+            "the channel still holds exactly the fillers: the bake's job was refused, not queued"
+        );
+    }
+
+    /// A closed queue — no store worker, the region having no object store
+    /// to write — drops the row write with its own log line, as the tick's
+    /// does, and the bake stands in memory the same way.
+    #[test]
+    fn a_closed_save_queue_drops_the_bake_row_write_with_its_log() {
+        let mut scene = bare_scene();
+        let (tx, rx) = terrain_channel();
+        scene.terrain_tx = tx;
+        drop(rx);
+        let mut map = Heightmap::from_cells(16, 16, vec![18.0; 256]);
+        scene.baked = None;
+
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            apply_inbound(Inbound::BakeTerrain, &mut scene, Some(&mut map));
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("the baked row write was dropped without a store worker"),
+            "the frame logged the dropped write; what it emitted was: {out}"
+        );
+        assert!(
+            scene
+                .baked
+                .as_ref()
+                .is_some_and(|baked| { bake_digest(baked.cells()) == bake_digest(map.cells()) }),
+            "the baseline stands past the dropped write, as the pin's set-then-store order leaves it"
+        );
     }
 
     /// One list of roots in attach order goes to every open viewer, a child
