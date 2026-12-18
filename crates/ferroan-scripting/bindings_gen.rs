@@ -1056,29 +1056,41 @@ pub fn generate_inc(files: &[BindingFile]) -> String {
     out.push_str("    }\n");
     out.push_str("    lua_pop(L, 1);\n");
     out.push_str("}\n");
-    out.push_str("\n// Registers the lane entries (Q370), the way register_pure registers\n");
-    out.push_str("// the pure ones and register_scene the scene ones. A lane call has no\n");
-    out.push_str("// per-function trampoline: `register_lane` in executor.cpp pushes the\n");
-    out.push_str("// one `ferroan_lane_call` entry with the LSL name as its upvalue, the\n");
-    out.push_str("// name the lane looks its body up by on the script thread, and the\n");
-    out.push_str("// argument read is the wire's own. Two markers of one LSL name — the\n");
-    out.push_str("// two `llTargetedEmail` overloads — are one registration here, and\n");
-    out.push_str("// the body reads the arity off the wire.\n");
-    out.push_str("void register_lane_bindings(lua_State *L, const char *table) {\n");
-    out.push_str("    lua_getglobal(L, table);\n");
-    out.push_str("    if (lua_istable(L, -1)) {\n");
-    for (table, entries) in lane_entries(files) {
-        out.push_str(&format!("        if (std::strcmp(table, \"{table}\") == 0) {{\n"));
-        for (lsl, short) in entries {
-            out.push_str(&format!(
-                "            register_lane(L, \"{table}\", \"{lsl}\", \"{short}\");\n"
-            ));
+    out.push_str("\n// The lane entries of the scan (Q370), as a list and not as a\n");
+    out.push_str("// function: `register_lane` is defined below this include, at a scope\n");
+    out.push_str("// the generated function could not see, so executor.cpp expands the\n");
+    out.push_str("// list once at that scope. A lane call has no per-function trampoline:\n");
+    out.push_str("// `register_lane` pushes the one `ferroan_lane_call` entry with the LSL\n");
+    out.push_str("// name as its upvalue, the name the lane looks its body up by on the\n");
+    out.push_str("// script thread, and the argument read is the wire's own. Two markers of\n");
+    out.push_str("// one LSL name — the two `llTargetedEmail` overloads — are one entry\n");
+    out.push_str("// here, and the body reads the arity off the wire.\n");
+    let entries = lane_entries(files);
+    if entries.is_empty() {
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) ((void)(L))\n");
+    } else {
+        let mut lines: Vec<String> = Vec::new();
+        for (table, list) in &entries {
+            for (lsl, short) in list {
+                lines.push(format!(
+                    "    register_lane((L), \"{table}\", \"{lsl}\", \"{short}\");"
+                ));
+            }
         }
-        out.push_str("        }\n");
+        out.push_str("#define FERROAN_LANE_ENTRIES(L) \\\n");
+        // Every line but the last ends in the continuation, which is what keeps
+        // the expansion one statement list rather than one statement per line.
+        let last = lines.len() - 1;
+        for (index, line) in lines.iter().enumerate() {
+            if index == last {
+                out.push_str(line);
+                out.push('\n');
+            } else {
+                out.push_str(line);
+                out.push_str(" \\\n");
+            }
+        }
     }
-    out.push_str("    }\n");
-    out.push_str("    lua_pop(L, 1);\n");
-    out.push_str("}\n");
     out
 }
 
@@ -1098,12 +1110,12 @@ fn lane_entries(files: &[BindingFile]) -> Vec<(String, Vec<(String, String)>)> {
                 .or_insert(marker.id);
         }
     }
-    let mut tables: BTreeMap<String, Vec<(i64, String, String)>> = BTreeMap::new();
+    let mut tables: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
     for ((table, lsl), id) in &kept {
         tables
             .entry(table.clone())
             .or_default()
-            .push((*id, lsl.clone(), format!("ll{lsl}")));
+            .push((*id, lsl.clone()));
     }
     let mut out: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (table, mut entries) in tables {
@@ -1112,7 +1124,7 @@ fn lane_entries(files: &[BindingFile]) -> Vec<(String, Vec<(String, String)>)> {
             table,
             entries
                 .into_iter()
-                .map(|(_, lsl, full)| (full, lsl))
+                .map(|(_, lsl)| (format!("ll{lsl}"), lsl))
                 .collect(),
         ));
     }
