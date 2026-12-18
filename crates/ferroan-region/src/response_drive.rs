@@ -943,7 +943,7 @@ mod tests {
                     // road, which no body can drive — the XML reader folds a
                     // bad document into the empty map `check_return` reads as
                     // false, so an unparseable answer takes the null road too.
-                    let mut status = axum::http::StatusCode::OK;
+                    let status;
                     let reply = if body.contains("METHOD=GETITEM") {
                         status = axum::http::StatusCode::from_u16(*lock(&mock.item_status))
                             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
