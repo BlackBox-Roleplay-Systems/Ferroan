@@ -45,9 +45,18 @@
 //! names out of it, widens every one that was private to `pub(super)`, the
 //! visibility a private item of `crate::frame` had, being the frame module and
 //! its descendants, and writes the child modules beside it, so the move is a
-//! re-runnable command and not a hand edit. A merge round is then: take
-//! origin/main's `frame.rs`, re-run `split`, commit. `--list` prints every
-//! top-level item with its range, which is how a new area's rows are chosen.
+//! re-runnable command and not a hand edit. The re-run works only while the
+//! branch carrying the move is unmerged, against a main whose `frame.rs`
+//! still holds the items: a merge round is then take origin/main's `frame.rs`,
+//! re-run `split`, commit. The command refuses a `frame.rs` that already
+//! declares one of the areas' modules, because such a file is the split image
+//! and holds nothing left to cut, and once the move has landed origin/main's
+//! `frame.rs` is exactly that, so a later round does not re-run the command:
+//! it resolves a merge in the child module that owns the changed item, or
+//! restores the `frame.rs` from before the declarations landed -- the merge
+//! base's, still holding every item -- carries main's changes into it and
+//! re-runs `split all`. `--list` prints every top-level item with its range,
+//! which is how a new area's rows are chosen.
 //!
 //! None of the four is part of `cargo xtask check`; the record names the
 //! commands and the window they were taken at.
@@ -1874,7 +1883,12 @@ const AREAS: [Area; 3] = [
             "",
             "Q795b moved these out of `crate::frame` and edited no body, so a",
             "feature that edits one of them lands here and not in `frame.rs`,",
-            "and a merge that changes one of them lands here too. Every item is",
+            "and a merge that changes one of them lands here too. The split",
+            "command runs only against an unsplit `frame.rs`: once the move",
+            "has landed, main's `frame.rs` declares this module and the command",
+            "refuses it, so a later round resolves in the child modules, or",
+            "restores the `frame.rs` from before the declarations landed and",
+            "re-runs `split all`. Every item is",
             "`pub(super)`, which is the visibility a private item of",
             "`crate::frame` had before the move: the frame module and its",
             "descendants, and no one else. The measurement behind the split and",
@@ -1902,7 +1916,12 @@ const AREAS: [Area; 3] = [
             "",
             "Q795b moved these out of `crate::frame` and edited no body, so a",
             "feature that edits one of them lands here and not in `frame.rs`,",
-            "and a merge that changes one of them lands here too. Every item is",
+            "and a merge that changes one of them lands here too. The split",
+            "command runs only against an unsplit `frame.rs`: once the move",
+            "has landed, main's `frame.rs` declares this module and the command",
+            "refuses it, so a later round resolves in the child modules, or",
+            "restores the `frame.rs` from before the declarations landed and",
+            "re-runs `split all`. Every item is",
             "`pub(super)`, which is the visibility a private item of",
             "`crate::frame` had before the move: the frame module and its",
             "descendants, and no one else. For a struct that is the field's own",
@@ -1943,7 +1962,12 @@ const AREAS: [Area; 3] = [
             "",
             "Q795b moved these out of `crate::frame` and edited no body, so a",
             "feature that edits one of them lands here and not in `frame.rs`,",
-            "and a merge that changes one of them lands here too. Every item is",
+            "and a merge that changes one of them lands here too. The split",
+            "command runs only against an unsplit `frame.rs`: once the move",
+            "has landed, main's `frame.rs` declares this module and the command",
+            "refuses it, so a later round resolves in the child modules, or",
+            "restores the `frame.rs` from before the declarations landed and",
+            "re-runs `split all`. Every item is",
             "`pub(super)`, which is the visibility a private item of",
             "`crate::frame` had before the move: the frame module and its",
             "descendants, and no one else. The measurement behind the split and",
@@ -1965,15 +1989,19 @@ const AREAS: [Area; 3] = [
 const DECL_ANCHOR: &str = "mod scene_open;";
 
 /// The comment the Q795b declarations carry, one line per entry.
-const DECL_DOC: [&str; 8] = [
+const DECL_DOC: [&str; 12] = [
     "// Q795b: the areas that moved out of this file, one child module per area.",
     "// Every item a move took out is `pub(super)` in its own, which is the",
     "// visibility a private item of `crate::frame` had, and each is re-bound",
     "// below so the frame's own code, the region's scene-open run and this",
     "// file's tests reach it by the name it had; a name only the tests reach is",
-    "// gated, so a non-test build warns of nothing. The move is re-runnable:",
-    "// `cargo xtask frame-split split <area>` reads this file and rewrites the",
-    "// child modules from it. The rest of the map is in docs/found/Q795.md.",
+    "// gated, so a non-test build warns of nothing. The move is re-runnable",
+    "// only while the branch carrying it is unmerged: `cargo xtask frame-split",
+    "// split <area>` reads an unsplit `frame.rs` and rewrites the child modules",
+    "// from it, and refuses a file that already declares the areas' modules,",
+    "// as this file does once the move has run; a later round resolves in the",
+    "// child modules or restores the unsplit base and re-runs. The rest of the",
+    "// map is in docs/found/Q795.md.",
 ];
 
 /// One `use` the frame's own code, the region's scene-open run or the frame's
@@ -2157,17 +2185,21 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
         .iter()
         .filter(|it| it.path.is_empty())
         .collect();
-    // A file that already declares one of the areas' modules is a partly split
-    // image. The command regenerates all four files from an unsplit base, and
-    // inserting the declarations a second time would leave the earlier block
-    // behind and a `split all` after it could not run, so refuse instead.
+    // A file that already declares one of the areas' modules is the split
+    // image: this branch's own `frame.rs` once the move has run, and
+    // origin/main's once the move has landed. The command regenerates all four
+    // files from an unsplit base, and inserting the declarations a second time
+    // would leave the earlier block behind, so refuse instead -- and name a
+    // recovery that can run, which a landed main's current `frame.rs` is not.
     for area in AREAS.iter().filter(|a| want.contains(&a.name)) {
         let decl = format!("mod {};", area.name);
         if orig.contains(&decl.as_str()) {
             return Err(format!(
-                "{FRAME} already declares `{decl}`, so the file is partly split and this command \
-                 regenerates the child modules from an unsplit base: take origin/main's \
-                 `frame.rs` and run `split all`."
+                "{FRAME} already declares `{decl}`, so this is the split image and holds none \
+                 of the items left to cut: the command regenerates the child modules from an \
+                 unsplit base, so restore the `frame.rs` from before the declarations landed \
+                 -- the merge base's, for instance -- and run `split all`, or edit the child \
+                 modules directly."
             ));
         }
     }
@@ -3612,7 +3644,14 @@ fn one() -> u32 {
             problem.contains("regenerates the child modules from an unsplit base"),
             "{problem}"
         );
-        assert!(problem.contains("run `split all`"), "{problem}");
+        assert!(
+            problem.contains("restore the `frame.rs` from before the declarations landed"),
+            "{problem}"
+        );
+        assert!(
+            !problem.contains("take origin/main's"),
+            "the refusal must not name the recovery a landed main cannot run: {problem}"
+        );
         // Only the asked-for area is checked, so a file that already declares a
         // *different* area's module still splits: that is how an area is added
         // one at a time, and the refusal names the whole-file command for the

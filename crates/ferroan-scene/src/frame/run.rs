@@ -6,7 +6,12 @@
 //!
 //! Q795b moved these out of `crate::frame` and edited no body, so a
 //! feature that edits one of them lands here and not in `frame.rs`,
-//! and a merge that changes one of them lands here too. Every item is
+//! and a merge that changes one of them lands here too. The split
+//! command runs only against an unsplit `frame.rs`: once the move
+//! has landed, main's `frame.rs` declares this module and the command
+//! refuses it, so a later round resolves in the child modules, or
+//! restores the `frame.rs` from before the declarations landed and
+//! re-runs `split all`. Every item is
 //! `pub(super)`, which is the visibility a private item of
 //! `crate::frame` had before the move: the frame module and its
 //! descendants, and no one else. The measurement behind the split and

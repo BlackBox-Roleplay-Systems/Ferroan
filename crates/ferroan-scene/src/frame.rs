@@ -232,9 +232,13 @@ mod scene_open;
 // visibility a private item of `crate::frame` had, and each is re-bound
 // below so the frame's own code, the region's scene-open run and this
 // file's tests reach it by the name it had; a name only the tests reach is
-// gated, so a non-test build warns of nothing. The move is re-runnable:
-// `cargo xtask frame-split split <area>` reads this file and rewrites the
-// child modules from it. The rest of the map is in docs/found/Q795.md.
+// gated, so a non-test build warns of nothing. The move is re-runnable
+// only while the branch carrying it is unmerged: `cargo xtask frame-split
+// split <area>` reads an unsplit `frame.rs` and rewrites the child modules
+// from it, and refuses a file that already declares the areas' modules,
+// as this file does once the move has run; a later round resolves in the
+// child modules or restores the unsplit base and re-runs. The rest of the
+// map is in docs/found/Q795.md.
 mod inbound;
 mod run;
 mod scene_state;
