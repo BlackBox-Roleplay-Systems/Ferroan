@@ -6174,6 +6174,8 @@ pub unsafe extern "C" fn ferroan_list_cast_to_int(
         write_err(err, err_cap, "list access without a text argument");
         return PURE_INTERNAL;
     }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
     let bytes = unsafe { list_text_arg(text, text_len) };
     match cast_to_int(&bridge_text(bytes)) {
         Ok(value) => {
@@ -6215,6 +6217,8 @@ pub unsafe extern "C" fn ferroan_list_cast_to_float(
         write_err(err, err_cap, "list access without a text argument");
         return PURE_INTERNAL;
     }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
     let bytes = unsafe { list_text_arg(text, text_len) };
     // SAFETY: the caller passes a writable `int_result` for an
     // integer-status return.
@@ -6242,6 +6246,8 @@ pub unsafe extern "C" fn ferroan_list_is_uuid_text(
         write_err(err, err_cap, "list access without a text argument");
         return PURE_INTERNAL;
     }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
     let bytes = unsafe { list_text_arg(text, text_len) };
     // SAFETY: the caller passes a writable `int_result` for an
     // integer-status return.
@@ -6268,6 +6274,10 @@ pub unsafe extern "C" fn ferroan_list_fixed_six(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the value is the
+    // shim's own float and the error buffer is writable per the contract.
     unsafe { list_text_block(fixed_six(value), out, out_len, out_cap, err, err_cap) }
 }
 
@@ -6289,6 +6299,11 @@ pub unsafe extern "C" fn ferroan_list_vector_text(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::vector_fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the components
+    // are the shim's own floats and the error buffer is writable per the
+    // contract.
     unsafe {
         list_text_block(
             vector_fixed_six([x, y, z]),
@@ -6319,6 +6334,11 @@ pub unsafe extern "C" fn ferroan_list_quaternion_text(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::quaternion_fixed_six;
+    // SAFETY: the caller passes writable `out`, `out_len` and `out_cap` for a
+    // string-status return and frees the block with
+    // `ferroan_pure_free_string` (this function's contract); the components
+    // are the shim's own floats and the error buffer is writable per the
+    // contract.
     unsafe {
         list_text_block(
             quaternion_fixed_six([x, y, z, w]),
@@ -6356,6 +6376,8 @@ pub unsafe extern "C" fn ferroan_list_parse_vector(
         write_err(err, err_cap, "list access without a text argument");
         return PURE_INTERNAL;
     }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
     let bytes = unsafe { list_text_arg(text, text_len) };
     // SAFETY: the caller passes a writable flag and three writable `f32`
     // slots; the write stays inside them.
@@ -6393,6 +6415,8 @@ pub unsafe extern "C" fn ferroan_list_parse_rotation(
         write_err(err, err_cap, "list access without a text argument");
         return PURE_INTERNAL;
     }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
     let bytes = unsafe { list_text_arg(text, text_len) };
     // SAFETY: the caller passes a writable flag and four writable `f32`
     // slots; the write stays inside them.
