@@ -1862,6 +1862,14 @@ pub(crate) enum Request {
         invulnerable: bool,
         reply: oneshot::Sender<()>,
     },
+    /// One landmark fetch's answer, posted by the region's landmark worker
+    /// with the job it took (Q448). The frame parses the landmark's text and
+    /// answers the asker's prim through the dataserver fan-out; the worker does
+    /// not wait. A stopped frame refuses the post.
+    LandmarkFetched {
+        job: crate::inventory_edits::LandmarkJob,
+        fetch: crate::inventory_edits::LandmarkFetch,
+    },
     Layers {
         reply: oneshot::Sender<Vec<TerrainLayer>>,
     },
@@ -1921,14 +1929,6 @@ pub(crate) enum Request {
     NotecardFetched {
         job: NotecardJob,
         fetch: NotecardFetch,
-    },
-    /// One landmark fetch's answer, posted by the region's landmark worker
-    /// with the job it took (Q448). The frame parses the landmark's text and
-    /// answers the asker's prim through the dataserver fan-out; the worker does
-    /// not wait. A stopped frame refuses the post.
-    LandmarkFetched {
-        job: crate::inventory_edits::LandmarkJob,
-        fetch: crate::inventory_edits::LandmarkFetch,
     },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
@@ -8634,6 +8634,9 @@ fn answer(
             }
             let _ = reply.send(());
         }
+        Request::LandmarkFetched { job, fetch } => {
+            scene.landmark_fetched(job, fetch);
+        }
         Request::Layers { reply } => {
             let _ = reply.send(layers.to_vec());
         }
@@ -8697,9 +8700,6 @@ fn answer(
         }
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
-        }
-        Request::LandmarkFetched { job, fetch } => {
-            scene.landmark_fetched(job, fetch);
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
