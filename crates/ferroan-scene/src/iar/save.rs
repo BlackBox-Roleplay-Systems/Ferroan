@@ -1253,7 +1253,7 @@ fn write_gathered_assets<W: Write, I: IarSaveInventory>(
         written += 1;
         // 136–139: the progress line every `LOG_ASSET_LOAD_NOTIFICATION_INTERVAL`
         // (AssetsArchiver.cs 46) written assets, counting this pass's own.
-        if written % LOG_ASSET_LOAD_NOTIFICATION_INTERVAL == 0 {
+        if written.is_multiple_of(LOG_ASSET_LOAD_NOTIFICATION_INTERVAL) {
             writer.notices.push(Notice::information(format!(
                 "[ARCHIVER]: Added {written} assets to archive"
             )));
@@ -2569,8 +2569,7 @@ mod tests {
             "/",
             &mut inventory,
         )
-        .err()
-        .expect("the bare --perm- flag saved an archive");
+        .expect_err("the bare --perm- flag saved an archive");
         assert!(
             matches!(error, IarSaveError::NullPermissionFilter),
             "the save failed with something else: {error}"

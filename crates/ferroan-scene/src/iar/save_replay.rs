@@ -656,7 +656,7 @@ fn hex_field(value: &Value, context: &str) -> Vec<u8> {
     let text = text_field(value, context);
     let mut out = Vec::with_capacity(text.len() / 2);
     let bytes = text.as_bytes();
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         panic!("{context}: {text} is odd-length hex");
     }
     for pair in bytes.chunks(2) {
