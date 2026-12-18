@@ -237,14 +237,11 @@ impl EstateFields {
 /// answers `SuccessResult()` (169, 202, 243, 262, 279).
 #[derive(Clone, Debug, PartialEq)]
 pub enum EstateAction {
-    /// `SetLocalCovenant((uint)EstateID, CovenantID)` (260): the cast value,
-    /// the covenant, and whether this region's estate matches it — the write
-    /// `EstateModule.cs` 196–201 runs, memory-only.
-    SetLocalCovenant {
-        estate_id: u32,
-        covenant: Uuid,
-        wrote: bool,
-    },
+    /// `SetLocalCovenant((uint)EstateID, CovenantID)` (260): the cast value
+    /// and the covenant. The write the pin's module runs (EstateModule.cs
+    /// 196-201, memory-only) is the frame request's own filter, and the
+    /// handler compares nothing, so no decision-side flag exists.
+    SetLocalCovenant { estate_id: u32, covenant: Uuid },
     /// `s.ReloadEstateData()` (277) for the matched scene.
     ReloadEstate,
     /// `dm.SendNotificationToUsersInRegion(FromID, FromName, Message)` (237)
@@ -343,15 +340,15 @@ pub fn decide(call: &EstateCall, live: Option<u32>) -> EstateOutcome {
     let estate_id = fields.estate_id();
     let action = match fields {
         EstateFields::UpdateCovenant { covenant_id, .. } => {
-            // 260: the handler casts and calls; the filter is
-            // SetLocalCovenant's own — `uint` against `uint` (196) — so the
-            // cast value is what compares, and a negative request wraps to a
-            // large `uint` and can match an estate id that high.
+            // 260: the handler casts and calls; SetLocalCovenant's own
+            // filter (uint against uint, 196) does the comparing, so the
+            // action carries the cast value and nothing else: a negative
+            // request wraps to a large uint and can match an estate id that
+            // high, and the frame's filter is the write's single verdict.
             let cast = estate_id as u32;
             EstateAction::SetLocalCovenant {
                 estate_id: cast,
                 covenant: *covenant_id,
-                wrote: live.is_some_and(|id| id == cast),
             }
         }
         EstateFields::UpdateEstate { .. } => {
@@ -655,13 +652,12 @@ impl EstateHandler {
             EstateAction::SetLocalCovenant {
                 estate_id,
                 covenant,
-                ..
             } => {
-                // `SetLocalCovenant`'s loop (EstateModule.cs 192–203): the
+                // `SetLocalCovenant`'s loop (EstateModule.cs 192-203): the
                 // filter and the one memory-only assignment, which the frame
-                // request runs on the frame thread. The bool it answers is the
-                // `wrote` the decision computed; the handler reads neither, as
-                // the pin's method answers void (190).
+                // request runs on the frame thread. The bool it answers is
+                // that filter's own verdict, and nothing reads it: the pin's
+                // method answers void (190) and the handler ignores it too.
                 if let Some(frame) = &self.frame {
                     match frame.set_local_covenant(estate_id, covenant) {
                         Ok(pending) => {
@@ -1071,17 +1067,23 @@ mod tests {
     }
 
     /// `decide` runs each method's comparison the way its loop does: the
-    /// `(uint)` cast for `update_covenant` (260, whose write filter is
-    /// `uint == uint` at `EstateModule.cs` 196) and `update_estate` (276),
-    /// the `uint == int` long promotion for the other three (157, 191, 231).
-    /// A negative request never matches under the promotion and wraps to a
-    /// large `uint` under the cast; `live` of `None` is the empty scene list,
-    /// where every loop runs zero times and the answer is still True.
+    /// `(uint)` cast for `update_estate` (276) and, carried in the action
+    /// instead of compared, for `update_covenant` (260, whose write filter
+    /// is `SetLocalCovenant`'s own `uint == uint` at `EstateModule.cs` 196
+    /// and runs on the frame request), the `uint == int` long promotion for
+    /// the other three (157, 191, 231). A negative request never matches
+    /// under the promotion and wraps to a large `uint` under the cast;
+    /// `live` of `None` is the empty scene list, where every loop runs zero
+    /// times and the answer is still True.
     #[test]
     fn decide_compares_each_method_the_ways_the_pin_compares() {
         let covenant = id(0xc0);
         let prey = id(0xb2);
-        // update_covenant: the cast value and the write flag, never NoMatch.
+        // update_covenant: the cast value in the action and never NoMatch.
+        // The live id changes nothing here — the pin's handler reads none
+        // (260), and SetLocalCovenant's own filter, which the frame request
+        // runs, is the write's verdict and the frame's test carries it — so
+        // the None case asserts the invariance the transport relies on.
         assert_eq!(
             decide(
                 &EstateCall::Parsed(EstateFields::UpdateCovenant {
@@ -1093,7 +1095,6 @@ mod tests {
             EstateOutcome::Ran(EstateAction::SetLocalCovenant {
                 estate_id: 120,
                 covenant,
-                wrote: true,
             })
         );
         assert_eq!(
@@ -1107,24 +1108,8 @@ mod tests {
             EstateOutcome::Ran(EstateAction::SetLocalCovenant {
                 estate_id: u32::MAX,
                 covenant,
-                wrote: true,
             }),
-            "the cast wraps -1 to the top uint, and the pin's uint == uint matches"
-        );
-        assert_eq!(
-            decide(
-                &EstateCall::Parsed(EstateFields::UpdateCovenant {
-                    covenant_id: covenant,
-                    estate_id: -1,
-                }),
-                Some(120)
-            ),
-            EstateOutcome::Ran(EstateAction::SetLocalCovenant {
-                estate_id: u32::MAX,
-                covenant,
-                wrote: false,
-            }),
-            "a stranger's id still calls SetLocalCovenant; its filter refuses the write"
+            "the cast wraps -1 to the top uint, the id SetLocalCovenant's filter compares"
         );
         assert_eq!(
             decide(
@@ -1137,8 +1122,8 @@ mod tests {
             EstateOutcome::Ran(EstateAction::SetLocalCovenant {
                 estate_id: 120,
                 covenant,
-                wrote: false,
-            })
+            }),
+            "no live id, the same action: the handler compares nothing (260)"
         );
         // update_estate: the cast rule, reload on a match.
         let update = || EstateCall::Parsed(EstateFields::UpdateEstate { estate_id: 120 });
