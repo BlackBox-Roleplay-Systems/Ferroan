@@ -62,7 +62,10 @@
 //   another case, and a differently named prim - read through the pin's own
 //   CollisionFilteredOut (2823-2845), which compares names case-insensitively. An
 //   unparseable id leaves the name-only branch, and both arguments empty with
-//   FALSE is the disable-all the engine's own drop answers.
+//   FALSE is the disable-all the engine's own drop answers. Both parities of the
+//   two id branches are carried: an id alone under FALSE stores 2 and a name and
+//   an id under FALSE store 3, and without those two cases the section answers no
+//   probe against the predicate's two reject-by-id arms.
 // - passcollide: the collision door itself. Each case is a linkset whose child is
 //   driven against script-less scene prims through the part's own
 //   PhysicsCollision (SceneObjectPart.cs 2982-3129) with one CollisionEventUpdate,
@@ -486,6 +489,25 @@ internal static partial class Program
         {
             "llCollisionFilter(\"Box\", \"not-a-uuid\", TRUE);",
             StSay("flt-bad-id"),
+        }),
+        // The reject parity of the two id branches, which the accept cases above
+        // do not reach. They store 12 and 13 and answer !key_match and
+        // !both_match; without these two the section answers no probe against
+        // key_match and both_match as SceneObjectPart's own reject arms carry
+        // them (2823-2845), and the only witness for the two would be the port's
+        // unit test, whose expected values come from the port being tested. Both
+        // probe the id 0x61 the first case's filter names, so probe 0 matches on
+        // the id alone and on the id and the name together, and probes 1 and 2
+        // miss both.
+        new("flt-drop-id", 0x58, PrimName, false, false, new[]
+        {
+            $"llCollisionFilter(\"\", \"{StUuid(0x61)}\", FALSE);",
+            StSay("flt-drop-id"),
+        }),
+        new("flt-drop-both", 0x59, PrimName, false, false, new[]
+        {
+            $"llCollisionFilter(\"Box\", \"{StUuid(0x61)}\", FALSE);",
+            StSay("flt-drop-both"),
         }),
     };
 

@@ -468,6 +468,32 @@ probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 1
 said 0 666c742d6261642d6964
 queue 0
 run-state Waiting
+part flt-drop-id root 00000000-0000-0000-0000-000046900058
+script flt-drop-id be76d46761e8eeefe65841f4f36f51e96a86c59fcea12b8c07e49b376580aac0
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=2 name=30303030303030302d303030302d303030302d303030302d303030303436393030303631
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 1
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 0
+said 0 666c742d64726f702d6964
+queue 0
+run-state Waiting
+part flt-drop-both root 00000000-0000-0000-0000-000046900059
+script flt-drop-both b9678bc67fe532679e7b4e2b4090bbe7bdafd9cd89cd4c00e5b9ec8ed28b01d7
+flags root physics=0 phantom=0 volume=0 shadows=0
+status root blockgrab=0 die=0 return=0 sandbox=0 axes=0
+filter root type=3 name=626f7830303030303030302d303030302d303030302d303030302d303030303436393030303631
+pass root 0
+material root gravity=0000803f restitution=0000003f friction=9a99193f density=00007a44
+probe 0 key 00000000-0000-0000-0000-000046900061 name 626f78 out 1
+probe 1 key 00000000-0000-0000-0000-000046900062 name 426f78 out 0
+probe 2 key 00000000-0000-0000-0000-000046900063 name 6372617465 out 0
+said 0 666c742d64726f702d626f7468
+queue 0
+run-state Waiting
 section passcollide
 engine InWorldz.Phlox
 part pc-plain root 00000000-0000-0000-0000-000046900071 child 00000000-0000-0000-0000-000046900072
