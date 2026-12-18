@@ -1,4 +1,56 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// The source file carries the grant this notice lists: the Halcyon and
+// OpenSimulator contributor lines at LSLSystemAPI.cs 2-3 and the 2015
+// BSD-3-Clause grant of 9-37 (the whole notice at 1-37); the Halcyon text
+// is in licenses/Halcyon.txt, and NOTICE.md records the Phlox.ScriptEngine
+// Apache-2.0 origin, licenses/Phlox.txt.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 15432-15450 (llEmail),
+//     21574-21612 (llTargetedEmail, three arguments) and 21649-21665
+//     (llTargetedEmail, four arguments) — the three bodies the email
+//     registrations carry. The rest of the file is the service door Q273a
+//     wrote and this row's lane wiring, Ferroan's own code.
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// This file was changed: the three bodies keep the pin's order, guards and
+// wakes, reorganised onto the lane's door — the sleep travels with the
+// answer as the outcome's delay instead of a ScriptSleep call, the send
+// goes over the door's reach, and the pin's own field reads arrive as one
+// owned part-facts answer per call. The C# source is not copied. Ferroan
+// changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! The service door: the region's services a lane body reaches (Q273a).
