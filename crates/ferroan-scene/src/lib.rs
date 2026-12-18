@@ -72,7 +72,7 @@
 //! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
 //! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
-//! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
+//! Estate edits, the terrain upload's application, physics and wind `LayerData` are later rows; the upload machine itself is [`xfer_upload`], which no production path calls yet.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
@@ -184,6 +184,7 @@ mod walk_capture;
 mod water;
 pub mod wind;
 pub mod wind_volumes;
+pub mod xfer_upload;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};

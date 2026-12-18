@@ -3466,11 +3466,16 @@ async fn dispatch_circuits(
     );
     let names = ferroan_client::RegionNames::start(Arc::clone(&grid_names));
     circuit.install_names(names.clone());
-    // WorldMapModule: a map click's rectangle goes to the grid service, and the
-    // blocks come back on the Land category. One worker serves every agent.
+    // WorldMapModule and MapSearchModule: a map click's rectangle and a map
+    // name search go to the grid service, and the blocks come back on the Land
+    // category with the search's alert on Task. One worker serves every
+    // agent's blocks; a second answers the searches, as the pin's two
+    // execution contexts do.
     circuit.install_world_map(ferroan_client::WorldMap::start(
         ferroan_region::world_map::GridMapBlocks::new(&config),
+        ferroan_region::world_map::GridMapNames::new(&config),
         config.scope_id,
+        config.name.clone(),
     ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
