@@ -36,7 +36,7 @@
 //! recording.
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const IWS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -649,4 +649,191 @@ fn the_remove_section_matches_the_phlox_recording() {
         says.len(),
         notes.len()
     );
+}
+
+/// A part uuid no stored part carries, so the selection is empty and the
+/// silent refusal's answer cannot depend on the matcher.
+const IWS_GONE: u128 = 0xdead;
+
+/// One scene call over the frame's own request channel — the shape the
+/// bridge's calls take and the route the frame's loop answers, so what is
+/// observed here is the answer the script reads and not a handler's return
+/// value taken in place.
+fn iws_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(IWS_WAIT).expect("the frame did not answer")
+}
+
+/// The replay's three prims in a frame opened with `[InWorldz.Phlox]`'s
+/// `ChatThrottle` at the given value. `None` adds no `[InWorldz.Phlox]`
+/// section at all, which is the shape the recording's own harness and this
+/// file's replay both have: `EngineThrottles::from_config` answers
+/// `defaults()` — both keys true — when the section is absent
+/// (`crates/ferroan-scripting/src/throttles.rs` 64-67, the key's default at
+/// `PhloxEngine.cs` 185 and 304).
+fn iws_chat_frame(chat_throttle: Option<bool>) -> TerrainFrame {
+    let mut text = String::from("[Startup]\nphysics = Jolt\n");
+    if let Some(on) = chat_throttle {
+        text.push_str("\n[InWorldz.Phlox]\nChatThrottle = ");
+        text.push_str(if on { "true" } else { "false" });
+        text.push('\n');
+    }
+    let config = Config::parse(&text).expect("the region ini parses");
+    let group = ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![
+            iws_part(
+                Uuid::from_u128(IWS_ROOT_UUID),
+                IWS_LINK_ROOT,
+                IWS_ROOT_NAME,
+                IWS_ROOT_DESC,
+            ),
+            iws_part(
+                Uuid::from_u128(IWS_CHILD_A_UUID),
+                IWS_LINK_A,
+                IWS_CHILD_A_NAME,
+                IWS_CHILD_A_DESC,
+            ),
+            iws_part(
+                Uuid::from_u128(IWS_CHILD_B_UUID),
+                IWS_LINK_B,
+                IWS_CHILD_B_NAME,
+                IWS_CHILD_B_DESC,
+            ),
+        ],
+    };
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![group]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        config,
+    )
+    .expect("the frame opens on the region's ini")
+}
+
+/// The pause the pin's `ChatSleep` rides, read on both sides of the switch.
+///
+/// The recording cannot hold it and no mutation of the replay above can go
+/// red on it: the oracle records the said text and the queue and carries no
+/// timing, so the compare is insensitive to `sleep_ms` by construction
+/// (`docs/found/Q558.md` records that, and why). This test is the witness the
+/// recording cannot be, and it holds Ferroan's side of the bridge against the
+/// pin's own pair — `AnErrorHalcyonPausedOnPauses15Ms`
+/// (`ErrorPauseTests.cs` 245-251) with `ChatThrottle` on and
+/// `WithChatThrottleOffAnErrorDoesNotPause` (255-261) with it off — over all
+/// four texts the row speaks, and over the fifth refusal the pin measures at
+/// 0 ms (`LinkInventoryOrderTests.cs` 121-124), which carries no
+/// `ValueDelayed` at all and so no pause and no shout.
+///
+/// The four shout texts are written out rather than built with the frame's own
+/// `script_error_shout`, so `ShoutError`'s `Script error: ` prefix (658-663)
+/// and `LSLError`'s `LSL Runtime Error: ` (277) are pinned by this test and
+/// not copied into it from the code under test.
+#[test]
+fn the_refusal_pauses_with_the_chat_throttle_and_the_silent_one_does_not() {
+    const COUNT: &str = "IW_MATCH_COUNT is not a valid matching type for iwSearchInventory or iwSearchLinkInventory.";
+    const COUNT_REGEX: &str = "IW_MATCH_COUNT_REGEX is not a valid matching type for iwSearchInventory or iwSearchLinkInventory.";
+
+    // Three switch states, because the section's absence and the key's
+    // presence are two readings of one default: a frame opened with no
+    // `[InWorldz.Phlox]` section and one opened with the key at `true` must
+    // agree, and only the third state drops the pause.
+    for (chat_throttle, sleep_ms) in [
+        (Option::<bool>::None, 15u32),
+        (Some(true), 15),
+        (Some(false), 0),
+    ] {
+        let frame = iws_chat_frame(chat_throttle);
+        let cases: Vec<(i32, SceneArgs, String)> = vec![
+            (
+                SCENE_SEARCH_INVENTORY,
+                SceneArgs {
+                    ints: vec![IWS_NOTECARD, 3],
+                    texts: vec![b"a".to_vec()],
+                    ..SceneArgs::default()
+                },
+                format!("Script error: LSL Runtime Error: {COUNT}"),
+            ),
+            (
+                SCENE_SEARCH_INVENTORY,
+                SceneArgs {
+                    ints: vec![IWS_NOTECARD, 4],
+                    texts: vec![b"a".to_vec()],
+                    ..SceneArgs::default()
+                },
+                format!("Script error: LSL Runtime Error: {COUNT_REGEX}"),
+            ),
+            (
+                SCENE_SEARCH_LINKS_BY_NAME,
+                SceneArgs {
+                    ints: vec![3, 0],
+                    texts: vec![b"a".to_vec()],
+                    ..SceneArgs::default()
+                },
+                "Script error: IW_MATCH_COUNT/REGEX not valid for iwSearchLinksByName".to_owned(),
+            ),
+            (
+                SCENE_SEARCH_LINKS_BY_DESC,
+                SceneArgs {
+                    ints: vec![4, 0],
+                    texts: vec![b"a".to_vec()],
+                    ..SceneArgs::default()
+                },
+                "Script error: IW_MATCH_COUNT/REGEX not valid for iwSearchLinksByDesc".to_owned(),
+            ),
+        ];
+        for (func, args, shout) in cases {
+            let answer = iws_call_answer(
+                &frame,
+                SceneCall {
+                    func,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner: SceneOwner::Part(Uuid::from_u128(IWS_GONE)),
+                    item: None,
+                    args,
+                },
+            );
+            assert_eq!(
+                answer,
+                SceneAnswer::ValueDelayed {
+                    value: SceneValue::List(Vec::new()),
+                    sleep_ms,
+                    shout: Some(shout),
+                },
+                "call {func} is not the pin's paused answer with ChatThrottle {chat_throttle:?}"
+            );
+        }
+
+        // The silent refusal. A plain `Value` is the whole assertion: the pin
+        // measures this one at 0 ms, and a `ValueDelayed` with `sleep_ms: 0`
+        // would carry a shout the pin does not speak.
+        let answer = iws_call_answer(
+            &frame,
+            SceneCall {
+                func: SCENE_SEARCH_INVENTORY,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(Uuid::from_u128(IWS_GONE)),
+                item: None,
+                args: SceneArgs {
+                    ints: vec![IWS_NOTECARD, 5],
+                    texts: vec![b"a".to_vec()],
+                    ..SceneArgs::default()
+                },
+            },
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::List(Vec::new())),
+            "the silent refusal of type 5 carries a pause or a shout with ChatThrottle {chat_throttle:?}"
+        );
+    }
 }
