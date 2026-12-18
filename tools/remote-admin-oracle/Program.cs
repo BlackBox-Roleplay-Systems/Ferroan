@@ -1222,7 +1222,13 @@ static class Program
         node["boolean_probes"] = probes;
 
         var integers = new JsonArray();
-        foreach (var text in new[] { "0", "8080", "65535", "65536", "-1", "abc", "", " 9000 ", "9000.0" })
+        // The last four are the trailing-NUL faces of the integer rule the
+        // probe rounds measured: Nini's GetInt takes "21\0" and "5 \0" and
+        // refuses "5\0 " and a leading NUL with the runtime's own text — the
+        // strip being the leading whitespaces, then the trailing NULs, then
+        // the trailing whitespaces, with no loop (Q33d round 8 recorded the
+        // same rule for the stored-cell reads).
+        foreach (var text in new[] { "0", "8080", "65535", "65536", "-1", "abc", "", " 9000 ", "9000.0", "21\0", "5 \0", "5\0 ", "\021" })
             integers.Add(IntProbe(text));
         node["int_probes"] = integers;
 
@@ -1878,6 +1884,16 @@ static class Program
         yield return Spec("the integer parameter as a string is converted",
             BaseMembers().Replace(I4("region_x", 1000), "")
             + Str("region_x", "1001"));
+        // The trailing-NUL half of the integer rule, which the first port
+        // dropped: the deserializer decodes `&#0;` into the member text and
+        // .NET's integer parsers take a trailing NUL after the leading
+        // whitespace — "21\0" is 21 and "5 \0" is 5, while "5\0 " and a
+        // leading NUL throw (Q33d round 8's probe, and this round's over
+        // Convert.ToUInt32 and Nini's GetInt, whose faces the int probes in
+        // `ini.json` carry beside this one).
+        yield return Spec("the region x string the parser takes with its trailing NUL",
+            BaseMembers().Replace(I4("region_x", 1000), "")
+            + Raw("region_x", "<string>21&#0;</string>"));
         yield return Spec("the nil region x converts to zero",
             BaseMembers().Replace(I4("region_x", 1000), "")
             + Raw("region_x", "<nil/>"));

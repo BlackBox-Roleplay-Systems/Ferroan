@@ -39,7 +39,7 @@
 //!
 //! The flow runs in the pin's order and answers the pin's messages, every one
 //! of them from `fixtures/remote-admin/create-region.json`, which
-//! `tools/remote-admin-oracle` recorded from the pinned C#: 71 cases covering
+//! `tools/remote-admin-oracle` recorded from the pinned C#: 72 cases covering
 //! the success path, the file write and its path rules, every parameter check
 //! and converter, the collisions, the capacity limit, the estate branches, the
 //! flag reads and the probe-measured UUID and integer-conversion edges. The

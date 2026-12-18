@@ -196,6 +196,28 @@
       "error": "FormatException",
       "message": "The input string \u00279000.0\u0027 was not in a correct format.",
       "text": "9000.0"
+    },
+    {
+      "ok": true,
+      "value": "21",
+      "text": "21\u0000"
+    },
+    {
+      "ok": true,
+      "value": "5",
+      "text": "5 \u0000"
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u00275\u0000 \u0027 was not in a correct format.",
+      "text": "5\u0000 "
+    },
+    {
+      "ok": false,
+      "error": "FormatException",
+      "message": "The input string \u0027\u000021\u0027 was not in a correct format.",
+      "text": "\u000021"
     }
   ],
   "string_probes": [
