@@ -680,7 +680,7 @@ fn load_asset_file(
         // The pin stores these bodies unchanged and counts them as restores.
         // Storing them is the row Q682's review deferred to the manager and no
         // row owns, not this one's, so the member counts and nothing is
-        // stored: `LoadAsset` 558–564 builds the `AssetBase` for every type
+        // stored: `LoadAsset` 561–566 builds the `AssetBase` for every type
         // that passes the analysis, and this row carries the rewrite branch
         // alone.
         Some(analyzed) if !analyzed.object => true,
@@ -729,8 +729,8 @@ struct Analyzed {
 /// `LoadAsset` up to the rewrite. The extension table decides the type; the
 /// pin never maps an extension to `AssetType.Unknown`, so its unknown-type
 /// warning at 525–529 is dead code and is not carried. A passing analysis
-/// counts as a restore because the pin's `Store` returns nothing the load
-/// reads.
+/// counts as a restore because the pin discards `Store`'s answer, the
+/// asset's id (`IAssetService.cs` 90–96, discarded at `InventoryArchiveReadRequest.cs` 564).
 fn analyze_asset(p: &str, notices: &mut Vec<Notice>) -> Option<Analyzed> {
     let filename = &p[ASSETS_PATH.len()..];
     let separator = match filename.rfind('_') {
@@ -1140,9 +1140,21 @@ mod tests {
         assert!(class_limit("inventory/a.xml", item_cap).is_ok());
         assert!(class_limit(&object_member_path(), object_cap).is_ok());
         for (path, cap, id) in [
-            ("archive.xml".to_string(), control_cap, ferroan_diag::IAR_CONTROL_BYTES),
-            ("inventory/a.xml".to_string(), item_cap, ferroan_diag::IAR_ITEM_BYTES),
-            (object_member_path(), object_cap, ferroan_diag::IAR_OBJECT_BYTES),
+            (
+                "archive.xml".to_string(),
+                control_cap,
+                ferroan_diag::IAR_CONTROL_BYTES,
+            ),
+            (
+                "inventory/a.xml".to_string(),
+                item_cap,
+                ferroan_diag::IAR_ITEM_BYTES,
+            ),
+            (
+                object_member_path(),
+                object_cap,
+                ferroan_diag::IAR_OBJECT_BYTES,
+            ),
         ] {
             let before = hits(id);
             let error = class_limit(&path, cap + 1).unwrap_err();
@@ -1269,7 +1281,10 @@ mod tests {
         );
         assert_eq!(hits(ferroan_diag::IAR_XML_DEPTH), before + 1);
         assert!(assets.stores.is_empty(), "the refused member was stored");
-        let messages: Vec<&str> = notices.iter().map(|notice| notice.message.as_str()).collect();
+        let messages: Vec<&str> = notices
+            .iter()
+            .map(|notice| notice.message.as_str())
+            .collect();
         assert!(
             messages.contains(&"[SERIALIZER]: Deserialization of xml failed "),
             "{messages:?}"
@@ -1299,8 +1314,78 @@ mod tests {
             "{messages:?}"
         );
         assert!(
-            !messages.iter().any(|message| message.starts_with("[COALESCED")),
+            !messages
+                .iter()
+                .any(|message| message.starts_with("[COALESCED")),
             "{messages:?}"
+        );
+    }
+
+    /// The pin's other abort, and the only one no fixture case carries. A
+    /// member whose root is a `CoalescedObject` with no `SceneObjectGroup`
+    /// child leaves `TryFromXml` true with `coa.Objects` empty, so
+    /// `ModifySerializedObject` warns `Aborting load of coalesced object from
+    /// asset {0} as it has zero loaded components` (392–396), answers null,
+    /// `LoadAsset` refuses, and the member counts as a failed restore with
+    /// nothing stored — and no `[SERIALIZER]: Deserialization of xml failed`
+    /// pair, because neither reader's catch ran.
+    ///
+    /// The member is text this test writes rather than a recording: the pin's
+    /// own writer cannot produce an empty coalesced document, `ToXml` running
+    /// `GetSizeAndOffsets` over the object list (`CoalescedSceneObjectsSerializer.cs`
+    /// 81 and `CoalescedSceneObjects.cs` 133–149), so the shape is a corrupt
+    /// or hand-edited archive's and the oracle has no live scene to save one
+    /// from. The line's text is the pin's, read at 394.
+    #[test]
+    fn the_coalesced_member_with_zero_components_aborts_with_the_pins_line() {
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
+        let mut notices = Vec::new();
+        let mut body = control_member();
+        body.extend(member(
+            "inventory/Thing__33333333-4444-4555-8666-000000000001.xml",
+            item_xml(user.id).as_bytes(),
+        ));
+        body.extend(member(
+            &object_member_path(),
+            br#"<CoalescedObject x="0" y="0" z="0"></CoalescedObject>"#,
+        ));
+        let outcome = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut assets,
+            &mut notices,
+        )
+        .expect("a coalesced member with no components fails one member");
+        assert!(
+            matches!(outcome, ExecuteOutcome::Completed(count) if count == 1),
+            "{outcome:?}"
+        );
+        assert!(assets.stores.is_empty(), "the aborted member was stored");
+        let messages: Vec<&str> = notices
+            .iter()
+            .map(|notice| notice.message.as_str())
+            .collect();
+        assert!(
+            messages.contains(&"[SERIALIZER]: Aborting load of coalesced object from asset 44444444-4444-4444-8444-000000000001 as it has zero loaded components"),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .contains(&"[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 1 failures"),
+            "{messages:?}"
+        );
+        assert!(
+            !messages
+                .iter()
+                .any(|message| message.contains("Deserialization of xml failed")),
+            "{messages:?}: neither reader's catch ran"
         );
     }
 

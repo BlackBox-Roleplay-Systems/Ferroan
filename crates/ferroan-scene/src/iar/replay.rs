@@ -802,17 +802,19 @@ fn run_part_b(case: &Value, part_b: &Value, seed: &Seed, archive: &[u8], name: &
 }
 
 /// One recorded `IAssetService.Store` argument, in the fields the oracle's
-/// stub records. The pin discards `Store`'s answer, so the row is the asset
-/// and nothing the service said back.
+/// stub records. `Store` answers the asset's id (`IAssetService.cs` 90–96) and
+/// the pin discards it (`InventoryArchiveReadRequest.cs` 564), so the row is
+/// the asset and nothing the service said back.
 ///
-/// `data_sha256` is the byte-exact half of the comparison: the pin's stored
-/// bytes and the port's must be the same bytes, which is what makes the
-/// rewrite's result — every owner, creator and group the pin's writer left in
-/// the document — compare without this side decoding the document a second
-/// time. The `object` row beside it is the evidence a reader checks: it names
-/// each part's and each task item's owner, creator and group, and says whether
-/// the stored document still carries the `GroupScriptStates` the archive's
-/// member brought ([TB164]).
+/// `data_sha256` and `data_length` are the byte-exact half of the comparison:
+/// the pin's stored bytes and the port's are the same bytes, which the five
+/// recording cases measure and which is what makes the rewrite's result — the
+/// document the pin's writer emitted after the modifier ran — a fact rather
+/// than a shape this side would have to assert about itself. The `object` row
+/// beside it is the evidence a reader checks: it names each part's and each
+/// task item's owner, creator and group, and says whether the stored document
+/// still carries the `GroupScriptStates` the archive's member brought
+/// ([TB164]).
 fn store_json(asset: &IarStoredAsset) -> Value {
     let mut row = json!({
         "asset_id": asset.id.to_string(),
