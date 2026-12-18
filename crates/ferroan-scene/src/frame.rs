@@ -22119,14 +22119,21 @@ impl Scene {
 
     /// Q376's one path for the five value reads: the card the pin's body
     /// resolved, answered from the cache when the cache holds it, else the
-    /// region's fetch queued with the call's reply parked for it.
+    /// region's fetch queued with the call's reply parked for it. One
+    /// deferral is in flight at a time: a call that arrives while another
+    /// read's reply is parked is answered with the fetch's own failure shape
+    /// and queues no job, and a call with no reply to park queues none
+    /// either, so a landing job only ever answers the call it was queued
+    /// for.
     ///
     /// The fetch's refusal shapes — the queue full or closed — answer the
     /// `Defer` failure value, which for all five is the same text the body's
     /// own failure paths answer (`SyscallShim.cs` 6459, 6467, 8925, 8930,
     /// 8935 at Pin10): a fetch that cannot deliver leaves the script waking to
     /// the failure rather than to a hang, and the queue bound reports through
-    /// `region.notecard-fetch-jobs` as Q375's six do.
+    /// `region.notecard-fetch-jobs` as Q375's six do. The collision answer is
+    /// the same value for the same reason: the script wakes to the failure
+    /// rather than to a hang, and the frame logs its own line.
     #[allow(clippy::too_many_arguments)]
     fn notecard_q376_read(
         &mut self,
@@ -22154,7 +22161,35 @@ impl Scene {
             // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
             self.notecard_cache.cache_check(now_ms);
         }
+        // One deferral at a time. The parked reply is the only thing that can
+        // unblock the script thread that made the first call, and a second
+        // deferral would leave the landing job answering the wrong call: it
+        // would send the first call's value down the second call's sender when
+        // the two name the same part and asker, and drop the second call's
+        // sender — ending its wait with the bridge's refusal while its own job
+        // still had no reply left to find — when they do not. A call that
+        // arrives while another read is parked is answered with the fetch's
+        // own failure shape and queues no job. The region's one script thread
+        // blocks in `SceneBridge::call`, so production does not reach this;
+        // the answer is what makes it harmless if it ever does.
+        if self.pending_sync_reply.is_some() {
+            log::warn!(
+                "ferroan-scene: a synchronous notecard read for '{name}' arrived while another read was parked; answering it with the fetch's failure and queueing no second job"
+            );
+            return fetch_failure;
+        }
+        // The reply the frame's `ScriptScene` arm left for this call. A call
+        // with none — a test driving `scene_call` itself — answers the failure
+        // now and queues no job: the fetch could not answer it, and a queued
+        // job whose answer has nowhere to land would find the next call parked
+        // and answer the wrong one.
+        let Some(reply) = self.scene_reply_slot.take() else {
+            return fetch_failure;
+        };
         let Some(slot) = NotecardSlot::take(&self.notecard_waiting) else {
+            // The queue is full and reported; the reply goes back for the
+            // frame's arm to answer the call with, as the refusals below do.
+            self.scene_reply_slot = Some(reply);
             return fetch_failure;
         };
         let job = NotecardJob {
@@ -22166,49 +22201,22 @@ impl Scene {
             query: [0; 16],
             // Unused: `q376` is what the answer path reads for this job.
             read: NotecardRead::Count,
-            // Cloned: the parked-reply guard below answers a second call with the same read.
+            // Cloned: the job carries the read the answer path reads, and the
+            // call keeps its own.
             q376: Some(read.clone()),
             name: name.to_owned(),
         };
         match self.notecard_tx.try_send(job) {
             Ok(()) => {
                 slot.keep();
-                match self.scene_reply_slot.take() {
-                    Some(reply) => {
-                        // One slot, and a second deferral must not take it
-                        // silently: the sender it replaces is the only thing
-                        // that can unblock that script thread, so dropping it
-                        // hangs the call for good. The parked call gets the
-                        // fetch's own failure shape and its job, still in
-                        // flight, finds no parked reply and logs. The region's
-                        // one script thread blocks in `SceneBridge::call`, so
-                        // production does not reach this; the answer is what
-                        // makes it harmless if it ever does.
-                        if let Some((_, _, parked)) = self.pending_sync_reply.take() {
-                            log::warn!(
-                                "ferroan-scene: a synchronous notecard read for '{}' found a call already parked; answering the parked one with the fetch's failure",
-                                name
-                            );
-                            let _ = parked.send(q376_fetch_failure(&read, name));
-                        }
-                        self.pending_sync_reply = Some((asker_part, asker, reply));
-                        // The call's answer is the fetch's, so the frame's
-                        // `ScriptScene` arm finds an empty slot and sends
-                        // nothing. The answer this returns is unreachable, and
-                        // a bug that dropped the parked reply would stop the
-                        // script with this line rather than answer a value no
-                        // card gave.
-                        SceneAnswer::Failed(
-                            "a deferred notecard read has no answer of its own".into(),
-                        )
-                    }
-                    None => {
-                        // A call with no reply to park — a test driving
-                        // `scene_call` itself. The fetch cannot answer it, so
-                        // the call answers the failure now.
-                        fetch_failure
-                    }
-                }
+                self.pending_sync_reply = Some((asker_part, asker, reply));
+                // The call's answer is the fetch's, so the frame's
+                // `ScriptScene` arm finds an empty slot and sends
+                // nothing. The answer this returns is unreachable, and
+                // a bug that dropped the parked reply would stop the
+                // script with this line rather than answer a value no
+                // card gave.
+                SceneAnswer::Failed("a deferred notecard read has no answer of its own".into())
             }
             Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
                 refuse(
@@ -22218,12 +22226,14 @@ impl Scene {
                     (NOTECARD_JOBS as u64).saturating_add(1),
                     "notecard-fetch",
                 );
+                self.scene_reply_slot = Some(reply);
                 fetch_failure
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
                 log::warn!(
                     "ferroan-scene: the notecard fetch for '{name}' was dropped; no notecard worker holds the queue"
                 );
+                self.scene_reply_slot = Some(reply);
                 fetch_failure
             }
         }
@@ -22287,9 +22297,12 @@ impl Scene {
             return;
         };
         if part != job.asker_part || asker != job.asker {
-            // The parked reply belongs to another call. Dropping it ends that
-            // call's wait with the bridge's refusal, which is the honest
-            // answer to a fetch that cannot say which call it was for.
+            // The parked reply belongs to another call. The read path's
+            // one-deferral rule keeps a parked reply and its job together, so
+            // this branch is the backstop for a shape the rule forbids.
+            // Dropping the sender ends that call's wait with the bridge's
+            // refusal, which is the honest answer to a fetch that cannot say
+            // which call it was for.
             log::warn!(
                 "ferroan-scene: a synchronous notecard fetch for '{}' (asset {}) came back for a different call",
                 job.name,
