@@ -42,10 +42,11 @@
 //! `tools/remote-admin-oracle` recorded from the pinned C#: 72 cases covering
 //! the success path, the file write and its path rules, every parameter check
 //! and converter, the collisions, the capacity limit, the estate branches, the
-//! flag reads and the probe-measured UUID and integer-conversion edges. The
-//! conversions carry the recorded .NET texts — the converter, Nini and
-//! `IPAddress.Parse` messages the probe rounds captured — so a wrong input
-//! answers exactly what the pin answers.
+//! flag reads and the UUID, IP and integer-conversion edges. The conversions
+//! carry the recorded .NET texts — the converter, Nini, `IPAddress.Parse` and
+//! `UUID` constructor answers `ini.json`'s probes capture from the pin — so a
+//! wrong input answers exactly what the pin answers, and the unit tests drive
+//! the port over those recorded texts.
 //!
 //! # What the created region is
 //!
@@ -101,12 +102,13 @@ const PORT_RANGE: &str =
     "Specified argument was out of the range of valid values. (Parameter 'value')";
 
 /// `IPAddress.Parse`'s refusal text, which `create-region.json` records for
-/// "the bad listen ip throws the parser's format error".
+/// "the bad listen ip throws the parser's format error" and `ini.json`'s
+/// `ip_probes` record for every refused text the port's parse drives.
 const BAD_IP: &str = "An invalid IP address was specified.";
 
 /// The `UUID` string constructor's refusal, which `create-region.json` records
-/// for "the bad region id throws the uuid constructor error" and the probes
-/// confirm for every malformed shape.
+/// for "the bad region id throws the uuid constructor error" and
+/// `ini.json`'s `uuid_probes` record for every malformed shape.
 const BAD_UUID: &str = "Invalid UUID";
 
 /// Bytes one existing region persistence file may hold
@@ -866,17 +868,18 @@ fn convert_to_bool(value: &Value) -> Result<bool, String> {
     }
 }
 
-/// The `UUID` string constructor (727), by the probe rounds' rules: plain
-/// spaces trimmed off both ends — and nothing else, the tab- and NBSP-wrapped
-/// text refusing — then either the hyphenated form, at least 36 characters
-/// with exact `-` at 8, 13, 18 and 23 and the first 36 characters hex around
-/// them, anything past them ignored, or the simple form, the first 32
-/// characters all ASCII hex. The two hex tests differ, as the probes
-/// measured: the hyphenated form takes the low byte of each character —
-/// U+0663 (low byte 0x63, ASCII `c`) and U+0643 (0x43, `C`) both parse and
-/// print lowercase, while U+FF11 and U+0101 refuse — and the simple form is
-/// ASCII alone. Everything else is "Invalid UUID", including the 31-character
-/// run and the U+012D standing at a dash position.
+/// The `UUID` string constructor (727), by the rules `ini.json`'s
+/// `uuid_probes` capture from the pin: plain spaces trimmed off both ends —
+/// and nothing else, the tab- and NBSP-wrapped text refusing — then either
+/// the hyphenated form, at least 36 characters with exact `-` at 8, 13, 18
+/// and 23 and the first 36 characters hex around them, anything past them
+/// ignored, or the simple form, the first 32 characters all ASCII hex. The
+/// two hex tests differ, as the capture records: the hyphenated form takes
+/// the low byte of each character — U+0663 (low byte 0x63, ASCII `c`) and
+/// U+0643 (0x43, `C`) both parse and print lowercase — while a character
+/// whose low byte is not an ASCII hex digit refuses, and the simple form is
+/// ASCII alone. Everything else is "Invalid UUID", including the
+/// 31-character run and the U+012D standing at a dash position.
 fn parse_pin_uuid(text: &str) -> Result<Uuid, String> {
     let trimmed = text.trim_matches(' ');
     let chars: Vec<char> = trimmed.chars().collect();
@@ -924,13 +927,14 @@ fn low_byte_nibbles(chars: &[char], ranges: [(usize, usize); 5]) -> Option<[u8; 
     Some(bytes)
 }
 
-/// `IPAddress.Parse` (765), by the probe rounds' rules: IPv6 first, with a
-/// `%scope` suffix accepted and dropped from the printed address; then the
-/// legacy IPv4 form, whose parts take hex (`0x10`), octal (`077`) or decimal
-/// bases, whose non-final parts are 8 bits and whose final part takes the rest
-/// (so `1.300` is 1.0.1.44 and `1.16777216` is refused); and the recorded
-/// refusal for everything else. A `+` sign is refused, as the probe recorded,
-/// and trailing spaces are not trimmed.
+/// `IPAddress.Parse` (765), by the rules `ini.json`'s `ip_probes` capture
+/// from the pin: IPv6 first, with a `%scope` suffix accepted and dropped from
+/// the printed address; then the legacy IPv4 form, whose parts take hex
+/// (`0x10`), octal (`077`) or decimal bases, whose non-final parts are 8 bits
+/// and whose final part takes the rest (so `1.300` is 1.0.1.44 and
+/// `1.16777216` is refused); and the recorded refusal for everything else. A
+/// `+` sign is refused, as the probe recorded, and trailing spaces are not
+/// trimmed.
 fn parse_pin_ip(text: &str) -> Result<IpAddr, String> {
     if let Some((head, _scope)) = text.split_once('%')
         && let Ok(address) = head.parse::<Ipv6Addr>()
@@ -1737,159 +1741,68 @@ mod tests {
         assert_eq!(nini_get_int("-1").unwrap_or_else(|e| panic!("{e}")), -1);
     }
 
-    /// The `UUID` constructor: every shape the probe rounds settled.
-    #[test]
-    fn the_uuid_parse_answers_what_the_probes_answered() {
-        let canonical = "11111111-2222-4333-8444-555555555555";
-        assert_eq!(
-            parse_pin_uuid(canonical)
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            canonical
+    /// The remote-admin oracle's `ini.json`: the fixture whose probes record
+    /// the pin's own answers to texts — Nini's, the deserializer's and, in
+    /// `ip_probes` and `uuid_probes`, `IPAddress.Parse`'s and the `UUID`
+    /// string constructor's.
+    fn ini_probes(name: &str) -> Vec<serde_json::Value> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/ini.json"
         );
-        assert_eq!(
-            parse_pin_uuid(&format!("{canonical}5555"))
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            canonical
-        );
-        assert_eq!(
-            parse_pin_uuid(&format!(" {canonical} "))
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            canonical
-        );
-        assert_eq!(
-            parse_pin_uuid("AABBCCDD-EEFF-4333-8444-555555555555")
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            "aabbccdd-eeff-4333-8444-555555555555"
-        );
-        assert_eq!(
-            parse_pin_uuid("11111111222243338444555555555555")
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            canonical
-        );
-        assert_eq!(
-            parse_pin_uuid("11111111222243338444555555555555zz")
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            canonical
-        );
-        // The low-byte rule the hyphenated branch takes, which the probe
-        // rounds measured: Arabic-Indic three, four and five carry the low
-        // bytes of ASCII c, d and e, and U+0643 carries 'C'.
-        let group = |c: char, n: usize| -> String { std::iter::repeat_n(c, n).collect() };
-        assert_eq!(
-            parse_pin_uuid(&format!(
-                "{}-{}-{}-{}-{}",
-                group('\u{0663}', 8),
-                group('\u{0663}', 4),
-                group('\u{0663}', 4),
-                group('\u{0664}', 4),
-                group('\u{0665}', 12)
-            ))
-            .unwrap_or_else(|e| panic!("{e}"))
-            .to_string(),
-            "cccccccc-cccc-cccc-dddd-eeeeeeeeeeee"
-        );
-        assert_eq!(
-            parse_pin_uuid(&format!(
-                "{}-{}-{}-{}-{}",
-                group('\u{0643}', 8),
-                group('\u{0643}', 4),
-                group('\u{0643}', 4),
-                group('\u{0643}', 4),
-                group('\u{0643}', 12)
-            ))
-            .unwrap_or_else(|e| panic!("{e}"))
-            .to_string(),
-            "cccccccc-cccc-cccc-cccc-cccccccccccc"
-        );
-        // The hyphenated branch's own extras, ignored past the first 36
-        // characters as the rule reads.
-        assert_eq!(
-            parse_pin_uuid(&format!("{canonical}zz"))
-                .unwrap_or_else(|e| panic!("{e}"))
-                .to_string(),
-            canonical
-        );
-        let refused: Vec<String> = vec![
-            "1111111122224333844455555555555".to_owned(),
-            "11111111-2222-4333-8444-55555555555x".to_owned(),
-            "\t11111111-2222-4333-8444-555555555555\n".to_owned(),
-            "--------".to_owned(),
-            "1111111122224333844455555555555-".to_owned(),
-            "1-11111112-2222-4333-8444-55555555555".to_owned(),
-            "11111111-2222-4333-844455555555555555".to_owned(),
-            "1111111-1222-2433-3844-4555555555555".to_owned(),
-            String::new(),
-            // The simple form is ASCII alone, however the hyphenated branch
-            // reads its characters.
-            group('\u{0663}', 32),
-            // A low byte that is not an ASCII hex digit refuses in the
-            // hyphenated branch too, and so does U+012D — whose low byte is a
-            // dash — standing at a dash position, which the exact test refuses.
-            format!("{}ĭ{}", group('1', 8), group('1', 27)),
-            // A leading NBSP is not a space the trim takes, and it shifts the
-            // dash positions out from under the branch.
-            format!("\u{a0}{canonical}"),
-        ];
-        for refused in refused {
-            assert_eq!(
-                parse_pin_uuid(&refused),
-                Err(BAD_UUID.to_owned()),
-                "refusing {refused:?}"
-            );
+        let text = std::fs::read_to_string(path).expect("the fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        fixture[name]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name} is an array"))
+            .clone()
+    }
+
+    /// One probe's recorded answer: the pin accepted the text and the value
+    /// is its `ToString`, or the text refused with the exception's message —
+    /// the message the create method's catch writes into the reply.
+    fn probe_answer(probe: &serde_json::Value) -> Result<String, String> {
+        if probe["ok"].as_bool().expect("ok") {
+            Ok(probe["value"].as_str().expect("value").to_owned())
+        } else {
+            Err(probe["message"].as_str().expect("message").to_owned())
         }
     }
 
-    /// `IPAddress.Parse`: the legacy IPv4 rules and the IPv6 forms, every case
-    /// the probe rounds recorded.
+    /// The `UUID` string constructor (727): every text the port's parse must
+    /// answer is driven through it and compared with the answer
+    /// `ini.json`'s `uuid_probes` record from the pinned constructor — the
+    /// space-only trim, the two branches and their different hex alphabets,
+    /// the low-byte rule, the exact dash positions and the refusals around
+    /// them. The literals a probe round once carried are gone from this file;
+    /// the capture is the witness, and a parse that diverges from the
+    /// constructor fails a recorded text.
+    #[test]
+    fn the_uuid_parse_answers_what_the_probes_answered() {
+        let probes = ini_probes("uuid_probes");
+        assert!(!probes.is_empty(), "the fixture carries no uuid probes");
+        for probe in &probes {
+            let text = probe["text"].as_str().expect("text");
+            let outcome = parse_pin_uuid(text).map(|id| id.to_string());
+            assert_eq!(outcome, probe_answer(probe), "{text:?}");
+        }
+    }
+
+    /// `IPAddress.Parse` (765): the legacy IPv4 rules and the IPv6 forms,
+    /// every text compared with the answer `ini.json`'s `ip_probes` record
+    /// from the pin's own parse — the hex, octal and decimal part bases, the
+    /// final part's width, the `+` and trailing-space refusals, the scope
+    /// suffix and the IPv4-mapped spellings. The capture is the witness here
+    /// too.
     #[test]
     fn the_ip_parse_answers_what_the_probes_answered() {
-        let v4 = |text: &str| parse_pin_ip(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-        assert_eq!(v4("127.0.0.5").to_string(), "127.0.0.5");
-        assert_eq!(v4("127.1").to_string(), "127.0.0.1");
-        assert_eq!(v4("1.2").to_string(), "1.0.0.2");
-        assert_eq!(v4("1.2.3").to_string(), "1.2.0.3");
-        assert_eq!(v4("10").to_string(), "0.0.0.10");
-        assert_eq!(v4("16777216").to_string(), "1.0.0.0");
-        assert_eq!(v4("4294967295").to_string(), "255.255.255.255");
-        assert_eq!(v4("077.1.1.1").to_string(), "63.1.1.1");
-        assert_eq!(v4("0x10.1.1.1").to_string(), "16.1.1.1");
-        assert_eq!(v4("0x1.2.3.4").to_string(), "1.2.3.4");
-        assert_eq!(v4("1.2.3.04").to_string(), "1.2.3.4");
-        assert_eq!(v4("1.300").to_string(), "1.0.1.44");
-        assert_eq!(v4("1.65536").to_string(), "1.1.0.0");
-        assert_eq!(v4("127.000.000.001").to_string(), "127.0.0.1");
-        assert_eq!(v4("0.0.0.0").to_string(), "0.0.0.0");
-        for refused in [
-            "306.1.1.1",
-            "256.1.1.1",
-            "127.0.0.256",
-            "1.16777216",
-            "4294967296",
-            "1.2.3.4.5",
-            "1..2",
-            "+1.2.3.4",
-            "127.0.0.5 ",
-            "",
-            "not-an-ip",
-            "1.2.3.4%x",
-        ] {
-            assert_eq!(
-                parse_pin_ip(refused),
-                Err(BAD_IP.to_owned()),
-                "refusing {refused:?}"
-            );
+        let probes = ini_probes("ip_probes");
+        assert!(!probes.is_empty(), "the fixture carries no ip probes");
+        for probe in &probes {
+            let text = probe["text"].as_str().expect("text");
+            let outcome = parse_pin_ip(text).map(|address| address.to_string());
+            assert_eq!(outcome, probe_answer(probe), "{text:?}");
         }
-        assert_eq!(v4("::1").to_string(), "::1");
-        assert_eq!(v4("::").to_string(), "::");
-        assert_eq!(v4("fe80::1%eth0").to_string(), "fe80::1");
-        assert_eq!(v4("::ffff:127.0.0.1").to_string(), "::ffff:127.0.0.1");
-        assert_eq!(v4("::ffff:1.2.3.4").to_string(), "::ffff:1.2.3.4");
     }
 
     /// The plugin's `GetBoolean` (2507–2528): the words, the default, the nil

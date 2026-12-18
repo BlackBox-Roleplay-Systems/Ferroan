@@ -1254,6 +1254,81 @@ static class Program
             addressLists.Add(AddressListProbe(text));
         node["address_list_probes"] = addressLists;
 
+        // The `IPAddress.Parse` the create method runs at 765 over the
+        // `listen_ip` texts, and the `UUID` string constructor the cast at
+        // 727 runs over the `region_id` texts: the pin's own answers, so the
+        // port's parse is compared against the capture and not against
+        // literals transcribed from a probe round. The texts are exactly the
+        // ones the port's unit tests drive: the legacy IPv4 faces (the
+        // one-, two-, three- and four-part forms, the hex and octal bases,
+        // the final part's width, the `+` and trailing-space refusals), the
+        // IPv6 forms with the scope suffix and the IPv4-mapped spellings,
+        // and the UUID constructor's trim, its two branches, the low-byte
+        // hex rule and the refusals around them. Each records the parsed
+        // address's `ToString` or the exception's type and message, the
+        // message the method's catch writes into the reply's error field.
+        var ips = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     "127.0.0.5", "127.1", "1.2", "1.2.3", "10",
+                     "16777216", "4294967295", "077.1.1.1", "0x10.1.1.1",
+                     "0x1.2.3.4", "1.2.3.04", "1.300", "1.65536",
+                     "127.000.000.001", "0.0.0.0",
+                     "306.1.1.1", "256.1.1.1", "127.0.0.256", "1.16777216",
+                     "4294967296", "1.2.3.4.5", "1..2", "+1.2.3.4",
+                     "127.0.0.5 ", "", "not-an-ip", "1.2.3.4%x",
+                     "::1", "::", "fe80::1%eth0", "::ffff:127.0.0.1",
+                     "::ffff:1.2.3.4",
+                 })
+            ips.Add(IpProbe(text));
+        node["ip_probes"] = ips;
+
+        // The `UUID` string constructor's faces, in the same capture. The
+        // canonical id, the ids past its 36 characters, the space-wrapped
+        // form, the uppercase and simple-form spellings, the low-byte hex
+        // rule's Arabic-Indic and U+0643 texts and the refusals around them
+        // — the tab- and NBSP-wrapped texts, the short run, the shifted
+        // dash groups and the non-hex tails the two branches read differently.
+        var canonical = "11111111-2222-4333-8444-555555555555";
+        var uuids = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     canonical,
+                     canonical + "5555",
+                     " " + canonical + " ",
+                     "AABBCCDD-EEFF-4333-8444-555555555555",
+                     "11111111222243338444555555555555",
+                     "11111111222243338444555555555555zz",
+                     // The code points are written as escapes, not typed:
+                     // a character that arrives corrupted records the
+                     // opposite answer, and U+06AA and U+0683 each stood
+                     // in for U+0643 once in this block's editing. The
+                     // low bytes decide: U+0663/4/5 are c/d/e, U+0643 is
+                     // C, and U+06AA/U+0683 are none of them hex.
+                     new string('\u0663', 8) + "-" + new string('\u0663', 4) + "-"
+                         + new string('\u0663', 4) + "-" + new string('\u0664', 4) + "-"
+                         + new string('\u0665', 12),
+                     new string('\u0643', 8) + "-" + new string('\u0643', 4) + "-"
+                         + new string('\u0643', 4) + "-" + new string('\u0643', 4) + "-"
+                         + new string('\u0643', 12),
+                     canonical + "zz",
+                     "1111111122224333844455555555555",
+                     "11111111-2222-4333-8444-55555555555x",
+                     "\t" + canonical + "\n",
+                     "--------",
+                     "1111111122224333844455555555555-",
+                     "1-11111112-2222-4333-8444-55555555555",
+                     "11111111-2222-4333-844455555555555555",
+                     "1111111-1222-2433-3844-4555555555555",
+                     "",
+                     new string('\u0663', 32),
+                     "11111111\u012d" + new string('1', 27),
+                     "\u00a0" + canonical,
+                 })
+            uuids.Add(UuidProbe(text));
+        node["uuid_probes"] = uuids;
+
+
         // The values the pinned deserializer boxes for <double> member texts:
         // the comma rule's faces, the fraction spellings and the saturations,
         // recorded in the invariant culture so the capture does not depend on
@@ -1398,6 +1473,57 @@ static class Program
         }
         node["split"] = split;
         node["entries"] = entries;
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>listen_ip</c> text through the <c>IPAddress.Parse</c> the
+    /// create method runs at 765: the parsed address's <c>ToString</c>, or
+    /// the exception's type name and message — the message the method's
+    /// catch writes into the reply's <c>error</c> field. The port's
+    /// <c>parse_pin_ip</c> and its legacy IPv4 rules are compared against
+    /// this capture and not against literals transcribed from a probe round.
+    /// </summary>
+    static JsonNode IpProbe(string text)
+    {
+        var node = new JsonObject { ["text"] = text };
+        try
+        {
+            node["ok"] = true;
+            node["value"] = IPAddress.Parse(text).ToString();
+        }
+        catch (Exception error)
+        {
+            node["ok"] = false;
+            node["error"] = error.GetType().Name;
+            node["message"] = error.Message;
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>region_id</c> text through the explicit <c>(UUID)(string)</c>
+    /// cast the method runs at 727 — OpenMetaverse's string constructor: the
+    /// constructed id's <c>ToString</c>, or the exception's type name and
+    /// message the method's catch writes into the reply. The port's
+    /// <c>parse_pin_uuid</c> is compared against this capture and not against
+    /// literals transcribed from a probe round.
+    /// </summary>
+    static JsonNode UuidProbe(string text)
+    {
+        var node = new JsonObject { ["text"] = text };
+        try
+        {
+            UUID id = (UUID)text;
+            node["ok"] = true;
+            node["value"] = id.ToString();
+        }
+        catch (Exception error)
+        {
+            node["ok"] = false;
+            node["error"] = error.GetType().Name;
+            node["message"] = error.Message;
+        }
         return node;
     }
 
