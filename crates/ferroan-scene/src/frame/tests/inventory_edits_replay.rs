@@ -291,8 +291,15 @@ fn edits_call(frame: &TerrainFrame, func: i32, args: SceneArgs) -> SceneAnswer {
     edits_call_from(frame, func, part_uuid(), args)
 }
 
-/// The same on another part, the null host's shape when it is `EDITS_GONE`.
-fn edits_call_from(frame: &TerrainFrame, func: i32, part: Uuid, args: SceneArgs) -> SceneAnswer {
+/// One scene call on the frame's request channel from a drive that carries the
+/// given item id, and the answer the frame's loop gave.
+fn edits_request(
+    frame: &TerrainFrame,
+    func: i32,
+    part: Uuid,
+    item: Option<Uuid>,
+    args: SceneArgs,
+) -> SceneAnswer {
     let (tx, rx) = mpsc::channel();
     frame
         .request(Request::ScriptScene {
@@ -300,13 +307,38 @@ fn edits_call_from(frame: &TerrainFrame, func: i32, part: Uuid, args: SceneArgs)
                 func,
                 session: SessionId::Item(Uuid::nil()),
                 owner: SceneOwner::Part(part),
-                item: Some(Uuid::from_u128(EDITS_SCRIPT_ITEM)),
+                item,
                 args,
             },
             reply: tx,
         })
         .expect("the frame is running");
     rx.recv_timeout(WAIT).expect("the frame did not answer")
+}
+
+/// The same on another part, the null host's shape when it is `EDITS_GONE`.
+fn edits_call_from(frame: &TerrainFrame, func: i32, part: Uuid, args: SceneArgs) -> SceneAnswer {
+    edits_request(
+        frame,
+        func,
+        part,
+        Some(Uuid::from_u128(EDITS_SCRIPT_ITEM)),
+        args,
+    )
+}
+
+/// The same on a drive that carries **no** item id, which is the shape a rezzed
+/// script's drive sends: `crates/ferroan-scripting/src/scene.rs` 280-286 records
+/// that `Command::Rez` knows the script by its local id (`u64`) and not by an
+/// item UUID, so the drive has none to carry, while the region-start and
+/// held-session drives carry their own.
+fn edits_call_without_item(
+    frame: &TerrainFrame,
+    func: i32,
+    part: Uuid,
+    args: SceneArgs,
+) -> SceneAnswer {
+    edits_request(frame, func, part, None, args)
 }
 
 /// Q447's `llGetInventoryPermMask` read of one item's category word: the
@@ -1196,4 +1228,65 @@ fn the_region_start_parks_for_the_pins_second_and_the_answer_carries_what_the_pi
             "a null asset and a refused token both post the empty text"
         );
     }
+}
+
+// ── the rezzed drive's missing item id ──────────────────────────────────────
+
+/// The one place this row's four handlers answer `Failed` where the pin answers
+/// a value, and the only divergence on a path a viewer can reach without a
+/// recording reaching it too: a rezzed script's drive carries no item id
+/// (`crates/ferroan-scripting/src/scene.rs` 280-286, `Command::Rez` knowing the
+/// script by its local id), and the data request needs that id twice — the
+/// asker the fan-out marks every other copy of the prim *against*, and the
+/// job's counterpart of the pin's `m_itemID` at `LSLSystemAPI.cs` 5946. The pin
+/// would draw the query key (5907) and post to `m_itemID` there, so this is not
+/// a shape difference; the handler refuses rather than substituting `UUID.Zero`,
+/// because with a zero asker **every** script of the prim would hear the answer,
+/// which the pin posts on its `owed` arm alone (19544-19545) and not on the arm
+/// a live script takes. The refusal is therefore witnessed here and not only
+/// described in `docs/found/Q448.md`, and the contrast is the same part, the
+/// same name and the one field that differs.
+/// [D-Q448-rezzed-drive-no-item-id](../../../../../docs/decisions/D-Q448-rezzed-drive-no-item-id.md)
+/// records the decision and the seam that can close it (Q432c's).
+#[test]
+fn a_drive_with_no_item_id_is_refused_and_the_same_call_with_one_answers_the_hit() {
+    let frame = edits_frame(false, false);
+    let part = part_uuid();
+
+    let answer = edits_call_without_item(
+        &frame,
+        SCENE_REQUEST_INVENTORY_DATA,
+        part,
+        text_args("Q448Landmark"),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Failed("llRequestInventoryData arrived without the script's item".into()),
+        "a drive with no item id must be refused by name and not answered"
+    );
+
+    // Nothing queued: the refusal comes before the walk, so the landmark under
+    // the given name drew no query and the worker has no work.
+    let mut inbox = frame
+        .landmark_inbox()
+        .expect("the frame holds the landmark inbox");
+    assert!(
+        matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a refused call must queue no job"
+    );
+
+    // The same part and the same name, the only difference the id the drive
+    // carries: the hit.
+    let answer = edits_call(
+        &frame,
+        SCENE_REQUEST_INVENTORY_DATA,
+        text_args("Q448Landmark"),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::ValueDelayed { sleep_ms: 1000, .. }),
+        "the same call on a drive that carries the item must answer the hit: {answer:?}"
+    );
 }
