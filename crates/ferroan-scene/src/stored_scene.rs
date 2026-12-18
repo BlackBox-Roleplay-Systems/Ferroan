@@ -12549,3 +12549,74 @@ mod scale_factor_tests {
         assert!(same(scene.part_offset(root_id).unwrap()[0], 4.0));
     }
 }
+
+#[cfg(test)]
+mod local_prim_cap_tests {
+    use super::*;
+
+    /// One prim in its own group, the shape `admit` takes and the culling
+    /// crate's tests build: a group of one part, its UUID the test's own.
+    fn prim(uuid: u128) -> ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.group_position = [128.0, 128.0, 25.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.state = 0;
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    /// A scene of `count` single-prim groups, admitted the way the frame admits
+    /// one.
+    fn admitted(count: usize) -> StoredScene {
+        let mut next = 1u32;
+        StoredScene::admit(
+            Arc::new((1..=count).map(|n| prim(n as u128)).collect()),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// The local-prim set is the one scene fact the pin leaves unbounded —
+    /// `EmailModule.IsLocal` walks the whole scene and caps nothing
+    /// (`EmailModule.cs` 316-327 at Pin10 `7dbaf74dd6`) — so Q370's part-facts
+    /// ask carries its own cap, at the region's own object ceiling, and reports
+    /// the population past it on `email.local-prims`. Three prims under a cap of
+    /// two is the boundary the frame's own call cannot reach, `LOCAL_PRIM_CAP`
+    /// being `MAX_REGION_OBJECTS`; the function takes the cap as a parameter so
+    /// the bound is testable at all.
+    #[test]
+    fn local_prims_stops_at_the_cap_and_reports_the_population_past_it() {
+        let scene = admitted(3);
+        let (two, past) = scene.local_prims(2);
+        assert_eq!(two.len(), 2, "the cap did not stop the walk");
+        assert_eq!(past, Some(3), "a population past the cap is not reported");
+        let (three, at) = scene.local_prims(3);
+        assert_eq!(three.len(), 3, "a cap at the population takes all three");
+        assert_eq!(at, None, "a population at the cap is not past it");
+        let (none, past) = scene.local_prims(0);
+        assert!(none.is_empty(), "a cap of zero answers with nothing");
+        assert_eq!(past, Some(3), "and still reports the population");
+        // What it answers with is the scene's own prims and no others, so a walk
+        // that reached past `by_uuid` or repeated an entry cannot pass.
+        let owned: Vec<Uuid> = (1..=3u128).map(Uuid::from_u128).collect();
+        for uuid in &three {
+            assert!(owned.contains(uuid), "{uuid} is not one of the three");
+        }
+        let mut sorted = three.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 3, "the walk answered a prim twice");
+    }
+}
