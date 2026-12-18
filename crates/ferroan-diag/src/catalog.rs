@@ -1120,6 +1120,11 @@ pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
 /// ceiling suggests. This ceiling is checked against the probe before the parse
 /// allocates, and the decoded plane is the canvas by three or four components,
 /// so 16,777,216 samples bounds the allocation at 64 MiB. The row's largest
-/// stream is 512x512 and a sculpt map is 64x64. No C# counterpart: the pin hands
-/// the bytes to CoreJ2K with no ceiling on what they declare.
+/// stream is 512x512 and a sculpt map is 64x64. The pin has no counterpart,
+/// handing the bytes to CoreJ2K with no ceiling on what they declare, and the
+/// oracle now carries the same ceiling at the same point on its side: it reads
+/// the SIZ geometry out of the codestream header and refuses before
+/// `J2kImage.FromBytes` can allocate, because a ceiling applied to a bitmap the
+/// decoder has already produced bounds the tool's own planes and not the
+/// allocation that bitmap came from.
 pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
