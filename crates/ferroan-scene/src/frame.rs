@@ -21923,7 +21923,8 @@ impl Scene {
             query: [0; 16],
             // Unused: `q376` is what the answer path reads for this job.
             read: NotecardRead::Count,
-            q376: Some(read),
+            // Cloned: the parked-reply guard below answers a second call with the same read.
+            q376: Some(read.clone()),
             name: name.to_owned(),
         };
         match self.notecard_tx.try_send(job) {
@@ -21931,6 +21932,22 @@ impl Scene {
                 slot.keep();
                 match self.scene_reply_slot.take() {
                     Some(reply) => {
+                        // One slot, and a second deferral must not take it
+                        // silently: the sender it replaces is the only thing
+                        // that can unblock that script thread, so dropping it
+                        // hangs the call for good. The parked call gets the
+                        // fetch's own failure shape and its job, still in
+                        // flight, finds no parked reply and logs. The region's
+                        // one script thread blocks in `SceneBridge::call`, so
+                        // production does not reach this; the answer is what
+                        // makes it harmless if it ever does.
+                        if let Some((_, _, parked)) = self.pending_sync_reply.take() {
+                            log::warn!(
+                                "ferroan-scene: a synchronous notecard read for '{}' found a call already parked; answering the parked one with the fetch's failure",
+                                name
+                            );
+                            let _ = parked.send(q376_fetch_failure(&read, name));
+                        }
                         self.pending_sync_reply = Some((asker_part, asker, reply));
                         // The call's answer is the fetch's, so the frame's
                         // `ScriptScene` arm finds an empty slot and sends
@@ -21985,18 +22002,27 @@ impl Scene {
         fetch: NotecardFetch,
         read: &NotecardQ376Read,
     ) {
+        // Both branches answer from the card the fetch brought back, and both
+        // leave it in the cache. The pin's synchronous bodies read
+        // `World.AssetService.Get`, which is the region's asset cache behind a
+        // `NeedsService` test on `GetCached` (157-170), so a second read of the
+        // same card is a hit there and has to be one here: a value read that
+        // never wrote the cache would put a job on `region.notecard-fetch-jobs`
+        // for every call, sixteen of them deep.
+        if let NotecardFetch::Card(card) = &fetch
+            && self.notecard_cfg.cache_enabled
+        {
+            let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+            self.notecard_cache
+                .cache(job.asset, Arc::clone(card), now_ms);
+        }
         if read.is_event() {
             let NotecardFetch::Card(card) = &fetch else {
                 self.notecard_fetch_failed(&job);
                 return;
             };
-            if self.notecard_cfg.cache_enabled {
-                let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
-                self.notecard_cache
-                    .cache(job.asset, Arc::clone(&card), now_ms);
-            }
             let (text, shout) = match read {
-                NotecardQ376Read::MatchCount { pattern } => q376_count_event(&card, pattern),
+                NotecardQ376Read::MatchCount { pattern } => q376_count_event(card, pattern),
                 _ => ("0".to_owned(), None),
             };
             if let (Some(shout), Some(thread)) = (shout, self.script_clock.thread.as_ref())
