@@ -1054,10 +1054,40 @@ WHERE bot_id = ? AND active = 1",
         set.insert(new_id);
     }
 
+    /// Bound a region read at the configured `MaxPerRegion`.
+    ///
+    /// The pin reads every active row of the region with no `LIMIT` (922–931 for
+    /// the load, 806 for the orphan sweep, 1296–1301 for the list); the only
+    /// thing keeping that read bounded is the write-side invariant at 606–613,
+    /// where a row is inserted only while the region's active count is below the
+    /// cap. A store file holding more active rows than the cap — a cap lowered
+    /// between restarts, or one seeded elsewhere — breaks that invariant, and
+    /// each read would size a `Vec`, a per-row loop and the respawn queue from
+    /// the unbounded count. Each read fetches one row past the cap to tell "at
+    /// the cap" from "over it"; this reports `region.bot-persistent-active-rows`
+    /// under the read's `route` and keeps the cap's worth when the file holds
+    /// more. A legitimate region — active rows at or below the cap — is never
+    /// truncated and never reports, so the bound changes nothing the pin's own
+    /// write path allows.
+    fn bound_active_rows(&self, rows: &mut Vec<sqlx::sqlite::SqliteRow>, route: &str) {
+        let cap = usize::try_from(self.config.max_per_region).unwrap_or(0);
+        if rows.len() > cap {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_PERSISTENT_ACTIVE_ROWS,
+                ferroan_diag::Kind::Hard,
+                u64::try_from(self.config.max_per_region).unwrap_or(0),
+                rows.len() as u64,
+                route,
+            );
+            rows.truncate(cap);
+        }
+    }
+
     /// `ListActiveBots` (1287–1330): the active rows of this region in the
     /// SELECT's `created_at ASC` order (1301), the ten columns the `list
     /// persistent bots` console command prints. A query or row that fails is
     /// logged and answers the empty list, as the pin's catch (1324–1327) does.
+    /// The read is bounded at `MaxPerRegion` by [`Self::bound_active_rows`].
     pub async fn list_active_bots(&self) -> Vec<ActiveBot> {
         let Some(pool) = self.pool.as_ref() else {
             return Vec::new();
@@ -1069,19 +1099,22 @@ WHERE bot_id = ? AND active = 1",
        position_x, position_y, position_z, parcel_id, created_at, expires_at
 FROM persistent_bots
 WHERE region_id = ? AND active = 1
-ORDER BY created_at ASC",
+ORDER BY created_at ASC
+LIMIT ?",
             )
             .bind(&region)
+            .bind(self.config.max_per_region.max(0).saturating_add(1))
             .fetch_all(pool)
             .await
         };
-        let rows = match rows.await {
+        let mut rows = match rows.await {
             Ok(rows) => rows,
             Err(source) => {
                 ferroan_diag::log_error(ADMIN_ROUTE, &source);
                 return Vec::new();
             }
         };
+        self.bound_active_rows(&mut rows, ADMIN_ROUTE);
         let mut result = Vec::with_capacity(rows.len());
         for row in &rows {
             let parsed = self.active_bot_from_row(row);
@@ -1235,7 +1268,10 @@ WHERE region_id = ? AND owner_id = ? AND active = 1",
     /// inactive with reason `orphaned` and dropped from the persistent set; a row
     /// whose creator does not parse is left alone, as the pin's `UUID.TryParse`
     /// (814) leaves it. A failure is logged and answers the counts so far, as the
-    /// pin's catch (849–852) does.
+    /// pin's catch (849–852) does. The orphan sweep's read is bounded at
+    /// `MaxPerRegion` by [`Self::bound_active_rows`], which reports
+    /// `region.bot-persistent-active-rows` when a file holds more active rows
+    /// than the cap.
     pub async fn run_cleanup(&self, world: &impl BotPersistenceWorld) -> CleanupReport {
         let Some(pool) = self.pool.as_ref() else {
             return CleanupReport::default();
@@ -1263,23 +1299,26 @@ WHERE region_id = ? AND active = 1 AND expires_at IS NOT NULL AND expires_at < ?
             }
         }
         // 2. Collect the orphaned rows (800–823): active rows whose creator object
-        // parses and is gone.
+        // parses and is gone. Bounded at `MaxPerRegion` by `bound_active_rows`.
         let orphans = async {
             sqlx::query(
                 "SELECT bot_id, creator_object FROM persistent_bots
-WHERE region_id = ? AND active = 1",
+WHERE region_id = ? AND active = 1
+LIMIT ?",
             )
             .bind(&region)
+            .bind(self.config.max_per_region.max(0).saturating_add(1))
             .fetch_all(pool)
             .await
         };
-        let orphans = match orphans.await {
+        let mut orphans = match orphans.await {
             Ok(orphans) => orphans,
             Err(source) => {
                 ferroan_diag::log_error(CLEANUP_ROUTE, &source);
                 return report;
             }
         };
+        self.bound_active_rows(&mut orphans, CLEANUP_ROUTE);
         use sqlx::Row;
         let mut to_orphan = Vec::new();
         for row in &orphans {
@@ -1439,7 +1478,10 @@ WHERE bot_id = ? AND active = 1",
     /// 909). A load that fails is logged and answers the empty plan, as the pin's
     /// catch (975–979) does. The queue is stored for [`Self::respawn_next`]; the
     /// spawn each dequeue feeds is the caller's, as Q632 left `SetPersistent`'s
-    /// scene half.
+    /// scene half. The active-row read is bounded at `MaxPerRegion` by
+    /// [`Self::bound_active_rows`], which reports `region.bot-persistent-active-
+    /// rows` when a file holds more active rows than the cap, so the queue it
+    /// builds never exceeds the cap.
     pub async fn load_persistent_bots(&self, world: &impl BotPersistenceWorld) -> RespawnPlan {
         if !self.is_enabled() {
             return RespawnPlan::default();
@@ -1462,19 +1504,22 @@ WHERE bot_id = ? AND active = 1",
        created_at, updated_at, expires_at
 FROM persistent_bots
 WHERE region_id = ? AND active = 1
-ORDER BY created_at ASC",
+ORDER BY created_at ASC
+LIMIT ?",
             )
             .bind(&region)
+            .bind(self.config.max_per_region.max(0).saturating_add(1))
             .fetch_all(pool)
             .await
         };
-        let rows = match rows.await {
+        let mut rows = match rows.await {
             Ok(rows) => rows,
             Err(source) => {
                 ferroan_diag::log_error(LOAD_ROUTE, &source);
                 return RespawnPlan::default();
             }
         };
+        self.bound_active_rows(&mut rows, LOAD_ROUTE);
         let mut records = Vec::with_capacity(rows.len());
         for row in &rows {
             match self.persistent_bot_from_row(row) {
@@ -3273,6 +3318,262 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_region_reads_are_bounded_at_the_cap_and_report() {
+        // AGENTS.md section 6 bounds every size that comes from outside. The pin
+        // reads every active row of the region with no `LIMIT` (922–931 for the
+        // load, 806 for the orphan sweep, 1296–1301 for the list); the only thing
+        // keeping that read bounded is the write-side invariant at 606–613, where
+        // a row is inserted only while the region's active count is below the cap.
+        // A file holding more active rows than the cap — a cap lowered between
+        // restarts, or one seeded elsewhere — breaks that invariant, and each read
+        // would size a `Vec`, a per-row loop and the respawn queue from the
+        // unbounded count. Each read fetches one row past the cap, reports
+        // `region.bot-persistent-active-rows` and keeps the cap's worth. Seeded
+        // past a cap of two the way that break leaves the table.
+        let mut config = enabled();
+        config.max_per_region = 2;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-read-bound");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        for index in 0..3 {
+            seed_active(
+                &store,
+                region(),
+                id(7000 + index),
+                id(8000 + index),
+                id(9000),
+                id(9500),
+                60 - index as i64,
+            )
+            .await;
+        }
+
+        // The list read answers the cap's worth, not the file's three, and
+        // reports once. The list takes no world, so nothing else intervenes.
+        let before = limit_hits(ferroan_diag::BOT_PERSISTENT_ACTIVE_ROWS);
+        let listed = store.list_active_bots().await;
+        assert_eq!(
+            listed.len(),
+            2,
+            "the list keeps the cap's worth, not the file's three"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PERSISTENT_ACTIVE_ROWS),
+            before + 1,
+            "the list reports region.bot-persistent-active-rows"
+        );
+
+        // The load read bounds the respawn queue at the cap. It runs the cleanup
+        // first, whose orphan sweep is bounded by the same helper, so two reports
+        // fire: one for the sweep, one for the load. The creator object exists, so
+        // the sweep deactivates nothing and all three rows are still active when
+        // the load reads them; the in-memory set stays empty (the raw insert did
+        // not go through `set_persistent`), so the cap clause passes and both
+        // kept rows queue.
+        let before = limit_hits(ferroan_diag::BOT_PERSISTENT_ACTIVE_ROWS);
+        let world = TestWorld::default().with_part(id(9000));
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(
+            plan.queue.len(),
+            2,
+            "the respawn queue is bounded at the cap, not the file's three"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PERSISTENT_ACTIVE_ROWS),
+            before + 2,
+            "the orphan sweep and the load each report once"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn deactivate_record_takes_the_row_inactive_and_drops_the_set_entry() {
+        // `DeactivateRecord` (1184–1207): the row goes inactive with the reason
+        // handed in, the persistent-set entry is dropped (1199–1200), and the
+        // `active = 1` guard (1192) leaves an already-inactive row's reason alone.
+        // The oracle records no verdict for this method, so the assertion is the
+        // pin's own column writes, read back through the store's pool.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-deactivate");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        assert!(store.is_persistent(id(1)));
+        store.deactivate_record(id(1), "test_reason").await;
+        assert_eq!(active_flag(&store, id(1)).await, 0, "the row is inactive");
+        assert_eq!(
+            reason_of(&store, id(1)).await,
+            "test_reason",
+            "with the reason handed in"
+        );
+        assert!(!store.is_persistent(id(1)), "the set entry is dropped");
+        // 1192: a second call matches no active row, so the first reason stands.
+        store.deactivate_record(id(1), "second").await;
+        assert_eq!(
+            reason_of(&store, id(1)).await,
+            "test_reason",
+            "the active = 1 guard holds the first reason"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn on_bot_removed_takes_a_held_bot_inactive_and_leaves_a_stranger() {
+        // `OnBotRemoved` (1340–1348): a bot the store holds is taken inactive with
+        // reason `bot_removed`, dropped from the set and the dirty set; a bot it
+        // does not hold is left alone (1342), so a stranger's row stays active and
+        // untouched.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-removed");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        store.mark_appearance_dirty(id(1));
+        store.on_bot_removed(id(1)).await;
+        assert_eq!(
+            active_flag(&store, id(1)).await,
+            0,
+            "the held bot is inactive"
+        );
+        assert_eq!(
+            reason_of(&store, id(1)).await,
+            "bot_removed",
+            "with the removal reason"
+        );
+        assert!(!store.is_persistent(id(1)), "and dropped from the set");
+        // A stranger — a row the store does not hold in its set — is left alone.
+        seed_active(&store, region(), id(9), id(10), id(11), id(12), 0).await;
+        store.on_bot_removed(id(9)).await;
+        assert_eq!(
+            active_flag(&store, id(9)).await,
+            1,
+            "the stranger's row stays active"
+        );
+        assert_eq!(reason_of(&store, id(9)).await, "<null>", "untouched");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_respawn_database_half_moves_the_row_and_the_set_entry() {
+        // `UpdateBotIDInDb` (1155–1175) moves the row to the key a respawn gave
+        // when the bot could not have its old one; `move_persistent_id` (1138–1142)
+        // is the in-memory half, dropping the old key and adding the new. The two
+        // are separate: the row move touches the table and leaves the set on the
+        // old key, the set move changes only memory.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-idmove");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        // The row move: the old key stops naming a row, the new one starts.
+        store.update_bot_id_in_db(id(1), id(7)).await;
+        assert_eq!(
+            rows_for(&store, id(1)).await,
+            0,
+            "the old key no longer names a row"
+        );
+        assert_eq!(
+            rows_for(&store, id(7)).await,
+            1,
+            "the row now answers the new key"
+        );
+        // `update_bot_id_in_db` left the set on the old key; `move_persistent_id`
+        // moves it.
+        assert!(
+            store.is_persistent(id(1)),
+            "the set still holds the old key"
+        );
+        store.move_persistent_id(id(1), id(7));
+        assert!(!store.is_persistent(id(1)), "the old key left the set");
+        assert!(store.is_persistent(id(7)), "the new key joined the set");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_region_shutdown_rewrites_every_persistent_bots_appearance() {
+        // `OnRegionShutdown` (862–893) marks every persistent bot's appearance
+        // dirty (866–874), runs the final save (877) and closes the file (888–
+        // 889). The mark-all step is what this row adds over `save-positions`: a
+        // bot left clean at create is still saved, because the shutdown dirties
+        // the whole set first. Two bots are seeded, only one marked dirty, each
+        // given a pose with an appearance of its own; the shutdown closes the
+        // store, so the file is reopened through a second connection — the way
+        // `break_the_file` does — to read both appearance columns.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-shutdown");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let path = store.database_file().expect("an open store").to_path_buf();
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        assert_eq!(
+            store.set_persistent(&write(id(4), id(5), id(6))).await,
+            BotPersistError::Ok
+        );
+        // Only the first bot is dirty at create; the second is left clean, so a
+        // save without the mark-all step would leave its appearance unwritten.
+        store.mark_appearance_dirty(id(1));
+        let world = TestWorld::default()
+            .with_pose(
+                id(1),
+                PersistentBotPose {
+                    position: Vec3::new(10.0, 0.0, 0.0),
+                    rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                    appearance: Some(b"<osd/><first/>".to_vec()),
+                },
+            )
+            .with_pose(
+                id(4),
+                PersistentBotPose {
+                    position: Vec3::new(20.0, 0.0, 0.0),
+                    rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                    appearance: Some(b"<osd/><second/>".to_vec()),
+                },
+            );
+        store.on_region_shutdown(&world).await;
+        use sqlx::Row;
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .expect("the file survives the close");
+        for (bot, want) in [
+            (id(1), b"<osd/><first/>".as_slice()),
+            (id(4), b"<osd/><second/>".as_slice()),
+        ] {
+            let got: Option<Vec<u8>> =
+                sqlx::query("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
+                    .bind(bot.to_string())
+                    .fetch_one(&pool)
+                    .await
+                    .expect("a row")
+                    .try_get("appearance_data")
+                    .expect("a BLOB column");
+            assert_eq!(
+                got.as_deref(),
+                Some(want),
+                "the shutdown saved every persistent bot's appearance, the clean one included"
+            );
+        }
+        ferroan_db::close_sqlx_pool(&pool).await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
     async fn the_persistent_set_is_memory_and_not_the_table() {
         // 104 and 427–431: `Initialize` does not read the table into
         // `m_persistentBotIDs`, so a row an earlier process wrote is not
@@ -4488,6 +4789,54 @@ mod tests {
         }
     }
 
+    /// Insert one active row directly, bypassing `set_persistent`'s capacity
+    /// test, so a test can seed a file holding more active rows than the region
+    /// cap allows — the invariant break at 606–613 the region reads are bounded
+    /// against. `created_at` is `now - seconds_ago`, so the rows have a defined
+    /// `created_at ASC` order.
+    #[allow(clippy::too_many_arguments)]
+    async fn seed_active(
+        store: &BotPersistenceStore,
+        region: Uuid,
+        bot: Uuid,
+        owner: Uuid,
+        creator: Uuid,
+        parcel: Uuid,
+        seconds_ago: i64,
+    ) {
+        let created = round_trip(&(Utc::now() - TimeDelta::seconds(seconds_ago)));
+        sqlx::query(
+            "INSERT OR REPLACE INTO persistent_bots
+    (bot_id, owner_id, creator_script, creator_object, region_id, parcel_id,
+     bot_first_name, bot_last_name,
+     position_x, position_y, position_z,
+     appearance_data, tags, custom_data,
+     active, created_at, updated_at, expires_at)
+VALUES
+    (?, ?, ?, ?, ?, ?,
+     ?, ?,
+     ?, ?, ?,
+     NULL, NULL, NULL,
+     1, ?, ?, NULL)",
+        )
+        .bind(bot.to_string())
+        .bind(owner.to_string())
+        .bind(creator.to_string())
+        .bind(creator.to_string())
+        .bind(region.to_string())
+        .bind(parcel.to_string())
+        .bind("Bot")
+        .bind("Resident")
+        .bind(0.5f64)
+        .bind(0.0f64)
+        .bind(0.0f64)
+        .bind(&created)
+        .bind(&created)
+        .execute(&pool(store).await)
+        .await
+        .expect("a valid seed row");
+    }
+
     async fn pool(store: &BotPersistenceStore) -> sqlx::SqlitePool {
         store.pool.as_ref().expect("an open store").clone()
     }
@@ -4923,10 +5272,18 @@ mod tests {
             recorded_number(&table, "respawn-pass", "bot1_active_after_load"),
             "the loaded bot's active flag"
         );
-        // The dequeue answers the same order and drains.
+        // The dequeue answers the same order and drains. `respawn_pending` is the
+        // `m_respawnQueue.Count == 0` test (1050) the frame loop reads to know the
+        // stagger is done: true while the queue holds records, false once empty.
+        assert!(
+            store.respawn_pending(),
+            "the queue holds the three loaded bots"
+        );
         assert_eq!(store.respawn_next().expect("first").bot_id, obot(1));
+        assert!(store.respawn_pending(), "two records remain");
         assert_eq!(store.respawn_next().expect("second").bot_id, obot(2));
         assert_eq!(store.respawn_next().expect("third").bot_id, obot(3));
+        assert!(!store.respawn_pending(), "the last record left the queue");
         assert!(store.respawn_next().is_none());
         store.close().await;
         dir.assert_removed();

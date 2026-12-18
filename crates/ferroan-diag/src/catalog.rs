@@ -262,6 +262,25 @@ pub const BOT_PERSISTENT_PER_OWNER: &str = "region.bot-persistent-per-owner";
 /// this cap and the owner's answers `REGION_CAP`; the same `>=` test and no
 /// unlimited gate as the other two.
 pub const BOT_PERSISTENT_PER_REGION: &str = "region.bot-persistent-per-region";
+/// Active persistent-bots rows one region read may carry (Q633). The pin reads
+/// every active row of the region with no `LIMIT` (`BotPersistenceManager.cs`
+/// 922-931 for the load, 806 for the orphan sweep, 1296-1301 for the list), and
+/// the only thing keeping that read bounded is the write-side invariant: a row
+/// is inserted only while the region's active count is below `MaxPerRegion`
+/// (606-613, `region.bot-persistent-per-region`). A store file holding more
+/// active rows than the cap — a cap lowered between restarts, or one seeded from
+/// elsewhere — breaks that invariant, and the three reads
+/// (`load_persistent_bots`, `RunCleanup`'s orphan sweep, `ListActiveBots`) would
+/// each size a `Vec`, a per-row loop and the respawn queue from the unbounded
+/// count. Each read is therefore bounded at the configured `MaxPerRegion` (one
+/// row past it is fetched to tell "at the cap" from "over it"), reporting this
+/// id and keeping the cap's worth when the file holds more. A legitimate region
+/// — active rows at or below the cap — is never truncated and never reports, so
+/// the bound changes nothing the pin's own write path allows; it only bounds the
+/// read of a file that already violates the invariant the write maintains.
+/// Charged under the route of the read that hit it (`bot.load-persistent`,
+/// `bot.cleanup`, `bot.admin`).
+pub const BOT_PERSISTENT_ACTIVE_ROWS: &str = "region.bot-persistent-active-rows";
 /// Bytes one stored bot appearance may carry (Q632). The pin reads no cap:
 /// `SetPersistent` packs the presence's appearance and writes the result
 /// (`BotPersistenceManager.cs` 294-310, 353-354) whatever its size. 1 MiB is
