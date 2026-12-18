@@ -81,8 +81,8 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS,
     REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND,
     REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -91,7 +91,7 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CHECK_ODE,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CAST_RAY, SCENE_CHECK_ODE,
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
@@ -126,10 +126,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_OS_GET_INVENTORY_NAME, SCENE_OS_GET_INVENTORY_NAMES, SCENE_OWNER_SAVE_APPEARANCE,
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM, SCENE_RELEASE_CONTROLS,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
-    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
-    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
-    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_REMOVE_LINK_INVENTORY, SCENE_RENDER_MATERIAL,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR,
+    SCENE_SCRIPT_DANGER, SCENE_SEARCH_INVENTORY, SCENE_SEARCH_LINK_INVENTORY,
+    SCENE_SEARCH_LINKS_BY_DESC, SCENE_SEARCH_LINKS_BY_NAME, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR,
+    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
     SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
     SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
     SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
@@ -146,8 +148,9 @@ use ferroan_scripting::{
     HostSay, ItemFacts, LinkMessagePost, ListValue, NoWorld, OsslError, OsslGate,
     POST_DATASERVER_BYTES, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
     RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
-    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
-    lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds, wallclock_seconds,
+    SessionId, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text,
+    gmt_seconds, lookup_zone, parse_openmetaverse_uuid, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -159,6 +162,7 @@ use crate::animation::{
 use crate::avatars::{
     AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation,
 };
+use crate::cast_ray;
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -1772,6 +1776,18 @@ pub(crate) enum Request {
     EditPermissions {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
+    },
+    /// One estate access delta's frame half (Q617): the alert the pin sends
+    /// at once and the `setaccess` manager list reply, queued on the
+    /// requesting viewer's feed in that order, and the parcel map's estate
+    /// row mirror carrying the changed list. The region decides — the gates,
+    /// the owner drop and the manager list are `StaffGate`'s
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and this
+    /// carries the decision to the viewer and the mirror.
+    EstateAccessDelta {
+        agent: Uuid,
+        send: crate::estate::EstateDeltaSend,
+        reply: oneshot::Sender<()>,
     },
     /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
     /// region name, the two map-tile coordinates the four setters' filter
@@ -4022,6 +4038,41 @@ struct Scene {
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
+    /// The cast-refusal log's throttle state, by the session that made the
+    /// call (Q471): the pin's `CountRefusedCastRay` counters
+    /// (`LSLSystemAPI.cs` 17743-17764 at Pin10), which bound the log a
+    /// script casting in a loop can force to one line per script per
+    /// `CastRayRefusedLineIntervalMs`. Shared with [`TerrainFrame`] for the
+    /// tests' read side, as `wall_override` is, and bounded by
+    /// [`CAST_REFUSED_LOGS`] (`script.cast-refused-logs`): the pin's counters
+    /// die with their script's API object and the frame's map has no such
+    /// owner, so a past-the-bound session clears the state rather than let
+    /// retired sessions accumulate.
+    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
+}
+
+/// The cast-refusal throttle's retained-entry bound
+/// (`script.cast-refused-logs`): twice the sum of the script thread's two
+/// session bounds (`script.region-held` and `script.rezzed`, 64 each), so
+/// the entries of live sessions always fit and retired ones are cleared
+/// past the bound instead of accumulating.
+const CAST_REFUSED_LOGS: usize = 256;
+
+/// One script's cast-refusal log throttle: the pin's
+/// `m_castRayRefusedLineWritten`, `m_castRayRefusedLineDueOn` and
+/// `m_castRayRefusedSinceLine` (`LSLSystemAPI.cs` 17749-17751 at Pin10),
+/// the pin holding them on its per-script API object and the frame on the
+/// map's session key.
+#[derive(Clone, Copy)]
+struct CastRefusedLog {
+    /// Whether a line has been written for this session yet: the pin's first
+    /// refused cast writes at once, and only a written line's window shuts
+    /// the later ones.
+    written: bool,
+    /// The earliest instant the next line may be written.
+    due_on: Instant,
+    /// The refusals since the line before, counted while the window is shut.
+    since_line: u64,
 }
 
 /// One agent's deferred appearance broadcast and row write
@@ -4440,6 +4491,13 @@ pub struct TerrainFrame {
     /// last published figures and the last frame's scene counts through it
     /// (Q700); the frame holds the lock only for one frame's sums.
     stats: Arc<Mutex<StatsShared>>,
+    /// The cast-refusal throttle's state shared with the frame's
+    /// [`Scene::cast_refused_logs`] (Q471): the handle side exists for the
+    /// tests alone, reading the map the frame thread's handler writes — the
+    /// wiring side of [`Scene::log_cast_refused`], which no recording can
+    /// show because the log is not a script-visible answer.
+    #[cfg(test)]
+    cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
 }
 
 impl TerrainFrame {
@@ -5226,6 +5284,27 @@ impl TerrainFrame {
             invoice,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// One estate access delta's frame half (Q617): the alert and the
+    /// `setaccess` manager list reply queued on the requesting viewer's
+    /// feed, in the pin's order, and the parcel map's estate row mirror
+    /// carrying the changed list. The region has already decided — the
+    /// gates, the owner drop and the manager list are the pin's
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and the
+    /// reply answers once the frame thread has queued both. The pin's
+    /// `remote_client.IsActive` skip (911–912) has no Ferroan arm: the
+    /// circuit posts while its viewer is seated, and [`TerrainFrame::send`]
+    /// drops a packet for a viewer that has gone, as the pin's
+    /// `OutPacket` to a closed client does nothing observable.
+    pub fn estate_access_delta(
+        &self,
+        agent: Uuid,
+        send: crate::estate::EstateDeltaSend,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAccessDelta { agent, send, reply })?;
         Ok(answer)
     }
 
@@ -7997,6 +8076,22 @@ impl TerrainFrame {
             .clone()
     }
 
+    /// The cast-refusal throttle's state for one session (Q471): the read
+    /// side of [`Scene::log_cast_refused`], as `(written, since_line)`, so
+    /// a test can prove the handler's wiring — a refused cast leaves its
+    /// entry behind and the second refusal is counted into the shut window
+    /// — which no recording shows, the log not being a script-visible
+    /// answer. Tests only.
+    #[cfg(test)]
+    pub(crate) fn cast_refused_state(&self, session: SessionId) -> Option<(bool, u64)> {
+        let logs = self
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        logs.get(&session)
+            .map(|entry| (entry.written, entry.since_line))
+    }
+
     /// One part's flag state, read the way the recording's flags lines carry
     /// it (Q531). Tests only: the osVolumeDetect replay drives the script
     /// through the real path and reads the part's flags back through the
@@ -8922,6 +9017,32 @@ fn answer(
                 scene.permission_mode = mode;
             }
             let _ = reply.send(scene.permission_mode);
+        }
+        Request::EstateAccessDelta { agent, send, reply } => {
+            // The alert fires at once (`SendAlertMessage`, 1208, 1219), then
+            // the list reply the pin's idle flush sends (886–889): the same
+            // order on the viewer's feed. The mirror takes the changed list,
+            // so the parcel edits' `IsEstateManagerOrOwner` read sees the
+            // new manager; the pin's single live `EstateSettings` needs no
+            // mirror because every read goes through the one object.
+            if let Some(text) = send.alert {
+                scene.send(&agent, AvatarPacket::Alert(text));
+            }
+            if let Some(list) = send.managers {
+                if let Some(parcels) = &scene.parcels {
+                    parcels.set_managers(list.managers.clone());
+                }
+                for packet in crate::estate::estate_list_packets(
+                    agent,
+                    list.invoice,
+                    scene.region_info.estate.estate_id,
+                    crate::estate::ESTATE_CODE_MANAGERS,
+                    &list.managers,
+                ) {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
+                }
+            }
+            let _ = reply.send(());
         }
         Request::EstateConsole { reply } => {
             // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
@@ -18605,6 +18726,11 @@ impl Scene {
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
             SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
             SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
+            SCENE_REMOVE_LINK_INVENTORY => self.scene_remove_link_inventory(call),
+            SCENE_SEARCH_INVENTORY => self.scene_search_inventory(call),
+            SCENE_SEARCH_LINK_INVENTORY => self.scene_search_link_inventory(call),
+            SCENE_SEARCH_LINKS_BY_NAME => self.scene_search_links_by_name(call),
+            SCENE_SEARCH_LINKS_BY_DESC => self.scene_search_links_by_desc(call),
             SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
             SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
@@ -18746,6 +18872,7 @@ impl Scene {
             SCENE_GET_INVENTORY_DESC => self.scene_get_inventory_desc(call),
             SCENE_GET_INVENTORY_ACQUIRE_TIME => self.scene_get_inventory_acquire_time(call),
             SCENE_GET_INVENTORY_PERM_MASK => self.scene_get_inventory_perm_mask(call),
+            SCENE_CAST_RAY => self.scene_cast_ray(call, physics),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -19109,6 +19236,189 @@ impl Scene {
     /// and this one resolves the first (`docs/found/Q546.md`).
     fn scene_get_pst_wallclock(&self) -> SceneAnswer {
         SceneAnswer::Value(SceneValue::Float(ferroan_scripting::pst_wallclock_now()))
+    }
+
+    /// `llCastRay` (Q471): the pin's body at `LSLSystemAPI.cs`
+    /// 17580-17741 at Pin10 `7dbaf74dd6`, with the refused-cast log at
+    /// 17743-17764. The body's own rules — the short ray, the option walk and
+    /// the count clamp, the filter the engine is asked with, the answer loop
+    /// over the sorted hits — are [`crate::cast_ray`]; this handler owns the
+    /// scene side: the owner, the host's group facts, and the cast on the
+    /// physics worker.
+    ///
+    /// Jolt answers `SupportsRaycastWorldFiltered` true (`JoltScene.cs` 2380
+    /// at Pin9 `41f18f983b`), so the body always takes the filtered five-argument
+    /// path here: the cast runs through
+    /// [`Physics::raycast_world_filtered`], charged to the simulator's budget
+    /// as `BudgetFor` charges it (`JoltScene.cs` 2356-2359), and a refused or
+    /// cut-short cast keeps no hits (`JoltScene.cs` 2283-2284) — the answer
+    /// loop then keeps the count it found, 0, exactly as the pin's does for an
+    /// engine that refused. The pin's `!engineFilters` fallback — the four-argument
+    /// cast and the post-loop type filtering — belongs to an engine that cannot
+    /// filter, and Ferroan casts through no other, so it has no counterpart here.
+    ///
+    /// The pin's null host answers -3: the body dereferences `m_host` for
+    /// `ownPrims` (17651) inside its `try`, the `NullReferenceException` is
+    /// caught, and `CountRefusedCastRay` answers
+    /// `RCERR_CAST_TIME_EXCEEDED` (17735-17740) — after the short-ray, the
+    /// count refusal and the nothing-to-hit filter, which run before any
+    /// dereference and answer [0] and the empty list alike. The worker's
+    /// refusal maps onto the same answer: the pin's catch takes any exception
+    /// the cast throws, and a worker that does not answer is Ferroan's
+    /// exception there. The pin's log line is throttled per script per 60 s
+    /// (17743-17764), and [`Scene::log_cast_refused`] carries the same bound
+    /// here, so a script casting in a loop cannot force one log record per
+    /// call; docs/found/Q471.md records what the bridge still carries no
+    /// counterpart for.
+    fn scene_cast_ray(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
+        let list = |values: Vec<ListValue>| SceneAnswer::Value(SceneValue::List(values));
+        let refused = |reason: String| {
+            self.log_cast_refused(call.session, reason);
+            list(vec![ListValue::Int(cast_ray::RCERR_CAST_TIME_EXCEEDED)])
+        };
+        let Some(start) = call.args.vectors.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its vectors is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llCastRay arrived without its start".into());
+        };
+        let Some(end) = call.args.vectors.get(1) else {
+            return SceneAnswer::Failed("llCastRay arrived without its end".into());
+        };
+        let Some(options) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llCastRay arrived without its options".into());
+        };
+        // 17584-17593: the ray's shape, and the short ray's [0] before the
+        // engine is asked.
+        let geo = cast_ray::geometry(*start, *end);
+        if geo.short {
+            return list(vec![ListValue::Int(0)]);
+        }
+        // 17600-17619: the option walk, the clamp and the count refusal. The
+        // refusal's DEBUG_CHANNEL shout and its 15 ms chat sleep have no
+        // counterpart in the bridge (D244, docs/found/Q471.md), and the empty
+        // list is the answer the pin gives after them.
+        let opts = cast_ray::parse_options(options);
+        if opts.invalid_count {
+            return list(Vec::new());
+        }
+        // 17627-17645: the filter, and the nothing-to-hit [0] that never asks
+        // the engine — before any dereference of the host, as the pin's is.
+        let Some(flags) = cast_ray::filter_flags(opts.reject_types, opts.detect_phantom) else {
+            return list(vec![ListValue::Int(0)]);
+        };
+        // The pin's null host: the body reads `m_host.ParentGroup` for
+        // `ownPrims` here (17651), the gone part throws, and the catch answers
+        // -3. A gone local id resolves to no root as a gone UUID resolves to no
+        // local id, and both are the null host.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return refused("the part the script belongs to is gone".to_string());
+        };
+        let Some(root) = self.objects.root_local(local_id) else {
+            return refused("the part the script belongs to is gone".to_string());
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            // A live part always belongs to a live group; a root that does not
+            // is the shape no pin state produces, and the call dies as the
+            // internal mismatch it is.
+            return SceneAnswer::Failed("llCastRay's host part has no live group".into());
+        };
+        let host = cast_ray::Host {
+            local_id,
+            root_local: root,
+            // `m_host.ParentGroup.PrimCount` (17651): the group's part count,
+            // which the asked count adds one place per own prim.
+            prim_count: parts.len() as i32,
+        };
+        // 17650-17654: the cast. `Math.Min(CastRayMaxHits, count + ownPrims)`
+        // is the asked count, and the direction is the body's
+        // `dir * (1.0f / dist)`, which the worker normalizes as the pin's
+        // `CastAll` normalizes it (JoltScene.cs 2424-2425).
+        let Some(physics) = physics else {
+            return refused("the region has no physics worker".to_string());
+        };
+        let cast = match physics.raycast_world_filtered(
+            *start,
+            geo.unit,
+            geo.dist,
+            cast_ray::engine_count(opts.count, host.prim_count),
+            flags,
+        ) {
+            Ok(cast) => cast,
+            Err(error) => {
+                return refused(format!("the physics worker did not answer: {error}"));
+            }
+        };
+        // 17657-17733: the answer loop over the engine's hits. The consumer id
+        // resolves against the stored scene: a live part answers its own facts,
+        // and an id that is no live part answers the zero key, as the pin's
+        // gone part and gone presence do (17706-17708). Ferroan casts no avatar
+        // body — the character plan has not landed (frame.rs's presence section,
+        // `ScenePresence.Update` 4088-4094's wait) — so the pin's presence leg
+        // has no id here to answer, and docs/found/Q471.md records it.
+        list(cast_ray::collect(&cast.hits, &host, &opts, |id| {
+            let part = self.objects.script_part(id)?;
+            let root = self.objects.root_local(id)?;
+            let root_part = self.objects.script_part(root)?;
+            Some(cast_ray::HitPart {
+                uuid: part.uuid,
+                root_uuid: root_part.uuid,
+                root_local: root,
+                link_num: part.link_num,
+            })
+        }))
+    }
+
+    /// The pin's `CountRefusedCastRay` (`LSLSystemAPI.cs` 17743-17764 at
+    /// Pin10), on the frame's side of the bridge: at most one refused-cast
+    /// log line per script per 60 s — the first refusal writes one at once,
+    /// and the first refusal once the interval has passed writes the next,
+    /// carrying the refusals since the line before — because a script
+    /// casting in a tight loop can be refused thousands of times a second.
+    /// The pin keys the counters on its per-script API object and reads the
+    /// engine clock; the frame keys them on the call's session and reads a
+    /// monotonic instant, the same bound on the same script-controlled
+    /// input. Returns the count the written line carries, and `None` while
+    /// the script's window is shut.
+    fn log_cast_refused(&self, session: SessionId, reason: String) -> Option<u64> {
+        const LINE_INTERVAL: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut logs = self
+            .cast_refused_logs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !logs.contains_key(&session) && logs.len() >= CAST_REFUSED_LOGS {
+            // The bound is on retained state, never on the answer: the clear
+            // lets each already-refusing script write at most one further
+            // line — the pin's own first-refusal line — every clear reports
+            // here, and the cast proceeds as the pin's does.
+            logs.clear();
+            refuse(
+                SCRIPT_CAST_REFUSED_LOGS,
+                Kind::Hard,
+                CAST_REFUSED_LOGS as u64,
+                (CAST_REFUSED_LOGS as u64).saturating_add(1),
+                "cast-refusal log state",
+            );
+        }
+        let entry = logs.entry(session).or_insert(CastRefusedLog {
+            written: false,
+            due_on: now,
+            since_line: 0,
+        });
+        entry.since_line = entry.since_line.saturating_add(1);
+        if entry.written && now < entry.due_on {
+            return None;
+        }
+        let refused = entry.since_line;
+        entry.since_line = 0;
+        entry.written = true;
+        entry.due_on = now + LINE_INTERVAL;
+        log::warn!(
+            "llCastRay refused for script {session:?}; \
+             refused casts since its last warning: {refused}; reason: {reason}"
+        );
+        Some(refused)
     }
 
     /// `llGetScale` (Q432c): `m_host?.Scale ?? Vector3.One`
@@ -20511,6 +20821,409 @@ impl Scene {
             sleep_ms: 0,
             shout: Some(script_error_shout(&body)),
         }
+    }
+
+    // ── The Q558 inventory and link search bindings ─────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 5954-5957 (`iwSearchInventory`),
+    // 5958-5971 (`iwSearchLinkInventory`), 6043-6063
+    // (`iwRemoveLinkInventory`), 18492-18511 (`iwSearchLinksByName`) and
+    // 18512-18531 (`iwSearchLinksByDesc`) at Pin10
+    // 7dbaf74dd6d4c520d31875b7e37a31fade29323a, over `GetLinkParts`
+    // (7050-7080, the port at [`Self::get_link_parts`]),
+    // `SortedInventoryNames` (5412-5425) and Halcyon's `InvNameComparer`
+    // (5385-5409, the port Q447 shipped at [`crate::inventory_order`]). The
+    // pattern match each search runs is Q347's own body —
+    // [`ferroan_scripting::iw_match_string`], the port of `iwMatchString` and
+    // `IwMatchStringCore` (15636-15673) — reached across the crate boundary
+    // the way Q546's wall clock and Q537's notecard parser are, so a search
+    // and a bare `iwMatchString` call answer one behaviour and not two.
+    //
+    // The walk order is the pin's: the selection in `LinkNum` order and each
+    // part's stored item order. The pin walks its task-inventory dictionary's
+    // own order — the distinction the animation inventory documents — and for
+    // the two item searches the LSL sort that follows fixes the answer's order
+    // whatever the walk made; for the two link searches there is no sort and
+    // the order stays the stored one. The remove section's two `card`s per
+    // child are the recording's only parts holding two items of one name, and
+    // the equal names answer the same text in either order, so the sort's
+    // stability stays unobservable beside it.
+    //
+    // A gone host answers as every scene read and write does (Q432c): the
+    // empty list for the four searches, nothing for the remove. The pin's
+    // `m_host.ParentGroup` would throw on a null host; Ferroan's bridge has no
+    // throw for a read, and docs/found/Q558.md records the shape.
+
+    /// `SortedInventoryNames`' candidate names (5412-5422): every selected
+    /// part's task-inventory item name whose asset type is `type`, every item
+    /// for -1 (`INVENTORY_ALL`, the same value as `INVENTORY_NONE`, which is
+    /// what Q447's count reads). The pin collects under the inventory's read
+    /// lock and filters after it is let go (5420-5421); the two steps are
+    /// separate here because the filter can stop the script.
+    fn inventory_names_of(parts: &[ObjectPart], type_: i32) -> Vec<String> {
+        parts
+            .iter()
+            .flat_map(|part| part.items.iter())
+            .filter(|item| type_ == -1 || item.asset_type == type_)
+            .map(|item| item.name.clone())
+            .collect()
+    }
+
+    /// `ScriptRegex.TimedOutMessage` (ScriptRegex.cs 23 at Pin10), the text the
+    /// pin's catch shouts (`ShoutError`, 658-663, prefixes `Script error: `)
+    /// when a regex match passes its 250 ms. The shim's own copy of the same
+    /// whole line is `kRegexTimeoutShout` in `executor.cpp`.
+    const REGEX_TIMED_OUT: &str = "regex timed out";
+
+    /// The candidates the pattern keeps, and the two things that can happen to
+    /// the call instead: `String.IsNullOrEmpty(pattern) || iwMatchString(name,
+    /// pattern, matchtype) == 1` (5968-5969, 18504, 18524). The empty pattern
+    /// keeps every candidate before the match runs, as the pin's short-circuit
+    /// does, and the match reads each candidate's UTF-8 bytes, the encoding
+    /// `ferroan_scripting`'s own `units` decodes.
+    ///
+    /// The second element is the text a refused call stops the script with:
+    /// the pin catches only `RegexMatchTimeoutException` inside
+    /// `iwMatchString` (15649-15653), so a pattern that does not parse
+    /// propagates out of the search and kills the script, which is what
+    /// [`SceneAnswer::Failed`] does. The third is the pin's regex-timeout
+    /// shout, which drops the name and lets the script go on — and the pin
+    /// raises it once per timeout while the bridge carries one shout per
+    /// answer, so the first rides and the rest are the divergence
+    /// `docs/found/Q558.md` records. The walk stops at the first refusal, as
+    /// the pin's exception does.
+    ///
+    /// The kept candidates' positions in `candidates`, so a caller that answers
+    /// something beside the text — a part's link number — keeps it.
+    fn pattern_kept(
+        candidates: &[&str],
+        pattern: &[u8],
+        match_type: i32,
+    ) -> (Vec<usize>, Option<String>, bool) {
+        let mut kept: Vec<usize> = Vec::new();
+        let mut stopped: Option<String> = None;
+        let mut timed_out = false;
+        if pattern.is_empty() {
+            return ((0..candidates.len()).collect(), None, false);
+        }
+        for (position, candidate) in candidates.iter().enumerate() {
+            let call =
+                ferroan_scripting::iw_match_string(candidate.as_bytes(), pattern, match_type);
+            let shouted_timeout = matches!(call.shout, Some(ferroan_scripting::Shout::Timeout));
+            match call.outcome {
+                // 15649-15653: the timeout's catch shouts and answers 0, so
+                // the candidate goes and the wording rides the answer.
+                ferroan_scripting::RegexOutcome::Int(_) if shouted_timeout => timed_out = true,
+                ferroan_scripting::RegexOutcome::Die(text) => {
+                    stopped = Some(text);
+                    break;
+                }
+                // The answer the pin keeps a name on is 1: `IwMatchStringCore`
+                // answers 1 or 0 at 15660-15670, and the two counting types
+                // that answer a count instead are refused before the walk
+                // starts. The timeout's own arm above takes the shouting call
+                // first, so this one sees only a call that answered.
+                ferroan_scripting::RegexOutcome::Int(1) => {
+                    kept.push(position);
+                }
+                // `iw_match_string` answers an integer or stops; the other
+                // two outcomes belong to the three `os*` bodies beside it.
+                _ => {}
+            }
+        }
+        (kept, stopped, timed_out)
+    }
+
+    /// The text one of the two inventory searches' refusals speaks (5962-5967):
+    /// 3 and 4 each speak Halcyon's through `LSLError` (277, "LSL Runtime
+    /// Error: " + the message) and every type above 4 speaks nothing. `None` is
+    /// the pin's silence and not a permission to search — the caller has
+    /// already refused every type above 2 and answers the empty list for all of
+    /// them, and this only decides whether that refusal speaks and, with it,
+    /// whether it pauses. The pin's own test records all three
+    /// (`LinkInventoryOrderTests.cs` 117-124).
+    fn search_inventory_refusal(match_type: i32) -> Option<String> {
+        let body = match match_type {
+            3 => {
+                "IW_MATCH_COUNT is not a valid matching type for iwSearchInventory or iwSearchLinkInventory."
+            }
+            4 => {
+                "IW_MATCH_COUNT_REGEX is not a valid matching type for iwSearchInventory or iwSearchLinkInventory."
+            }
+            _ => return None,
+        };
+        Some(script_error_shout(&format!("LSL Runtime Error: {body}")))
+    }
+
+    /// `iwSearchInventory` (`LSLSystemAPI.cs` 5954-5957 at Pin10), whose whole
+    /// body is a forward: `iwSearchLinkInventory(m_host.LinkNum, type,
+    /// pattern, matchtype)`. The search is therefore over the calling script's
+    /// own prim, and the link number is the host's own — 0 for a solo prim
+    /// (`SceneObjectGroup.cs` 4394's own comment, `SetRootPart` at 2898), 1 for
+    /// a linkset's root and 2, 3, … for its children in the order linking
+    /// numbered them (4394-4398, 4416, 4434). A gone host forwards the number
+    /// `GetLinkParts`' null-group leg answers nothing for (7052-7053).
+    fn scene_search_inventory(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(&type_) = call.args.ints.first() else {
+            return SceneAnswer::Failed("iwSearchInventory arrived without its type".into());
+        };
+        let Some(&match_type) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("iwSearchInventory arrived without its match type".into());
+        };
+        let Some(pattern) = call.args.texts.first() else {
+            return SceneAnswer::Failed("iwSearchInventory arrived without its pattern".into());
+        };
+        let host = self.scene_owner_local(&call.owner);
+        let link = host
+            .and_then(|host| self.objects.part_link_num(host))
+            .unwrap_or(0);
+        let parts = host
+            .map(|host| self.get_link_parts(host, link))
+            .unwrap_or_default();
+        self.search_inventory(&parts, type_, pattern, match_type)
+    }
+
+    /// `iwSearchLinkInventory` (`LSLSystemAPI.cs` 5958-5971 at Pin10): the
+    /// names of `type` (-1 any) over every part the link number selects, in the
+    /// LSL order. [`Self::search_inventory`] runs the rule; this arm only reads
+    /// the call's own argument block, whose order is the marker's `iisi`.
+    fn scene_search_link_inventory(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwSearchLinkInventory arrived without its link number".into(),
+            );
+        };
+        let Some(&type_) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("iwSearchLinkInventory arrived without its type".into());
+        };
+        let Some(&match_type) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed(
+                "iwSearchLinkInventory arrived without its match type".into(),
+            );
+        };
+        let Some(pattern) = call.args.texts.first() else {
+            return SceneAnswer::Failed("iwSearchLinkInventory arrived without its pattern".into());
+        };
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.get_link_parts(host, link))
+            .unwrap_or_default();
+        self.search_inventory(&parts, type_, pattern, match_type)
+    }
+
+    /// The rule both inventory searches run (5959-5970): the refused match
+    /// type first, before anything is read, then
+    /// `SortedInventoryNames(GetLinkParts(link), type, match)` — the selected
+    /// parts' item names of `type`, the pattern's filter, and Halcyon's LSL
+    /// order. `parts` is the selection the caller resolved, so the refusal below
+    /// is answered before any part is read and a gone host reads as an empty
+    /// selection the same way both callers' `unwrap_or_default` answers it. The
+    /// answer is one text element per kept name, the pin's
+    /// `new LSLList(names.Cast<object>().ToList())` (5970).
+    fn search_inventory(
+        &self,
+        parts: &[ObjectPart],
+        type_: i32,
+        pattern: &[u8],
+        match_type: i32,
+    ) -> SceneAnswer {
+        // 5962-5967: the pin refuses **every** match type above 2 and answers
+        // the empty list for all of them, speaking only for the two counting
+        // types. The silence above 4 is not a fall-through to the search — the
+        // pin returns before `SortedInventoryNames` is reached — and an empty
+        // pattern is where the difference shows: `pattern_kept` keeps every
+        // candidate before the matcher runs, as 5968-5969's
+        // `String.IsNullOrEmpty(pattern)` short-circuit does, so a search that
+        // ran at type 5 would answer the whole selection where the pin answers
+        // nothing. A pattern that matches nothing cannot show it, which is why
+        // the recording carries both shapes.
+        if match_type > 2 {
+            let Some(shout) = Self::search_inventory_refusal(match_type) else {
+                // Nothing to speak, so no `ValueDelayed` and no pause: the pin
+                // measures this one at 0 ms (`LinkInventoryOrderTests.cs`
+                // 121-124), and `ChatSleep` rides the shout's own error, which
+                // there is none of.
+                return SceneAnswer::Value(SceneValue::List(Vec::new()));
+            };
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::List(Vec::new()),
+                // `LSLError` (277) is a `ScriptShoutError` (269-273), and its
+                // `ChatSleep` (258-261) is the engine's 15 ms under
+                // `ChatThrottle` and nothing without it. The pin's own paused
+                // table names both of these texts (`ErrorPauseTests.cs` 180-181)
+                // and `AnErrorHalcyonPausedOnPauses15Ms` asserts the pause while
+                // `ThePauseChangesNoTextChannelOrResult` proves the recording's
+                // text, channel and result are the same either way.
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                shout: Some(shout),
+            };
+        }
+        let names = Self::inventory_names_of(parts, type_);
+        let candidates: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (kept, stopped, timed_out) = Self::pattern_kept(&candidates, pattern, match_type);
+        if let Some(text) = stopped {
+            return SceneAnswer::Failed(text.into());
+        }
+        // 5424: the LSL order, Halcyon's `InvNameComparer` through the port
+        // Q447 shipped. The sort is stable, as Q447's is, so two names that
+        // compare equal keep the order the selection collected them in.
+        let mut kept_names: Vec<String> = kept.into_iter().map(|at| names[at].clone()).collect();
+        kept_names.sort_by(|a, b| crate::inventory_order::lsl_name_order(a, b));
+        let list = kept_names
+            .into_iter()
+            .map(|name| ListValue::Text(name.into_bytes()))
+            .collect();
+        if timed_out {
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::List(list),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(Self::REGEX_TIMED_OUT)),
+            }
+        } else {
+            SceneAnswer::Value(SceneValue::List(list))
+        }
+    }
+
+    /// `iwSearchLinksByName` (18492-18511) and `iwSearchLinksByDesc`
+    /// (18512-18531), which differ in the text they search — `part.Name` or
+    /// `part.Description` — and in the wording of their refusal. Every part of
+    /// the host's group in `LinkNum` order takes part, which is what
+    /// [`Self::get_link_parts`] answers for `LINK_SET` (7056-7058), and the
+    /// answer is the two interleaved: the part's link number, and its text
+    /// beside it when `linksOnly == 0`. Any other `linksOnly` value means links
+    /// only, the pin's test being `== 0` and not truthiness.
+    fn scene_search_links(
+        &self,
+        call: &SceneCall,
+        function: &str,
+        by_description: bool,
+    ) -> SceneAnswer {
+        let Some(pattern) = call.args.texts.first() else {
+            return SceneAnswer::Failed(format!("{function} arrived without its pattern").into());
+        };
+        let Some(&match_type) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                format!("{function} arrived without its match type").into(),
+            );
+        };
+        let Some(&links_only) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed(
+                format!("{function} arrived without its links-only flag").into(),
+            );
+        };
+        if match_type > 2 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::List(Vec::new()),
+                // `ScriptShoutError` at 18495 and 18515 carries the same
+                // `ChatSleep` (258-261), and the pin's paused table names both
+                // wordings (`ErrorPauseTests.cs` 209-210).
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                shout: Some(script_error_shout(&format!(
+                    "IW_MATCH_COUNT/REGEX not valid for {function}"
+                ))),
+            };
+        }
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.get_link_parts(host, LINK_SET))
+            .unwrap_or_default();
+        let candidates: Vec<&str> = parts
+            .iter()
+            .map(|part| {
+                if by_description {
+                    part.description.as_str()
+                } else {
+                    part.name.as_str()
+                }
+            })
+            .collect();
+        let (kept, stopped, timed_out) = Self::pattern_kept(&candidates, pattern, match_type);
+        if let Some(text) = stopped {
+            return SceneAnswer::Failed(text.into());
+        }
+        let mut result: Vec<ListValue> = Vec::new();
+        for position in kept {
+            result.push(ListValue::Int(parts[position].link_num));
+            if links_only == 0 {
+                result.push(ListValue::Text(candidates[position].as_bytes().to_vec()));
+            }
+        }
+        if timed_out {
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::List(result),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(Self::REGEX_TIMED_OUT)),
+            }
+        } else {
+            SceneAnswer::Value(SceneValue::List(result))
+        }
+    }
+
+    /// `iwSearchLinksByName` (18492-18511): the whole group's link numbers and
+    /// names.
+    fn scene_search_links_by_name(&self, call: &SceneCall) -> SceneAnswer {
+        self.scene_search_links(call, "iwSearchLinksByName", false)
+    }
+
+    /// `iwSearchLinksByDesc` (18512-18531): the whole group's link numbers and
+    /// descriptions.
+    fn scene_search_links_by_desc(&self, call: &SceneCall) -> SceneAnswer {
+        self.scene_search_links(call, "iwSearchLinksByDesc", true)
+    }
+
+    /// `iwRemoveLinkInventory` (`LSLSystemAPI.cs` 6043-6063 at Pin10): every
+    /// part the link number selects gives up the one item whose name is the
+    /// argument — the first such item in the part's own order, as the pin's
+    /// `break` after the first hit takes (6050-6058) — and no other, the
+    /// comment at 6060 carrying Halcyon's one-removal-per-prim rule
+    /// (LSLSystemAPI.cs:5498-5503). A selection holding no prim runs nothing,
+    /// and a name no selected prim holds runs nothing.
+    ///
+    /// The removal is [`StoredScene::remove_task_items`], the scene half the
+    /// region's buy worker and a script rez already take: the item leaves the
+    /// part, that part's inventory serial steps once, the group's changed flag
+    /// is stamped on its root and the part's wire block is revised with the CRC
+    /// step the pin's `ScheduleFullUpdate` counts. The pin's further effects
+    /// have no Ferroan counterpart and are recorded in `docs/found/Q558.md`:
+    /// the `PrimFlags.Scripted` reclaim when the last script leaves
+    /// (`SceneObjectPartInventory.cs` 1487), `InvalidateDeepEffectivePerms`
+    /// (1489) and `TriggerRemoveScript` for an LSL item, which would stop the
+    /// calling script when it removes its own.
+    fn scene_remove_link_inventory(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwRemoveLinkInventory arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwRemoveLinkInventory arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.get_link_parts(host, link))
+            .unwrap_or_default();
+        for part in &parts {
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            let id = item.item_id;
+            let removed = self
+                .objects
+                .remove_task_items(part.local_id, std::slice::from_ref(&id));
+            if removed == 0 {
+                // The walk read this part's items moments ago on this thread,
+                // so a zero answer is an inventory that moved under it; the
+                // script-rez path warns the same way for the same shape.
+                log::warn!(
+                    "ferroan-scene: iwRemoveLinkInventory: item {id} named '{name}' was not in part {}'s inventory; nothing was removed",
+                    part.local_id
+                );
+            }
+        }
+        SceneAnswer::Value(SceneValue::Void)
     }
 
     /// `PrimParticleSystem`'s blob for one part: the empty rules list stores
@@ -28986,6 +29699,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 mod tests {
     mod animation_replay;
     mod cache_states;
+    mod cast_ray_replay;
     mod changed_replay;
     mod colour_replay;
     mod controls_state;
@@ -29003,6 +29717,7 @@ mod tests {
     mod inventory_names_replay;
     mod inventory_replay;
     mod iw_inventory_replay;
+    mod iw_search_replay;
     mod keyframed_replay;
     mod link_replay;
     mod lookat_replay;
@@ -29211,6 +29926,7 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -49338,6 +50054,10 @@ mod tests {
                 | AvatarPacket::PayPriceReply(_)
                 | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
+                // The estate list reply (Q617) falls on the manager's own
+                // delta request, never on an arrival, like the Q616a region
+                // info packet.
+                | AvatarPacket::EstateAccessList(_)
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
@@ -49826,6 +50546,150 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Q617's estate access delta through the frame thread: the alert goes
+    /// out at once, the `setaccess` list reply follows it on the same feed —
+    /// the pin's order, the alert at 1208/1219 and the reply the idle flush
+    /// sends at 886–889 — the packet carries the installed estate id and the
+    /// changed list, and the parcel map's mirror takes the list so a later
+    /// parcel edit's `IsEstateManagerOrOwner` read sees the new manager. The
+    /// refusal answers its alert and no list, and the silent drop answers
+    /// nothing at all.
+    #[test]
+    fn the_estate_access_delta_queues_the_alert_then_the_list_and_moves_the_mirror() {
+        let frame = TerrainFrame::start_region(
+            None,
+            Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
+        )
+        .unwrap();
+        let agent = Uuid::from_u128(7);
+        let (_, feed, _) = attach(&frame, agent);
+        feed.take_avatar_packets(usize::MAX);
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let invoice = Uuid::from_u128(77);
+        let manager = Uuid::from_u128(2);
+        let added = Uuid::from_u128(10);
+        let send = crate::estate::EstateDeltaSend {
+            alert: Some("Estate Managers list is full".to_owned()),
+            managers: Some(crate::estate::EstateManagersReply {
+                invoice,
+                managers: vec![manager, added],
+            }),
+        };
+        frame
+            .estate_access_delta(agent, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let alerts: Vec<&str> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts, vec!["Estate Managers list is full"]);
+        let lists: Vec<&ferroan_protocol::msgs::EstateOwnerMessage> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::EstateAccessList(packet) => Some(&**packet),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists.len(), 1, "one setaccess packet for the changed list");
+        // The alert precedes the list, as the pin's two sends do.
+        let alert_at = queued
+            .iter()
+            .position(|packet| matches!(packet, AvatarPacket::Alert(_)))
+            .expect("the alert");
+        let list_at = queued
+            .iter()
+            .position(|packet| matches!(packet, AvatarPacket::EstateAccessList(_)))
+            .expect("the list");
+        assert!(alert_at < list_at);
+        let packet = &lists[0];
+        assert_eq!(packet.agent_data.agent_id, agent, "the requester's own id");
+        assert_eq!(
+            packet.agent_data.session_id,
+            Uuid::nil(),
+            "the circuit stamps it"
+        );
+        assert_eq!(packet.method_data.method.as_slice(), b"setaccess\0");
+        assert_eq!(packet.method_data.invoice, invoice);
+        let texts: Vec<&[u8]> = packet
+            .param_list
+            .iter()
+            .map(|block| block.parameter.as_slice())
+            .collect();
+        assert_eq!(texts[0], b"120\0", "the installed estate id");
+        assert_eq!(texts[1], b"8\0", "the managers code");
+        assert_eq!(texts[5], b"2\0", "the count block the code's bit selects");
+        assert_eq!(texts[6], &manager.as_bytes()[..]);
+        assert_eq!(texts[7], &added.as_bytes()[..]);
+        // The mirror took the committed list: the parcel edits' estate-staff
+        // read sees the new manager and not a stranger.
+        let map = frame.parcels().expect("the parcel map");
+        assert!(map.is_estate_staff(added));
+        assert!(map.is_estate_staff(manager));
+        assert!(!map.is_estate_staff(Uuid::from_u128(3)));
+
+        // The refusal: its alert and no list. The frame's own periodic sends
+        // (the stats report, the coarse minimap) share the feed, so the
+        // answer is read by variant, the way `packet_kinds` reads it.
+        let send = crate::estate::EstateDeltaSend {
+            alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            managers: None,
+        };
+        frame
+            .estate_access_delta(agent, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let answers: Vec<&AvatarPacket> = queued
+            .iter()
+            .filter(|packet| {
+                matches!(
+                    packet,
+                    AvatarPacket::Alert(_) | AvatarPacket::EstateAccessList(_)
+                )
+            })
+            .collect();
+        assert_eq!(answers.len(), 1, "the refusal answers its alert alone");
+        assert!(matches!(answers[0], AvatarPacket::Alert(text)
+            if text == "Method EstateAccess Failed, you don't have permissions"));
+        // The mirror is untouched by a refusal.
+        assert!(frame.parcels().expect("the map").is_estate_staff(added));
+
+        // The silent drop: nothing on the feed.
+        frame
+            .estate_access_delta(agent, crate::estate::EstateDeltaSend::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            queued.iter().all(|packet| !matches!(
+                packet,
+                AvatarPacket::Alert(_) | AvatarPacket::EstateAccessList(_)
+            )),
+            "the silent drop answers nothing"
+        );
     }
 
     /// Q616's write through the real feed: `WriteRegionInfo` moves the
@@ -50957,6 +51821,7 @@ mod tests {
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
             sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            cast_refused_logs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
