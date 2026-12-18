@@ -17,7 +17,13 @@ use crate::asset_oracle::{
     reference_root,
 };
 use crate::oracle_reference::prepare;
+use ferroan_db::{Backend, Pool};
+use ferroan_scene::{
+    DefaultParcel, ObjectStoreKind, open_objects, remove_group, save_groups,
+    store_default_parcel_if_absent,
+};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 const LABEL: &str = "regionstore";
 /// The one region-write fixture group the Q717 reopen proofs read at runtime:
@@ -35,6 +41,18 @@ const SETTINGS_DUMP: &str = "fixtures/regionstore/settings.json";
 const XML_DUMP: &str = "fixtures/regionstore/objects-xml.json";
 const XML_READ_DUMP: &str = "fixtures/regionstore/objects-xml-read.json";
 const MYSQL_DUMP: &str = "fixtures/regionstore/objects-mysql.json";
+/// The Q75 object-write swap fixture (P2.9b): the raw cells the pin's own
+/// store path leaves for its region of the fixture group. `cross` re-writes
+/// that region, loads it through Ferroan, writes a second region and compares
+/// the cells, the pin's own load of both regions and both removals. The ids
+/// the oracle bakes into the fixture are mirrored below and named in
+/// `tools/regionstore-oracle/Program.cs`.
+const OBJECT_WRITES_DUMP: &str = "fixtures/regionstore/object-writes-mysql.txt";
+const SWAP_REGION_A: &str = "00000000-0000-0000-0000-000000000751";
+const SWAP_REGION_B: &str = "00000000-0000-0000-0000-000000000752";
+const SWAP_PARCEL: &str = "00000000-0000-0000-0000-0000000000c1";
+const SWAP_OWNER: &str = "00000000-0000-0000-0000-000000000210";
+const SWAP_CLAIM: i32 = 1_700_000_000;
 const POSTGRES_DUMP: &str = "fixtures/regionstore/objects-postgres.json";
 const UNREADABLE_ROOT_SQL: &str = "fixtures/regionstore/unreadable-root.sql";
 const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root.json";
@@ -66,6 +84,64 @@ fn regionstore_run() -> RegionstoreRun {
 
 pub fn generate() -> ExitCode {
     dispatch(true)
+}
+
+/// Writes `fixtures/regionstore/object-writes-mysql.txt`: the raw cells the
+/// pin's own MySQL store path leaves for the Q75 swap fixture region. The
+/// command does not start a server or the live harness; `cross` re-runs the
+/// write, compares it with this file and then compares Ferroan's region.
+pub fn mysql_writes() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ports = regionstore_run();
+    let mysql = match start_mysql(&ports) {
+        Ok(container) => container,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (ado, _rust) = mysql_urls(ports.mysql_port);
+    let code = mysql_writes_inner(&root, &dll, &ado, &pinned);
+    drop(mysql);
+    code
+}
+
+fn mysql_writes_inner(root: &Path, dll: &Path, ado: &str, pin: &str) -> ExitCode {
+    if run_oracle(
+        dll,
+        "mysql-object-store",
+        &["mysql-object-store", ado, SWAP_REGION_A],
+    )
+    .is_none()
+    {
+        return ExitCode::FAILURE;
+    }
+    let dump = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_A, pin],
+    ) {
+        Some(text) => text,
+        None => return ExitCode::FAILURE,
+    };
+    let path = root.join(OBJECT_WRITES_DUMP);
+    if let Err(error) = fs::write(&path, dump) {
+        eprintln!("{LABEL}: could not write {}: {error}", path.display());
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: wrote {OBJECT_WRITES_DUMP}");
+    ExitCode::SUCCESS
 }
 
 #[cfg(target_os = "linux")]
@@ -911,11 +987,197 @@ fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> Ex
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: MySQL oracle dump matches {MYSQL_DUMP}");
+    if !mysql_object_swap(root, dll, &csharp, &rust_url, pin) {
+        return ExitCode::FAILURE;
+    }
     if mysql_tests(root, dll, &rust_url, &csharp) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The Q75 swap (P2.9b), in the shape Q74's persist swap gave SQLite: the
+/// pin writes its own fixture region through `StoreObject`,
+/// `StorePrimInventory` and `StoreLandObject`; Ferroan loads that region and
+/// writes a second one through `save_groups` and
+/// `store_default_parcel_if_absent`. Four observations must agree: the pin's
+/// raw cells against the committed fixture, Ferroan's raw cells against the
+/// pin's (region text normalized), the pin's own load of both regions, and
+/// both removals.
+fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &str) -> bool {
+    if run_oracle(
+        dll,
+        "mysql-object-store",
+        &["mysql-object-store", ado, SWAP_REGION_A],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    let dump_a = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_A, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    let committed = match fs::read_to_string(root.join(OBJECT_WRITES_DUMP)) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("{LABEL}: could not read {OBJECT_WRITES_DUMP}: {error}");
+            return false;
+        }
+    };
+    if dump_a != committed {
+        eprintln!("{LABEL}: MySQL object dump differs from {OBJECT_WRITES_DUMP}");
+        keep_fresh(root, "object-writes-mysql.fresh.txt", &dump_a);
+        return false;
+    }
+    println!("{LABEL}: the pin's object cells match {OBJECT_WRITES_DUMP}");
+    let root_part = match block_on(mysql_rewrite(rust_url)) {
+        Ok(uuid) => uuid,
+        Err(error) => {
+            eprintln!("{LABEL}: Ferroan's MySQL rewrite failed: {error}");
+            return false;
+        }
+    };
+    let dump_b = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_B, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    if dump_b.replace(SWAP_REGION_B, SWAP_REGION_A) != dump_a {
+        eprintln!("{LABEL}: Ferroan's MySQL cells differ from the pin's");
+        keep_fresh(root, "object-writes-mysql-ferroan.fresh.txt", &dump_b);
+        return false;
+    }
+    println!("{LABEL}: Ferroan's writes leave the pin's cells");
+    let load_a = match run_oracle(dll, "mysql-load", &["mysql-load", ado, SWAP_REGION_A, pin]) {
+        Some(text) => text,
+        None => return false,
+    };
+    let load_b = match run_oracle(dll, "mysql-load", &["mysql-load", ado, SWAP_REGION_B, pin]) {
+        Some(text) => text,
+        None => return false,
+    };
+    if load_b.replace(SWAP_REGION_B, SWAP_REGION_A) != load_a {
+        eprintln!("{LABEL}: the pin reads what Ferroan wrote differently than what it wrote");
+        keep_fresh(root, "object-writes-mysql-load-ferroan.fresh.json", &load_b);
+        return false;
+    }
+    println!("{LABEL}: the pin reads what Ferroan wrote as it reads what it wrote");
+    if run_oracle(
+        dll,
+        "mysql-object-remove",
+        &["mysql-object-remove", ado, SWAP_REGION_A],
+    )
+    .is_none()
+    {
+        return false;
+    }
+    if let Err(error) = block_on(mysql_remove(rust_url, root_part)) {
+        eprintln!("{LABEL}: Ferroan's MySQL removal failed: {error}");
+        return false;
+    }
+    let removed_a = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_A, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    let removed_b = match run_oracle(
+        dll,
+        "mysql-raw-dump",
+        &["mysql-raw-dump", ado, SWAP_REGION_B, pin],
+    ) {
+        Some(text) => text,
+        None => return false,
+    };
+    if removed_b.replace(SWAP_REGION_B, SWAP_REGION_A) != removed_a {
+        eprintln!("{LABEL}: the two removals leave different regions behind");
+        keep_fresh(
+            root,
+            "object-writes-mysql-removed-ferroan.fresh.txt",
+            &removed_b,
+        );
+        return false;
+    }
+    println!("{LABEL}: both removals leave the same region behind");
+    true
+}
+
+/// Loads region A through the public load path and writes region B through
+/// Ferroan's writers, the default parcel twice so the second call proves it
+/// adds no row. Returns the loaded root's id for the removal step.
+async fn mysql_rewrite(rust_url: &str) -> Result<Uuid, String> {
+    let region_a = swap_uuid(SWAP_REGION_A)?;
+    let region_b = swap_uuid(SWAP_REGION_B)?;
+    let groups = open_objects(rust_url, region_a, ObjectStoreKind::Mysql)
+        .await
+        .map_err(|error| error.to_string())?;
+    if groups.len() != 1 {
+        return Err(format!(
+            "region A loaded {} groups, expected one",
+            groups.len()
+        ));
+    }
+    let root = groups
+        .first()
+        .and_then(|group| group.parts.first())
+        .map(|part| part.uuid)
+        .ok_or_else(|| "region A's linkset has no root".to_owned())?;
+    let pool = open_swap_pool(rust_url).await?;
+    save_groups(&pool, region_b, &groups)
+        .await
+        .map_err(|error| error.to_string())?;
+    let parcel = DefaultParcel {
+        id: swap_uuid(SWAP_PARCEL)?,
+        owner: swap_uuid(SWAP_OWNER)?,
+        claim_date: SWAP_CLAIM,
+        local_id: 1,
+    };
+    store_default_parcel_if_absent(&pool, region_b, &parcel)
+        .await
+        .map_err(|error| error.to_string())?;
+    store_default_parcel_if_absent(&pool, region_b, &parcel)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(root)
+}
+
+async fn mysql_remove(rust_url: &str, root: Uuid) -> Result<(), String> {
+    let pool = open_swap_pool(rust_url).await?;
+    remove_group(&pool, swap_uuid(SWAP_REGION_B)?, root)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(())
+}
+
+async fn open_swap_pool(rust_url: &str) -> Result<Pool, String> {
+    Pool::open(Backend::Mysql, rust_url, &["RegionStore"])
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn swap_uuid(text: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(text).map_err(|error| format!("uuid {text}: {error}"))
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(future)
 }
 
 /// `ado` is the C# connection string the terrain tests hand the oracle.
