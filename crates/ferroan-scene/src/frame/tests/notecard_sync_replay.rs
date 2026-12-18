@@ -14,10 +14,10 @@
 //!
 //! The comparison is over the seven bodies' own answers, which is where the
 //! fidelity lives: `llGetNotecardLineSync` (LSLSystemAPI.cs 5844-5859), the
-//! integer `llFindNotecardTextSync` (5860-5878), the list form (10397-10432)
-//! over `NotecardMatches` (10369-10380) and `NotecardPattern` (10381-10388),
+//! integer `llFindNotecardTextSync` (5860-5879), the list form (10400-10428)
+//! over `NotecardMatches` (10369-10381) and `NotecardPattern` (10383-10391),
 //! `llFindNotecardTextCount` (10435-10457), and the three `os` reads
-//! (13971-14000) over `OsslNotecardLines` (13958-13969).
+//! (13971-13997) over `OsslNotecardLines` (13958-13968).
 //!
 //! The frame's own machinery is covered here too, driven through its real
 //! paths: a cold synchronous read deferring to the region's fetch queue with
@@ -32,7 +32,7 @@
 //!
 //! The pin's harness carries no `DeferServiceCall` (SchedulerHarness.cs sets
 //! none), so `SyscallShim.Defer` ran every body inline (SyscallShim.cs
-//! 1130-1140) and the recording holds the body's answer whatever the asset
+//! 1132-1141) and the recording holds the body's answer whatever the asset
 //! cache held. Ferroan answers the same value from its own fetch worker.
 
 use super::notecard_replay::{
@@ -213,10 +213,10 @@ fn the_sync_line_reads_are_the_lines_the_pin_recorded() {
 
 #[test]
 fn the_sync_line_misses_are_the_shouts_and_the_eof_the_pin_recorded() {
-    // A name in no inventory shouts the short "not found" (5848) and answers
-    // the EOF; a UUID that names no item goes down the same road (5781), so it
+    // A name in no inventory shouts the short "not found" (5849) and answers
+    // the EOF; a UUID that names no item goes down the same road (5848), so it
     // shouts the same text with the UUID as its name. The empty name is the one
-    // miss with no shout at all: 5846's IsNullOrEmpty answers before the
+    // miss with no shout at all: 5847's IsNullOrEmpty answers before the
     // lookup. Two shouts for four misses, in that order.
     assert_eq!(
         shouts("line-miss"),
@@ -273,7 +273,7 @@ fn the_integer_find_is_the_line_the_pin_recorded() {
         );
     }
     // The miss shouts the short "not found" (5865) and answers -1; the empty
-    // name answers -1 before the lookup (5862) with no shout.
+    // name answers -1 before the lookup (5863) with no shout.
     assert_eq!(recorded_int("find-int", "miss="), -1);
     assert_eq!(recorded_int("find-int", "empty-name="), -1);
     assert_eq!(
@@ -333,12 +333,12 @@ fn the_list_find_is_the_strided_matches_the_pin_recorded() {
     );
 
     // A pattern that does not parse: the empty list, and the shout carrying the
-    // engine's own message (10381-10388).
+    // engine's own message (10383-10391).
     assert_eq!(recorded_int("find-list", "bad="), 0);
     let message = refused_pattern_message();
 
     // A missing card: the one-element NAK list, and the card resolved BEFORE
-    // the pattern is built (10399-10404), so the last say is a missing card
+    // the pattern is built (10403-10409), so the last say is a missing card
     // with a pattern that does not parse and it NAKs without shouting about the
     // pattern. Three shouts in all, and the order says which was resolved first.
     assert_eq!(recorded("find-list", "nak="), NOTECARD_NAK);
@@ -369,7 +369,7 @@ fn the_count_is_the_number_the_pin_recorded() {
     );
 
     // The three NULL_KEYs, and the order of their shouts: the pattern is built
-    // first (10439 before the card lookup at 10441), so a missing card with a
+    // first (10438 before the card lookup at 10440), so a missing card with a
     // bad pattern answers the invalid-pattern shout and never reaches the
     // card's. The list form is the other way round, and the two sections
     // together are the evidence for both orderings.
@@ -418,7 +418,7 @@ fn the_os_reads_are_the_text_the_pin_recorded() {
         "the seventy-line card's count"
     );
 
-    // The misses: "ERROR!", "ERROR!" and -1 (13975, 13983, 13998), each with
+    // The misses: "ERROR!", "ERROR!" and -1 (13975, 13983, 13995), each with
     // the long "could not be found" shout, and the UUID miss on the same road —
     // 13961's whole-inventory read finds no item under it either.
     assert_eq!(recorded("os", "os-miss-line="), "ERROR!");
@@ -728,7 +728,7 @@ fn the_three_os_reads_run_the_veryhigh_gate_before_their_body() {
 /// The five arms the deferred-answer tests above do not name: the integer
 /// find and the list find answer their deferred fetches with the line and
 /// the stride, the count find answers its query key inline with the pin's
-/// none-pause (10437) and its job takes the event branch, and the two
+/// none-pause (10432) and its job takes the event branch, and the two
 /// remaining `os` arms answer from the cache the earlier fetches filled —
 /// the gate, the body and the value read all behind one call each.
 #[test]
@@ -808,7 +808,7 @@ fn the_remaining_synchronous_arms_answer_through_the_frame() {
         Err(error) => panic!("the list find was never answered: {error}"),
     }
 
-    // The count find: the key inline, the pause the pin's 10437 refuses and
+    // The count find: the key inline, the pause the pin's 10432 refuses and
     // no shout on the cold read; the job then takes the event branch and
     // fans the count out to the asker's prim, where no session holds the
     // item in this drive, so the event lands where the pin's
@@ -827,7 +827,7 @@ fn the_remaining_synchronous_arms_answer_through_the_frame() {
             sleep_ms,
             shout,
         }) => {
-            assert_eq!(sleep_ms, 0, "the count's pause is the pin's none (10437)");
+            assert_eq!(sleep_ms, 0, "the count's pause is the pin's none (10432)");
             assert!(shout.is_none(), "the cold count's inline answer shouts");
             let drawn = Uuid::parse_str(&String::from_utf8_lossy(&key)).expect("the count's key");
             assert_ne!(drawn, Uuid::nil(), "the count answered the nil key");

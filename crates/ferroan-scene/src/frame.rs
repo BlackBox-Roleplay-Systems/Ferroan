@@ -651,24 +651,24 @@ fn inventory_item_by_name<'a>(
 
 /// The EOF marker `\n\n\n` (186), which `llGetNotecardLineSync` answers for a
 /// gone host, an empty name, a card with no data and a line out of range
-/// (5846, 5851, 5854).
+/// (5847, 5853, 5855).
 fn notecard_eof_answer() -> SceneAnswer {
     SceneAnswer::Value(SceneValue::Text(NOTECARD_EOF.as_bytes().to_vec()))
 }
 
 /// The integer find's -1, for a gone host, an empty name and a card with no
-/// data (5862, 5867).
+/// data (5863, 5869).
 fn notecard_minus_one_answer() -> SceneAnswer {
     SceneAnswer::Value(SceneValue::Int(-1))
 }
 
 /// The empty list the list find answers for a gone host, a missing argument
-/// and a pattern the engine refuses (10399, 10410).
+/// and a pattern the engine refuses (10402, 10410).
 fn notecard_empty_list_answer() -> SceneAnswer {
     SceneAnswer::Value(notecard_empty_list())
 }
 
-/// The empty list as a value (10399, 10410).
+/// The empty list as a value (10402, 10410).
 fn notecard_empty_list() -> SceneValue {
     SceneValue::List(Vec::new())
 }
@@ -712,8 +712,8 @@ fn notecard_nak_shout(name: &str) -> SceneAnswer {
 
 /// The three `os` reads' answer when no card is there: the shout
 /// `Notecard '<name>' could not be found.` and the read's own failure value
-/// (13974-13975, 13983-13984, 13998-13999). An empty name reaches it too,
-/// because `OsslNotecardLines` (13959) answers null for it and the bodies
+/// (13974-13975, 13983-13984, 13994-13995). An empty name reaches it too,
+/// because `OsslNotecardLines` (13960) answers null for it and the bodies
 /// cannot tell the two apart, and so does a gone host, where the shout still
 /// carries the name the script passed.
 fn q376_ossl_miss(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
@@ -728,8 +728,8 @@ fn q376_ossl_miss(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
     }
 }
 
-/// [`NotecardQ376Answer`] onto the bridge's value (5855-5857, 5877, 10411,
-/// 13976, 13988, 13999).
+/// [`NotecardQ376Answer`] onto the bridge's value (5856, 5876, 10421,
+/// 13976, 13987, 13996).
 fn q376_value_answer(answer: NotecardQ376Answer) -> SceneAnswer {
     match answer {
         NotecardQ376Answer::Text(text) => SceneAnswer::Value(SceneValue::Text(text.into_bytes())),
@@ -798,10 +798,10 @@ fn q376_count_event(card: &Card, pattern: &str) -> (String, Option<String>) {
 /// The answer a value read gives when the fetch found no notecard. Each is
 /// the pin's own branch for an asset with no data, or of another type, which
 /// the worker collapses into [`NotecardFetch::Failed`]: the two synchronous
-/// reads answer silently (5851, 5867), the list find shouts
+/// reads answer silently (5853, 5869), the list find shouts
 /// `could not be found.` and answers the NAK element (10404-10407), and the
 /// three `os` reads shout it and answer `ERROR!`, `ERROR!` or -1 (13974-13975,
-/// 13983-13984, 13998-13999).
+/// 13983-13984, 13994-13995).
 fn q376_fetch_failure(read: &NotecardQ376Read, name: &str) -> SceneAnswer {
     match read {
         NotecardQ376Read::Line(_) => notecard_eof_answer(),
@@ -21784,8 +21784,8 @@ impl Scene {
 
     // ── The Q376 synchronous and `os` notecard readers ───────────────────────
     //
-    // The seven bodies of P4.F3.12 (`LSLSystemAPI.cs` 5844-5878, 10397-10457
-    // and 13958-14000 at Pin10) read a card the way Q375's six do and answer
+    // The seven bodies of P4.F3.12 (`LSLSystemAPI.cs` 5844-5879, 10400-10457
+    // and 13958-13997 at Pin10) read a card the way Q375's six do and answer
     // it as the call's own value instead of through a `dataserver` event, with
     // three exceptions of shape worth naming before the handlers:
     //
@@ -21793,16 +21793,16 @@ impl Scene {
     //   integer find read the name only, through `FindInventoryItem`
     //   (19519-19527), so a name that spells a key names no card. The list
     //   find, the count find and the three `os` reads go through
-    //   `NotecardAssetIn` (5777-5785) or `OsslNotecardLines` (13960-13964),
+    //   `NotecardAssetIn` (5777-5785) or `OsslNotecardLines` (13958-13968),
     //   which also read the name as an asset key.
     // - The miss shout is not one text. The two synchronous reads shout
     //   `not found.` (5849, 5865); the other five shout `could not be found.`
-    //   (10405, 10441, 13975, 13984, 13995). All seven run `ShoutError` and
+    //   (10406, 10443, 13975, 13984, 13995). All seven run `ShoutError` and
     //   not `ScriptShoutError`, so none carries the 15 ms.
     // - The deferral is the pin's service lane, and it is this section's one
-    //   piece of new machinery. `NeedsService` (157-170) sends a call to the
+    //   piece of new machinery. `NeedsService` (157-162, 163-171) sends a call to the
     //   lane exactly when the item exists and the asset is not cached, and
-    //   `Defer` (`SyscallShim.cs` 1125-1152) parks the script in `Syscall`
+    //   `Defer` (`SyscallShim.cs` 1125-1150) parks the script in `Syscall`
     //   until the lane answers, the script waking to the body's value or to
     //   the `Defer` failure value when the lane's deadline passes. Ferroan's
     //   frame thread does no I/O (D39), so the bytes come from the region's
@@ -21820,7 +21820,7 @@ impl Scene {
     // The count find is the exception that proves the rule: its shim is the
     // one of the seven that is not `Defer` (`SyscallShim.cs` 7480-7487), so it
     // answers the query key inline and the count arrives as an event, and it
-    // rides Q375's `notecard_read` with no pause on any path (10437).
+    // rides Q375's `notecard_read` with no pause on any path (10432).
 
     /// The fetch's one failure answer, shared by Q375's six and by Q376's
     /// count find: the pin's `LogNotecardFetchFailed` line (449-456 at Pin10)
@@ -21849,7 +21849,7 @@ impl Scene {
     /// `llGetNotecardLineSync` (`LSLSystemAPI.cs` 5844-5859 at Pin10): the
     /// line of the prim's notecard named `name`, uncapped. A gone host, an
     /// empty name and a name that names no notecard item all answer the EOF
-    /// marker, and only the last shouts (5846, 5848-5849).
+    /// marker, and only the last shouts (5847, 5848-5849).
     fn scene_get_notecard_line_sync(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(asker) = call.item else {
             return SceneAnswer::Failed(
@@ -21882,7 +21882,7 @@ impl Scene {
         )
     }
 
-    /// The integer `llFindNotecardTextSync` (`LSLSystemAPI.cs` 5860-5878 at
+    /// The integer `llFindNotecardTextSync` (`LSLSystemAPI.cs` 5860-5879 at
     /// Pin10): the number of the first line at or after `line` that holds
     /// `text`, or -1. The name is read by name only, and the miss shouts
     /// `not found.` (5864-5865).
@@ -21928,7 +21928,7 @@ impl Scene {
         )
     }
 
-    /// The list `llFindNotecardTextSync` (`LSLSystemAPI.cs` 10397-10432 at
+    /// The list `llFindNotecardTextSync` (`LSLSystemAPI.cs` 10400-10428 at
     /// Pin10): the strided list of the matches of `pattern`. The card is
     /// resolved before the pattern is built, so a missing card with a bad
     /// pattern answers the NAK and never shouts about the pattern.
@@ -21951,7 +21951,7 @@ impl Scene {
         let pattern = String::from_utf8_lossy(pattern);
         let start = call.args.ints.first().copied().unwrap_or(0);
         let count = call.args.ints.get(1).copied().unwrap_or(0);
-        // 5777-5785 and 10402: the name, else the name read as a notecard
+        // 5777-5785 and 10403: the name, else the name read as a notecard
         // asset key. An empty name is the miss without a parse.
         let asset = {
             let found = notecard_asset_in(part.items.as_slice(), &name, omv_uuid(&name));
@@ -21961,7 +21961,7 @@ impl Scene {
             // 10404-10407: the shout and the NAK element.
             return notecard_nak_shout(&name);
         };
-        // 10381-10388 and 10409-10410: the pattern is built before the card is
+        // 10383-10391 and 10409-10410: the pattern is built before the card is
         // read, and a pattern the engine refuses is shouted with its own
         // message and answers the empty list.
         if let Err(message) = notecard_pattern(&pattern) {
@@ -21994,7 +21994,7 @@ impl Scene {
     /// `llFindNotecardTextCount` (`LSLSystemAPI.cs` 10435-10457 at Pin10):
     /// the query key now, the match count as a `dataserver` event later. The
     /// pattern is built before the card is resolved, the reverse of the list
-    /// find's order, and no path pauses (10437).
+    /// find's order, and no path pauses (10432).
     fn scene_find_notecard_text_count(&mut self, call: &SceneCall) -> SceneAnswer {
         let Some(asker) = call.item else {
             return SceneAnswer::Failed(
@@ -22048,27 +22048,27 @@ impl Scene {
         self.scene_os_notecard_read(call, NotecardQ376Read::OsslLine(line))
     }
 
-    /// `osGetNotecard` (`LSLSystemAPI.cs` 13981-13990 at Pin10), gated
+    /// `osGetNotecard` (`LSLSystemAPI.cs` 13980-13988 at Pin10), gated
     /// VeryHigh by its dispatch arm: every line joined with a newline after
     /// each, so the text ends with one.
     fn scene_os_get_notecard(&mut self, call: &SceneCall) -> SceneAnswer {
         self.scene_os_notecard_read(call, NotecardQ376Read::OsslAll)
     }
 
-    /// `osGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 13994-14000 at Pin10),
+    /// `osGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 13991-13997 at Pin10),
     /// gated VeryHigh by its dispatch arm: the number of lines.
     fn scene_os_get_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
         self.scene_os_notecard_read(call, NotecardQ376Read::OsslCount)
     }
 
-    /// The three `os` reads' one body (13958-14000 at Pin10): the card
+    /// The three `os` reads' one body (13958-13997 at Pin10): the card
     /// `OsslNotecardLines` finds, the answer `read` gives it, and the
     /// shout-and-failure the pin answers when there is no card — which an
     /// empty name reaches too, because `OsslNotecardLines` answers null for it
     /// and the bodies cannot tell the two apart (13974-13975, 13983-13984,
-    /// 13998-13999).
+    /// 13994-13995).
     ///
-    /// The lookup is 13960-13964's: the name read as an item id answers the
+    /// The lookup is 13961's: the name read as an item id answers the
     /// item that carries it whatever its type, and any other name answers the
     /// first **notecard** item of that name. The pin's id branch reads the
     /// part's whole inventory and Ferroan's `part.items` is its task
@@ -22084,7 +22084,7 @@ impl Scene {
         };
         // The generated arm's count check admits this id's text argument, so
         // the missing-argument shape cannot arrive; the empty name is what
-        // `OsslNotecardLines` answers null for anyway (13959), and the shout
+        // `OsslNotecardLines` answers null for anyway (13960), and the shout
         // carries the name the script passed, a gone host included.
         let name = match call.args.texts.first() {
             Some(text) => String::from_utf8_lossy(text).into_owned(),
@@ -22128,7 +22128,7 @@ impl Scene {
     ///
     /// The fetch's refusal shapes — the queue full or closed — answer the
     /// `Defer` failure value, which for all five is the same text the body's
-    /// own failure paths answer (`SyscallShim.cs` 6459, 6467, 8925, 8930,
+    /// own failure paths answer (`SyscallShim.cs` 6459, 6468, 8925, 8930,
     /// 8935 at Pin10): a fetch that cannot deliver leaves the script waking to
     /// the failure rather than to a hang, and the queue bound reports through
     /// `region.notecard-fetch-jobs` as Q375's six do. The collision answer is
@@ -22258,7 +22258,7 @@ impl Scene {
         // Both branches answer from the card the fetch brought back, and both
         // leave it in the cache. The pin's synchronous bodies read
         // `World.AssetService.Get`, which is the region's asset cache behind a
-        // `NeedsService` test on `GetCached` (157-170), so a second read of the
+        // `NeedsService` test on `GetCached` (161, 170), so a second read of the
         // same card is a hit there and has to be one here: a value read that
         // never wrote the cache would put a job on `region.notecard-fetch-jobs`
         // for every call, sixteen of them deep.

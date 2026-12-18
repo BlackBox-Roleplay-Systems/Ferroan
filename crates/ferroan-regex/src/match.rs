@@ -586,7 +586,7 @@ pub fn match_count(pattern: &str, subject: &str) -> Result<usize, MatchError> {
 /// previous match's end, one unit past an empty match, and a stop at the
 /// subject's end. A span is the `(start, end)` pair of UTF-16 unit indices
 /// `Match.Index` and `Match.Length` report — the two a caller striding a list
-/// of matches reads (Q376's notecard find, `LSLSystemAPI.cs` 10369-10380 at
+/// of matches reads (Q376's notecard find, `LSLSystemAPI.cs` 10369-10381 at
 /// Pin10), which [`captures`]' groups do not give: it flattens every group of
 /// every match into one list, so a pattern with groups cannot be cut back
 /// into matches from it.

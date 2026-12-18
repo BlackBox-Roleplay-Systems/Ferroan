@@ -3,7 +3,7 @@
 //
 // `match_spans` — the spans `Regex.Matches(input)` enumerates, which Q376's
 // notecard find strides into its `[line, column, length, ...]` list
-// (`LSLSystemAPI.cs` 10369-10380 at Pin10). Every case below is a shape the
+// (`LSLSystemAPI.cs` 10369-10381 at Pin10). Every case below is a shape the
 // walk can get wrong and a wrong implementation answers differently: the
 // advance past an empty match, the whole match rather than its groups, the
 // unit indices an astral character occupies, and the two errors the caller

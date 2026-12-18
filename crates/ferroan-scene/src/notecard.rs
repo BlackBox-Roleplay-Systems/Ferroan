@@ -505,12 +505,12 @@ pub fn notecard_segment_answer(
 // Every one of the seven answers from the same parsed card the async reads
 // do — [`Card::from_asset`], the embedded-items and header rules included —
 // where the pin's four non-pattern bodies call `SplitLines(StripNotecardHeader
-// (data))` with no embedded-items test (5853, 5870, 13967 at Pin10). The two
+// (data))` with no embedded-items test (5854, 5870, 13965 at Pin10). The two
 // agree on every card that carries no embedded items, and part company on one
 // that does: the pin reads its raw text and Ferroan answers it the empty card,
 // as its async readers do. docs/found/Q376.md records the divergence; the
 // row's own list-form case ("a card with embedded items yields no matches",
-// 10401-10403) agrees either way, because that form does run the test.
+// 10419) agrees either way, because that form does run the test.
 
 /// `Notecard '<name>' not found.` — the miss shout of the two synchronous
 /// reads, `llGetNotecardLineSync` (`LSLSystemAPI.cs` 5849 at Pin10) and the
@@ -525,7 +525,7 @@ pub fn notecard_not_found_short_body(name: &str) -> String {
 /// The `NotecardNak` element (10333 at Pin10): newline, U+0015, newline. The
 /// list find answers it as the one element of the list a missing notecard
 /// gives, and the async fetch's failure has no counterpart — every card the
-/// async reads can name can also be read (10400-10403's comment).
+/// async reads can name can also be read (10398's comment).
 pub const NOTECARD_NAK: &str = "\n\u{15}\n";
 
 /// `ScriptRegex.TimedOutMessage` (`ScriptRegex.cs` 23 at Pin10): the text the
@@ -590,7 +590,7 @@ pub fn notecard_sync_line(card: &Card, line: i32) -> String {
     }
 }
 
-/// What the integer `llFindNotecardTextSync` answers (5860-5878 at Pin10):
+/// What the integer `llFindNotecardTextSync` answers (5860-5879 at Pin10):
 /// the number of the first line at or after `from` that holds `text`, or -1.
 /// `case_sensitive` is the pin's `caseSensitive != 0` — false searches under
 /// `StringComparison.OrdinalIgnoreCase`, true under `StringComparison.Ordinal`
@@ -631,10 +631,10 @@ pub const NOTECARD_MATCH_CAP: i32 = 64;
 /// `regex.match-timeout`.
 ///
 /// The pin builds the pattern once per call (`NotecardPattern` into
-/// `ScriptRegex.Create`, `LSLSystemAPI.cs` 10383-10390, `ScriptRegex.cs`'s
+/// `ScriptRegex.Create`, `LSLSystemAPI.cs` 10383-10391, `ScriptRegex.cs`'s
 /// 250 ms `MatchTimeout`) and .NET budgets that timeout per match operation:
-/// the list form's walk runs on the script's own thread (10423) and the count
-/// form's inside the fetch's answer closure (10435-10457), so neither blocks
+/// the list form's walk runs on the script's own thread (10421) and the count
+/// form's inside the fetch's answer closure (10447-10455), so neither blocks
 /// a thread the region needs. Both walks run here on the frame thread, which
 /// answers one scene call at a time and does no I/O (D39), so the deadline is
 /// one per card and not one per match: a walk of many lines shares a single
@@ -656,7 +656,7 @@ const WALK_BOUND: ferroan_regex::MatchBound = ferroan_regex::MatchBound {
     subject_route: "regex.subject",
 };
 
-/// The strided list `NotecardMatches` builds (10369-10380 at Pin10):
+/// The strided list `NotecardMatches` builds (10369-10381 at Pin10):
 /// `[line, column, length]` per match, `skip` matches passed over and at most
 /// `max` taken, the column and the length in UTF-16 code units as
 /// `Match.Index` and `Match.Length` report. A card with embedded items holds no
@@ -711,7 +711,7 @@ pub fn notecard_matches(
     Ok(found)
 }
 
-/// What the count find's answer closure returns (10446-10456 at Pin10): the
+/// What the count find's answer closure returns (10447-10455 at Pin10): the
 /// number of matches of `pattern` in the card, as text. The pin computes it as
 /// `NotecardMatches(rx, card, 0, int.MaxValue).Count / 3` and every match
 /// contributes exactly three entries, so the count is the number of matches
@@ -737,7 +737,7 @@ pub fn notecard_match_count(
     Ok(total.to_string())
 }
 
-/// What `osGetNotecard` answers (13981-13990 at Pin10): every line joined with
+/// What `osGetNotecard` answers (13980-13988 at Pin10): every line joined with
 /// a newline **after** each, so the text ends with one and an empty card
 /// answers the empty string. Each line is the stored line with its trailing
 /// `'\r'`s stripped, as `OsslNotecardLines` trims before joining.
@@ -1243,7 +1243,7 @@ pub fn notecard_asset_in(items: &[InventoryItem], name: &str, key: Uuid) -> Uuid
 /// The name alone, with no UUID fallback: that is what separates the two
 /// synchronous reads from [`notecard_asset_in`], and a name that happens to
 /// spell a key names no card here where the async reads would take the key
-/// (5846 and 5863 — the plan's "a UUID name (missing, because this form does
+/// (5848 and 5864 — the plan's "a UUID name (missing, because this form does
 /// not take an asset id)"). The lookup is ordinal and case sensitive over the
 /// inventory's own order, answering the first match, as the pin's does.
 #[must_use]
@@ -1337,7 +1337,7 @@ impl NotecardRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotecardQ376Answer {
     /// The `dataserver` event's text: the number of matches
-    /// (`llFindNotecardTextCount`, 10446-10456 at Pin10).
+    /// (`llFindNotecardTextCount`, 10447-10455 at Pin10).
     Event(String),
     /// The call's own text answer.
     Text(String),
@@ -1362,7 +1362,7 @@ pub enum NotecardQ376Read {
     },
     /// `llGetNotecardLineSync` (5844-5859): the line at `line`, uncapped.
     Line(i32),
-    /// The integer `llFindNotecardTextSync` (5860-5878): the first line at or
+    /// The integer `llFindNotecardTextSync` (5860-5879): the first line at or
     /// after `from` holding `text`.
     FindLine {
         /// The text searched for.
@@ -1372,7 +1372,7 @@ pub enum NotecardQ376Read {
         /// The pin's `caseSensitive != 0`.
         case_sensitive: bool,
     },
-    /// The list `llFindNotecardTextSync` (10397-10432): the strided list of
+    /// The list `llFindNotecardTextSync` (10400-10428): the strided list of
     /// the matches of `pattern`, `start` matches passed over and `count`
     /// capped at 64.
     FindList {
@@ -1385,9 +1385,9 @@ pub enum NotecardQ376Read {
     },
     /// `osGetNotecardLine` (13971-13977): the line at `line`, uncapped.
     OsslLine(i32),
-    /// `osGetNotecard` (13981-13990): every line joined with a newline.
+    /// `osGetNotecard` (13980-13988): every line joined with a newline.
     OsslAll,
-    /// `osGetNumberOfNotecardLines` (13994-14000): the number of lines.
+    /// `osGetNumberOfNotecardLines` (13991-13997): the number of lines.
     OsslCount,
 }
 
