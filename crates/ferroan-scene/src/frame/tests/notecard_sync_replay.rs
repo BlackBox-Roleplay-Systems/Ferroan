@@ -1335,10 +1335,15 @@ fn the_count_s_timeout_shout_is_posted_before_the_event_it_answers() {
 /// nothing parks, no responder is needed and the inbox stays empty; the
 /// raised gate stance admits the three `os` reads where the shipped one
 /// would kill the script at the master switch. The says are the recording's
-/// own miss lines (`fixtures/script-oracle/notecard-sync.txt`, the miss rows
-/// of the five sections): the EOF, the -1, the NAK list's length of one
-/// (10406), the nil key, the two `ERROR!` strings (13975, 13984) and the -1
-/// count (13995), in the script's order.
+/// own miss values, read back out of `fixtures/script-oracle/notecard-sync.txt`
+/// at run time as this file's header requires and not written here: the EOF
+/// the `line-miss` section's miss answers, the -1 the `find-int` section's,
+/// the NAK list the `find-list` section's (10406), the nil key the `count`
+/// section's `miss-key=1` boolean stands for, and the two `ERROR!` strings
+/// (13975, 13984) and the -1 count (13995) the `os` section's misses answer,
+/// in the script's order. The list form's say renders its list the way the
+/// recording's own `nak` say renders it, so the comparison is over the pin's
+/// NAK text and not over a length the recording never held.
 #[test]
 fn every_one_of_the_seven_bindings_is_reachable_from_a_started_script() {
     let frame = Arc::new(notecard_frame(
@@ -1348,7 +1353,42 @@ fn every_one_of_the_seven_bindings_is_reachable_from_a_started_script() {
     let (thread, notes, tx) = Run::open(&frame);
     let mut run = Run::at(Arc::clone(&thread), notes, SYNC_FRAME_ITEM);
 
-    let source = "key gQ;\ndefault\n{\n    state_entry()\n    {\n        llSay(0, \"miss-line=\" + llGetNotecardLineSync(\"nope\", 0));\n        llSay(0, \"miss-int=\" + (string)llFindNotecardTextSync(\"nope\", \"a\", 0, 0));\n        llSay(0, \"miss-list=\" + (string)llGetListLength(llFindNotecardTextSync(\"nope\", \"a\", 0, 0, [])));\n        gQ = llFindNotecardTextCount(\"nope\", \"a\", []);\n        if (gQ == NULL_KEY) llSay(0, \"miss-key=null\");\n        else llSay(0, \"miss-key=set\");\n        llSay(0, \"miss-os-line=\" + osGetNotecardLine(\"nope\", 0));\n        llSay(0, \"miss-os-all=\" + osGetNotecard(\"nope\"));\n        llSay(0, \"miss-os-count=\" + (string)osGetNumberOfNotecardLines(\"nope\"));\n        llSay(0, \"done\");\n    }\n}\n";
+    // The witness's own source: one call of each of the seven, every name
+    // missing. The list form's answer is rendered by the same `items` helper
+    // the recording's `find-list` script uses, so what it says is a value the
+    // recording holds (its `nak` say) and not a length only the implementation
+    // under test would produce.
+    let source = r#"string items(list v)
+{
+    integer n = llGetListLength(v);
+    string s = "";
+    integer i;
+    for (i = 0; i < n; i++)
+    {
+        if (i > 0) s = s + ", ";
+        s = s + llList2String(v, i);
+    }
+    return s;
+}
+
+key gQ;
+default
+{
+    state_entry()
+    {
+        llSay(0, "miss-line=" + llGetNotecardLineSync("nope", 0));
+        llSay(0, "miss-int=" + (string)llFindNotecardTextSync("nope", "a", 0, 0));
+        llSay(0, "miss-list=" + items(llFindNotecardTextSync("nope", "[ab]", 0, 0, [])));
+        gQ = llFindNotecardTextCount("nope", "a", []);
+        if (gQ == NULL_KEY) llSay(0, "miss-key=null");
+        else llSay(0, "miss-key=set");
+        llSay(0, "miss-os-line=" + osGetNotecardLine("nope", 0));
+        llSay(0, "miss-os-all=" + osGetNotecard("nope"));
+        llSay(0, "miss-os-count=" + (string)osGetNumberOfNotecardLines("nope"));
+        llSay(0, "done");
+    }
+}
+"#;
 
     let outcome = run
         .start_hold(
@@ -1375,20 +1415,32 @@ fn every_one_of_the_seven_bindings_is_reachable_from_a_started_script() {
     run.assert_quiet();
 
     let said = run.says_on(0);
+    // Every expected say is this script's own label over a value the recording
+    // holds, read out of the fixture at run time: the EOF, the -1, the NAK
+    // list's text, the nil key the count section's boolean stands for, and the
+    // three the `os` misses answer. `done` is the script's own sentinel and
+    // the one say no value is read for.
     let wants = [
-        "miss-line=\n\n\n",
-        "miss-int=-1",
-        "miss-list=1",
-        "miss-key=null",
-        "miss-os-line=ERROR!",
-        "miss-os-all=ERROR!",
-        "miss-os-count=-1",
-        "done",
+        format!("miss-line={}", recorded("line-miss", "miss=")),
+        format!("miss-int={}", recorded_int("find-int", "miss=")),
+        format!("miss-list={}", recorded("find-list", "nak=")),
+        format!(
+            "miss-key={}",
+            if recorded("count", "miss-key=") == "1" {
+                "null"
+            } else {
+                "set"
+            }
+        ),
+        format!("miss-os-line={}", recorded("os", "os-miss-line=")),
+        format!("miss-os-all={}", recorded("os", "os-miss-all=")),
+        format!("miss-os-count={}", recorded_int("os", "os-miss-count=")),
+        "done".to_owned(),
     ];
+    let want_refs: Vec<&str> = wants.iter().map(String::as_str).collect();
     assert_eq!(
-        said.as_slice(),
-        wants.as_slice(),
-        "the says are not the recording's miss shapes in order"
+        said, want_refs,
+        "the says are not the recording's miss values in order"
     );
 
     let mut inbox = frame.notecard_inbox().expect("the inbox is there");
