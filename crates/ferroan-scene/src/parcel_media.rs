@@ -209,11 +209,17 @@ impl ParcelMediaUpdateArgs {
 /// (420) body, built from the eight arguments.
 ///
 /// The three text fields go through `Util.StringToBytes256` (13086, 13090 and
-/// 13091), which is `Utils.StringToBytes(str, 255)` (`Util.cs` 2880-2883) — the
-/// same cut [`crate::region_info::string_to_bytes`] makes and reports under
-/// [`PARCEL_MEDIA_TEXT`]. The empty text writes nothing at all, as the pin's
-/// does: `Utils.StringToBytes` answers an empty array for an empty or null
-/// string, and a `Variable 1` field of length 0 is what the packet carries.
+/// 13091), whose live overload is one line — `Utils.StringToBytes(str, 255)`
+/// (`Util.cs` 2880-2883) — the same cut
+/// [`crate::region_info::string_to_bytes`] makes and reports under
+/// [`PARCEL_MEDIA_TEXT`]. The name carries a second overload at 2866,
+/// `string` and `params object[]`, whose body would run `string.Format` first
+/// and throw on a brace; it sits inside a block comment at 2864-2870 and is
+/// not compiled, so this cut has no format step. docs/found/Q661.md records
+/// how easy that twin is to mistake for the live one. The empty text writes
+/// nothing at all, as the pin's does: `Utils.StringToBytes` answers an empty
+/// array for an empty or null string, and a `Variable 1` field of length 0 is
+/// what the packet carries.
 pub fn parcel_media_update(args: &ParcelMediaUpdateArgs) -> msgs::ParcelMediaUpdate {
     msgs::ParcelMediaUpdate {
         data_block: msgs::parcel_media_update::DataBlock {

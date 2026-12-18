@@ -56,6 +56,16 @@ and the expectation for each text field is **that package's own answer to the
 same input**, never a cut this program re-derives. `fixtures/alert-bytes`
 records the function over the same boundaries.
 
+The word *active* is load-bearing. `Util.cs` also declares
+`StringToBytes256(string str, params object[] args)` at 2866, whose body runs
+`string.Format` before the cut — and that overload sits inside a block comment
+at 2864–2870, so it is not in the compiled assembly and the span overload at
+2880 is the only candidate for the three `string` arguments at 13086, 13090
+and 13091. Had it been live, a media text carrying a brace would have thrown
+`FormatException` inside the pin's sender instead of reaching the packet, and
+this oracle would be recording the wrong behaviour. `docs/found/Q661.md`
+carries the measurement that settled which overload is live.
+
 ## What this oracle does not cover
 
 The recipient filter. `SendParcelMediaUpdate` sends to the one client it is
