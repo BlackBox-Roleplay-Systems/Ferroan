@@ -7551,11 +7551,7 @@ impl TerrainFrame {
     /// ([`Self::script_rez_place`]), which runs on this thread and calls the
     /// walk directly; this door is the same walk behind a request, for a caller
     /// outside the frame thread and for the row's replay.
-    pub fn post_object_rez(
-        &self,
-        part: Uuid,
-        root: Uuid,
-    ) -> Result<Pending<usize>, TerrainError> {
+    pub fn post_object_rez(&self, part: Uuid, root: Uuid) -> Result<Pending<usize>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::PostObjectRez { part, root, reply })?;
         Ok(answer)

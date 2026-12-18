@@ -306,7 +306,9 @@ fn objrez_recording() -> Vec<Section> {
             }
             "state" => {
                 let (tag, value) = two_words(key, rest, line);
-                current(&mut sections).states.push((tag.to_owned(), value.to_owned()));
+                current(&mut sections)
+                    .states
+                    .push((tag.to_owned(), value.to_owned()));
             }
             "queue" => {
                 let (tag, value) = two_words(key, rest, line);
@@ -835,7 +837,9 @@ fn replay_section(section: &Section) {
             section.queue_of(tag),
             Some(got.queue.len()),
             "the {} section's {tag} queue holds {:?} where the pin recorded {:?}",
-            section.name, got.queue, section.queue_of(tag)
+            section.name,
+            got.queue,
+            section.queue_of(tag)
         );
         // The two read the same fact from the session's other side, and both
         // are held: a session with a post still queued is on the run queue and
@@ -878,7 +882,13 @@ fn the_object_rez_recording_is_what_the_row_names() {
         .collect();
     assert_eq!(
         names,
-        ["posting", "no-handler", "two-scripts", "other-prim", "sibling"],
+        [
+            "posting",
+            "no-handler",
+            "two-scripts",
+            "other-prim",
+            "sibling"
+        ],
         "the recording's sections are not the row's five"
     );
 
@@ -894,7 +904,8 @@ fn the_object_rez_recording_is_what_the_row_names() {
             assert!(
                 cast.source_matches(),
                 "the {} section's {} source is not its input file",
-                section.name, cast.tag
+                section.name,
+                cast.tag
             );
             assets.push(cast.asset.to_string());
             items.push(cast.item.to_string());
@@ -903,13 +914,17 @@ fn the_object_rez_recording_is_what_the_row_names() {
                 section.state_of(&cast.tag),
                 Some("Waiting"),
                 "the {} section's {} is not waiting in the recording",
-                section.name, cast.tag
+                section.name,
+                cast.tag
             );
             assert_eq!(section.queue_of(&cast.tag), Some(0));
         }
         // The post names a prim the section holds, and the key is not nil.
         assert!(
-            section.casts.iter().any(|cast| cast.prim == section.posted_prim()),
+            section
+                .casts
+                .iter()
+                .any(|cast| cast.prim == section.posted_prim()),
             "the {} section posts to a prim it holds no script in",
             section.name
         );
@@ -954,7 +969,8 @@ fn the_object_rez_recording_is_what_the_row_names() {
                     .count(),
                 1,
                 "the {} section's {} has no argument line",
-                section.name, cast.tag
+                section.name,
+                cast.tag
             );
             assert_eq!(
                 section
@@ -964,7 +980,8 @@ fn the_object_rez_recording_is_what_the_row_names() {
                     .count(),
                 1,
                 "the {} section's {} has no detect line",
-                section.name, cast.tag
+                section.name,
+                cast.tag
             );
         }
         // The scripts the post did not name have no `OBJECT_REZ` line and no
@@ -991,7 +1008,8 @@ fn the_object_rez_recording_is_what_the_row_names() {
                 assert!(
                     !list.iter().any(|(tag, ..)| *tag == cast.tag),
                     "the {} section's {} is not the posted-to prim and has a {what} line",
-                    section.name, cast.tag
+                    section.name,
+                    cast.tag
                 );
             }
         }
@@ -1038,7 +1056,8 @@ fn the_object_rez_recording_is_what_the_row_names() {
             assert!(
                 !prims.contains(prim),
                 "the {} and {} sections share the part {prim}",
-                section.name, owner
+                section.name,
+                owner
             );
         }
     }
@@ -1048,7 +1067,12 @@ fn the_object_rez_recording_is_what_the_row_names() {
         .iter()
         .find(|section| section.name == "two-scripts")
         .expect("the two-scripts section");
-    assert_eq!(two.casts.len(), 3, "two-scripts holds {} scripts", two.casts.len());
+    assert_eq!(
+        two.casts.len(),
+        3,
+        "two-scripts holds {} scripts",
+        two.casts.len()
+    );
     assert!(
         two.casts.iter().all(|cast| cast.prim == two.posted_prim()),
         "two-scripts' three scripts are not all on the prim the post named"
@@ -1390,8 +1414,7 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
                 part_id: Uuid::from_u128(E2E_NEIGHBOUR),
                 asset_id: Uuid::from_u128(E2E_SECOND_ASSET),
             },
-            include_str!("../../../../../fixtures/script-oracle/object-rez-second.lsl")
-                .as_bytes(),
+            include_str!("../../../../../fixtures/script-oracle/object-rez-second.lsl").as_bytes(),
             true,
             neighbour_sink,
             shipped_layout(),
@@ -1422,7 +1445,9 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
             crate::inventory_rez::RezAsset::Data(e2e_recorded_asset("took-single")),
         )
         .expect("the frame is running");
-    let placed = pending.blocking_wait().expect("the worker answers the caller");
+    let placed = pending
+        .blocking_wait()
+        .expect("the worker answers the caller");
     assert!(placed.rezzed(), "the call rezzed nothing: {placed:?}");
     assert_eq!(placed.roots.len(), 1, "the one-part rez rezzed one group");
     let key = placed.roots[0];
@@ -1437,10 +1462,7 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
     let texts: Vec<String> = says
         .iter()
         .map(|say| {
-            assert_eq!(
-                say.channel, 0,
-                "the script said on a channel other than 0"
-            );
+            assert_eq!(say.channel, 0, "the script said on a channel other than 0");
             String::from_utf8_lossy(&say.message).to_string()
         })
         .collect();
@@ -1449,7 +1471,10 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
         3,
         "the three scripts did not each say their entry line: {texts:?}"
     );
-    let carrying: Vec<&String> = texts.iter().filter(|line| line.contains(&key_text)).collect();
+    let carrying: Vec<&String> = texts
+        .iter()
+        .filter(|line| line.contains(&key_text))
+        .collect();
     assert_eq!(
         carrying.len(),
         1,
