@@ -28204,6 +28204,7 @@ mod tests {
     mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;
+    mod teleports;
     mod text_replay;
     mod texture_animation_replay;
     mod time_replay;
