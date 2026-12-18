@@ -39,6 +39,9 @@
 // stack the declared signature gives them and carrying the LSL name across as
 // the closure's upvalue. build.rs scans this directory and generates the id,
 // the registration and the lane's table entry from the marker below, so no
-// shared file lists this binding.
+// shared file lists this binding. `args` is the scene alphabet's and `sss` is
+// the pin's `string address, string subject, string msg` (`builtins.txt` 75);
+// nothing generated reads it, so `tests/bindings_generated.rs` holds it against
+// the signature it names.
 
 // ferroan-binding id=37000 name=EMAIL args=sss result=void lsl=Email tables=ll,llcompat lane=async

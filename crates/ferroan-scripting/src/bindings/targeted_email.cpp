@@ -55,6 +55,15 @@
 // rule) and the body reads the arity off the wire. build.rs scans this
 // directory and generates the ids, the registration and the lane's table entry
 // from the two markers below, so no shared file lists this binding.
+//
+// `args` is the scene alphabet's, `s` text and `i` integer, so the three-argument
+// form's `iss` is the pin's `integer target, string subject, string msg`
+// (`builtins.txt` 502) and the four-argument one's `isss` is Phlox's `integer
+// target_type, string address, string subject, string message`
+// (`Defaults.cs` 4617-4622). Nothing generated reads them — a lane call has no
+// dispatch arm to check a count in — so they are documentation a test holds, and
+// `tests/bindings_generated.rs` reads each shipped marker's against the signature
+// it names rather than leaving it to be read as it was written.
 
-// ferroan-binding id=37001 name=TARGETED_EMAIL args=isi result=void lsl=TargetedEmail tables=ll,llcompat lane=service
-// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=isis result=void lsl=TargetedEmail tables=ll,llcompat lane=service
+// ferroan-binding id=37001 name=TARGETED_EMAIL args=iss result=void lsl=TargetedEmail tables=ll,llcompat lane=service
+// ferroan-binding id=37002 name=TARGETED_EMAIL4 args=isss result=void lsl=TargetedEmail tables=ll,llcompat lane=service
