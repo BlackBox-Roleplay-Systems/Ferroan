@@ -254,13 +254,28 @@ pub fn dotnet_single_parse(token: &str) -> Option<f32> {
     let mut rebuilt = String::with_capacity(body.len() + 4);
     let mut exp_digits = String::new();
     let mut exp_sign = 1i32;
+    let mut exp_signed = false;
     let mut in_exp = false;
     let mut saw_digit = false;
     for ch in body.chars() {
         if in_exp {
+            // .NET's exponent grammar is `[eE][+-]?[0-9]+`: **one** optional
+            // sign, then digits, then nothing. The first version of this arm took
+            // `'+' => {}` unconditionally and `'-'` whenever no exponent digit had
+            // been seen, so `1e++5`, `1e+-5`, `1e-+5` and `1e--5` all parsed here
+            // where `float.Parse(token, CultureInfo.InvariantCulture)` throws
+            // FormatException on each — a looser guess than the reference on
+            // malformed input, and the kind the row's own table exists to refuse.
+            // The guard is both clauses: `exp_digits.is_empty()` refuses a sign
+            // after the first digit (`1e5+`) and `!exp_signed` refuses a second
+            // sign (`1e++5`, `1e-+5`).
             match ch {
-                '+' => {}
-                '-' if exp_digits.is_empty() => exp_sign = -1,
+                '+' | '-' if !exp_signed && exp_digits.is_empty() => {
+                    exp_signed = true;
+                    if ch == '-' {
+                        exp_sign = -1;
+                    }
+                }
                 '0'..='9' => {
                     saw_digit = true;
                     exp_digits.push(ch);
@@ -670,6 +685,61 @@ mod tests {
                 ..
             } if coords[0].is_nan()
         ));
+    }
+
+    /// The exponent's grammar is `[eE][+-]?[0-9]+` and no more: one optional
+    /// sign, then digits, then nothing. The port's first exponent arm took `'+'`
+    /// unconditionally and `'-'` whenever no exponent digit had been seen, so
+    /// every one of the nine refusals below parsed here where `float.Parse(token,
+    /// CultureInfo.InvariantCulture)` throws — a looser guess than the reference on
+    /// malformed input, and the kind this row's own table exists to refuse. The
+    /// five acceptances are the grammar's whole accepted set and keep the port
+    /// from over-refusing.
+    #[test]
+    fn the_exponent_takes_one_optional_sign_and_no_second() {
+        for token in ["1e5", "1E5", "1e+5", "1e-5", "1e+05"] {
+            assert!(
+                dotnet_single_parse(token).is_some(),
+                "{token} is inside .NET's exponent grammar and must parse"
+            );
+        }
+        for token in [
+            "1e++5", "1e+-5", "1e-+5", "1e--5", "1e5+", "1e5-", "1e+5+5", "1e-5-5", "1e+",
+        ] {
+            assert_eq!(
+                dotnet_single_parse(token),
+                None,
+                "{token} carries a second sign or a sign after a digit, and .NET throws on it"
+            );
+        }
+    }
+
+    /// The two tokens .NET's invariant parser takes and this port refuses, which
+    /// `docs/decisions/D-Q448-dotnet-parse-leniency.md` records: a group
+    /// separator — the runtime reads it because the probe's own header line prints
+    /// `invariant separators decimal [.] group [,]` — and an exponent past an
+    /// `i32`. Both refusals answer the empty text the pin's null-asset branch and
+    /// its `catch` post, so the observable is the pin's own and the cost is the
+    /// position. Without these the decision rests on the probe's table alone, and
+    /// a change that made the port accept a comma or a huge exponent would leave
+    /// the suite green while reversing it.
+    #[test]
+    fn the_two_tokens_net_takes_and_this_port_refuses() {
+        for token in ["1,500", "1,5", "12,345,678.5", "1e999999999999"] {
+            assert_eq!(
+                dotnet_single_parse(token),
+                None,
+                "{token} is one of the two the decision entry records as refused"
+            );
+        }
+        // The whole walk malforms on a comma, and the answer is no text at all,
+        // which the frame posts as the empty string.
+        let comma = b"local_pos 1,500 2 3\n";
+        assert_eq!(parse_landmark_text(comma), LandmarkText::Malformed);
+        assert!(landmark_answer_text(&parse_landmark_text(comma), [0.0, 0.0, 0.0]).is_none());
+        let huge = b"local_pos 1e999999999999 2 3\n";
+        assert_eq!(parse_landmark_text(huge), LandmarkText::Malformed);
+        assert!(landmark_answer_text(&parse_landmark_text(huge), [0.0, 0.0, 0.0]).is_none());
     }
 
     /// `ulong.TryParse`'s edges: white and a `+` are allowed, a `-` is not,
