@@ -650,8 +650,10 @@ fn skip_comment(bytes: &[u8], start: usize) -> Option<usize> {
     Some(end + 3)
 }
 
-/// Elements in one trailing fragment. Pin9's reader has no depth cap.
-const MAX_TAIL_DEPTH: usize = 64;
+/// Elements in one trailing fragment. Pin9's reader has no depth cap. Both
+/// routes share the bound and report it under their own id, so a test on one
+/// route states the number the other refuses at.
+pub(crate) const MAX_TAIL_DEPTH: usize = 64;
 
 /// Inherited prefixes plus the declarations on this element. A child with no
 /// prefix declarations reuses its parent, so that child does not copy the

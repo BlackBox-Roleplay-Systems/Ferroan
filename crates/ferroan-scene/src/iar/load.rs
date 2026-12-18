@@ -1124,23 +1124,28 @@ mod tests {
     /// The per-class caps at their boundaries: a negative size is left for
     /// the read, which reports the pin's count text; a declaration exactly at
     /// the cap passes; one past it is refused under the id its row names.
-    /// `assets/` and any other path carry no class cap, so the generic
-    /// member cap stays their only bound.
+    /// The `assets/` members whose extension is not `_object.xml`, and any
+    /// other path, carry no class cap, so the generic member cap stays their
+    /// only bound.
     #[test]
     fn the_class_caps_refuse_past_their_cap_and_leave_the_rest() {
         let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
         assert!(class_limit("archive.xml", -1).is_ok());
         assert!(class_limit("inventory/a.xml", -1).is_ok());
+        assert!(class_limit(&object_member_path(), -1).is_ok());
         let control_cap = i32::try_from(MAX_CONTROL_BYTES).unwrap();
         let item_cap = i32::try_from(MAX_ITEM_BYTES).unwrap();
+        let object_cap = i32::try_from(MAX_OBJECT_BYTES).unwrap();
         assert!(class_limit("archive.xml", control_cap).is_ok());
         assert!(class_limit("inventory/a.xml", item_cap).is_ok());
+        assert!(class_limit(&object_member_path(), object_cap).is_ok());
         for (path, cap, id) in [
-            ("archive.xml", control_cap, ferroan_diag::IAR_CONTROL_BYTES),
-            ("inventory/a.xml", item_cap, ferroan_diag::IAR_ITEM_BYTES),
+            ("archive.xml".to_string(), control_cap, ferroan_diag::IAR_CONTROL_BYTES),
+            ("inventory/a.xml".to_string(), item_cap, ferroan_diag::IAR_ITEM_BYTES),
+            (object_member_path(), object_cap, ferroan_diag::IAR_OBJECT_BYTES),
         ] {
             let before = hits(id);
-            let error = class_limit(path, cap + 1).unwrap_err();
+            let error = class_limit(&path, cap + 1).unwrap_err();
             assert!(error.message.contains(id), "{path}: {}", error.message);
             assert_eq!(hits(id), before + 1, "{path}");
         }
@@ -1148,28 +1153,43 @@ mod tests {
         assert!(class_limit("userprofiles/x", i32::MAX).is_ok());
     }
 
+    /// The one `assets/` member this load gives a class cap of its own. The
+    /// extension comes from the constant the dispatch tests, so a table that
+    /// lost the key refuses every object member under the generic cap instead
+    /// and these assertions go red.
+    fn object_member_path() -> String {
+        format!("assets/44444444-4444-4444-8444-000000000001{OBJECT_EXTENSION}")
+    }
+
     /// The caps run inside the walk, before the body: a control member
-    /// declaring past `iar.control-bytes` and an `inventory/` member
-    /// declaring past `iar.item-bytes` each refuse the load under their own
-    /// id, with no body behind the declaration for the read to reach. A walk
-    /// that dropped the check would fail these on the short read's text
-    /// instead, or parse nothing and move on.
+    /// declaring past `iar.control-bytes`, an `inventory/` member declaring
+    /// past `iar.item-bytes` and an `_object.xml` member declaring past
+    /// `iar.object-bytes` each refuse the load under their own id, with no
+    /// body behind the declaration for the read to reach. A walk that dropped
+    /// the check would fail these on the short read's text instead, or parse
+    /// nothing and move on.
     #[test]
     fn the_walk_refuses_an_oversized_member_before_reading_it() {
         let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let user = test_user();
         let control_cap = i32::try_from(MAX_CONTROL_BYTES).unwrap();
         let item_cap = i32::try_from(MAX_ITEM_BYTES).unwrap();
+        let object_cap = i32::try_from(MAX_OBJECT_BYTES).unwrap();
         let cases = [
             (
-                "archive.xml",
+                "archive.xml".to_string(),
                 control_cap + 1,
                 ferroan_diag::IAR_CONTROL_BYTES,
             ),
             (
-                "inventory/Thing__33333333-4444-4555-8666-000000000001.xml",
+                "inventory/Thing__33333333-4444-4555-8666-000000000001.xml".to_string(),
                 item_cap + 1,
                 ferroan_diag::IAR_ITEM_BYTES,
+            ),
+            (
+                object_member_path(),
+                object_cap + 1,
+                ferroan_diag::IAR_OBJECT_BYTES,
             ),
         ];
         for (path, declared, id) in cases {
@@ -1178,7 +1198,7 @@ mod tests {
             let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
             let mut assets = RecordingAssets::new();
             let mut notices = Vec::new();
-            let block = header(path, octal_field(declared).as_bytes(), b'0');
+            let block = header(&path, octal_field(declared).as_bytes(), b'0');
             let archive = gzipped(&block);
             let before = hits(id);
             let error = execute(
@@ -1197,7 +1217,91 @@ mod tests {
                 inventory.calls.is_empty(),
                 "{path}: the refusal placed something"
             );
+            assert!(
+                assets.stores.is_empty(),
+                "{path}: the refusal stored something"
+            );
         }
+    }
+
+    /// The shared reader's depth bound reports under the route the IAR load
+    /// wires it with. A member whose tail nests one element past
+    /// `MAX_TAIL_DEPTH` is refused by the reader under `iar.xml-depth`, the
+    /// load counts the member as a failed restore and carries on, and nothing
+    /// is stored. A route wired to the OAR's would report `oar.xml-depth`
+    /// instead and the count below stays put, so this goes red.
+    #[test]
+    fn the_iar_route_reports_the_depth_cap_under_the_iar_id() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        let mut state = State::new(false, user.clone());
+        let mut inventory = RecordingInventory::new(&[root_of(&user)], Vec::new());
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut assets = RecordingAssets::new();
+        let mut notices = Vec::new();
+        let mut body = control_member();
+        body.extend(member(
+            "inventory/Thing__33333333-4444-4555-8666-000000000001.xml",
+            item_xml(user.id).as_bytes(),
+        ));
+        let mut xml = String::from("<SceneObjectGroup></SceneObjectGroup>");
+        for _ in 0..crate::oar::assets::MAX_TAIL_DEPTH + 1 {
+            xml.push_str("<a>");
+        }
+        for _ in 0..crate::oar::assets::MAX_TAIL_DEPTH + 1 {
+            xml.push_str("</a>");
+        }
+        body.extend(member(&object_member_path(), xml.as_bytes()));
+        let before = hits(ferroan_diag::IAR_XML_DEPTH);
+        let outcome = execute(
+            &gzipped(&body),
+            "",
+            &mut state,
+            &mut inventory,
+            &mut accounts,
+            &mut assets,
+            &mut notices,
+        )
+        .expect("a refused tail fails one member, not the load");
+        assert!(
+            matches!(outcome, ExecuteOutcome::Completed(count) if count == 1),
+            "{outcome:?}"
+        );
+        assert_eq!(hits(ferroan_diag::IAR_XML_DEPTH), before + 1);
+        assert!(assets.stores.is_empty(), "the refused member was stored");
+        let messages: Vec<&str> = notices.iter().map(|notice| notice.message.as_str()).collect();
+        assert!(
+            messages.contains(&"[SERIALIZER]: Deserialization of xml failed "),
+            "{messages:?}"
+        );
+        // The cut is the pin's `Util.LogFailedXML`: the length it quotes is the
+        // whole text's and the text it shows is the first `FAILED_XML_CHARS`
+        // of it plus the ellipsis, so a log line that quoted the shown length,
+        // or showed the whole text, goes red here.
+        let sanitized = crate::oar::assets::sanitized_object_text(&xml.as_bytes());
+        let shown: String = sanitized.chars().take(FAILED_XML_CHARS).collect();
+        let expected_failed = format!(
+            "[SERIALIZER]: Failed XML ({0} bytes) = {1}{2}",
+            sanitized.chars().count(),
+            shown,
+            FAILED_XML_ELLIPSIS
+        );
+        assert!(
+            messages.contains(&expected_failed.as_str()),
+            "{messages:?} wanted {expected_failed}"
+        );
+        assert!(
+            messages.iter().any(|message| {
+                message.starts_with(
+                    "[SERIALIZER]: Aborting load of object from asset 44444444-4444-4444-8444-000000000001",
+                ) && message.ends_with("as deserialization failed")
+            }),
+            "{messages:?}"
+        );
+        assert!(
+            !messages.iter().any(|message| message.starts_with("[COALESCED")),
+            "{messages:?}"
+        );
     }
 
     /// The link charge runs inside the walk: a load whose link text would
