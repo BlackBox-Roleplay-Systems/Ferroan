@@ -425,8 +425,14 @@ mod tests {
         }
     }
 
-    /// The depth limit sends a deep partition to heap sort: a pattern the C#
-    /// battery names (an anti-quicksort input) still answers the sorted order.
+    /// A pattern the C# battery names as an anti-quicksort input still answers
+    /// the sorted order. It does not reach the depth limit, so this test does not
+    /// pin the fallback: over it, over the length battery above and over the
+    /// 65,536-entry lookup table, `heap_sort` is entered zero times and the limit
+    /// is never exhausted. The fallback is reachable — the sibling port's
+    /// depth-exhausting input drives it here at the same 534 comparisons and
+    /// arrangement — but no test in this file reaches it; `docs/found/Q731.md`
+    /// records both measurements.
     #[test]
     fn a_six_hundred_element_pattern_answers_the_sorted_order() {
         // A long interleaved pattern: the recursion walks the partitions down
