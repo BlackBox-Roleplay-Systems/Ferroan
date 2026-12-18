@@ -534,7 +534,7 @@ pub const REGEX_TIMED_OUT: &str = "regex timed out";
 
 /// `<function>: invalid regular expression: <message>` — the shout
 /// `NotecardPattern` runs when `ScriptRegex.Create` throws
-/// (`LSLSystemAPI.cs` 10381-10388 at Pin10). `message` is the engine's own
+/// (`LSLSystemAPI.cs` 10383-10391 at Pin10). `message` is the engine's own
 /// text: the pin carries `ArgumentException.Message`, and D131's rows keep
 /// `ferroan-regex`'s `Invalid` message the same sentence, probed against
 /// .NET (docs/found/Q347.md).
@@ -550,7 +550,7 @@ pub fn pattern_timeout_body(function: &str) -> String {
     format!("{function}: {REGEX_TIMED_OUT}")
 }
 
-/// `NotecardPattern` (`LSLSystemAPI.cs` 10381-10388 at Pin10): build the
+/// `NotecardPattern` (`LSLSystemAPI.cs` 10383-10391 at Pin10): build the
 /// pattern the two find reads search with, before either reads a card.
 /// `Err(message)` is the engine's own text, which the caller shouts after
 /// `<function>: invalid regular expression: ` and answers its failure value
@@ -561,8 +561,13 @@ pub fn pattern_timeout_body(function: &str) -> String {
 /// shapes the pin builds — a pattern past `PATTERN_CHAR_LIMIT` and a balancing
 /// group, which `ferroan_regex` does not execute — and both come back here as
 /// a refusal the caller shouts the same way, the engine's text standing in for
-/// the message .NET would have carried. docs/found/Q376.md records the pair;
-/// no recording reads either, and neither changes an answer the pin gives.
+/// the message .NET would have carried. The shout's shape is the pin's and the
+/// answers part company after it: .NET has no pattern-length cap and it
+/// executes balancing groups, so for a pattern past `PATTERN_CHAR_LIMIT` or
+/// holding one the pin compiles, searches the card and answers its matches,
+/// where Ferroan refuses in the build and answers its failure value.
+/// docs/found/Q376.md records the pair, the reach of each shape and why the
+/// divergence is recorded and not reproduced; no recording reads either.
 pub fn notecard_pattern(pattern: &str) -> Result<(), String> {
     match ferroan_regex::prepare_match(pattern) {
         Ok(_) => Ok(()),
