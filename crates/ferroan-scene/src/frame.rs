@@ -95,19 +95,21 @@ use ferroan_scripting::scene_ids::{
     SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
     SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
     SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION,
-    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
-    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME,
+    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
+    SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE, SCENE_GET_ENV,
+    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
     SCENE_GET_INVENTORY_KEY, SCENE_GET_INVENTORY_NAME, SCENE_GET_INVENTORY_NUMBER,
     SCENE_GET_INVENTORY_PERM_MASK, SCENE_GET_INVENTORY_TYPE, SCENE_GET_LINK_GLTF_OVERRIDES,
     SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
-    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS,
-    SCENE_GET_LOCAL_ROT, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR,
-    SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT,
-    SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
+    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_NUMBER_OF_SIDES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_LOCAL_POS, SCENE_GET_LOCAL_ROT,
+    SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR,
+    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
     SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
     SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
     SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
@@ -124,16 +126,16 @@ use ferroan_scripting::scene_ids::{
     SCENE_OWNER_SAVE_APPEARANCE_HUDS, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT, SCENE_REMOTE_LOAD_SCRIPT_PIN,
     SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_ROT_LOOK_AT,
-    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
+    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT, SCENE_WATER,
     SCENE_WHISPER,
 };
@@ -11582,6 +11584,18 @@ fn may_wait_for(caller: ThreadId, script: Option<ThreadId>) -> bool {
     script.is_none_or(|thread| caller != thread)
 }
 
+/// What a script's colour or alpha call asks one part's texture entry to do
+/// (Q499): the pin's `SetColor` (`LSLSystemAPI.cs` 7254-7263 at Pin10
+/// 7dbaf74dd6, into `SceneObjectPart.SetFaceColorAlpha` with a null alpha) and
+/// its `SetAlpha` (7266-7299). The two link forms run the same pair over the
+/// parts their link number selects, one part at a time, as the pin's loops do.
+enum TextureRule {
+    /// `SetColor(part, colour, face)`.
+    Colour { colour: [f32; 3], face: i32 },
+    /// `SetAlpha(part, alpha, face)`.
+    Alpha { alpha: f32, face: i32 },
+}
+
 impl Scene {
     /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
     /// for one root agent after an `AgentUpdate`. A reset goes straight to
@@ -18561,8 +18575,8 @@ impl Scene {
         }
     }
 
-    /// One scene call a script made inline (Q432c): the frame's handler for
-    /// the id the binding names. The pin's body is the contract, cited per
+    /// One scene call a script made inline (Q432c, Q499): the frame's handler
+    /// for the id the binding names. The pin's body is the contract, cited per
     /// handler; the write runs through the stored scene's own change path —
     /// `apply_change`, the one the viewer's `ClientChangeObject` rides — so
     /// the change reaches the viewers with this frame's offer, in frame
@@ -18580,6 +18594,15 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_GET_COLOUR => self.scene_get_colour(call),
+            SCENE_SET_COLOUR => self.scene_set_colour(call),
+            SCENE_GET_ALPHA => self.scene_get_alpha(call),
+            SCENE_SET_ALPHA => self.scene_set_alpha(call),
+            SCENE_SET_LINK_COLOUR => self.scene_set_link_colour(call),
+            SCENE_SET_LINK_ALPHA => self.scene_set_link_alpha(call),
+            SCENE_GET_NUMBER_OF_SIDES => self.scene_get_number_of_sides(call),
+            SCENE_GET_LINK_NUMBER_OF_SIDES => self.scene_get_link_number_of_sides(call),
+
             SCENE_LOOK_AT => self.scene_look_at(call),
             SCENE_STOP_LOOK_AT => self.scene_stop_look_at(call),
             SCENE_ROT_LOOK_AT => self.scene_rot_look_at(call),
@@ -19232,6 +19255,236 @@ impl Scene {
         self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The colour and alpha calls of the G12.5 row (Q499) ───────────────────
+    //
+    // The pin's bodies are cited per handler. Every one of them reads or
+    // writes the part the script belongs to, resolved here against the stored
+    // scene as `scene_get_scale` resolves it, and the gone part answers what
+    // the pin's null host answers: a zero colour, a zero alpha, a zero side
+    // count, and nothing at all for a write.
+
+    /// `llGetColor` (Q499): `ColorOf(m_host, face)` (`LSLSystemAPI.cs` 9485 at
+    /// Pin10 7dbaf74dd6, the helper at 9488-9513). A gone part and a part with
+    /// no texture entry answer <0, 0, 0> as the pin's null part and null entry
+    /// do; ALL_SIDES averages every face's RGB over the side count in float
+    /// accumulation order and answers zero when the count is not positive; a
+    /// face inside [0, sides) answers that face; any other face answers zero.
+    fn scene_get_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Vector([0.0, 0.0, 0.0]));
+        };
+        let Some(face) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its face is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llGetColor arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Vector(crate::prim_appearance::colour_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetAlpha` (Q499): `GetAlpha(m_host, face)` (`LSLSystemAPI.cs` 9520 at
+    /// Pin10 7dbaf74dd6, the helper at 7306-7321). A gone part and a part with
+    /// no texture entry answer 0; ALL_SIDES sums every face's alpha in a
+    /// `double` and casts the sum once, which is the form the pin's comment
+    /// gives scripts to compare with `llGetNumberOfSides`; a face inside
+    /// [0, sides) answers that face's alpha; any other face answers 0.
+    fn scene_get_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some((sides, entry)) = self.objects.part_texture(local_id) else {
+            return SceneAnswer::Value(SceneValue::Float(0.0));
+        };
+        let Some(face) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetAlpha arrived without its face".into());
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::prim_appearance::alpha_of(
+            &entry, sides, *face,
+        )))
+    }
+
+    /// `llGetNumberOfSides` (Q499): `m_host?.GetNumberOfSides() ?? 0`
+    /// (`LSLSystemAPI.cs` 1849 at Pin10 7dbaf74dd6, the body at
+    /// `SceneObjectPart.cs` 4031-4174). A gone part answers 0, as the pin's
+    /// null host does; otherwise the count the part's own shape gives through
+    /// [`crate::prim_appearance::number_of_sides`], the port of that body.
+    fn scene_get_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(sides) = self.objects.part_sides(local_id) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llGetLinkNumberOfSides` (Q499): `LSLSystemAPI.cs` 9468-9476 at Pin10
+    /// 7dbaf74dd6 — 0 for a null host, and otherwise the sum of
+    /// `GetNumberOfSides` over every part `GetLinkParts` (7050-7080) selects,
+    /// the comment there being Halcyon's "the sides of every prim the link
+    /// number selects". A link number past the group's part count selects
+    /// nothing and so answers 0. The sum is saturating: every part contributes
+    /// at most nine and the group is bounded by the region's object cap —
+    /// `region.objects`, the hard 100,000-prim cap of
+    /// `docs/limits/region.objects.md`, recorded under D42 and enforced in
+    /// `objects.rs` and `stored_scene.rs` — so nine times the cap is 900,000,
+    /// far below `i32::MAX`, and the pin's wrapping `+=` cannot be reached.
+    fn scene_get_link_number_of_sides(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Int(0));
+        };
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetLinkNumberOfSides arrived without its link".into());
+        };
+        let parts = self.objects.link_parts(local_id, *link);
+        let mut sides = 0i32;
+        for part in parts {
+            if let Some(count) = self.objects.part_sides(part) {
+                sides = sides.saturating_add(count);
+            }
+        }
+        SceneAnswer::Value(SceneValue::Int(sides))
+    }
+
+    /// `llSetColor` (Q499): `SetColor(m_host, color, face)`
+    /// (`LSLSystemAPI.cs` 9480-9483 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(colour), Some(face)) = (
+            call.args.vectors.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetColor arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Colour { colour, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetAlpha` (Q499): `SetAlpha(m_host, alpha, face)`
+    /// (`LSLSystemAPI.cs` 9515-9518 at Pin10 7dbaf74dd6). A gone part is the
+    /// pin's null host and writes nothing.
+    fn scene_set_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        let (Some(alpha), Some(face)) = (
+            call.args.floats.first().copied(),
+            call.args.ints.first().copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetAlpha arrived without its arguments".into());
+        };
+        self.scene_write_texture(local_id, &TextureRule::Alpha { alpha, face });
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkColor` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetColor(part, color, face)` for each (`LSLSystemAPI.cs`
+    /// 9634-9638 at Pin10 7dbaf74dd6). A gone part selects nothing, as the
+    /// pin's null host does, and a link number past the group's part count
+    /// selects nothing too: the loop runs over no part and changes nothing.
+    fn scene_set_link_colour(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(colour), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.vectors.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkColor arrived without its arguments".into());
+        };
+        let rule = TextureRule::Colour { colour, face };
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &rule);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkAlpha` (Q499): the loop over `GetLinkParts(linknumber)`
+    /// calling `SetAlpha(part, alpha, face)` for each (`LSLSystemAPI.cs`
+    /// 9628-9632 at Pin10 7dbaf74dd6), with the same two empty selections.
+    fn scene_set_link_alpha(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let (Some(link), Some(alpha), Some(face)) = (
+            call.args.ints.first().copied(),
+            call.args.floats.first().copied(),
+            call.args.ints.get(1).copied(),
+        ) else {
+            return SceneAnswer::Failed("llSetLinkAlpha arrived without its arguments".into());
+        };
+        let rule = TextureRule::Alpha { alpha, face };
+        for part in self.objects.link_parts(local_id, link) {
+            self.scene_write_texture(part, &rule);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// One part's colour or alpha write (Q499): read the part's stored texture
+    /// entry, run the pin's rule over it, and store the result through the
+    /// scene's own appearance write, which revises the part's viewer update and
+    /// stamps the persistence window as a viewer's texture edit does. The pin's
+    /// `SetColor` then calls `SendFullUpdateToAllClients` (`LSLSystemAPI.cs`
+    /// 7262) and its `SetAlpha` leaves the entry's dirty flags to
+    /// `UpdateTextureEntry` (`SceneObjectPart.cs` 5390-5413);
+    /// [`crate::prim_appearance::update_texture`]'s effect says which update a
+    /// changed entry produces, and the frame offers it here, so the viewers see
+    /// the change with this frame's offer, in frame order (D39).
+    ///
+    /// The pin makes that send unconditional, so it runs for a colour the face
+    /// already holds and for a face outside `[0, sides)` that left the entry
+    /// untouched too, while the offer below waits for a stored change. The
+    /// alpha form agrees with the pin: `SetAlpha` sends nothing either, and
+    /// `UpdateTextureEntry` returns on a clean entry (`SceneObjectPart.cs`
+    /// 5394-5395). `docs/found/Q499.md` records the divergence and why this
+    /// row does not reproduce it.
+    ///
+    /// The offer half is the viewer-edit path's own shape, `apply_appearance`
+    /// under `if effect.full`. The recording's replay builds its frame with no
+    /// viewer, so what those tests prove is the stored entry and the say lines
+    /// and not the update a viewer receives;
+    /// `a_colour_write_offers_the_viewer_and_a_write_that_stores_nothing_does_not`
+    /// in this file's `colour_replay` module is the one that logs a viewer in
+    /// and reads the feed, and killing this call reddens that test and no other
+    /// in the crate. `D-Q499-colour-write-offers-on-change` records what the
+    /// pin sends on a write that stores nothing and why this row does not
+    /// reproduce it.
+    fn scene_write_texture(&self, local_id: u32, rule: &TextureRule) {
+        let Some((sides, mut entry)) = self.objects.part_texture(local_id) else {
+            // The part is gone or hidden: as the pin's null part, nothing runs.
+            return;
+        };
+        match rule {
+            TextureRule::Colour { colour, face } => {
+                crate::prim_appearance::set_face_colour(&mut entry, sides, *face, *colour);
+            }
+            TextureRule::Alpha { alpha, face } => {
+                crate::prim_appearance::set_face_alpha(&mut entry, sides, *face, *alpha);
+            }
+        }
+        let effect = self.objects.apply_appearance(
+            local_id,
+            &crate::AppearanceEdit::Texture {
+                local_id,
+                bytes: entry.to_bytes(),
+            },
+        );
+        if effect.full {
+            self.offer_appearance(local_id, effect.anim);
+        }
     }
 
     /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
@@ -23166,48 +23419,73 @@ impl Scene {
     // changed handler and no delay — and docs/found/Q505.md records each.
 
     /// `GetLinkParts` (`LSLSystemAPI.cs` 7050-7080): the prims a link number
-    /// names, in `LinkNum` order. The host is the script's own part; a link
-    /// that names several prims, one past the last prim, or a gone host names
-    /// none.
+    /// names. The host is the script's own part; a link that names several
+    /// prims, one past the last prim, or a gone host names none. The pin keeps
+    /// two orders apart and so does this: the three set-shaped cases walk
+    /// `group.Parts.OrderBy(p => p.LinkNum)` (7057, 7060 and 7063) and sort,
+    /// while the numeric branch's `GetLinkNumPart` reads `m_parts.GetArray()` —
+    /// the group's storage order, `MapAndArray.cs` 168-179 — for both its
+    /// position check and its scan (`SceneObjectGroup.cs` 4201-4213).
+    /// [`StoredScene::link_parts`] resolves the same function over local ids and
+    /// reads the same two orders, so the two name the same part.
     fn get_link_parts(&self, owner_local: u32, link: i32) -> Vec<ObjectPart> {
         let Some(root_id) = self.objects.root_local(owner_local) else {
             return Vec::new();
         };
         // `group.Parts`: the live group walk, root first, as the pin's group
         // method sees it (Q71). A hidden member fails the view, as a gone part
-        // does.
-        let Some(mut all) = self.live_group_parts(root_id) else {
+        // does. The list is `StoredScene::group_local_ids`, which answers the
+        // store-facing group's own array for a group admitted from storage and
+        // `PartsInLinkOrder` for a runtime linkset; either way it is the same
+        // list [`StoredScene::link_parts`] reads, so the two resolvers of
+        // `GetLinkParts` cannot name different parts, and the sort the three
+        // set-shaped cases apply is the pin's and not this list's.
+        let Some(stored) = self.live_group_parts(root_id) else {
             return Vec::new();
         };
-        // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is admission
-        // order, and the sort is the pin's for a group whose numbers do not
-        // follow its order.
-        all.sort_by_key(|part| part.link_num);
         match link {
-            LINK_SET => all,
-            LINK_ALL_OTHERS => all
-                .into_iter()
-                .filter(|p| p.local_id != owner_local)
-                .collect(),
-            LINK_ALL_CHILDREN => all.into_iter().filter(|p| p.local_id != root_id).collect(),
-            LINK_THIS => all
+            LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN => {
+                // `group.Parts.OrderBy(p => p.LinkNum)`; the store order is
+                // admission order, and the sort is the pin's for a group whose
+                // numbers do not follow its order.
+                let mut all = stored;
+                all.sort_by_key(|part| part.link_num);
+                match link {
+                    LINK_SET => all,
+                    LINK_ALL_OTHERS => all
+                        .into_iter()
+                        .filter(|p| p.local_id != owner_local)
+                        .collect(),
+                    LINK_ALL_CHILDREN => {
+                        all.into_iter().filter(|p| p.local_id != root_id).collect()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            LINK_THIS => stored
                 .into_iter()
                 .filter(|p| p.local_id == owner_local)
                 .collect(),
-            0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
-            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
+            0 | LINK_ROOT => stored
+                .into_iter()
+                .filter(|p| p.local_id == root_id)
+                .collect(),
+            n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= stored.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n. The pin's
-                // position check reads the raw parts array
-                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
-                // sorted one; where the link numbers are unique the
-                // by-number scan under either position answers the one part
-                // the number names, and the two converge.
+                // number matches, else the one whose number is n. Both of the
+                // pin's reads are unsorted — the position check
+                // `parts[linknum - 1]` at `SceneObjectGroup.cs` 4201-4207 and
+                // the scan under it at 4209-4213 — so both read `stored`, and
+                // where two parts share a link number this answers the same
+                // part [`StoredScene::link_parts`] does, which reads the same
+                // list. Sorting first would answer a different one, and that is
+                // how the two resolvers disagreed before this row read one order
+                // in both.
                 let at = (n - 1) as usize;
-                let found = if all[at].link_num == n {
-                    Some(all[at].clone())
+                let found = if stored[at].link_num == n {
+                    Some(stored[at].clone())
                 } else {
-                    all.iter().find(|p| p.link_num == n).cloned()
+                    stored.iter().find(|p| p.link_num == n).cloned()
                 };
                 found.into_iter().collect()
             }
@@ -28345,6 +28623,8 @@ mod tests {
     mod animation_replay;
     mod cache_states;
     mod changed_replay;
+    mod colour_replay;
+
     mod creation_replay;
     mod detected_pose_replay;
     mod dynamic_texture_bounds;
