@@ -23466,7 +23466,7 @@ impl Scene {
     /// reports.
     ///
     /// The pin's owed-id registry (`m_PendingDataserver`, 843, whose
-    /// `TryRemove` at 19543 drops a reply asked for before a reset, state
+    /// `TryRemove` at 19544 drops a reply asked for before a reset, state
     /// change or unload) has no Ferroan counterpart yet, and
     /// `docs/found/Q448.md` records it.
     fn scene_request_inventory_data(&self, call: &SceneCall) -> SceneAnswer {
