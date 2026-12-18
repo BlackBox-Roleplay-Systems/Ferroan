@@ -65,7 +65,7 @@ boundary ok (66 values, scientific below -4 and above 8)
 all ok
 ```
 
-64 checks, 63 `ok` lines plus the boundary sweep, `all ok`, exit 0.
+62 measured rows plus the boundary sweep — 63 `ok` lines — `all ok`, exit 0.
 
 ## Mutation check
 
