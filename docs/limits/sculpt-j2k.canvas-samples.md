@@ -1,0 +1,5 @@
+# `sculpt-j2k.canvas-samples`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `sculpt-j2k.canvas-samples` | 16,777,216 samples (4096x4096) | `xtask/src/sculpt_j2k.rs` | hard | no | No C# counterpart: the pin hands a sculpt codestream's bytes to CoreJ2K with no ceiling on the canvas they declare. `cargo xtask sculpt-j2k` builds `pnj2k`'s limits from the same probe that reports the declared geometry, so that limit refuses nothing on its own; this ceiling is checked against the probe before the parse allocates, and the decoded plane is the canvas by three or four components, so it bounds the allocation at 64 MiB — the same figure as `sculpt-j2k.codestream-bytes`. The row's largest stream is 512x512, 262,144 samples, and a sculpt map is 64x64, so the ceiling is far above anything the command measures. |

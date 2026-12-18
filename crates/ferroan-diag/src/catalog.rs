@@ -1102,3 +1102,16 @@ pub const SCULPT_J2K_CODESTREAM_BYTES: &str = "sculpt-j2k.codestream-bytes";
 /// fails the run instead of silently narrowing the record it commits. No C#
 /// counterpart: the pin decodes whatever the asset set holds.
 pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
+
+/// The largest canvas one codestream may declare, in samples
+/// (`sculpt-j2k.canvas-samples`, Q140). `cargo xtask sculpt-j2k` builds
+/// `pnj2k`'s limits from the same probe that reports the declared geometry, so
+/// that limit refuses nothing on its own and the declared size bounds no
+/// allocation at all: a stream declaring a large canvas inside the 64 MiB
+/// compressed ceiling would drive the decoder to allocate far more than the
+/// ceiling suggests. This ceiling is checked against the probe before the parse
+/// allocates, and the decoded plane is the canvas by three or four components,
+/// so 16,777,216 samples bounds the allocation at 64 MiB. The row's largest
+/// stream is 512x512 and a sculpt map is 64x64. No C# counterpart: the pin hands
+/// the bytes to CoreJ2K with no ceiling on what they declare.
+pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";

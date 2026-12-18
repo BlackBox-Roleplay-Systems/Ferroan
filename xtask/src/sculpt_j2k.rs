@@ -27,16 +27,20 @@
 //! Every size that comes from outside is bounded before it is read or decoded:
 //! a codestream's length is checked against [`MAX_CODESTREAM_BYTES`] before the
 //! file is read, the stock directory's entry count against [`MAX_STOCK_FILES`],
-//! the oracle's hex plane against the geometry the codestream itself declares,
-//! and `pnj2k`'s allocation against [`pnj2k::Limits`] built from the probed
-//! width, height and area before a pixel exists. The first two refuse, so both
-//! carry a limit id and report the hit through `ferroan_diag`:
-//! [`ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES`] and
-//! [`ferroan_diag::SCULPT_J2K_STOCK_FILES`], each holding its own file under
-//! `docs/limits/`. The hex plane's length is not a capacity but a correctness
-//! check — the plane has to be exactly what the codestream itself declares —
-//! and `pnj2k::Limits` is the decoder's own probe-then-limit shape, the one
-//! `crates/ferroan-modules/src/draw/codestream.rs` already uses for it.
+//! the canvas the codestream declares against [`MAX_CANVAS_SAMPLES`] before the
+//! parse allocates, the oracle's hex plane against the geometry the codestream
+//! itself declares, and `pnj2k`'s allocation against [`pnj2k::Limits`] built
+//! from the probed width, height and area. The three refusals carry a limit id
+//! each and report the hit through `ferroan_diag`:
+//! [`ferroan_diag::SCULPT_J2K_CODESTREAM_BYTES`],
+//! [`ferroan_diag::SCULPT_J2K_STOCK_FILES`] and
+//! [`ferroan_diag::SCULPT_J2K_CANVAS_SAMPLES`], each holding its own file under
+//! `docs/limits/`. `pnj2k::Limits` is built from the same probe as the canvas
+//! check, so on its own it refuses nothing; the ceiling over the declaration is
+//! what bounds the allocation, and the probe-then-limit shape is the one
+//! `crates/ferroan-modules/src/draw/codestream.rs` already uses for this
+//! decoder. The hex plane's length is not a capacity but a correctness check —
+//! the plane has to be exactly what the codestream itself declares.
 //!
 //! It is not part of `cargo xtask check`, and the Linux live workflow does not
 //! run it: the check job has no .NET SDK, and the command needs one plus the
@@ -74,6 +78,17 @@ const MAX_CODESTREAM_BYTES: u64 = 64 * 1024 * 1024;
 /// under [`ferroan_diag::SCULPT_J2K_STOCK_FILES`]. The pin ships 51; the
 /// ceiling is a refusal on a directory that grew, not a target.
 const MAX_STOCK_FILES: usize = 512;
+
+/// The largest canvas one codestream may declare, in samples, checked against
+/// the probe before the parse allocates and reported under
+/// [`ferroan_diag::SCULPT_J2K_CANVAS_SAMPLES`]. The decoded plane is this many
+/// samples by three or four components, so the ceiling bounds the allocation at
+/// 64 MiB — the same figure as the compressed ceiling above. The row's largest
+/// stream is 512x512, 262,144 samples, and a sculpt map is 64x64, so the
+/// ceiling refuses a declaration that grew or was never an image rather than a
+/// stream anyone ships. A per-side ceiling adds nothing once the area is
+/// bounded: a 1x16,777,216 declaration allocates what 4096x4096 does.
+const MAX_CANVAS_SAMPLES: u64 = 4096 * 4096;
 
 /// The tolerance D-Q140 records for a lossy stream: no decoded sample may
 /// differ from CoreJ2K's by more than this. A lossless stream allows no
@@ -422,9 +437,13 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         return Err(format!("{name}: {components} components, not 3 or 4"));
     }
 
-    // The declared geometry bounds every allocation before a pixel exists, the
-    // shape `crates/ferroan-modules/src/draw/codestream.rs` uses for this crate.
-    let area = u64::from(info.width) * u64::from(info.height);
+    let area = canvas(info.width, info.height, name)?;
+
+    // The declared geometry bounds the allocation only once a ceiling sits over
+    // the declaration itself: `pnj2k::Limits` is built from the same probe, so
+    // on its own it refuses nothing. The shape is the one
+    // `crates/ferroan-modules/src/draw/codestream.rs` uses for this crate, with
+    // the ceiling the probe cannot supply.
     let limits = pnj2k::Limits::default()
         .max_width(info.width)
         .max_height(info.height)
@@ -494,16 +513,7 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         }
     }
 
-    let verdict = if diffs == 0 {
-        VERDICT_EXACT
-    } else if info.reversible {
-        // A lossless stream is exact or it fails; no tolerance reaches it.
-        VERDICT_FAILS
-    } else if max_abs_delta <= TOLERANCE {
-        VERDICT_TOLERATED
-    } else {
-        VERDICT_FAILS
-    };
+    let verdict = rule_verdict(diffs, info.reversible, max_abs_delta);
 
     let histogram = if hist.is_empty() {
         "-".to_owned()
@@ -550,6 +560,25 @@ fn compare(set: &'static str, name: &str, bytes: &[u8], plane_path: &Path) -> Re
         first_diff,
         verdict: verdict.to_owned(),
     })
+}
+
+/// D-Q140's rule as a function of the measurement, and pure so the rule the row
+/// closes on is tested where the test suite runs. `cargo xtask sculpt-j2k
+/// verify` needs the .NET SDK and the pinned checkout and is not part of
+/// `cargo xtask check`, so without this the rule would have no witness in CI:
+/// raising [`TOLERANCE`], or reading a lossless stream as lossy, would leave
+/// `cargo test` green while every recorded verdict changed.
+fn rule_verdict(diffs: usize, lossless: bool, max_abs_delta: i64) -> &'static str {
+    if diffs == 0 {
+        VERDICT_EXACT
+    } else if lossless {
+        // A lossless stream is exact or it fails; no tolerance reaches it.
+        VERDICT_FAILS
+    } else if max_abs_delta <= TOLERANCE {
+        VERDICT_TOLERATED
+    } else {
+        VERDICT_FAILS
+    }
 }
 
 /// The repository's standard 64x64 sculpt pattern, as
@@ -671,6 +700,31 @@ fn codestream_bytes(path: &Path, limit: u64) -> Result<u64, String> {
         ));
     }
     Ok(len)
+}
+
+/// The canvas one codestream declares, against its ceiling, before the parse
+/// allocates. `pnj2k::Limits` is built from the same probe, so without this the
+/// declared size would bound nothing: a stream declaring a large canvas inside
+/// the compressed ceiling would drive the decoder to allocate far more than that
+/// ceiling suggests, before any sample was compared and long before
+/// `read_plane` could hold the geometry to the oracle's.
+fn canvas(width: u32, height: u32, name: &str) -> Result<u64, String> {
+    // Both operands are u32, so the product fits a u64 and cannot overflow.
+    let area = u64::from(width) * u64::from(height);
+    if area > MAX_CANVAS_SAMPLES {
+        ferroan_diag::refuse(
+            ferroan_diag::SCULPT_J2K_CANVAS_SAMPLES,
+            ferroan_diag::Kind::Hard,
+            MAX_CANVAS_SAMPLES,
+            area,
+            TOOL,
+        );
+        return Err(format!(
+            "{name}: the codestream declares {width}x{height}, {area} samples, over the {MAX_CANVAS_SAMPLES} a plane may declare ({})",
+            ferroan_diag::SCULPT_J2K_CANVAS_SAMPLES
+        ));
+    }
+    Ok(area)
 }
 
 fn file_stem(path: &Path) -> Result<String, String> {
@@ -1006,5 +1060,90 @@ mod tests {
         let error = stock_dir(dir.path()).unwrap_err();
         assert!(error.contains(ferroan_diag::SCULPT_J2K_STOCK_FILES));
         assert!(error.contains(&(MAX_STOCK_FILES + 1).to_string()));
+    }
+
+    /// A declared canvas past the ceiling is refused before the parse allocates,
+    /// and the refusal names the id the hit is reported under. `pnj2k::Limits` is
+    /// built from the same probe that reports the geometry, so this ceiling is
+    /// what bounds the decoded allocation; the boundary is the ceiling itself,
+    /// which is allowed, and one sample past it, which is not.
+    #[test]
+    fn a_canvas_over_the_ceiling_is_refused() {
+        let error = canvas(65535, 65535, "big.j2c").unwrap_err();
+        assert!(error.contains(ferroan_diag::SCULPT_J2K_CANVAS_SAMPLES));
+        assert!(error.contains("65535x65535"));
+        assert!(canvas(4096, 4097, "over.j2c").is_err());
+        // The row's largest stream, and the largest square the ceiling allows.
+        assert_eq!(canvas(512, 512, "kelp.j2c").unwrap(), 262_144);
+        assert_eq!(canvas(4096, 4096, "edge.j2c").unwrap(), MAX_CANVAS_SAMPLES);
+    }
+
+    /// D-Q140's rule at the three boundaries the closure turns on. The counts are
+    /// the recorded set's own — the lossless preset's 0, `ForBalanced`'s 1223,
+    /// `ForHighQuality`'s 1582 and the stock set's 905 — so the rule is tested
+    /// against the measurement the fixture commits and not against a made-up one.
+    /// Raising [`TOLERANCE`] reddens the delta-2 cases and inverting the lossless
+    /// class reddens the one-differing-sample case, which is the pair of changes
+    /// `cargo xtask sculpt-j2k verify` cannot show, because it needs the .NET SDK
+    /// and the pin and is not part of `cargo xtask check`.
+    #[test]
+    fn the_rule_is_exact_lossless_and_one_sample_lossy() {
+        // Exact: zero differing samples, on either class.
+        assert_eq!(rule_verdict(0, true, 0), VERDICT_EXACT);
+        assert_eq!(rule_verdict(0, false, 0), VERDICT_EXACT);
+        // A lossless stream is exact or it fails, however small the difference.
+        assert_eq!(rule_verdict(1, true, 1), VERDICT_FAILS);
+        assert_eq!(rule_verdict(1223, true, 1), VERDICT_FAILS);
+        // A lossy stream passes at plus or minus one.
+        assert_eq!(rule_verdict(1223, false, 1), VERDICT_TOLERATED);
+        assert_eq!(rule_verdict(1582, false, 1), VERDICT_TOLERATED);
+        assert_eq!(rule_verdict(905, false, 1), VERDICT_TOLERATED);
+        // And fails one sample past the tolerance.
+        assert_eq!(rule_verdict(1, false, 2), VERDICT_FAILS);
+        assert_eq!(rule_verdict(905, false, 2), VERDICT_FAILS);
+    }
+
+    /// `drop_alpha` keeps three of every four samples for a four-component plane
+    /// and leaves a three-component one alone, which is what makes the two sides'
+    /// planes comparable at all: the geometry checks refuse a plane that is short
+    /// before it reaches this, so every input holds a whole number of pixels.
+    #[test]
+    fn drop_alpha_keeps_three_of_four_or_leaves_three_alone() {
+        let rgba = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(drop_alpha(&rgba, 4), vec![1, 2, 3, 5, 6, 7]);
+        assert_eq!(drop_alpha(&rgba, 3), rgba.to_vec());
+    }
+
+    /// The oracle's hex plane is read bounded by the geometry the codestream
+    /// declares: the right length is accepted, and a short plane, an over-long
+    /// file and a non-hex digit are each refused, so none of the three can reach a
+    /// comparison as a silently shorter or wrong plane.
+    #[test]
+    fn read_plane_refuses_everything_but_the_declared_geometry() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-sculpt-j2k-plane");
+        let path = dir.path().join("plane.rgba.hex");
+        // 2x1 RGBA: eight samples, sixteen hex characters.
+        std::fs::write(&path, "00ff804011223344").unwrap();
+        assert_eq!(
+            read_plane(&path, 2, 1).unwrap(),
+            vec![0x00, 0xff, 0x80, 0x40, 0x11, 0x22, 0x33, 0x44]
+        );
+        // Short by one character.
+        std::fs::write(&path, "00ff80401122334").unwrap();
+        assert!(
+            read_plane(&path, 2, 1)
+                .unwrap_err()
+                .contains("15 hex characters")
+        );
+        // Over long: the file-size check refuses before the text is read.
+        std::fs::write(&path, "00ff80401122334455").unwrap();
+        assert!(read_plane(&path, 2, 1).unwrap_err().contains("over the 17"));
+        // A non-hex digit, at the right length.
+        std::fs::write(&path, "00ff80401122334z").unwrap();
+        assert!(
+            read_plane(&path, 2, 1)
+                .unwrap_err()
+                .contains("is not a hex digit")
+        );
     }
 }
