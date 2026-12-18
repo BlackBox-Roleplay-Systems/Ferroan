@@ -109,7 +109,7 @@ use ferroan_protocol::msgs::{
     ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
     ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
     ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
-    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDwellRequest,
+    ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDivide, ParcelDwellRequest,
     ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
@@ -497,6 +497,15 @@ pub enum SceneCall {
     /// nothing. The general id check already covered the agent and the
     /// session, and the pin's handler makes no second check.
     ParcelDwellRequest { local_id: i32 },
+    /// `ParcelDivide` (Q649). The selection's four bounds as whole metres, the
+    /// way `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds them.
+    /// One post, no answer: the pin sends nothing back on a refusal.
+    ParcelDivide {
+        west: i32,
+        south: i32,
+        east: i32,
+        north: i32,
+    },
     /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
     /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
     /// general id check already covered the agent and the session, and the
@@ -1669,6 +1678,21 @@ impl State {
                     }
                     encode_payload(&stamped)?
                 }
+                // `SendParcelMediaUpdate` (Q661) writes the packet with
+                // `OutPacket` on the `Task` category
+                // (`LLClientView.cs` 13096), and the template marks 420
+                // `Unencoded` (`message_template.msg` 8991). The pin's own
+                // packet class sets `Header.Reliable` and leaves `Zerocoded`
+                // clear, so `encode_payload`'s two rules give the wire's bytes
+                // as they do for `EstateCovenantReply` above; the captured
+                // datagram in `fixtures/parcel-media` carries the `0x40`
+                // reliable flag and no zero coding. Neither packet carries an
+                // `AgentData`, so there is no session to stamp.
+                AvatarPacket::ParcelMediaUpdate(packet) => encode_payload(packet.as_ref())?,
+                // `SendParcelMediaCommand` (Q661) is the same shape: the `Task`
+                // category (13078), 419 marked `Unencoded` (8978), the packet
+                // class reliable and not zero-coded.
+                AvatarPacket::ParcelMediaCommandMessage(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -2823,6 +2847,25 @@ impl State {
                     SceneCall::ParcelPropertiesUpdate {
                         local_id: request.parcel_data.local_id,
                         args: parcel_update_args(&request.parcel_data),
+                    },
+                );
+            }
+        } else if packet.id == ParcelDivide::ID {
+            // HandleParcelDivide (LLClientView.cs 10883-10890) casts each bound
+            // with `(int)MathF.Round(...)`, midpoint to even and saturating,
+            // and reads no AgentData id of its own: `NeedValidateIDs` already
+            // dropped a packet whose agent or session mismatched the circuit.
+            // The packet is `Unencoded` in the template, so `decode` reads its
+            // body as it arrived.
+            if let Ok(request) = packet.decode::<ParcelDivide>() {
+                let data = &request.parcel_data;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelDivide {
+                        west: divide_bound(data.west),
+                        south: divide_bound(data.south),
+                        east: divide_bound(data.east),
+                        north: divide_bound(data.north),
                     },
                 );
             }
@@ -4805,6 +4848,17 @@ fn parcel_update_args(
 
 fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool {
     agent_id == expect.agent_id && session_id == expect.session_id
+}
+
+/// One bound of a `ParcelDivide` or `ParcelJoin` selection, as
+/// `HandleParcelDivide` (`LLClientView.cs` 10886-10889) rounds it:
+/// `(int)MathF.Round(value)`. `MathF.Round` is midpoint to even and the cast
+/// saturates, so a NaN bound answers 0 and an infinity an `i32` limit — the
+/// same two facts `ferroan-scene`'s `round_half_to_even` records for
+/// `ParcelPropertiesRequest`. A bound past the region edge is refused at the
+/// scene, where `GetLandObject` throws in the pin.
+fn divide_bound(value: f32) -> i32 {
+    value.round_ties_even() as i32
 }
 fn valid_packet_ids(packet: &IncomingPacket, expect: &CircuitExpect) -> bool {
     // NeedValidateIDs is every template message whose AgentData block carries
@@ -6896,6 +6950,7 @@ mod tests {
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
                 | SceneCall::ParcelDwellRequest { .. }
+                | SceneCall::ParcelDivide { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ParcelAccessRequest { .. }
