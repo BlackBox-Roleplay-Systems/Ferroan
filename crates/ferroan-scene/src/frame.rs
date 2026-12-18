@@ -65685,38 +65685,6 @@ mod tests {
         }
     }
 
-    /// The bounded window a dropped forward's observation gets. `wait_for_give`
-    /// gives the positive waits the same shape — a poll every five milliseconds
-    /// to a five-second deadline — and a drop is its mirror: through the whole
-    /// window no instant message may land on the feed, so a gate that is
-    /// missing lands its send inside the window and reddens the assertion,
-    /// where a fixed sleep observes the drop only when the host is quick enough
-    /// for the frame to have taken the request before the sleep ends. The
-    /// window watches the forward's kind, not the feed's emptiness: the
-    /// region's coarse-location update reaches every attached viewer on the
-    /// frame's coarse tick, presence or not, so an empty feed is not a state a
-    /// ticking region keeps. A frame starved past the whole window would also
-    /// fail the positive waits the test's other sub-cases make at the same
-    /// deadline, so the window is the convention the suite already runs at.
-    fn feed_takes_no_forward(what: &str, feed: &ViewerFeed) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let landed = feed.take_avatar_packets(64);
-            let forwards = landed
-                .iter()
-                .filter(|p| matches!(*p, AvatarPacket::InstantMessage(_)))
-                .count();
-            assert_eq!(
-                forwards, 0,
-                "{what} — but an instant message landed in the bounded window"
-            );
-            if std::time::Instant::now() >= deadline {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     /// The bounded window for the item's "sends nothing" observations on a
     /// feed the region's own traffic may reach: a missing gate's send would
     /// land within the frame's first turns, so the window — not a fixed
@@ -66888,8 +66856,9 @@ mod tests {
         // The walk packet's arrival proves the frame took the request and ran
         // the answer; the gate follows the walk's send in the same pass, and
         // this window watches its drop instead of assuming it after a fixed
-        // sleep.
-        feed_takes_no_forward(
+        // sleep — taking every kind but the record's one-shot empty coarse
+        // update, so a wrong send of any kind lands here as red.
+        feed_takes_no_packet(
             "the gate drops the decline's forward to a giver who is not a presence (392): the attached feed is where an ungated send would land",
             &absent_feed,
         );
@@ -66909,10 +66878,11 @@ mod tests {
             )
             .unwrap();
         // No positive wait proves the frame took this request before the
-        // observation, so the window is the proof: no forward lands on the
-        // feed through the whole bounded window, where a missing gate's send
-        // would land within the frame's first turns.
-        feed_takes_no_forward(
+        // observation, so the window is the proof: no packet but the record's
+        // one-shot empty coarse update lands on the feed through the whole
+        // bounded window, where a missing gate's send — of any kind — would
+        // land within the frame's first turns.
+        feed_takes_no_packet(
             "the accept's forward to a giver who is not a presence is dropped at the same gate",
             &absent_feed,
         );
