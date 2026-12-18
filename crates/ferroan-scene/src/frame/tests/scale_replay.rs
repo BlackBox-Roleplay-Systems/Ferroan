@@ -57,6 +57,10 @@ const SCALE_ITEM_ROOT: u128 = 0x432c_0011;
 const SCALE_ITEM_PHYSICAL: u128 = 0x432c_0012;
 const SCALE_ITEM_CHILD: u128 = 0x432c_0013;
 
+/// Q507's changed-fanout test's item: the started script's own id, beside
+/// the recording's, so the two never share a session.
+const SCALE_CHANGED_ITEM: u128 = 0x432d_0021;
+
 /// The root's scale, as the oracle sets it (Scale.cs `ScaleRoot`). The
 /// compare against the recording fails if the two drift.
 const SCALE_ROOT_SCALE: [f32; 3] = [2.0, 0.5, 1.25];
@@ -1040,6 +1044,126 @@ fn a_non_physical_root_resizes_its_physical_child() {
     assert!(
         same_scale(read_scale(&frame, root), SCALE_ROOT_SCALE),
         "the root moved"
+    );
+}
+
+/// Every note the sink has already handed over: a synchronous drive leaves
+/// its notes in the channel before its reply (the timer replay's harness
+/// reads them the same way), so a drain after one is complete, and the ran
+/// events carry nothing the says do here.
+fn drain_ready_notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(batch) => says.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    says
+}
+
+/// Q507's changed channel through a real write: `llSetScale` posts the part's
+/// changed mask to every LSL script of the part, as the pin's Scale setter
+/// fires `Changed.SCALE` (`SceneObjectPart.cs` 1273) and Phlox's lane posts
+/// the event to every `LSLText` item of the prim (`PhloxEngine.cs` 1216 →
+/// `DrainPrimLane`). One run proves both sources of the handler's integer:
+/// the start posts `CHANGED_REGION_START` and the frame's write posts the
+/// SCALE flag, so the says are the entry, `changed 1024` — the start's own
+/// mask from `session.change` — and `changed 8` — the posted head's mask. A
+/// handler that pushed the wrong source for either says the other's number.
+/// The write itself lands, so the post rides a write that ran, not one that
+/// refused.
+#[test]
+fn a_scale_write_posts_changed_to_its_scripts() {
+    let root = Uuid::from_u128(SCALE_ROOT_UUID);
+    let frame = scale_frame(vec![scale_part(
+        root,
+        SCALE_ROOT_SCALE,
+        0,
+        Some(SCALE_CHANGED_ITEM),
+    )]);
+    let source = b"default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                llSay(0, \"entry\");\n\
+            }\n\
+            changed(integer c)\n\
+            {\n\
+                llSay(0, \"changed \" + (string)(c));\n\
+            }\n\
+        }\n";
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(SCALE_CHANGED_ITEM),
+        part_id: root,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source, true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let start_says = match outcome {
+        RegionScriptOutcome::Started { says, .. } => says,
+        other => panic!("the script did not start: {other:?}"),
+    };
+    let start_lines: Vec<Vec<u8>> = start_says.iter().map(|say| say.message.clone()).collect();
+    assert_eq!(
+        start_lines,
+        vec![b"entry".to_vec(), b"changed 1024".to_vec()],
+        "the start's says are not the entry and the start's own changed mask"
+    );
+    let thread = frame
+        .script_thread_handle()
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the frame's worker started no script thread");
+    let start_notes = drain_ready_notes(&rx);
+    assert_eq!(
+        start_notes.len(),
+        2,
+        "the start's notes carry {:?}, not the two says",
+        start_notes
+    );
+    // The write: the handler posts `Changed.SCALE` to the part's LSL scripts
+    // and answers as it answers everywhere.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(root),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[9.0, 8.0, 7.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert!(
+        same_scale(read_scale(&frame, root), [9.0, 8.0, 7.0]),
+        "the write did not land"
+    );
+    // The pump: the drain at the live reading converges the queued changed.
+    let report = thread.set_region_clock(None).unwrap();
+    assert!(
+        !report.capped,
+        "the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    let notes = drain_ready_notes(&rx);
+    let lines: Vec<Vec<u8>> = notes.iter().map(|say| say.message.clone()).collect();
+    assert_eq!(
+        lines,
+        vec![b"changed 8".to_vec()],
+        "the handler was not handed the posted SCALE mask"
     );
 }
 

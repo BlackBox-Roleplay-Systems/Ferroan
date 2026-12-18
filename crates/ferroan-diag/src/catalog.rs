@@ -1055,3 +1055,22 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one Xfer upload's file name may carry (`xfer-upload.name-bytes`,
+/// Q736). The pin's `EstateTerrainXferHandler` takes whatever name the estate
+/// tool typed and puts the whole of it in the `RequestXfer` it asks with
+/// (`EstateTerrainXferHandler.cs` 62, 81 at Pin10), with no bound; the name
+/// is not charged against the upload's byte ceiling, it only decides how
+/// wide the ask's `Filename` field is — the field `Utils.StringToBytes`
+/// fills is at most the name's byte length plus one, and its one length
+/// byte cannot carry past 255.
+pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
+
+/// The largest file-size ceiling one Xfer upload may be begun with
+/// (`xfer-upload.max-bytes`, Q736). The pin bounds the file by the maximum
+/// its caller passes (`EstateTerrainXferHandler.cs` 51, 117, 122-123) and
+/// that caller's own figure comes from region settings, so a mis-read one
+/// would ask for an unbounded buffer with no ceiling over it. Ferroan puts
+/// a ceiling over the caller's figure; the bytes an upload assembles are
+/// then charged against it as the packets arrive (122-123).
+pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
