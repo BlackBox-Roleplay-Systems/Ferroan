@@ -632,6 +632,79 @@ fn the_unprotected_reads_fail_the_whole_document() {
         STOPPED_DOC.replace("<Queue>", "<Queue>stray"),
         "the stray text child of Queue",
     );
+
+    // The same two arms inside the `<Params>` and `<Detected>` children:
+    // the pin's `ReadXTypedValue` takes a text child as one item and the
+    // `Detected` loop takes it as one record, and the missing `type` and
+    // `pos` attribute reads are the same null dereference the Queue-level
+    // text child raises.
+    fail(
+        STOPPED_DOC.replace("<Params>", "<Params>stray"),
+        "the text child of Params",
+    );
+    fail(
+        STOPPED_DOC.replace("<Detected>", "<Detected>stray"),
+        "the text child of Detected",
+    );
+
+    // The loader keeps what the XML whitespace production does not cover:
+    // a U+00A0 text node is significant content to the pin's `XmlDocument`
+    // — measured at its loader, where only #x20, #x9, #xD and #xA drop —
+    // and it reaches the same reads the stray text above reaches. Rust's
+    // `trim` would drop it as Unicode whitespace; the reader tests the XML
+    // whitespace set.
+    fail(
+        STOPPED_DOC.replace("<Queue>", "<Queue>\u{a0}"),
+        "the U+00A0 text child of Queue",
+    );
+    fail(
+        STOPPED_DOC.replace("<Params>", "<Params>\u{a0}"),
+        "the U+00A0 text child of Params",
+    );
+    fail(
+        STOPPED_DOC.replace("<Detected>", "<Detected>\u{a0}"),
+        "the U+00A0 text child of Detected",
+    );
+}
+
+/// The inner switch matches the qualified name, so a prefixed child of the
+/// `<event>` item takes no case: the pin's `Name` for `<y:Params>` is
+/// `y:Params` and its switch has no such case, and the reader's
+/// `namespaced` skip answers the same skip. The event keeps its own
+/// parameters and records and the prefixed ones add nothing — a reader
+/// without the skip reads the prefixed children as the pin's never does.
+#[test]
+fn the_prefixed_children_take_no_case() {
+    let (globals, names) = tables();
+    let document = STOPPED_DOC.replace(
+        "<event event=\"touch_start\">",
+        "<event event=\"touch_start\" xmlns:y=\"urn:q248\"><y:Params><Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">9</Item></y:Params><y:Detected><detect pos=\"&lt;9.5, 9.5, 9.5&gt;\"/></y:Detected>",
+    );
+    assert_ne!(
+        document, STOPPED_DOC,
+        "the substitution's target must be the document's own"
+    );
+    let plan = plan_document(document.as_bytes(), &globals, &names)
+        .expect("the prefixed children are skipped, not refused");
+    let first = &plan.queue[0];
+    assert_eq!(first.name, "touch_start");
+    assert_eq!(
+        first.params.len(),
+        1,
+        "the prefixed Params added a parameter the pin's switch never reads"
+    );
+    assert_eq!(
+        first.detect.len(),
+        2,
+        "the prefixed Detected added a record the pin's switch never reads"
+    );
+    assert!(
+        first
+            .detect
+            .iter()
+            .all(|record| record.offset_pos != [9.5, 9.5, 9.5]),
+        "the prefixed detect record entered the queue"
+    );
 }
 
 /// The pin's arms at the degradation shapes the recording does not carry:

@@ -784,12 +784,27 @@ fn read_permissions(node: &Node, granter: &mut Uuid, mask: &mut i32) -> Result<(
 fn read_queue(node: &Node, queue: &mut Vec<RestoredEvent>) -> Result<(), DocumentError> {
     for piece in &node.content {
         match piece {
-            Content::Text(text) if text.trim().is_empty() => {}
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
             Content::Node(item) => queue.push(read_queue_event(item)?),
         }
     }
     Ok(())
+}
+
+/// The whitespace set the pin's `XmlDocument` drops at load: the XML
+/// whitespace production — #x20, #x9, #xD and #xA, and nothing else. The
+/// loader was measured on this host's .NET (`XmlDocument`,
+/// `PreserveWhitespace` off): a text node of only those four characters is
+/// dropped, while a node of U+00A0, U+2028 or U+3000 survives as a `#text`
+/// child and reaches the attribute read the way a content text node does.
+/// Rust's `str::trim` answers the Unicode `White_Space` property, which
+/// counts U+00A0 and its siblings as whitespace, so the three Queue-case
+/// skips test this set and not `trim` — a document carrying either
+/// whitespace fails the whole document here the way the pin's null
+/// dereference fails it there.
+fn is_xml_whitespace(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
 
 /// One `<event>` item of the `<Queue>` case: its name, its parameters and its
@@ -847,7 +862,7 @@ fn read_queue_event(node: &Node) -> Result<RestoredEvent, DocumentError> {
 fn read_queue_params(node: &Node, params: &mut Vec<RestoredParam>) -> Result<(), DocumentError> {
     for piece in &node.content {
         match piece {
-            Content::Text(text) if text.trim().is_empty() => {}
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
             Content::Node(item) => {
                 let type_attr = item
@@ -878,7 +893,7 @@ fn read_queue_detects(
 ) -> Result<(), DocumentError> {
     for piece in &node.content {
         match piece {
-            Content::Text(text) if text.trim().is_empty() => {}
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
             Content::Node(record) => detect.push(read_detect(record)?),
         }
