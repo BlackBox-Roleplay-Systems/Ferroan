@@ -1,0 +1,997 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The Q448 inventory edits driven through the frame's own request channel.
+//!
+//! Every call here goes over `Request::ScriptScene`, the channel the bridge
+//! serves and the frame's `scene_call` answers, so each one runs the production
+//! path and not a copy of it: the handler, the `StoredScene` write, the revised
+//! update block and the offer. The read-backs are the frame's own getters —
+//! Q447's `llGetInventoryPermMask`, and the stored part — so a write that
+//! landed somewhere the getters do not read fails here.
+//!
+//! The pin's four bodies are `LSLSystemAPI.cs` 5673-5690 (`llRemoveInventory`),
+//! 5692-5699 (`llAllowInventoryDrop`), 5525-5556 (`llSetInventoryPermMask`) and
+//! 5880-5953 (`llRequestInventoryData`) at Pin10 `7dbaf74dd6`, with the removal's
+//! scene half at `SceneObjectPartInventory.cs` 1472-1514, the drop flag's
+//! aggregation at `SceneObjectPart.cs` 5451-5500 and the dataserver fan-out at
+//! `LSLSystemAPI.cs` 19538-19546.
+//!
+//! What the script-oracle recording carries and this file cannot is the pin's
+//! own bytes; what this file carries and a recording cannot is the scene state a
+//! packet does not show — the part's item rows, its `AllowedDrop` field and
+//! flags word, the item's five permission words, the gate's two refusals, the
+//! job the landmark request queued and the event the worker's answer posted.
+//! `docs/found/Q448.md` names where the two halves meet.
+
+use super::*;
+use crate::objects::InventoryItem;
+use crate::region_start::INV_TYPE_LSL;
+use ferroan_scripting::scene_ids::{
+    SCENE_ALLOW_INVENTORY_DROP, SCENE_GET_INVENTORY_PERM_MASK, SCENE_REMOVE_INVENTORY,
+    SCENE_REQUEST_INVENTORY_DATA, SCENE_SET_INVENTORY_PERM_MASK,
+};
+use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, SceneArgs, SceneOwner, SessionId};
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// The longest the replay waits for the frame's answer, the region start's
+/// wake and the event's say.
+const WAIT: Duration = Duration::from_secs(30);
+
+// ── The row's own pinned ids, in its 448 block's space ──────────────────────
+
+const EDITS_PART: u128 = 0x4480_0001;
+const EDITS_OWNER: u128 = 0x2222;
+const EDITS_SCRIPT_ITEM: u128 = 0x4480_00b1;
+const EDITS_SCRIPT_ASSET: u128 = 0x4480_00a1;
+const EDITS_NOTECARD_ITEM: u128 = 0x4480_00b2;
+const EDITS_LANDMARK_ITEM: u128 = 0x4480_00b5;
+const EDITS_LANDMARK_ASSET: u128 = 0x4480_00a5;
+const EDITS_MASK_ITEM: u128 = 0x4480_00b6;
+/// A part the region does not resolve, the null host's shape.
+const EDITS_GONE: u128 = 0x4480_0fff;
+
+/// The asset-type numbers the row's items carry: `AssetType.Landmark` (3) and
+/// `AssetType.Notecard` (7), with `InventoryType.Landmark` for the landmark's
+/// own inventory row.
+const ASSET_LANDMARK: i32 = crate::inventory_edits::ASSET_TYPE_LANDMARK;
+const ASSET_NOTECARD: i32 = crate::notecard::ASSET_TYPE_NOTECARD;
+const ASSET_LSL: i32 = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+const INV_NOTECARD: i32 = crate::notecard::INV_TYPE_NOTECARD;
+const INV_LANDMARK: i32 = 3;
+
+/// `PrimFlags.AllowInventoryDrop`, the bit the aggregation folds the field into
+/// (`SceneObjectPart.cs` 5478-5481) and `objects.rs` 148 carries.
+const FLAG_ALLOW_DROP: u32 = 0x0001_0000;
+
+/// A landmark whose fold is exact in a single: the handle's halves are 1000 and
+/// 2000, both representable, and the frame's region handle is 0
+/// (`frame/scene_open.rs` 290), so `here` is the origin and the corner adds
+/// without rounding. `local_pos`'s three tokens and the handle's two are the
+/// only lines the pin's walk reads.
+const LANDMARK_TEXT: &str = "Landmark version 2\n\
+                             region_id 6f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\n\
+                             local_pos 128.5 256.25 40\n\
+                             region_handle 4294967298000\n";
+
+/// The dataserver text the fold above gives: `<128.5 + 1000, 256.25 + 2000, 40>`
+/// spelled the way .NET spells a single, inside OpenMetaverse's `Vector3`
+/// brackets.
+const LANDMARK_ANSWER: &str = "<1128.5, 2256.25, 40>";
+
+fn part_uuid() -> Uuid {
+    Uuid::from_u128(EDITS_PART)
+}
+
+fn owner_uuid() -> Uuid {
+    Uuid::from_u128(EDITS_OWNER)
+}
+
+/// One task-inventory row as the stored part carries it.
+fn item(
+    item_id: u128,
+    asset_id: u128,
+    name: &str,
+    asset_type: i32,
+    inv_type: i32,
+) -> InventoryItem {
+    let mut row = crate::xml::blank_item(1_700_000_010);
+    row.item_id = Uuid::from_u128(item_id);
+    row.asset_id = Uuid::from_u128(asset_id);
+    row.name = name.to_owned();
+    row.asset_type = asset_type;
+    row.inv_type = inv_type;
+    row
+}
+
+/// The row's prim: the script's own item, a notecard, a landmark and the item
+/// the permission-mask cases write, all four named distinctly.
+fn edits_part() -> crate::objects::ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = part_uuid();
+    part.link_num = 1;
+    part.name = "Prim".to_owned();
+    part.owner_id = owner_uuid();
+    part.items = vec![
+        item(
+            EDITS_SCRIPT_ITEM,
+            EDITS_SCRIPT_ASSET,
+            "script1",
+            ASSET_LSL,
+            INV_TYPE_LSL,
+        ),
+        item(
+            EDITS_NOTECARD_ITEM,
+            EDITS_SCRIPT_ASSET,
+            "Q448Card",
+            ASSET_NOTECARD,
+            INV_NOTECARD,
+        ),
+        item(
+            EDITS_LANDMARK_ITEM,
+            EDITS_LANDMARK_ASSET,
+            "Q448Landmark",
+            ASSET_LANDMARK,
+            INV_LANDMARK,
+        ),
+        item(EDITS_MASK_ITEM, EDITS_SCRIPT_ASSET, "Q448Mask", 0, 0),
+    ];
+    part
+}
+
+/// A frame holding that prim, with the god-function key at `allow` and the
+/// administrator rule answering for the prim's owner when `administrator` — the
+/// hook the oracle's harness installs and the pin's own suite hooks
+/// (`DroppedChecksTests.cs` 452). The rule is installed in every frame and not
+/// only the administrator ones, because the pin's seam answers true when nothing
+/// is attached to it (`Scene.Permissions.cs` 911-923): a frame with no rule
+/// would make every owner an administrator and turn the key-off case into a
+/// write.
+fn edits_frame(allow: bool, administrator: bool) -> TerrainFrame {
+    let parcels = crate::parcels::ParcelMap::empty([256, 256]).expect("the map builds");
+    let owner = owner_uuid();
+    parcels.set_administrator(Arc::new(move |candidate| {
+        administrator && candidate == owner
+    }));
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        Some(parcels),
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![edits_part()],
+        }]),
+        None,
+        crate::stored_scene::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().expect("the jolt config resolves"),
+    )
+    .expect("the frame builds");
+    frame
+        .set_allow_god_functions(allow)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the key installs");
+    frame
+}
+
+/// The row's prim's local id.
+fn edits_local(frame: &TerrainFrame) -> u32 {
+    frame
+        .local_id_of_uuid(part_uuid())
+        .expect("no live part carries the row's prim")
+}
+
+/// The stored part as the frame's scene reads it after a call — the runtime
+/// part, the posed overlay over the admitted snapshot, or the snapshot
+/// (`stored_scene.rs` 3287-3300), the same resolution `llGetScale` runs.
+fn edits_stored(frame: &TerrainFrame) -> crate::objects::ObjectPart {
+    frame
+        .objects
+        .script_part(edits_local(frame))
+        .expect("the row's prim is not live")
+}
+
+/// The prim's item names, in the order the part holds them.
+fn edits_names(frame: &TerrainFrame) -> Vec<String> {
+    edits_stored(frame)
+        .items
+        .iter()
+        .map(|row| row.name.clone())
+        .collect()
+}
+
+/// The item a name picks out, as the stored part holds it.
+fn edits_row(frame: &TerrainFrame, name: &str) -> InventoryItem {
+    edits_stored(frame)
+        .items
+        .iter()
+        .find(|row| row.name == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("the part holds no item named {name}"))
+}
+
+/// A text argument block, the bridge's shape.
+fn text_args(text: &str) -> SceneArgs {
+    SceneArgs {
+        texts: vec![text.as_bytes().to_vec()],
+        ..SceneArgs::default()
+    }
+}
+
+/// An integer argument block.
+fn int_args(ints: &[i32]) -> SceneArgs {
+    SceneArgs {
+        ints: ints.to_vec(),
+        ..SceneArgs::default()
+    }
+}
+
+/// A text and two integers, in that order — the mask setter's shape.
+fn text_two_ints(text: &str, ints: &[i32]) -> SceneArgs {
+    SceneArgs {
+        texts: vec![text.as_bytes().to_vec()],
+        ints: ints.to_vec(),
+        ..SceneArgs::default()
+    }
+}
+
+/// One scene call on the frame's request channel — the bridge's own shape —
+/// from the row's script's own item, and the answer the frame's loop gave.
+fn edits_call(frame: &TerrainFrame, func: i32, args: SceneArgs) -> SceneAnswer {
+    edits_call_from(frame, func, part_uuid(), args)
+}
+
+/// The same on another part, the null host's shape when it is `EDITS_GONE`.
+fn edits_call_from(frame: &TerrainFrame, func: i32, part: Uuid, args: SceneArgs) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(part),
+                item: Some(Uuid::from_u128(EDITS_SCRIPT_ITEM)),
+                args,
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(WAIT).expect("the frame did not answer")
+}
+
+/// Q447's `llGetInventoryPermMask` read of one item's category word: the
+/// getter the row's own writes are read back through.
+fn edits_mask(frame: &TerrainFrame, name: &str, index: i32) -> u32 {
+    let answer = edits_call(
+        frame,
+        SCENE_GET_INVENTORY_PERM_MASK,
+        SceneArgs {
+            texts: vec![name.as_bytes().to_vec()],
+            ints: vec![index],
+            ..SceneArgs::default()
+        },
+    );
+    let SceneAnswer::Value(SceneValue::Int(word)) = answer else {
+        panic!("the getter did not answer a word for {name}[{index}]: {answer:?}");
+    };
+    word as u32
+}
+
+/// The five category words of one item, in the pin's mask order.
+fn edits_masks(frame: &TerrainFrame, name: &str) -> [u32; 5] {
+    [
+        edits_mask(frame, name, 0),
+        edits_mask(frame, name, 1),
+        edits_mask(frame, name, 2),
+        edits_mask(frame, name, 3),
+        edits_mask(frame, name, 4),
+    ]
+}
+
+/// The one job the landmark request queued, polled off the frame's inbox: the
+/// frame's `try_send` puts it there before the call answers, so a poll bounded
+/// by [`WAIT`] is enough and needs no runtime of its own.
+fn edits_job(frame: &TerrainFrame) -> crate::inventory_edits::LandmarkJob {
+    let mut inbox = frame
+        .landmark_inbox()
+        .expect("the frame holds the landmark inbox");
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        match inbox.try_recv() {
+            Ok(job) => return job,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the call queued no landmark job"
+                );
+                std::thread::yield_now();
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                panic!("the landmark inbox closed")
+            }
+        }
+    }
+}
+
+// ── llRemoveInventory ───────────────────────────────────────────────────────
+
+/// The row's first case: the running script's own item goes. Phlox removes it
+/// and says nothing (`LSLSystemAPI.cs` 5673-5690, no exception on any path);
+/// YEngine's `ScriptDeleteException` (`LSL_Api.cs` 5344-5345) is not carried,
+/// and `docs/found/Q448.md` names the reading. The walk has no type filter, so
+/// the script's item matches on its name alone.
+#[test]
+fn the_running_scripts_own_item_goes_and_nothing_is_shouted() {
+    let frame = edits_frame(false, false);
+    assert_eq!(
+        edits_names(&frame).len(),
+        4,
+        "the prim starts with its four items"
+    );
+    let answer = edits_call(&frame, SCENE_REMOVE_INVENTORY, text_args("script1"));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the removal answers as a void on every path"
+    );
+    assert_eq!(
+        edits_names(&frame),
+        vec![
+            "Q448Card".to_owned(),
+            "Q448Landmark".to_owned(),
+            "Q448Mask".to_owned(),
+        ],
+        "the script's own item must leave the part and the other three stay"
+    );
+}
+
+/// The second case: another item. A notecard, found by name with no type
+/// filter, leaves the part and the other three stay.
+#[test]
+fn another_items_goes_and_the_others_stay() {
+    let frame = edits_frame(false, false);
+    let answer = edits_call(&frame, SCENE_REMOVE_INVENTORY, text_args("Q448Card"));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let left = edits_names(&frame);
+    assert_eq!(left.len(), 3, "exactly one item must go: {left:?}");
+    assert!(
+        !left.iter().any(|name| name == "Q448Card"),
+        "the named item must be gone: {left:?}"
+    );
+    assert!(
+        left.iter().any(|name| name == "Q448Landmark"),
+        "the landmark must stay: {left:?}"
+    );
+    assert!(
+        left.iter().any(|name| name == "script1"),
+        "the script's item must stay when another goes: {left:?}"
+    );
+}
+
+/// The third case: a missing name. `itemId` stays `UUID.Zero` and 5689 removes
+/// nothing, so the part is untouched and the call answers as it answers
+/// everywhere — no throw and no shout.
+#[test]
+fn a_missing_name_removes_nothing() {
+    let frame = edits_frame(false, false);
+    let before = edits_names(&frame);
+    let answer = edits_call(&frame, SCENE_REMOVE_INVENTORY, text_args("Q448Nope"));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        edits_names(&frame),
+        before,
+        "a miss must leave the part alone"
+    );
+    assert_eq!(before.len(), 4);
+}
+
+/// The removal's scene half steps the part's inventory serial
+/// (`SceneObjectPartInventory.cs` 1500, `m_inventorySerial++`) and leaves the
+/// `Scripted` bit and the group's changed flag to Ferroan's own store, which
+/// `docs/found/Q452.md` records. The serial is the one of the three a caller can
+/// read back, and it is what the object update's inventory CRC folds.
+#[test]
+fn the_removal_steps_the_part_s_inventory_serial() {
+    let frame = edits_frame(false, false);
+    let before = edits_stored(&frame).inventory_serial;
+    edits_call(&frame, SCENE_REMOVE_INVENTORY, text_args("Q448Card"));
+    let after = edits_stored(&frame).inventory_serial;
+    assert_ne!(
+        after, before,
+        "the removal must step the inventory serial the update CRC folds"
+    );
+    // A miss does not: `RemoveInventoryItem` never runs, so nothing steps.
+    edits_call(&frame, SCENE_REMOVE_INVENTORY, text_args("Q448Nope"));
+    assert_eq!(
+        edits_stored(&frame).inventory_serial,
+        after,
+        "a missing name must not step the serial"
+    );
+}
+
+/// The pin's null host: a part the scene does not resolve answers before any
+/// read (5674), and so does a gone item id.
+#[test]
+fn the_gone_part_answers_the_pins_null_host() {
+    let frame = edits_frame(false, false);
+    let before = edits_names(&frame);
+    assert_eq!(
+        edits_call_from(
+            &frame,
+            SCENE_REMOVE_INVENTORY,
+            Uuid::from_u128(EDITS_GONE),
+            text_args("script1"),
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the null host answers as every scene call does"
+    );
+    assert_eq!(
+        edits_names(&frame),
+        before,
+        "the null host must not remove from a live part"
+    );
+}
+
+// ── llAllowInventoryDrop ────────────────────────────────────────────────────
+
+/// The flag goes on the linkset's root and not on the calling part (5695), and
+/// the aggregation's bit rides with it (5698, `SceneObjectPart.cs`
+/// 5478-5481). This prim is its own root, so the two are the same part here;
+/// the child case is the one that tells them apart, and `docs/found/Q448.md`
+/// names it.
+#[test]
+fn the_drop_flag_goes_on_with_the_flags_bit_and_off_again() {
+    let frame = edits_frame(false, false);
+    let before = edits_stored(&frame);
+    assert!(!before.allowed_drop, "a blank part does not allow the drop");
+    assert_eq!(
+        before.flags & FLAG_ALLOW_DROP,
+        0,
+        "the bit starts off with the field"
+    );
+
+    let answer = edits_call(&frame, SCENE_ALLOW_INVENTORY_DROP, int_args(&[1]));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let after = edits_stored(&frame);
+    assert!(
+        after.allowed_drop,
+        "llAllowInventoryDrop(1) must set the field"
+    );
+    assert_ne!(
+        after.flags & FLAG_ALLOW_DROP,
+        0,
+        "PrimFlags.AllowInventoryDrop must ride the flags word the update carries"
+    );
+
+    let answer = edits_call(&frame, SCENE_ALLOW_INVENTORY_DROP, int_args(&[0]));
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    let after = edits_stored(&frame);
+    assert!(
+        !after.allowed_drop,
+        "llAllowInventoryDrop(0) must refuse it"
+    );
+    assert_eq!(
+        after.flags & FLAG_ALLOW_DROP,
+        0,
+        "the bit must come back off with the field"
+    );
+}
+
+/// `(add != 0)` (5695): a negative integer allows the drop as a positive one
+/// does, and so does the largest positive one.
+#[test]
+fn any_nonzero_integer_allows_the_drop() {
+    for add in [-7i32, -1, 1, i32::MAX] {
+        let frame = edits_frame(false, false);
+        let answer = edits_call(&frame, SCENE_ALLOW_INVENTORY_DROP, int_args(&[add]));
+        assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+        assert!(
+            edits_stored(&frame).allowed_drop,
+            "llAllowInventoryDrop({add}) is nonzero and the pin's test is != 0"
+        );
+    }
+}
+
+/// The pin's null guards (5694): `m_host?.ParentGroup == null` answers, and so
+/// does a part the scene does not resolve.
+#[test]
+fn the_gone_part_answers_the_pins_null_guards() {
+    let frame = edits_frame(false, false);
+    let before = edits_stored(&frame);
+    assert_eq!(
+        edits_call_from(
+            &frame,
+            SCENE_ALLOW_INVENTORY_DROP,
+            Uuid::from_u128(EDITS_GONE),
+            int_args(&[1]),
+        ),
+        SceneAnswer::Value(SceneValue::Void)
+    );
+    let after = edits_stored(&frame);
+    assert_eq!(
+        (after.allowed_drop, after.flags),
+        (before.allowed_drop, before.flags),
+        "the null guards must not write a live part"
+    );
+}
+
+// ── llSetInventoryPermMask ──────────────────────────────────────────────────
+
+/// The gate, in the pin's order: the config key first (5527), then the
+/// administrator rule over the part's owner (5528). Both refuse silently, so a
+/// region that leaves the key off — the shipped default — refuses everyone and
+/// writes nothing.
+#[test]
+fn the_gate_refuses_without_the_key_and_without_the_administrator() {
+    // The gate open and the caller an administrator: the write lands, which is
+    // what the two refusals below are measured against.
+    let reference = edits_frame(true, true);
+    edits_call(
+        &reference,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints("Q448Mask", &[0, 0x0000_8000]),
+    );
+    let written = edits_masks(&reference, "Q448Mask");
+    let untouched = edits_masks(&edits_frame(true, true), "Q448Mask");
+    assert_ne!(
+        written[0], untouched[0],
+        "the open gate's own write did not land, so the refusals prove nothing"
+    );
+
+    // The key off, the administrator on.
+    let frame = edits_frame(false, true);
+    let before = edits_masks(&frame, "Q448Mask");
+    let answer = edits_call(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints("Q448Mask", &[0, 0x0000_8000]),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        edits_masks(&frame, "Q448Mask"),
+        before,
+        "with AllowGodFunctions off the write must not land"
+    );
+
+    // The key on, the administrator off.
+    let frame = edits_frame(true, false);
+    let before = edits_masks(&frame, "Q448Mask");
+    let answer = edits_call(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints("Q448Mask", &[0, 0x0000_8000]),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        edits_masks(&frame, "Q448Mask"),
+        before,
+        "without the administrator rule the write must not land"
+    );
+}
+
+/// "The mask on each slot": all five categories, each writing its own word and
+/// leaving the other four alone. The value carries Modify only, so every slot's
+/// word moves and no other slot's does. The snapshot is taken before **each**
+/// write and not once before the loop, because the loop writes five times and a
+/// single snapshot would read the first write's own change to slot 0 as the
+/// second write's.
+#[test]
+fn each_mask_slot_writes_its_own_word_and_leaves_the_other_four() {
+    let frame = edits_frame(true, true);
+    for index in 0..5i32 {
+        let before = edits_masks(&frame, "Q448Mask");
+        edits_call(
+            &frame,
+            SCENE_SET_INVENTORY_PERM_MASK,
+            text_two_ints("Q448Mask", &[index, ferroan_types::PERM_MODIFY as i32]),
+        );
+        let after = edits_masks(&frame, "Q448Mask");
+        assert_ne!(
+            after[index as usize], before[index as usize],
+            "MASK_{index} did not write its own word: {} -> {}",
+            before[index as usize], after[index as usize]
+        );
+        for other in 0..5i32 {
+            if other == index {
+                continue;
+            }
+            assert_eq!(
+                after[other as usize], before[other as usize],
+                "MASK_{index} wrote slot {other}, which it must not touch"
+            );
+        }
+    }
+}
+
+/// `FixedCopyTransfer` (5573-5574) runs on BASE, OWNER and NEXT (5536, 5539,
+/// 5548) and not on GROUP and EVERYONE (5542, 5545), so the same value writes
+/// different words on the two pairs. This is the difference the row's mask
+/// cases turn on, and a setter that ran the converter on all five — or on
+/// none — fails here.
+///
+/// The expected word is the pin's own formula (5560-5571), not the value alone:
+/// `oldvalue &= ~FullPerms` clears `PermissionMask.All`'s four bits and ORs in
+/// the four the LSL word names, so the bits outside `All` survive the write. A
+/// test that expected the word to *become* the value would pass on a converter
+/// that dropped them and fail on one that kept them, which is the wrong way
+/// round.
+#[test]
+fn fixed_copy_transfer_picks_three_slots_and_not_two() {
+    let frame = edits_frame(true, true);
+    // Modify only: neither copy nor transfer, so FixedCopyTransfer adds
+    // Transfer on the three slots that run it and the converter then clears
+    // All and sets Transfer and Modify.
+    let value = ferroan_types::PERM_MODIFY as i32;
+    for (index, carried) in [(0i32, true), (1, true), (2, false), (3, false), (4, true)] {
+        let before = edits_mask(&frame, "Q448Mask", index);
+        edits_call(
+            &frame,
+            SCENE_SET_INVENTORY_PERM_MASK,
+            text_two_ints("Q448Mask", &[index, value]),
+        );
+        let mut expected = before & !ferroan_types::PERM_ALL | ferroan_types::PERM_MODIFY;
+        if carried {
+            expected |= ferroan_types::PERM_TRANSFER;
+        }
+        assert_eq!(
+            edits_mask(&frame, "Q448Mask", index),
+            expected,
+            "MASK_{index} ran FixedCopyTransfer the wrong way: {before:#x} -> {expected:#x}"
+        );
+        assert_eq!(
+            edits_mask(&frame, "Q448Mask", index) & ferroan_types::PERM_COPY,
+            0,
+            "MASK_{index} must not invent a copy bit"
+        );
+    }
+    // A value that is already transferable is left alone by FixedCopyTransfer
+    // (5574's `== 0` test), so the converter's own two bits are the whole
+    // change and the bits outside `All` still survive.
+    let before = edits_mask(&frame, "Q448Mask", 0);
+    edits_call(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints(
+            "Q448Mask",
+            &[
+                0,
+                (ferroan_types::PERM_TRANSFER | ferroan_types::PERM_MODIFY) as i32,
+            ],
+        ),
+    );
+    assert_eq!(
+        edits_mask(&frame, "Q448Mask", 0),
+        before & !ferroan_types::PERM_ALL
+            | ferroan_types::PERM_TRANSFER
+            | ferroan_types::PERM_MODIFY,
+        "an already-transferable value must pass through FixedCopyTransfer whole"
+    );
+}
+
+/// The whole LSL value answers every bit of `PermissionMask.All`, and a mask
+/// index outside 0..=4 writes nothing (5553-5554) — the pin's `default: return`.
+/// `PERM_ALL` is 0x7fffffff, the LSL word and not `ferroan_types::PERM_ALL`'s
+/// 0x8e000, which is the object mask the converter's own table holds.
+#[test]
+fn the_whole_value_writes_every_bit_and_an_index_past_the_end_writes_nothing() {
+    let frame = edits_frame(true, true);
+    // Two steps on GROUP, the one slot that runs no converter, so the whole
+    // value's arm is measured on a word the test shaped: writing zero first
+    // clears `PermissionMask.All`'s four bits and keeps what is outside them
+    // (5563), and then the whole LSL value ORs `FullPerms` into that word
+    // (5562) rather than setting it. One step on a blank word would pass on an
+    // implementation that set the word to `All`, because a blank word is
+    // 0x7fffffff and `0x7fffffff | All` is `0x7fffffff` either way.
+    edits_call(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints("Q448Mask", &[2, 0]),
+    );
+    let cleared = edits_mask(&frame, "Q448Mask", 2);
+    assert_eq!(
+        cleared & ferroan_types::PERM_ALL,
+        0,
+        "writing zero must clear every bit of PermissionMask.All: {cleared:#x}"
+    );
+    assert_ne!(
+        cleared, 0,
+        "the word must still carry the bits outside All, which the next step keeps"
+    );
+    edits_call(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints("Q448Mask", &[2, 0x7fff_ffff]),
+    );
+    assert_eq!(
+        edits_mask(&frame, "Q448Mask", 2),
+        cleared | ferroan_types::PERM_ALL,
+        "the whole LSL value must OR FullPerms into the word and keep what is outside All"
+    );
+    let before = edits_masks(&frame, "Q448Mask");
+    for index in [5i32, -1, i32::MAX, i32::MIN] {
+        edits_call(
+            &frame,
+            SCENE_SET_INVENTORY_PERM_MASK,
+            text_two_ints("Q448Mask", &[index, 0]),
+        );
+        assert_eq!(
+            edits_masks(&frame, "Q448Mask"),
+            before,
+            "an index of {index} is past MASK_NEXT and must write nothing"
+        );
+    }
+}
+
+/// A name the part holds nothing under returns silently (5531-5532): no item is
+/// added, and the prim's other items' words do not move — the check that the
+/// miss did not write the first item instead.
+#[test]
+fn a_missing_item_name_writes_nothing() {
+    let frame = edits_frame(true, true);
+    let before = edits_masks(&frame, "script1");
+    let answer = edits_call(
+        &frame,
+        SCENE_SET_INVENTORY_PERM_MASK,
+        text_two_ints("Q448Nope", &[0, 0x0000_8000]),
+    );
+    assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+    assert_eq!(
+        edits_names(&frame).len(),
+        4,
+        "a miss must add no item to the part"
+    );
+    assert_eq!(
+        edits_masks(&frame, "script1"),
+        before,
+        "a miss must not write the part's first item"
+    );
+}
+
+// ── llRequestInventoryData ──────────────────────────────────────────────────
+
+/// The miss: the shout, the second and the empty string (5900-5905). No query
+/// is drawn and no job is queued, so the inbox stays empty.
+#[test]
+fn the_miss_shouts_the_name_leaves_the_second_and_answers_the_empty_string() {
+    let frame = edits_frame(false, false);
+    let answer = edits_call(&frame, SCENE_REQUEST_INVENTORY_DATA, text_args("Q448Nope"));
+    let SceneAnswer::ValueDelayed {
+        value,
+        sleep_ms,
+        shout,
+    } = answer
+    else {
+        panic!("the miss must answer the delayed shape, not {answer:?}");
+    };
+    assert!(
+        matches!(value, SceneValue::Key(ref bytes) if bytes.is_empty()),
+        "the miss answers the body's string.Empty: {value:?}"
+    );
+    assert_eq!(
+        sleep_ms, 1000,
+        "the miss leaves the pin's ScriptSleep(1000)"
+    );
+    assert_eq!(
+        shout.as_deref(),
+        Some("Script error: No landmark named 'Q448Nope'"),
+        "the shout is the pin's text under the script-error prefix"
+    );
+    // Nothing queued: the miss draws no query, so the worker has no work, and
+    // the inbox is still the frame's to hand to one.
+    let mut inbox = frame.landmark_inbox().expect("the inbox is there");
+    assert!(
+        matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "a miss must queue no job"
+    );
+}
+
+/// The hit: the query key, the second, and the job the region's worker takes —
+/// the landmark's own asset id and the key the call answered (5907-5912).
+#[test]
+fn the_hit_answers_the_query_key_and_queues_the_landmarks_asset() {
+    let frame = edits_frame(false, false);
+    let answer = edits_call(
+        &frame,
+        SCENE_REQUEST_INVENTORY_DATA,
+        text_args("Q448Landmark"),
+    );
+    let SceneAnswer::ValueDelayed {
+        value,
+        sleep_ms,
+        shout,
+    } = answer
+    else {
+        panic!("the hit must answer the delayed shape, not {answer:?}");
+    };
+    assert!(shout.is_none(), "a hit shouts nothing");
+    assert_eq!(sleep_ms, 1000, "the hit leaves the second too (5951)");
+    let SceneValue::Key(bytes) = value else {
+        panic!("the hit answers the query key: {value:?}");
+    };
+    let text = String::from_utf8(bytes).expect("the key is text");
+    let query = Uuid::parse_str(&text).expect("the answer is a canonical key");
+    assert_ne!(query, Uuid::nil(), "the query is a drawn key, not a zero");
+
+    let job = edits_job(&frame);
+    assert_eq!(job.asset, Uuid::from_u128(EDITS_LANDMARK_ASSET));
+    assert_eq!(
+        edits_row(&frame, "Q448Landmark").asset_id,
+        job.asset,
+        "the job's asset is the landmark row's own and not the script's"
+    );
+    assert_eq!(
+        job.query,
+        *query.as_bytes(),
+        "the job carries the call's key"
+    );
+    assert_eq!(job.asker, Uuid::from_u128(EDITS_SCRIPT_ITEM));
+    assert_eq!(job.asker_part, edits_local(&frame));
+    assert_eq!(job.name, "Q448Landmark");
+}
+
+/// The type filter the row's other three bodies do not have: a notecard named
+/// in the request is not a landmark, so the walk passes over it and the miss
+/// answers (5892).
+#[test]
+fn a_non_landmark_item_takes_the_miss() {
+    let frame = edits_frame(false, false);
+    let answer = edits_call(&frame, SCENE_REQUEST_INVENTORY_DATA, text_args("Q448Card"));
+    let SceneAnswer::ValueDelayed { shout, value, .. } = answer else {
+        panic!("a notecard is not a landmark and must take the miss: {answer:?}");
+    };
+    assert_eq!(
+        shout.as_deref(),
+        Some("Script error: No landmark named 'Q448Card'"),
+        "the miss shouts the name it was given"
+    );
+    assert!(matches!(value, SceneValue::Key(bytes) if bytes.is_empty()));
+}
+
+/// The null host answers `UUID.Zero` (5885) — a key, not the empty string the
+/// miss answers, and with no pause and no shout.
+#[test]
+fn the_gone_part_answers_uuid_zero() {
+    let frame = edits_frame(false, false);
+    assert_eq!(
+        edits_call_from(
+            &frame,
+            SCENE_REQUEST_INVENTORY_DATA,
+            Uuid::from_u128(EDITS_GONE),
+            text_args("Q448Landmark"),
+        ),
+        SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()))
+    );
+}
+
+/// The worker's answer path, all three of its shapes: a null asset posts the
+/// empty text (5916-5917), a token .NET's parser would have refused posts it
+/// too (5948, the `catch` around the walk), and a readable one posts the fold
+/// (5941-5946). The fan-out itself is `PostDataserverToPrim`'s port and Q375's
+/// replay holds it; what is new here is the text the fan-out carries, which the
+/// region start below reads out of a running script.
+#[test]
+fn the_workers_answer_runs_all_three_fetch_shapes() {
+    let frame = edits_frame(false, false);
+    let job = crate::inventory_edits::LandmarkJob {
+        asset: Uuid::from_u128(EDITS_LANDMARK_ASSET),
+        asker: Uuid::from_u128(EDITS_SCRIPT_ITEM),
+        asker_part: edits_local(&frame),
+        query: [0u8; 16],
+        name: "Q448Landmark".to_owned(),
+    };
+    for fetch in [
+        crate::inventory_edits::LandmarkFetch::Missing,
+        crate::inventory_edits::LandmarkFetch::Data(
+            b"Landmark version 2\nlocal_pos not-a-number 2 3\n".to_vec(),
+        ),
+        crate::inventory_edits::LandmarkFetch::Data(LANDMARK_TEXT.as_bytes().to_vec()),
+    ] {
+        frame
+            .landmark_fetched(job.clone(), fetch)
+            .expect("the frame is running");
+    }
+}
+
+/// The full path — Q375's shape in one test, and the row's end-to-end: a
+/// region start asks for the landmark, the call answers the query key and
+/// leaves the pin's second, the job reaches the frame's inbox, the worker's
+/// answer posts through the fan-out, and the running script's own `dataserver`
+/// handler says the text the fold gives. The pause is the call's, so the start
+/// comes back parked and the wake runs the handler's rest and then the event.
+#[test]
+fn the_region_start_asks_and_the_worker_answers_through_the_fanout() {
+    let frame = edits_frame(false, false);
+    let source = br#"key gQuery;
+default {
+    state_entry() { gQuery = llRequestInventoryData("Q448Landmark"); }
+    dataserver(key query_id, string data) {
+        if (query_id == gQuery) llSay(0, "asked " + (string)data);
+    }
+}
+"#;
+    let item = crate::region_start::RegionScriptItem {
+        item_id: Uuid::from_u128(EDITS_SCRIPT_ITEM),
+        part_id: part_uuid(),
+        asset_id: Uuid::from_u128(EDITS_SCRIPT_ASSET),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source, true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the region start answered");
+    let RegionScriptOutcome::Started {
+        ran_state_entry,
+        sleep,
+        finished,
+        ..
+    } = &outcome
+    else {
+        panic!("the asker did not start: {outcome:?}");
+    };
+    assert!(
+        !*ran_state_entry,
+        "the paused start's state_entry completed: the pin suspends the handler in the pause"
+    );
+    assert!(
+        !*finished,
+        "the paused handler ran to its end: the pin suspends it in the pause"
+    );
+    assert!(
+        (*sleep - 1.0).abs() < 1e-6,
+        "the call did not leave the pin's thousand milliseconds: {sleep}"
+    );
+
+    // The job the call queued, and the answer the frame posts for it.
+    let job = edits_job(&frame);
+    frame
+        .landmark_fetched(
+            job,
+            crate::inventory_edits::LandmarkFetch::Data(LANDMARK_TEXT.as_bytes().to_vec()),
+        )
+        .expect("the answer posts");
+
+    // The call's own second, then the event: the handler's say carries the
+    // fold's spelling, which is the whole path's product.
+    let mut heard: Vec<String> = Vec::new();
+    let deadline = std::time::Instant::now() + WAIT;
+    while heard.is_empty() && std::time::Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(RegionNote::Says(says)) => {
+                for say in says {
+                    heard.push(format!(
+                        "{}:{}",
+                        say.channel,
+                        String::from_utf8_lossy(&say.message)
+                    ));
+                }
+            }
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(error) => panic!("the sink went quiet: {error}"),
+        }
+    }
+    assert!(
+        heard
+            .iter()
+            .any(|line| line == &format!("0:asked {LANDMARK_ANSWER}")),
+        "the dataserver event never carried the fold's text: {heard:?}"
+    );
+    assert!(
+        !heard
+            .iter()
+            .any(|line| line.starts_with(&format!("{DEBUG_CHANNEL}:"))),
+        "a hit shouts nothing: {heard:?}"
+    );
+}

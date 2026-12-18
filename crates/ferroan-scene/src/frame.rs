@@ -27950,6 +27950,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod instant_message_replay;
+    mod inventory_edits_replay;
     mod inventory_names_replay;
     mod inventory_replay;
     mod iw_inventory_replay;
