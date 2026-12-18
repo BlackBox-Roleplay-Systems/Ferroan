@@ -1068,41 +1068,73 @@ mod tests {
         );
     }
 
+    /// One `ExperienceInfo` the capture records as the stub service's data for
+    /// a row. Read field by field rather than through a decoder: the capture is
+    /// the pin's own service data and not a document this crate wrote, so there
+    /// is no decoder of this crate's to hand it to.
+    fn recorded_info(row: &Value) -> ExperienceInfo {
+        let data = &row["service_data"]["infos"][0];
+        let text = |name: &str| {
+            data[name]
+                .as_str()
+                .unwrap_or_else(|| panic!("the capture's info carries no {name}"))
+                .to_owned()
+        };
+        let uuid = |name: &str| {
+            Uuid::parse_str(&text(name))
+                .unwrap_or_else(|error| panic!("the capture's {name} is not a uuid: {error}"))
+        };
+        let number = |name: &str| {
+            data[name]
+                .as_i64()
+                .unwrap_or_else(|| panic!("the capture's info carries no {name}"))
+                as i32
+        };
+        ExperienceInfo {
+            public_id: uuid("public_id"),
+            owner_id: uuid("owner_id"),
+            group_id: uuid("group_id"),
+            name: text("name"),
+            description: text("description"),
+            logo: uuid("logo"),
+            marketplace: text("marketplace"),
+            slurl: text("slurl"),
+            properties: number("properties"),
+            maturity: number("maturity"),
+        }
+    }
+
     /// The map `GetExperienceInfoGetHandler` 1329–1341 and
     /// `FindExperienceByNameGetHandler` 823–835 format identically: the fixed
     /// quota 128 and expiration 600, the keys in the pin's order, and
     /// `extended_metadata` the `HtmlEncode` of the logo-and-marketplace
     /// document (1327), an empty marketplace writing `<string />`.
+    ///
+    /// Neither half of this comparison is the module's. The info is the
+    /// capture's own `service_data.infos` entry for `info present`, and the
+    /// expectation is the `<map>` the pin's handler wrote into that row's
+    /// recorded body, read between the `<array>` it opens and closes. An
+    /// expected text written out of `experience_map`'s own `format!` would only
+    /// ever fail when production changed and would never say whether the
+    /// transcription matches the pin; this narrows the replay test's whole-body
+    /// comparison down to the one map and still reads the pin.
     #[test]
     fn the_experience_map_is_the_pinned_format() {
-        let info = sample();
-        let extended_meta = format!(
-            "<llsd><map><key>logo</key><uuid>{logo}</uuid><key>marketplace</key><string /></map></llsd>",
-            logo = info.logo,
-        );
-        let expected = format!(
-            "<map><key>public_id</key><uuid>{public_id}</uuid>\
-             <key>description</key><string>{description}</string>\
-             <key>name</key><string>{name}</string>\
-             <key>quota</key><integer>128</integer>\
-             <key>slurl</key><string>{slurl}</string>\
-             <key>maturity</key><integer>{maturity}</integer>\
-             <key>expiration</key><integer>600</integer>\
-             <key>extended_metadata</key><string>{extended}</string>\
-             <key>group_id</key><uuid>{group_id}</uuid>\
-             <key>properties</key><integer>{properties}</integer>\
-             <key>agent_id</key><uuid>{owner_id}</uuid></map>",
-            public_id = info.public_id,
-            description = info.description,
-            name = info.name,
-            slurl = info.slurl,
-            maturity = info.maturity,
-            extended = html_encode(&extended_meta),
-            group_id = info.group_id,
-            properties = info.properties,
-            owner_id = info.owner_id,
-        );
-        assert_eq!(experience_map(&info), expected);
+        let fixture = caps_fixture();
+        let cases = fixture["cases"]
+            .as_array()
+            .expect("the capture holds no row array");
+        let row = cases
+            .iter()
+            .find(|case| case["label"].as_str() == Some("info present"))
+            .expect("the capture holds no `info present` row");
+        let body = recorded_body(cases, "info present");
+        let written = body
+            .split("<key>experience_keys</key><array>")
+            .nth(1)
+            .and_then(|rest| rest.split("</array>").next())
+            .expect("the row's body does not open the array the map sits in");
+        assert_eq!(experience_map(&recorded_info(row)), written);
     }
 
     /// The pin formats `description`, `name` and `slurl` with `string.Format`
@@ -1839,6 +1871,23 @@ mod tests {
             } else {
                 coalesced_forms
             };
+            // The two rows whose pinned handler threw record status 200 and no
+            // body, because the oracle runs the handler in-process and Robust's
+            // HTTP layer is not in the loop: the response keeps its default
+            // status and the handler returns no bytes. The 500 asserted below is
+            // therefore read off the pin's layer and not taken from the capture,
+            // and deviation 9 in docs/found/Q643.md says so. `BaseHttpServer.cs`
+            // at Pin10: `OnRequest` 559 hands every request to `HandleRequest`
+            // 591, whose stream-handler dispatch at 724 has no `catch` of its
+            // own before 852, so a handler's throw reaches the
+            // `catch (Exception e)` at 870, which sets
+            // `StatusCode = (int)HttpStatusCode.InternalServerError` at 875,
+            // takes `responseData` from `response.RawBuffer` at 876 and sends at
+            // 877. The body is empty because
+            // `GetExperienceInfoGetHandler.ProcessRequest` 1304–1348 builds its
+            // string in a local and returns the bytes only at 1347, so both
+            // throws — the `foreach` over a null `GetValues` at 1314 and
+            // `UUID.Parse` at 1316 — precede any write to the response.
             let want_status = if thrown && found.is_none() {
                 500u16
             } else {
