@@ -621,6 +621,36 @@ pub fn notecard_match_cap(count: i32) -> i32 {
 /// The 64 of that cap (10420 at Pin10, `count <= 0 ? 64 : Math.Min(count, 64)`).
 pub const NOTECARD_MATCH_CAP: i32 = 64;
 
+/// The pattern walk's bound (Q376): one 250 ms deadline across a whole card,
+/// reported under `region.notecard-walk-timeout` and not under D131's
+/// `regex.match-timeout`.
+///
+/// The pin builds the pattern once per call (`NotecardPattern` into
+/// `ScriptRegex.Create`, `LSLSystemAPI.cs` 10383-10390, `ScriptRegex.cs`'s
+/// 250 ms `MatchTimeout`) and .NET budgets that timeout per match operation:
+/// the list form's walk runs on the script's own thread (10423) and the count
+/// form's inside the fetch's answer closure (10435-10457), so neither blocks
+/// a thread the region needs. Both walks run here on the frame thread, which
+/// answers one scene call at a time and does no I/O (D39), so the deadline is
+/// one per card and not one per match: a walk of many lines shares a single
+/// 250 ms budget, and the pattern is prepared once per call and not per line.
+/// The free `ferroan_regex::match_spans` and `match_count` keep the pin's
+/// per-match shape for the script regex calls, where one slow match is the
+/// caller's own.
+///
+/// The subject cap stays the engine's own `regex.subject-chars`: a line is one
+/// line of a card `region.notecard-cache-bytes` already bounds, and a line
+/// past that cap reports under that id and route, the readout the engine's
+/// free walk gives today. See [`ferroan_regex::MatchBound`].
+const WALK_BOUND: ferroan_regex::MatchBound = ferroan_regex::MatchBound {
+    id: ferroan_diag::REGION_NOTECARD_WALK_TIMEOUT,
+    millis: 250,
+    route: "notecard.walk",
+    subject_units: ferroan_regex::SUBJECT_CHAR_LIMIT,
+    subject_id: ferroan_diag::REGEX_SUBJECT_CHARS,
+    subject_route: "regex.subject",
+};
+
 /// The strided list `NotecardMatches` builds (10369-10380 at Pin10):
 /// `[line, column, length]` per match, `skip` matches passed over and at most
 /// `max` taken, the column and the length in UTF-16 code units as
@@ -628,22 +658,28 @@ pub const NOTECARD_MATCH_CAP: i32 = 64;
 /// lines ([`Card::from_asset`]), so it yields nothing, as the pin's does.
 ///
 /// The walk is `Regex.Matches` per line — a search from the previous match's
-/// end, one unit past an empty match — which is `ferroan_regex::match_spans`,
-/// and `seen` counts every match examined across every line, so a `skip` past
-/// the card's matches answers the empty list.
+/// end, one unit past an empty match — run by
+/// `ferroan_regex::MatchClock::match_spans` under `WALK_BOUND`: the pattern is
+/// prepared once for the call and one 250 ms deadline is carried across every
+/// line of the card, because the walk runs on the frame thread. `seen` counts
+/// every match examined across every line, so a `skip` past the card's matches
+/// answers the empty list.
 ///
 /// # Errors
 ///
 /// [`ferroan_regex::MatchError`]: an invalid pattern, a line past the engine's
 /// subject cap, a balancing group the engine does not execute, or a match that
-/// passes 250 ms. The last is the pin's `RegexMatchTimeoutException`, which
-/// both pattern bodies catch and shout ([`pattern_timeout_body`]).
+/// passes the card's one 250 ms deadline. The last is the pin's
+/// `RegexMatchTimeoutException`, which both pattern bodies catch and shout
+/// ([`pattern_timeout_body`]).
 pub fn notecard_matches(
     card: &Card,
     pattern: &str,
     skip: i32,
     max: i32,
 ) -> Result<Vec<i32>, ferroan_regex::MatchError> {
+    let prepared = ferroan_regex::prepare_match(pattern)?;
+    let mut clock = ferroan_regex::MatchClock::new(WALK_BOUND);
     let mut found: Vec<i32> = Vec::new();
     let skip = i64::from(skip.max(0));
     let max = i64::from(max);
@@ -653,7 +689,7 @@ pub fn notecard_matches(
         if taken >= max {
             break;
         }
-        for (start, end) in ferroan_regex::match_spans(pattern, text)? {
+        for (start, end) in clock.match_spans(&prepared, text)? {
             seen = seen.saturating_add(1);
             if seen <= skip {
                 continue;
@@ -674,9 +710,11 @@ pub fn notecard_matches(
 /// number of matches of `pattern` in the card, as text. The pin computes it as
 /// `NotecardMatches(rx, card, 0, int.MaxValue).Count / 3` and every match
 /// contributes exactly three entries, so the count is the number of matches
-/// `Regex.Matches` walks — `ferroan_regex::match_count`, the same walk without
-/// the list's record bound, which is the wider of the two and the one the pin's
-/// own unbounded `max` reads.
+/// `Regex.Matches` walks — `ferroan_regex::MatchClock::match_count` under
+/// `WALK_BOUND`, the list walk without the list's record bound, which is the
+/// wider of the two and the one the pin's own unbounded `max` reads: one
+/// pattern prepared for the call and one 250 ms deadline carried across every
+/// line, as in [`notecard_matches`].
 ///
 /// # Errors
 ///
@@ -685,9 +723,11 @@ pub fn notecard_match_count(
     card: &Card,
     pattern: &str,
 ) -> Result<String, ferroan_regex::MatchError> {
+    let prepared = ferroan_regex::prepare_match(pattern)?;
+    let mut clock = ferroan_regex::MatchClock::new(WALK_BOUND);
     let mut total = 0usize;
     for text in card.lines() {
-        total = total.saturating_add(ferroan_regex::match_count(pattern, text)?);
+        total = total.saturating_add(clock.match_count(&prepared, text)?);
     }
     Ok(total.to_string())
 }
@@ -1353,9 +1393,9 @@ impl NotecardQ376Read {
     ///
     /// [`ferroan_regex::MatchError`] for the two pattern reads: an invalid
     /// pattern, a line past the engine's subject cap, a balancing group the
-    /// engine does not execute, or a match that passes 250 ms — the pin's
-    /// `RegexMatchTimeoutException`, which both bodies catch and shout. The
-    /// five non-pattern reads cannot fail.
+    /// engine does not execute, or a match that passes the card's one 250 ms
+    /// deadline — the pin's `RegexMatchTimeoutException`, which both bodies
+    /// catch and shout. The five non-pattern reads cannot fail.
     #[must_use = "the caller answers the fetch-failure or the timeout shape"]
     pub fn answer(&self, card: &Card) -> Result<NotecardQ376Answer, ferroan_regex::MatchError> {
         Ok(match self {
@@ -2112,6 +2152,86 @@ mod tests {
         assert_eq!(unit_to_byte(text, 2), 1);
         assert_eq!(utf16_len(text), 4);
         assert_eq!(utf16_len(""), 0);
+    }
+
+    // ── the pattern walk's bound (Q376) ────────────────────────────────────
+
+    /// The count of refusals a bound has reported, read off the diagnostics
+    /// readout.
+    fn walk_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The walk's bound is the region's own: the id
+    /// `region.notecard-walk-timeout`, the pin's 250 ms `ScriptRegex.MatchTimeout`
+    /// and the engine's own subject cap. A bound that hardcoded D131's id or a
+    /// different deadline would answer identically on every small card and change
+    /// only the readout, so the readout's fields are the observables that pin it.
+    #[test]
+    fn the_walk_bound_is_the_regions_own_250_ms() {
+        assert_eq!(WALK_BOUND.id, "region.notecard-walk-timeout");
+        assert_eq!(WALK_BOUND.millis, 250);
+        assert_eq!(WALK_BOUND.route, "notecard.walk");
+        assert_eq!(WALK_BOUND.subject_units, ferroan_regex::SUBJECT_CHAR_LIMIT);
+        assert_eq!(WALK_BOUND.subject_id, "regex.subject-chars");
+        assert_eq!(WALK_BOUND.subject_route, "regex.subject");
+    }
+
+    /// The clock's walk answers what the engine's free walk answers — the frame's
+    /// replay oracle strides the free walk against the recording, and the two must
+    /// never part company — and the shared deadline stops a walk that passes the
+    /// bound, reports the region's id, and has run the bound's time, proving the
+    /// clock's deadline is the one used and not a restart per search.
+    #[test]
+    fn the_walk_agrees_with_the_free_walk_and_times_out_under_its_own_id() {
+        let card = Card::new("ab\nabc\n");
+        let mut want: Vec<i32> = Vec::new();
+        for (line, text) in card.lines().iter().enumerate() {
+            for (start, end) in ferroan_regex::match_spans("[abc]", text).unwrap() {
+                want.push(i32::try_from(line).unwrap());
+                want.push(i32::try_from(start).unwrap());
+                want.push(i32::try_from(end.saturating_sub(start)).unwrap());
+            }
+        }
+        assert_eq!(notecard_matches(&card, "[abc]", 0, 64).unwrap(), want);
+        let counted: usize = card
+            .lines()
+            .iter()
+            .map(|text| ferroan_regex::match_count("[abc]", text).unwrap())
+            .sum();
+        assert_eq!(
+            notecard_match_count(&card, "[abc]").unwrap(),
+            counted.to_string()
+        );
+
+        // 40 `a`s and no `b`: `(a+)+b` backtracks over every split of the run and
+        // never answers, so the walk runs until the card's deadline.
+        let slow = Card::new(&"a".repeat(40));
+        let before = walk_hits("region.notecard-walk-timeout");
+        let started = std::time::Instant::now();
+        let error = notecard_matches(&slow, "(a+)+b", 0, 64)
+            .expect_err("the card's deadline must stop the walk");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(&error, ferroan_regex::MatchError::Timeout { message }
+                if message.starts_with("The Regex engine has timed out")),
+            "{error:?} is not a timeout"
+        );
+        assert!(
+            elapsed.as_millis() >= 250,
+            "the walk returned in {elapsed:?}, inside the 250 ms bound"
+        );
+        assert!(
+            walk_hits("region.notecard-walk-timeout") > before,
+            "the timeout did not report the region's walk id"
+        );
     }
 }
 
