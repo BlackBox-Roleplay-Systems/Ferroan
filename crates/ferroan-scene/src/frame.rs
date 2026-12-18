@@ -30209,6 +30209,203 @@ mod tests {
         assert_eq!(chats.len(), 2, "the silence cases spoke nothing");
     }
 
+    /// Q507's two edit-permission refusals, which the recording cannot carry.
+    /// Every replayed section of the row's replay
+    /// (`frame/tests/link_unlink_replay.rs`) installs `PermissionMode::NoModule`
+    /// — the answer the pin's module-less
+    /// harness scene gives `CanEditObject`, so [`Self::lsl_can_edit`] answers
+    /// true before any rule — and both silent-return arms of
+    /// [`Self::scene_create_link`] (the pin's 6825-6826 on the script's own
+    /// object and 6827-6833 on the target) stay unobserved there. The pin's
+    /// own `CanEditObject` (`Scene.Permissions.cs` 462-474) reads the
+    /// registered `OnEditObjectByIDs` handlers and the harness registers none,
+    /// so the refusal is not recordable at the pin either; what follows is
+    /// Ferroan's side of the gate wired the way the production module is:
+    /// `PermissionMode::Enforce` running `ActionPermissions::allows` over
+    /// `ObjectAction::EditById`, which reads the owner mask's modify bit
+    /// (`object_permissions.rs` 257), clamped by the part's base mask
+    /// (`client_flags.rs` 137). The three cases differ only in the two owner
+    /// masks, and the pin's refusal carries no error and no sleep, so the bare
+    /// `Value(Void)` the two refusals answer is itself the evidence that no
+    /// shout rode them — the mask gate's and the granter gate's both answer
+    /// `ValueDelayed` with one —
+    /// and what tells the cases apart is the answer and the structure the call
+    /// leaves: a bare void with no pause and two solos at link 0 under their
+    /// own roots when the gate refuses, the call's own 1000 ms pause with the
+    /// absorbed prim at link 2 under the caller when it does not.
+    #[test]
+    fn the_link_edit_permission_gate_refuses_silently_and_links_nothing() {
+        let owner = Uuid::from_u128(0x2222);
+        let caller = Uuid::from_u128(0x5070_0001);
+        let child = Uuid::from_u128(0x5070_0002);
+        let item = Uuid::from_u128(0x507_0101);
+
+        // One scene over the two objects under the two owner masks, the
+        // caller's script granted `PERMISSION_CHANGE_LINKS` by its owner so
+        // the mask gate at 6806-6812 passes and the call reaches the region's
+        // edit permission, and one `llCreateLink(child, 1)` through the
+        // bridge's own request shape. Each root also carries the base mask
+        // `client_flags.rs` 398 installs on a production part: `effective_owner`
+        // is clamped by it (`client_flags.rs` 137), and a blank part's zero
+        // would clear the modify bit under either owner mask, so the refusal
+        // would then be the scene's and not the gate's.
+        let run = |caller_mask: u32, target_mask: u32| {
+            let mut caller_part = crate::xml::blank_part();
+            caller_part.uuid = caller;
+            caller_part.name = "Q507 caller".to_owned();
+            caller_part.owner_id = owner;
+            caller_part.owner_mask = caller_mask;
+            caller_part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+            let mut row = crate::xml::blank_item(1);
+            row.item_id = item;
+            row.inv_type = INV_TYPE_LSL;
+            row.asset_type = ASSET_TYPE_LSL_TEXT;
+            row.running = true;
+            row.perms_granter = owner;
+            row.perms_mask = PERM_CHANGE_LINKS;
+            caller_part.items.push(row);
+
+            let mut target_part = crate::xml::blank_part();
+            target_part.uuid = child;
+            target_part.name = "Q507 target".to_owned();
+            target_part.owner_id = owner;
+            target_part.owner_mask = target_mask;
+            target_part.base_mask = ferroan_types::PERM_ALL_EFFECTIVE;
+
+            let frame = TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![
+                    crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![caller_part],
+                    },
+                    crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![target_part],
+                    },
+                ]),
+                None,
+            )
+            .expect("the frame opens over two solos");
+            frame
+                .set_edit_permissions(PermissionMode::Enforce)
+                .expect("the mode is set")
+                .blocking_wait()
+                .expect("the mode lands");
+
+            let local = frame
+                .objects
+                .local_id_of_uuid(caller)
+                .expect("the frame holds the caller");
+            let (tx, rx) = std::sync::mpsc::channel();
+            frame
+                .request(Request::ScriptScene {
+                    call: ferroan_scripting::SceneCall {
+                        func: SCENE_CREATE_LINK,
+                        // The nil form the sibling scene-call tests hold for a
+                        // handler that never reads the call's session (Q510).
+                        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                        owner: ferroan_scripting::SceneOwner::Local(u64::from(local)),
+                        item: Some(item),
+                        args: ferroan_scripting::SceneArgs {
+                            texts: vec![child.to_string().into_bytes()],
+                            ints: vec![1],
+                            ..Default::default()
+                        },
+                    },
+                    reply: tx,
+                })
+                .expect("the call is posted");
+            let answer = rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("the frame answered");
+
+            let structure = [caller, child]
+                .iter()
+                .map(|uuid| {
+                    let part = frame
+                        .objects
+                        .local_id_of_uuid(*uuid)
+                        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+                    let num = frame
+                        .objects
+                        .part_link_num(part)
+                        .unwrap_or_else(|| panic!("the part {uuid} has no link number"));
+                    let root = frame
+                        .objects
+                        .root_local(part)
+                        .unwrap_or_else(|| panic!("the part {uuid} has no root"));
+                    let root_uuid = frame
+                        .objects
+                        .part_uuid(root)
+                        .unwrap_or_else(|| panic!("the root of {uuid} has no uuid"));
+                    (*uuid, num, root_uuid)
+                })
+                .collect::<Vec<_>>();
+            (answer, structure)
+        };
+
+        // The control, and the reason the two refusals below mean anything:
+        // with both objects modifiable the same scene, the same mode and the
+        // same call link, so a silence in either refusal case is the gate's
+        // and not an earlier one in the handler or a scene that never opened.
+        // The answer is the success the pin's body owes — its own
+        // `ScriptSleep(1000)` and no shout — and not the refusal's bare void.
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: None,
+            },
+            "the control runs the link and the call's own second"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 1, caller), (child, 2, caller)],
+            "the control links the target under the caller at link 2"
+        );
+
+        // The script's own object refuses (6825-6826).
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT_NO_MOD,
+            ferroan_types::PERM_ALL_AND_EXPORT,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the refusal on the script's own object carries no error and no sleep"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 0, caller), (child, 0, child)],
+            "the two objects are still solos"
+        );
+
+        // The target refuses (6827-6833), the script's own object editable, so
+        // this arm is the one that runs and not the one above.
+        let (answer, structure) = run(
+            ferroan_types::PERM_ALL_AND_EXPORT,
+            ferroan_types::PERM_ALL_AND_EXPORT_NO_MOD,
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the refusal on the target carries no error and no sleep"
+        );
+        assert_eq!(
+            structure,
+            vec![(caller, 0, caller), (child, 0, child)],
+            "the two objects are still solos"
+        );
+    }
+
     fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
         let mut part = crate::xml::blank_part();
         part.uuid = Uuid::from_u128(id);
