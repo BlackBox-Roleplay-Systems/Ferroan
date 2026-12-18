@@ -82,17 +82,21 @@
 //! `success` and `reason` (360–361), the negotiated versions (364–381), the
 //! destination's `features` (414–425) and the wearable count they negotiate
 //! (427–433). `CreateAgent` posts the packed circuit to
-//! `ServerURI + "agent/" + agentID + "/"` (122) compressed first (132); only
-//! the answer whose body is the bare text `false` earns the uncompressed
-//! retry (139–164), and the member read of either post answers the attempt
-//! (137–140, 152–158). Both go through `WebUtil.ServiceOSDRequest`
-//! (584–696), whose `CanonicalizeResults` (706–743) guesses the reply's
-//! shape and whose `ErrorResponseMap` (869–877) carries a capital `Success`
-//! and no `success` member at all — so every transport failure lands on the
-//! connector's `result["success"]` read throwing into its `catch`, and the
-//! reason each endpoint answers with is the pin's own text where the pin has
-//! one and [D74]'s fixed text where the pin exposes a runtime exception
-//! message.
+//! `ServerURI + "agent/" + agentID + "/"` (122) compressed first (132); the
+//! uncompressed retry runs for every answer whose top `success` reads false
+//! — the bare `false` text and the error map alike (143–158) — and the
+//! member read of either post answers the attempt (137–140, 152–158). Both
+//! go through `WebUtil.ServiceOSDRequest` (584–696), whose
+//! `CanonicalizeResults` (706–743) guesses the reply's shape and whose
+//! `ErrorResponseMap` (869–877) carries a capital `Success` and no
+//! lowercase `success` member. The pin's `OSDMap` indexer answers a missing
+//! member with a lenient `Unknown` OSD — its `AsString` the empty text, its
+//! `AsBoolean` false, its `AsReal` 0; no read throws, and the flow oracle's
+//! bare-`false` recording confirms it — so a transport failure runs the same
+//! lenient reads as any answer: the question's failure test answers the
+//! error map's `Message` at 403 and the create retries and reaches the
+//! `Message` read at 165, whose runtime transport text [D74]'s fixed text
+//! stands in for.
 //!
 //! [D74]: ../../../docs/DECISIONS.md
 //!
@@ -101,16 +105,16 @@
 //! - both replies are bounded at [`LAUNCH_REPLY_CAP`], 64 KiB, reported under
 //!   `login.launch-reply-bytes`. The pin parses either reply at any size
 //!   (`StreamReader.ReadToEnd` at 659 with no cap of its own), so a refusal
-//!   is an observable departure and the row names it: the login answers
-//!   through the launch-failure path exactly as the pin's caught reason does.
+//!   is an observable departure and the row names it: the refusal answers the
+//!   transport reason below, the shape every read failure takes.
 //! - the relaunch loop's attempt count is bounded at [`LAUNCH_ATTEMPTS`],
 //!   reported under `login.launch-attempts`. The pin walks the grid database's
 //!   fallback list uncapped (`GridService.cs` 819–843) and each attempt can
 //!   block the full timeout; [`super::native`] stops the loop and reports.
-//! - the caught `CreateAgent` reason is [`CREATE_CAUGHT_REASON`], the fixed
-//!   transport text [D74] keeps in viewer-facing refusals, where the pin's
-//!   `catch` (168–172) assigns the exception's own runtime message. The
-//!   departure is recorded in `docs/found/Q36d.md`.
+//! - both endpoints' transport reason is [`TRANSPORT_REASON`], the fixed
+//!   text [D74] keeps in viewer-facing refusals, where the pin answers its
+//!   error map's `Message` (403, 165) — the runtime text of the exception
+//!   that failed the send. The departure is recorded in `docs/found/Q36d.md`.
 //!
 //! The request keeps the pin's fixed 30 s timeout on all three sends
 //! ([`LAUNCH_TIMEOUT`]: the compressed post at 132, the uncompressed retry at
@@ -216,29 +220,19 @@ const DEFAULT_AVATAR_TEXTURE: Uuid = Uuid::from_bytes([
     0xc2, 0x28, 0xd1, 0xcf, 0x4b, 0x5d, 0x4b, 0xa8, 0x84, 0xf4, 0x89, 0x9a, 0x07, 0x96, 0xaa, 0x97,
 ]);
 
-/// `QueryAccess`'s initializer (304): the reason a launch attempt answers
-/// when the region's answer could not be read at all — a transport failure, a
-/// timeout, a non-2xx status, a reply past the bound, or a member map whose
-/// `success` or `reason` the pin's read throws on. The pin's `catch` (437–
-/// 442) leaves this initializer standing, so the text is the pin's and not a
-/// Ferroan substitution.
-pub const QUERY_UNREADABLE_REASON: &str = "Failed to contact destination";
-
-/// The pin's `CreateAgent` reason for a bare `false` answer that survives
-/// both posts (165–167): the canonical map of the bare text carries no
-/// `Message` member, so the ternary answers `error`.
-pub const CREATE_FALSE_REASON: &str = "error";
-
-/// Ferroan's fixed reason for the `CreateAgent` reads the pin throws on — a
-/// transport failure, a timeout, a non-2xx status, a reply past the bound, or
-/// a member map whose `reason`, `success` or `service_session_id` the pin's
-/// read throws on. The pin's `catch` (168–172) assigns the exception's own
-/// message, runtime text of the kind [D74] keeps out of a viewer-facing
-/// refusal; Ferroan answers the same fixed transport text the god-kill sender
-/// scrubs to, and `docs/found/Q36d.md` records the departure.
+/// Ferroan's fixed reason for a failed send — a transport failure, a timeout,
+/// a non-2xx status or a reply past the bound — on either endpoint. The pin
+/// never runs its `catch` blocks on a wire answer: its `OSDMap` indexer hands
+/// a missing member a lenient `Unknown` OSD whose reads answer the empty text,
+/// `false` or `0` instead of throwing, so the question's transport text is
+/// the error map's `Message` read at 405 and the create's is the `Message`
+/// read at 165 — both runtime texts of the exception that failed the send,
+/// the kind [D74] keeps out of a viewer-facing refusal. Ferroan answers the
+/// same fixed transport text the god-kill sender scrubs to, and
+/// `docs/found/Q36d.md` records the departure.
 ///
 /// [D74]: ../../../docs/DECISIONS.md
-pub const CREATE_CAUGHT_REASON: &str = "Service request failed: connection failed";
+pub const TRANSPORT_REASON: &str = "Service request failed: connection failed";
 
 /// The launch region as the wire names it: the `ServerURI` the posts are
 /// concatenated onto verbatim and the ids the paths and the `PackData` block
@@ -282,10 +276,13 @@ pub struct LaunchReply {
 
 /// Why a send could not answer. The pin's `ServiceOSDRequest` catches every
 /// one of them into its `ErrorResponseMap` (666–695, 869–877), which carries
-/// no `success` member, and the connector's read of `result["success"]`
-/// throws into its `catch` — so all the variants take the same caught path
-/// downstream, and the variant names what happened for the log and the
-/// reports.
+/// a capital `Success` and a `Message` but never the lowercase `success` the
+/// connector reads — so the lenient read of `result["success"]` answers
+/// false for all the variants: the question's failure test takes the error
+/// map's `Message` (403), and the create falls through to its uncompressed
+/// retry and, when that fails too, the same `Message` read (165). The
+/// variant names what happened for the log and the reports, and the reason
+/// both answer is [`TRANSPORT_REASON`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LaunchError {
     /// The send timed out at [`LAUNCH_TIMEOUT`], or the transport or the
@@ -383,8 +380,9 @@ pub async fn send(
         Ok(response) => response,
         Err(error) => {
             // 666–675: the pin scrubs the URL out of the logged text; the
-            // error map it answers carries no `success` member, so the
-            // caller's read throws into its catch.
+            // error map it answers carries no lowercase `success` member,
+            // so the caller's lenient read answers false and the failure
+            // path answers the error map's `Message`.
             tracing::debug!(
                 "[WEB UTIL]: Exception making request: {}",
                 error.without_url()
@@ -1411,9 +1409,10 @@ fn strip_bom(body: &[u8]) -> Cow<'_, str> {
 pub struct QueryOutcome {
     /// The connector's `return success` (435).
     pub success: bool,
-    /// The `out reason`: the member text when the answer carried it far
-    /// enough, and [`QUERY_UNREADABLE_REASON`] when the read threw before
-    /// the assignment or the answer could not be read at all.
+    /// The `out reason`: the member text as the lenient read answers it —
+    /// missing or null the empty text — and [`TRANSPORT_REASON`] when the
+    /// send itself failed and the error map's `Message` (403) answered the
+    /// pin's runtime transport text.
     pub reason: String,
     /// `ctx.InboundVersion` after the read (364–381).
     pub inbound: f32,
@@ -1429,17 +1428,21 @@ pub struct QueryOutcome {
     pub carried_riders: bool,
 }
 
-/// `CreateAgent`'s answer (109–175): the success, the reason, and whether
+/// `CreateAgent`'s answer (109–174): the success, the reason, and whether
 /// the uncompressed retry ran — the pin's "did not accept compressed
 /// transfer" warning (156–157) names it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CreateOutcome {
     /// The connector's returned success.
     pub success: bool,
-    /// The `out reason`.
+    /// The `out reason`: the member text as the lenient read answers it,
+    /// the empty text for the bare `false` retry answer, and
+    /// [`TRANSPORT_REASON`] when the retry's send failed and the error map's
+    /// `Message` read (165) answered the pin's runtime transport text.
     pub reason: String,
-    /// Whether the compressed answer was the bare `false` and the
-    /// uncompressed post ran (139–164).
+    /// Whether the compressed answer's top `success` read false — the bare
+    /// `false` text or the error map — and the uncompressed post ran
+    /// (143–158).
     pub retried_uncompressed: bool,
 }
 
@@ -1500,30 +1503,38 @@ pub async fn launch_agent_directly(
 /// its `ctx` through the call — and the answer's features and capability
 /// come back for the caller that wants them.
 ///
-/// The reads that can throw leave the reason where the pin's `catch` (437–
-/// 442) leaves it: the 304 initializer until 361 assigns the member text,
-/// and the member text from then on. A JSON `null` member reads as missing
-/// throughout, which is what the pin's `!= null` guards (364, 369) and its
-/// null-reference throws (360–361, 367, 377–378) answer on the same shapes.
+/// The reads are lenient throughout, as the pin's `OSDMap` indexer makes
+/// them: a missing or null member answers the `Unknown` OSD whose reads are
+/// the empty text, `false` and `0`, so the 304 reason initializer never
+/// survives a wire answer — every path reassigns it. The one read that can
+/// throw is the legacy version's `float.Parse` (377–378): its `catch`
+/// (437–440) only logs, so the method falls to the `return false` at 442
+/// with the reason the member read assigned. A send that could not answer
+/// arrives as the error map, whose `Message` the failure test assigns at
+/// 403 — Ferroan's [`TRANSPORT_REASON`] for it.
 pub async fn query_access(
     sender: &dyn LaunchSender,
     region: &LaunchRegion,
     query: &LaunchQuery<'_>,
     context: &mut LaunchContext,
 ) -> QueryOutcome {
-    // 304: the initializer every throw leaves standing.
+    // 304: the initializer. No wire answer leaves it standing — the member
+    // read at 361 reassigns it on every reply and the send failure answers
+    // the error map's `Message` — but it stands here until then.
     let mut outcome = QueryOutcome {
         success: false,
-        reason: QUERY_UNREADABLE_REASON.to_string(),
+        reason: String::new(),
         inbound: context.inbound,
         outbound: context.outbound,
         wearables_count: context.wearables_count,
         features: Vec::new(),
         carried_riders: false,
     };
-    // 307: the capability is the question's to clear. The pin's 347–349
-    // second ReadAnswer over the top-level map is unreachable: the
-    // canonical map always carries `_Result` (714).
+    // 307: the capability is the question's to clear. The pin's
+    // `ReadAnswer(result)` over the top-level map (348–349) runs only when
+    // `_Result` is absent — the error map the send failure answers — and
+    // the canonical map always carries it (706–743), so on the reply path
+    // the read at 355 over the member map is the only one that runs.
     context.carried_riders = false;
 
     // 312: the agent path with the region id. The ServerURI is concatenated
@@ -1544,77 +1555,77 @@ pub async fn query_access(
         .await
     {
         Ok(reply) => reply,
-        // 666–695: the error map has no `success` member; the pin's read of
-        // it at 342 throws into the catch, which leaves the initializer.
-        Err(_) => return outcome,
+        // The send failure arrives as the error map (666–695, 869–877): no
+        // lowercase `success` member, so the read at 342 answers false;
+        // `has_Result` stays false (347–352), `ReadAnswer` over the error
+        // map (348–349) clears the capability, the failure test at 388
+        // fires on `!success`, and the `!has_Result` branch (392–409)
+        // assigns the error map's `Message` at 403 — the runtime transport
+        // text, which Ferroan answers with the fixed [`TRANSPORT_REASON`].
+        // The MethodNotAllowed return-true (397–401) compares against a
+        // literal the numeric-status form (666–670) never produces, and
+        // "Communications failure" (407) has no map that lacks a Message.
+        Err(_) => {
+            outcome.success = false;
+            outcome.reason = TRANSPORT_REASON.to_string();
+            return outcome;
+        }
     };
     let canon = canonicalize(&reply.body);
-    // 342: the top-level success. The canonical map always carries it, and
-    // a false top means the bare `false` body, whose empty `_Result` throws
-    // at 360 below — so the top answers nothing on its own here.
+    // 342–361: the canonical map always carries `_Result` (706–743), so
+    // `has_Result` is true on every 200 answer — bare texts included — and
+    // the member read at 360–361 replaces the top-level success and assigns
+    // the reason. The top answers nothing on its own here.
     let result = &canon.result;
 
-    // 350–355: `_Result` is always present after the canonicalization, so
-    // the member map is the answer and `has_Result` (347) is always true.
-    // ReadAnswer over it reads the capability before the success and reason
-    // reads can throw.
-    let carried = result
-        .get("carried_riders")
-        .filter(|value| !value.is_null())
-        .is_some_and(osd_bool);
+    // 350–355: `ReadAnswer` over the member map reads the capability: the
+    // member's truth when present, and false when it is missing or null —
+    // the `Unknown` OSD's `AsBoolean` is false — which is also what the
+    // fully guarded read answers (63–70).
+    let carried = result.get("carried_riders").is_some_and(osd_bool);
     outcome.carried_riders = carried;
     context.carried_riders = carried;
 
-    // 360–361: the success and the reason, in the pin's order — either read
-    // throwing on a missing or null member leaves the initializer standing.
-    let Some(raw_success) = result.get("success").filter(|value| !value.is_null()) else {
-        return outcome;
-    };
-    let Some(raw_reason) = result.get("reason").filter(|value| !value.is_null()) else {
-        return outcome;
-    };
-    outcome.success = osd_bool(raw_success);
-    outcome.reason = osd_string(raw_reason);
+    // 360–361: the success and the reason, lenient throughout — the
+    // indexer's Unknown answers false and the empty text for a missing or
+    // null member, so no read throws and no answer leaves the 304
+    // initializer standing.
+    outcome.success = result.get("success").is_some_and(osd_bool);
+    outcome.reason = result.get("reason").map(osd_string).unwrap_or_default();
 
-    // 364–368: the negotiated versions. The inbound member's presence opens
-    // the branch and the outbound member is read through the indexer, so a
-    // missing or null outbound throws into the catch with the reason already
-    // assigned — the failure below answers the region's reason, not the
-    // initializer's.
-    if result
-        .get("negotiated_inbound_version")
-        .is_some_and(|value| !value.is_null())
-    {
-        match result
-            .get("negotiated_outbound_version")
-            .filter(|value| !value.is_null())
-        {
-            Some(outbound) => {
-                let Some(inbound) = result.get("negotiated_inbound_version") else {
-                    return outcome;
-                };
-                outcome.inbound = json_f32(inbound);
-                outcome.outbound = json_f32(outbound);
-            }
-            None => return outcome,
-        }
-    } else if let Some(version) = result
-        .get("version")
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
-    {
+    // 364–368: the negotiated versions. The branch opens on the member's
+    // presence — `TryGetValue` is true for a null member too, and the
+    // indexer's Unknown is not null — so a null `negotiated_inbound_version`
+    // opens the branch and zeroes both reads: `AsReal` answers 0 for the
+    // Unknown, and the outbound member's lenient read answers 0 for missing
+    // or null alike.
+    if result.contains_key("negotiated_inbound_version") {
+        outcome.inbound = osd_real(result.get("negotiated_inbound_version"));
+        outcome.outbound = osd_real(result.get("negotiated_outbound_version"));
+    } else if let Some(version) = result.get("version") {
         // 369–381: the legacy "SIMULATION/x.y" text sets both versions.
-        // Split takes every occurrence and the second part parses; a
-        // version with fewer than two parts leaves both standing, and a
-        // part that does not parse throws with the reason already assigned.
-        let parts: Vec<&str> = version.split('/').collect();
-        if parts.len() > 1 {
-            match parts[1].parse::<f32>() {
-                Ok(parsed) => {
-                    outcome.inbound = parsed;
-                    outcome.outbound = parsed;
+        // The member read is lenient — a null member's `AsString` is the
+        // empty text, which the pin's `!= string.Empty` test skips — and
+        // the split takes every occurrence: a version with fewer than two
+        // parts leaves both standing.
+        let text = osd_string(version);
+        if !text.is_empty() {
+            let parts: Vec<&str> = text.split('/').collect();
+            if parts.len() > 1 {
+                match parts[1].parse::<f32>() {
+                    Ok(parsed) => {
+                        outcome.inbound = parsed;
+                        outcome.outbound = parsed;
+                    }
+                    // 377–378: the parse throws into the catch (437–440),
+                    // which only logs — the method answers false at 442
+                    // with the reason the member read assigned and the
+                    // versions the context stood at.
+                    Err(_) => {
+                        outcome.success = false;
+                        return outcome;
+                    }
                 }
-                Err(_) => return outcome,
             }
         }
     }
@@ -1629,11 +1640,12 @@ pub async fn query_access(
         outcome.outbound
     );
 
-    // 388–412: the failure test on the success and the negotiated versions.
-    // The pin's `has_Result` branch inside (392–409) is unreachable — the
-    // canonical map always carries `_Result` — so the old-style region's
-    // `MethodNotAllowed` message and the "Communications failure" text have
-    // no counterpart, and the failure answers the reason as it stands.
+    // 388–412: the failure test on the success and the negotiated versions
+    // — the context's, which the version branch above writes. The
+    // `!has_Result` branch inside (392–409) belongs to the error map the
+    // send failure answers above: on every 200 answer `has_Result` is true
+    // (706–743 always carries `_Result`), so the failure answers the
+    // reason as it stands.
     if !outcome.success || outcome.inbound == 0.0 || outcome.outbound == 0.0 {
         return outcome;
     }
@@ -1658,12 +1670,12 @@ pub async fn query_access(
     outcome
 }
 
-/// `CreateAgent` (109–175): the compressed post first, the bare `false`
-/// answer the only thing that earns the uncompressed retry, and the member
-/// map's `reason`, `success` and rotated `service_session_id` the answer.
-/// The circuit's `ServiceSessionID` is written the way
-/// `ApplyCreateAgentResponse` (96–107) writes it: on success only, and only
-/// with a non-empty token.
+/// `CreateAgent` (109–174): the compressed post first, the uncompressed
+/// retry every answer whose top `success` reads false — the bare `false`
+/// text and the error map alike — and the member map's `reason`, `success`
+/// and rotated `service_session_id` the answer. The circuit's
+/// `ServiceSessionID` is written the way `ApplyCreateAgentResponse`
+/// (96–106) writes it: on success only, and only with a non-empty token.
 ///
 /// The pin's null-destination guard (113–118) and its `PackData` source
 /// members (79–87) have no counterpart: the login's only call site (1161)
@@ -1687,137 +1699,113 @@ pub async fn create_agent(
     // context, then the destination block with the null source.
     let body = pack_create(destination, circuit, flags, context);
 
-    // 132: the compressed post. Every failure of it — transport, timeout,
-    // status, bound — is the error map the pin's `result["success"]` read
-    // throws on, and the catch at 168–172 answers the fixed reason with no
-    // retry: the retry belongs to the bare `false` answer alone (139).
-    let first = match sender
+    // 132: the compressed post. The send never throws into the pin's catch
+    // (168–171): a transport failure arrives as the error map (869–877),
+    // whose `success` read at 133 answers false — the indexer finds no
+    // lowercase member — so every send that could not answer falls through
+    // to the uncompressed retry (143–144) like the bare `false` answer.
+    let first = sender
         .send(LaunchMethod::Post, &url, &body, true, false)
-        .await
-    {
-        Ok(reply) => reply,
-        Err(_) => return caught_create(),
-    };
+        .await;
 
-    // 133–141: the top success is false only for the bare `false` body, and
-    // that is the only answer that falls through to the retry; every
-    // canonical map answers from its members.
-    let canon = canonicalize(&first.body);
-    if canon.success {
-        // 134: the top success is true and `_Result` is always a map, so
-        // the member read runs: the reason first, then the success, either
-        // missing or null throwing into the catch.
-        return match read_create_member(&canon.result, circuit) {
-            MemberRead::Answered(outcome) => outcome,
-            MemberRead::Caught => caught_create(),
-        };
+    // 133–140: the top success is true for every 200 answer but the bare
+    // `false` text (706–743), and the canonical map always carries `_Result`
+    // as a map, so the member read runs on it and answers the attempt: the
+    // reason first, then the success, then the rotated session — every read
+    // lenient, none able to throw.
+    if let Ok(reply) = &first {
+        let canon = canonicalize(&reply.body);
+        if canon.success {
+            return read_create_member(&canon.result, circuit);
+        }
     }
 
-    // 143–164: the old version, uncompressed.
+    // 143–158: the old version, uncompressed — the retry the bare `false`
+    // text and the error map alike earn.
     let second = match sender
         .send(LaunchMethod::Post, &url, &body, false, false)
         .await
     {
         Ok(reply) => reply,
+        // The retry's send failed too, so the answer is the error map: the
+        // member read is skipped, the warning at 162–164 stands, and the
+        // `Message` read at 165 answers the pin's runtime transport text —
+        // Ferroan's fixed [`TRANSPORT_REASON`] for it.
         Err(_) => {
+            tracing::warn!(
+                "[REMOTE SIMULATION CONNECTOR]: Failed to create agent {} {} at remote simulator {}",
+                circuit.first_name,
+                circuit.last_name,
+                destination.region_name
+            );
             return CreateOutcome {
+                success: false,
+                reason: TRANSPORT_REASON.to_string(),
                 retried_uncompressed: true,
-                ..caught_create()
             };
         }
     };
     let canon = canonicalize(&second.body);
-    if !canon.success {
-        // 146: the top success is false again — the bare `false` body — so
-        // the member read is skipped and 165–167 answers: the canonical map
-        // carries no `Message` member, and the ternary's else stands.
-        // 162–164: the pin's warning.
+    if canon.success {
+        // 146–158: the top success, so the member read runs and the retry's
+        // answer is the attempt's, with the pin's warning for a simulator
+        // that did not accept the compressed transfer (156–157).
+        let outcome = read_create_member(&canon.result, circuit);
         tracing::warn!(
-            "[REMOTE SIMULATION CONNECTOR]: Failed to create agent {} {} at remote simulator {}",
-            circuit.first_name,
-            circuit.last_name,
+            "[REMOTE SIMULATION CONNECTOR]: Remote simulator {} did not accept compressed transfer, suggest updating that simulator.",
             destination.region_name
         );
         return CreateOutcome {
-            success: false,
-            reason: CREATE_FALSE_REASON.to_string(),
             retried_uncompressed: true,
+            ..outcome
         };
     }
-    // 147–159: the top success, so the member read runs and the retry's
-    // answer is the attempt's.
-    match read_create_member(&canon.result, circuit) {
-        MemberRead::Answered(outcome) => {
-            // 156–157: the pin's warning for a simulator that did not
-            // accept the compressed transfer.
-            tracing::warn!(
-                "[REMOTE SIMULATION CONNECTOR]: Remote simulator {} did not accept compressed transfer, suggest updating that simulator.",
-                destination.region_name
-            );
-            CreateOutcome {
-                retried_uncompressed: true,
-                ..outcome
-            }
-        }
-        MemberRead::Caught => CreateOutcome {
-            retried_uncompressed: true,
-            ..caught_create()
-        },
-    }
-}
-
-/// The member read either post runs (136–140, 151–158): `Answered` carries
-/// the attempt, `Caught` the throw the pin's `catch` answers with its fixed
-/// reason.
-enum MemberRead {
-    Answered(CreateOutcome),
-    Caught,
-}
-
-fn read_create_member(result: &Map<String, Value>, circuit: &mut AgentCircuit) -> MemberRead {
-    // 137, 152: the reason is read first; a missing or null member throws
-    // with the reason unassigned, and the catch answers the fixed text.
-    let Some(raw_reason) = result.get("reason").filter(|value| !value.is_null()) else {
-        return MemberRead::Caught;
-    };
-    // 138, 153: then the success.
-    let Some(raw_success) = result.get("success").filter(|value| !value.is_null()) else {
-        return MemberRead::Caught;
-    };
-    let success = osd_bool(raw_success);
-    let outcome = CreateOutcome {
-        success,
-        reason: osd_string(raw_reason),
-        retried_uncompressed: false,
-    };
-    // 139, 154: ApplyCreateAgentResponse (96–107) — on success only, and
-    // only with a non-empty token. A null token member throws at 103's
-    // AsString into the same catch.
-    if success {
-        match result.get("service_session_id") {
-            None => {}
-            Some(Value::Null) => return MemberRead::Caught,
-            Some(token) => {
-                let token = osd_string(token);
-                if !token.is_empty() {
-                    circuit.service_session_id = token;
-                }
-            }
-        }
-    }
-    MemberRead::Answered(outcome)
-}
-
-fn caught_create() -> CreateOutcome {
-    // 168–172: the pin logs the exception and answers its message; Ferroan
-    // answers the fixed transport text [D74] keeps in viewer-facing
-    // refusals, recorded in `docs/found/Q36d.md`.
-    tracing::warn!("[REMOTE SIMULATION CONNECTOR]: CreateAgent answer could not be read");
+    // 161–165: the top success is false and the send worked, so the answer
+    // is the bare `false` text: the member read is skipped, the warning at
+    // 162–164 stands, and the `Message` read at 165 answers — the canonical
+    // map carries no `Message` member, the indexer's Unknown is not null,
+    // and the ternary's true arm gives the empty text. The `error` arm is
+    // dead on every wire answer, and the flow oracle's bare-`false`
+    // recording confirms it.
+    tracing::warn!(
+        "[REMOTE SIMULATION CONNECTOR]: Failed to create agent {} {} at remote simulator {}",
+        circuit.first_name,
+        circuit.last_name,
+        destination.region_name
+    );
     CreateOutcome {
         success: false,
-        reason: CREATE_CAUGHT_REASON.to_string(),
-        retried_uncompressed: false,
+        reason: String::new(),
+        retried_uncompressed: true,
     }
+}
+
+/// The member read either post runs (136–140, 151–158): the reason first,
+/// then the success, then `ApplyCreateAgentResponse` (96–106) — on success
+/// only, and only with a non-empty token. Every read is lenient: the
+/// indexer's Unknown answers the empty text for a missing or null member,
+/// so no read throws into the catch (168–171), and a null
+/// `service_session_id` reads as the empty text and leaves the circuit's
+/// session standing the way `IsNullOrEmpty` does.
+fn read_create_member(result: &Map<String, Value>, circuit: &mut AgentCircuit) -> CreateOutcome {
+    // 136, 151: the reason, lenient — missing or null the empty text.
+    let reason = result.get("reason").map(osd_string).unwrap_or_default();
+    // 137, 152: then the success.
+    let success = result.get("success").is_some_and(osd_bool);
+    let outcome = CreateOutcome {
+        success,
+        reason,
+        retried_uncompressed: false,
+    };
+    // 138, 153: ApplyCreateAgentResponse (96–106) — on success only, and
+    // only with a non-empty token.
+    if success && let Some(rotated) = result.get("service_session_id") {
+        let token = osd_string(rotated);
+        if !token.is_empty() {
+            circuit.service_session_id = token;
+        }
+    }
+    outcome
 }
 
 /// `features` from the answer's array (416–425): each entry a UUID the parse
@@ -1846,16 +1834,45 @@ fn osd_bool(value: &Value) -> bool {
     }
 }
 
-/// `OSD.AsString` over one answer member: the text, and the empty string
-/// for every other form. The pin's conversion reads a number member's text
-/// too; the wire's answers carry strings, and `docs/found/Q36d.md` records
-/// the shape the two differ on.
+/// `OSD.AsString` over one answer member: the text; a boolean member the
+/// `1` and `0` it converts to; a number member its shortest round-trip
+/// spelling, an integral float the integer text (`0.0` answers `0`, as the
+/// probe of the pin's OSD package confirmed); and the empty text for every
+/// other form — the `Unknown` OSD, arrays and maps included.
 fn osd_string(value: &Value) -> String {
-    value.as_str().unwrap_or_default().to_string()
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => u8::from(*flag).to_string(),
+        Value::Number(number) => number
+            .as_i64()
+            .or_else(|| {
+                number
+                    .as_u64()
+                    .and_then(|number| i64::try_from(number).ok())
+            })
+            .map_or_else(
+                || {
+                    number
+                        .as_f64()
+                        .map_or_else(String::new, |number| number.to_string())
+                },
+                |number| number.to_string(),
+            ),
+        _ => String::new(),
+    }
 }
 
-fn json_f32(value: &Value) -> f32 {
-    value.as_f64().map_or(0.0, |number| number as f32)
+/// `OSD.AsReal` over one answer member: the number; a boolean member `1` or
+/// `0`; a string member its parsed text, and `0` for a part that does not
+/// parse — the parse answers `0` rather than throwing; and `0` for every
+/// other form, the `Unknown` OSD, arrays and maps included.
+fn osd_real(value: Option<&Value>) -> f32 {
+    match value {
+        Some(Value::Number(number)) => number.as_f64().map_or(0.0, |number| number as f32),
+        Some(Value::Bool(flag)) => f32::from(u8::from(*flag)),
+        Some(Value::String(text)) => text.parse::<f64>().map_or(0.0, |parsed| parsed as f32),
+        _ => 0.0,
+    }
 }
 
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

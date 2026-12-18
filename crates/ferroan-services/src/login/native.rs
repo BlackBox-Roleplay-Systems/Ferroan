@@ -2568,21 +2568,25 @@ mod tests {
             ]
         );
         // The question and the compressed create — and the retry never ran:
-        // only the bare `false` body earns it (139), and the member map
-        // answers the attempt as it stands (133–141).
+        // the canonical map's top `success` is true for every 200 answer but
+        // the bare `false` text (706–743), and the member map answers the
+        // attempt as it stands (133–140).
         assert_eq!(launch.sends_of(launch::LaunchMethod::QueryAccess).len(), 1);
         let posts = launch.sends_of(launch::LaunchMethod::Post);
         assert_eq!(posts.len(), 1);
         assert!(posts[0].gzip);
     }
 
-    /// 139–165: the bare `false` is the one answer that earns the
-    /// uncompressed retry, and the retry's own answer decides the attempt.
-    /// A member map reads like any success (152–158, with the compression
-    /// warning the pin logs); a bare `false` answers the fixed `error`
-    /// (162–165); a transport failure on the retry answers the caught text
-    /// [D74] keeps. The three share the first answer, so each runs its own
-    /// recorder.
+    /// 133–165: the bare `false` is one answer that earns the uncompressed
+    /// retry, and the retry's own answer decides the attempt. A member map
+    /// reads like any success (152–158, with the compression warning the pin
+    /// logs); a bare `false` answers the lenient `Message` read the empty
+    /// text (165 — the canonical map carries no `Message` member, the
+    /// indexer's Unknown is not null, and the `error` arm is dead on every
+    /// wire answer); a transport failure on the retry answers the same
+    /// `Message` read with the error map's runtime transport text —
+    /// Ferroan's fixed text [D74] keeps. The three share the first answer,
+    /// so each runs its own recorder.
     ///
     /// [D74]: ../../../docs/DECISIONS.md
     #[tokio::test]
@@ -2613,9 +2617,11 @@ mod tests {
             "the retry's member success ends the launch (994)"
         );
 
-        // The retry's bare `false` answers the fixed reason (162–165): the
-        // member map's canonical answer has no `Message`, so the ternary at
-        // 165 takes its other arm.
+        // The retry's bare `false` answers the lenient `Message` read the
+        // empty text (162–165): the canonical map carries no `Message`
+        // member, the indexer's Unknown is not null, and the ternary's true
+        // arm gives the empty text — the flow oracle's bare-`false`
+        // recording confirms it (fixtures/login/flow/launch.json).
         let launch = launch_recorder();
         launch.answer_first_create(b"false");
         launch.answer_create_retry(b"false");
@@ -2624,19 +2630,20 @@ mod tests {
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
-            Some(FailedLoginResponse::new("key", launch::CREATE_FALSE_REASON)),
-            "the retry's bare false is the answer 165 names"
+            Some(FailedLoginResponse::new("key", "")),
+            "the retry's bare false answers the empty text 165's true arm gives"
         );
         assert_eq!(
             launch.sends_of(launch::LaunchMethod::Post).len(),
             2,
-            "the fixed reason comes from the retry, which ran once"
+            "the empty reason comes from the retry, which ran once"
         );
 
-        // The retry's transport failure answers the caught text: the pin's
-        // `ErrorResponseMap` carries no lowercase `success` (869–877), so
-        // the retry's member read throws into the catch (168–172) and the
-        // reason is the fixed transport text.
+        // The retry's transport failure answers the error map's `Message`
+        // (162–165): the pin's `ErrorResponseMap` carries no lowercase
+        // `success` (869–877), the member read is skipped, and the `Message`
+        // read answers the runtime transport text — Ferroan's fixed text for
+        // it.
         let launch = launch_recorder();
         launch.answer_first_create(b"false");
         launch.fail_create_retry();
@@ -2645,11 +2652,8 @@ mod tests {
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
-            Some(FailedLoginResponse::new(
-                "key",
-                launch::CREATE_CAUGHT_REASON
-            )),
-            "the retry's transport failure is the caught reason"
+            Some(FailedLoginResponse::new("key", launch::TRANSPORT_REASON)),
+            "the retry's transport failure is the error map's Message read"
         );
     }
 
@@ -2738,13 +2742,18 @@ mod tests {
         assert!(stores.names().contains(&"presence_logout"));
     }
 
-    /// The transport failures: the pin's error map carries no `success`
-    /// member, so the question's read throws and the 304 initializer stands
-    /// (437–442); the create's read throws into the catch that answers
-    /// Ferroan's fixed text (168–172) — and neither earns the retry, which
-    /// belongs to the bare `false` answer alone (139).
+    /// The transport failures, as the pin's error map answers them: the
+    /// question's send failure leaves `has_Result` false, the failure test
+    /// fires on the top read's false and assigns the error map's `Message`
+    /// (403) — Ferroan's fixed [`launch::TRANSPORT_REASON`]; and the
+    /// create's compressed post falls through to the uncompressed retry like
+    /// the bare `false` answer (133–144), so the retry's answer decides: a
+    /// member map lands the agent, and a failure of it too answers the
+    /// `Message` read at 165.
     #[tokio::test]
     async fn the_transport_failures_answer_their_own_reasons() {
+        // The question's failure: the attempt is the error map's Message,
+        // and the create never runs (1159).
         let stores = shared(Mock::new());
         let launch = launch_recorder();
         launch.fail_query();
@@ -2752,31 +2761,41 @@ mod tests {
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
-            Some(FailedLoginResponse::new(
-                "key",
-                launch::QUERY_UNREADABLE_REASON
-            ))
+            Some(FailedLoginResponse::new("key", launch::TRANSPORT_REASON))
         );
         // The failure stops the attempt: no create ran.
         assert_eq!(launch.sends().len(), 1);
 
+        // The compressed post's failure earns the retry: its member map
+        // answers the attempt and the landing runs (133–158).
         let stores = shared(Mock::new());
         let launch = launch_recorder();
         launch.fail_create();
         let login = service_with(stores.clone(), sender(), launch.clone());
+        let Admission::Admitted(..) = login.admit(&login_request()).await else {
+            panic!("the retry's member map lands the agent");
+        };
+        let sends = launch.sends();
+        assert_eq!(sends.len(), 3);
+        assert!(sends[1].gzip, "the first create post is compressed (132)");
+        assert!(
+            !sends[2].gzip,
+            "the transport failure earned the uncompressed retry (143–144)"
+        );
+
+        // Both posts failing: the retry's error map answers the `Message`
+        // read at 165 — the fixed transport text.
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.fail_create();
+        launch.fail_create_retry();
+        let login = service_with(stores.clone(), sender(), launch.clone());
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
-            Some(FailedLoginResponse::new(
-                "key",
-                launch::CREATE_CAUGHT_REASON
-            ))
+            Some(FailedLoginResponse::new("key", launch::TRANSPORT_REASON))
         );
-        // The question, then the one compressed post: the transport failure
-        // earns no retry.
-        let sends = launch.sends();
-        assert_eq!(sends.len(), 2);
-        assert!(sends[1].gzip);
+        assert_eq!(launch.sends().len(), 3);
     }
 
     /// The attempts bound (`docs/limits/login.launch-attempts`): the pin
