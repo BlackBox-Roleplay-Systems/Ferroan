@@ -156,9 +156,26 @@ pub const ESTATE_BODY_BYTES: usize = 16 * 1024;
 /// name raises nothing, and a term with no `=` stores the empty value rather
 /// than dropping, so even granting a hundred one-character names at two
 /// bytes with every rest two-character at three, 16,384 bytes admit fewer
-/// than 5,500 distinct fields. The byte bound is the reachable one; the
+/// than 5,500 distinct fields — and decoding cannot raise the count, the
+/// separators being ASCII and invalid bytes collapsing into the one
+/// replacement character. Neither parser cap can fire on a body the transport
+/// admits: the field cap by that arithmetic, and the byte cap because it is
+/// charged on the decoded text at [`ESTATE_PARSED_BYTES`]. The
 /// `estate.body-bytes` row carries the arithmetic and the test below runs it.
 const PARSE_FIELD_CAP: usize = 8192;
+
+/// The parser's byte bound on this surface, charged on the decoded text:
+/// three times the wire bound. The transport bounds the wire at
+/// [`ESTATE_BODY_BYTES`], and `String::from_utf8_lossy` replaces each invalid
+/// byte with one three-byte U+FFFD while every valid byte passes through, so
+/// no body the transport admits decodes past this bound. The pin caps no parse
+/// (`EstateRequestHandler.cs` 73–74, 79 at Pin10 `7dbaf74dd6`): a wire body of
+/// bad bytes that decodes past the wire bound parses here as the pin's uncapped
+/// parse parses it, answering True where charging the parser the wire bound
+/// would answer False. The bound reports under `http.query-bytes` if anything
+/// ever reached it, and holds no row of its own, as the `estate.body-bytes`
+/// row states for the field cap.
+const ESTATE_PARSED_BYTES: usize = 3 * ESTATE_BODY_BYTES;
 
 /// `BoolResult(true)` through `Util.DocToBytes` (`EstateRequestHandler.cs`
 /// 292–312, `Util.cs` 791–800): the indented document, the declaration the
@@ -289,13 +306,16 @@ pub fn response_bytes(outcome: &EstateOutcome) -> &'static [u8] {
 /// straight-line check — no loop body can run twice — and is ported as the
 /// straight line it is equivalent to.
 pub fn parse_call(body: &str, token: Option<&str>) -> EstateCall {
-    let parsed = match parse_query_string_limited(body.trim(), ESTATE_BODY_BYTES, PARSE_FIELD_CAP) {
+    let parsed = match parse_query_string_limited(body.trim(), ESTATE_PARSED_BYTES, PARSE_FIELD_CAP)
+    {
         Ok(parsed) => parsed,
-        // Unreachable: the transport bounds the body at ESTATE_BODY_BYTES and
-        // PARSE_FIELD_CAP sits above the largest field count that bound
-        // admits, so neither cap can fire on what the transport reads. A parse
-        // the pin cannot fail is answered as the pin answers an unparsable
-        // request: False.
+        // Unreachable: the transport bounds the wire at ESTATE_BODY_BYTES
+        // and lossy decoding stretches it at most threefold, so the parser
+        // is charged ESTATE_PARSED_BYTES on the decoded text; PARSE_FIELD_CAP
+        // sits above the largest field count the wire bound admits, and the
+        // term count is decode-invariant because the separators are ASCII.
+        // A parse the pin cannot fail is answered as the pin answers an
+        // unparsable request: False.
         Err(_) => return EstateCall::Refused,
     };
     if !parsed.contains_key("METHOD") || !parsed.contains_key("TOKEN") {
