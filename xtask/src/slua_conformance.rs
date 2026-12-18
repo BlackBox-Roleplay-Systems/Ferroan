@@ -43,6 +43,15 @@
 //! at all is reported as absent evidence with its reason, never an error,
 //! so no configuration outside the row's subject decides the exit code.
 //!
+//! Those three are the cases the maintainer accepted as failures of the
+//! pinned engine itself on 17 December 2026
+//! (`LINKED_FAILURE_DECISION`). The linked run's report names each one it
+//! finds as an expected failure and points at that decision, names any case
+//! it finds that the decision does not accept, and names any accepted case
+//! the run did not report — so the marking is exactly the three and nothing
+//! else, and a change on any side of it is visible in the output rather
+//! than absorbed by it.
+//!
 //! The tree-default run passes only when the full doctest exits zero and
 //! each VM-only case the row names (`lljson`, `lljson_replacer`,
 //! `LyieldableCheck` and `Weak Table Clearing`) is a `TEST_CASE` in the
@@ -132,6 +141,36 @@ const NAMED_CASES: &[&str] = &[
     "Weak Table Clearing",
 ];
 
+/// The decision that accepts the conformance cases the pinned `slua` engine
+/// itself fails in the linked error mode (maintainer, 17 December 2026).
+/// Every expected-failure line the linked run reports names this file, so a
+/// reader of the output can read the rule the marking rests on instead of
+/// taking the list on trust.
+const LINKED_FAILURE_DECISION: &str =
+    "docs/decisions/D-Q293-accept-the-linked-mode-upstream-failures.md";
+
+/// The cases that decision accepts: the three the unchanged pinned tree
+/// fails when it is built the way `crates/ferroan-scripting` links it.
+/// Each is named the way the binary names it — `<suite>/<case>`, the
+/// spelling `--run_test` takes and the linked run's own failure blocks
+/// carry — so the run's output marks it and no line number does. Exactly
+/// these three are expected; `failed_linked_cases` reports any case that is
+/// not here as not accepted, and any of these three the run does not report
+/// as a change from the decision.
+const EXPECTED_LINKED_FAILURES: &[&str] = &[
+    "Conformance/KillError",
+    "SLConformance/Yieldable C caller call contract",
+    "SLExecutor/SLExecutor out of memory during event dispatch",
+];
+
+/// How many failed-case names the scan of a run's output keeps. The linked
+/// run writes one at this pin; the cap exists because the captured stdout is
+/// outside input bounded only by `slua.output-bytes`, and a run that wrote a
+/// failure block per line would otherwise turn those bytes into an
+/// unbounded `Vec` of `String`s. Past the cap the scan keeps counting and
+/// the report says the names are not exhaustive.
+const FAILED_CASE_CAP: usize = 64;
+
 pub fn run(source: Option<&Path>) -> ExitCode {
     match execute(source) {
         Ok(()) => ExitCode::SUCCESS,
@@ -217,12 +256,21 @@ fn execute(source: Option<&Path>) -> Result<(), String> {
     // this command's exit code (first-pass review, 2026-12-08). A linked
     // build or run that cannot be produced is reported as absent evidence
     // with its reason, so nothing outside the row's subject decides the
-    // exit code (self-review of that fix, 2026-12-08).
+    // exit code (self-review of that fix, 2026-12-08). The three cases that
+    // failure consists of are the ones the maintainer accepted as upstream
+    // failures of the pinned engine on 17 December 2026
+    // (`LINKED_FAILURE_DECISION`), and the report marks each one it finds
+    // against that list and names every other side of it.
     let linked = linked_run(&src, &scratch);
 
     let verdict = match linked.outcome {
         LinkedOutcome::Passed => "passed (reported evidence)",
-        LinkedOutcome::Failed => "DID NOT PASS (reported evidence)",
+        LinkedOutcome::Accepted => {
+            "failed only in the cases the decision accepts (reported evidence)"
+        }
+        LinkedOutcome::Failed => {
+            "DID NOT PASS beyond the cases the decision accepts (reported evidence)"
+        }
         LinkedOutcome::Unavailable => "COULD NOT BE PRODUCED (evidence absent)",
     };
     println!("{LABEL}: the tree-default run passed; the linked configuration {verdict}");
@@ -1055,11 +1103,17 @@ struct LinkedRun {
 /// the tree-default verdict decides it on every path (first-pass review,
 /// 2026-12-08, and the self-review of that fix, which traced the row's scope
 /// to the tree-default verdict alone).
+#[derive(Debug)]
 enum LinkedOutcome {
     /// The unchanged doctest ran under the linked error mode and exited zero.
     Passed,
-    /// The unchanged doctest ran under the linked error mode and failed —
-    /// the reported evidence at this pin (docs/found/Q293.md).
+    /// The unchanged doctest ran under the linked error mode and failed only
+    /// in the cases `LINKED_FAILURE_DECISION` accepts, and every one of them
+    /// failed: the reported evidence at this pin (docs/found/Q293.md).
+    Accepted,
+    /// The unchanged doctest ran under the linked error mode and failed in a
+    /// case the decision does not accept, or an accepted case did not fail,
+    /// or a truncated scan could not tell. The lines name which.
     Failed,
     /// The linked build or run could not be produced; the lines carry the
     /// reason, and the reported evidence is absent.
@@ -1076,7 +1130,11 @@ enum LinkedOutcome {
 /// (self-review of the first-pass fix, 2026-12-08). A run that fails is
 /// *not* an error here either: the shipped doctest tests the exception-mode
 /// behaviour the tree ships with and does not pass under the longjmp error
-/// mode at this pin, so the failure is the reported evidence.
+/// mode at this pin, so the failure is the reported evidence. The three cases
+/// that failure consists of are the ones `LINKED_FAILURE_DECISION` accepts as
+/// upstream failures of the pinned engine, and this function names each one
+/// the run reports, any case the decision does not accept, and any accepted
+/// case the run did not report.
 fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
     let build = scratch.join("build-linked");
     let mode = if windows_msvc() {
@@ -1116,6 +1174,11 @@ fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
         ));
     }
     lines.extend(summary_lines(&report));
+    // The marking the decision rests on: exactly the cases it accepts are
+    // expected, and every other side of that statement is named rather than
+    // absorbed (maintainer, 17 December 2026).
+    let (marked, outcome) = mark_linked_failures(&report.stdout, passed);
+    lines.extend(marked);
     if !passed {
         lines.extend(failure_excerpt(&report.stdout, &src.display().to_string()));
     }
@@ -1123,12 +1186,61 @@ fn linked_run(src: &Path, scratch: &Path) -> LinkedRun {
         "full output: {}",
         scratch.join("linked.stdout.txt").display()
     ));
-    let outcome = if passed {
-        LinkedOutcome::Passed
+    LinkedRun { lines, outcome }
+}
+
+/// The decision's marking of one linked run: the lines the report adds for
+/// it, and the outcome its tally produces. `stdout` is the run's captured
+/// output and `passed` its own exit status, as `linked_run` reads them. The
+/// lines name each accepted case beside the decision file, each case the
+/// decision does not accept, each accepted case the run did not report, and
+/// the scan's bound when it bit.
+///
+/// The outcome never reaches the command's exit code: the tree-default
+/// verdict decides that on every path, as `LinkedOutcome` records.
+fn mark_linked_failures(stdout: &str, passed: bool) -> (Vec<String>, LinkedOutcome) {
+    let failed = failed_linked_cases(stdout);
+    let split = split_linked_failures(&failed);
+    let mut lines = Vec::new();
+    if failed.truncated() {
+        lines.push(format!(
+            "the scan kept the first {} failed-case names of the {} failure blocks this run wrote, so the list below is not exhaustive",
+            FAILED_CASE_CAP, failed.blocks
+        ));
+    }
+    for name in &split.accepted {
+        lines.push(format!(
+            "expected failure, accepted upstream ({LINKED_FAILURE_DECISION}): {name}"
+        ));
+    }
+    for name in &split.unexpected {
+        lines.push(format!("not accepted by {LINKED_FAILURE_DECISION}: {name}"));
+    }
+    for name in &split.missing {
+        lines.push(format!(
+            "{LINKED_FAILURE_DECISION} expects {name} to fail; this run did not report it"
+        ));
+    }
+    if passed {
+        if split.accepted.is_empty() && !failed.truncated() {
+            lines.push(format!(
+                "this run wrote no failure block, so none of the {} cases {} accepts failed there; the decision records them as failing at the pin",
+                EXPECTED_LINKED_FAILURES.len(),
+                LINKED_FAILURE_DECISION
+            ));
+        }
+        return (lines, LinkedOutcome::Passed);
+    }
+    let outcome = if split.unexpected.is_empty()
+        && split.missing.is_empty()
+        && !split.accepted.is_empty()
+        && !failed.truncated()
+    {
+        LinkedOutcome::Accepted
     } else {
         LinkedOutcome::Failed
     };
-    LinkedRun { lines, outcome }
+    (lines, outcome)
 }
 
 /// The one `Luau.Conformance` binary under the build directory.
@@ -1515,6 +1627,126 @@ fn summary_lines(report: &RunReport) -> Vec<String> {
         lines.push("the run output has no doctest summary line".to_string());
     }
     lines
+}
+
+/// What the scan of one run's output found.
+struct FailedCases {
+    /// The failed test cases as `<suite>/<case>`, in first-seen order and at
+    /// most `FAILED_CASE_CAP` of them. A case that crashed writes its block
+    /// twice — once with the subcase and once with the deepest-subcase note
+    /// — so the names are deduplicated.
+    names: Vec<String>,
+    /// Every `TEST CASE:` header the scan saw, duplicates included.
+    blocks: usize,
+    /// How many names the cap kept out of the list, so a non-empty count
+    /// means `names` is not the whole set.
+    dropped: usize,
+}
+
+impl FailedCases {
+    fn truncated(&self) -> bool {
+        self.dropped > 0
+    }
+}
+
+/// How many characters one half of a failed-case name keeps, and so how
+/// much of one line of the run's output the scan may turn into a `String`.
+/// The captured stdout is bounded by `slua.output-bytes` but a single line
+/// of it can be most of that, and a suite or case header carries whatever
+/// the run wrote after its marker, so each half is cut the way the excerpt's
+/// and the summary's lines are rather than kept whole. Every case the
+/// decision names is far below the cut, so cutting cannot hide one.
+const FAILED_CASE_NAME_CHARS: usize = 160;
+
+/// The first `cap` characters of `text`, marked with `...` when it was
+/// longer. The iterator is lazy, so a line of most of `slua.output-bytes`
+/// costs one pass over its first `cap + 1` characters and not over the line.
+fn bounded_name(text: &str, cap: usize) -> String {
+    let mut cut: String = text.chars().take(cap + 1).collect();
+    if cut.chars().count() > cap {
+        cut.pop();
+        cut.push_str("...");
+    }
+    cut
+}
+
+/// The test cases a doctest run reported as failed, named `<suite>/<case>`.
+///
+/// doctest writes one block per failed case: a rule of `=` characters, the
+/// source position, then `TEST SUITE: <suite>` and `TEST CASE:  <case>`,
+/// then the failed assertions, and a subcase contributes an indented line
+/// under its case rather than a block of its own. A passing run writes no
+/// block at all, which is what the tree-default run does at this pin. The
+/// lines are outside input bounded only by `slua.output-bytes`, so the scan
+/// keeps at most `FAILED_CASE_CAP` names, each cut at
+/// `FAILED_CASE_NAME_CHARS`, and counts what the cap dropped instead of
+/// growing with the stream.
+fn failed_linked_cases(stdout: &str) -> FailedCases {
+    let mut names: Vec<String> = Vec::new();
+    let mut blocks = 0usize;
+    let mut dropped = 0usize;
+    let mut suite: Option<String> = None;
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("TEST SUITE:") {
+            let name = bounded_name(rest.trim(), FAILED_CASE_NAME_CHARS);
+            suite = if name.is_empty() { None } else { Some(name) };
+        } else if let Some(rest) = trimmed.strip_prefix("TEST CASE:") {
+            blocks += 1;
+            if names.len() >= FAILED_CASE_CAP {
+                dropped += 1;
+            } else if let Some(suite) = suite.as_ref() {
+                let case = bounded_name(rest.trim(), FAILED_CASE_NAME_CHARS);
+                if !case.is_empty() {
+                    let name = format!("{suite}/{case}");
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+    }
+    FailedCases {
+        names,
+        blocks,
+        dropped,
+    }
+}
+
+/// The run's failed cases against the decision's list: the accepted ones the
+/// run reported, the reported ones the decision does not accept, and the
+/// accepted ones the run did not report. A truncated scan reports no
+/// `missing`, because a name the cap dropped would read as an accepted case
+/// that no longer fails.
+struct LinkedSplit {
+    accepted: Vec<String>,
+    unexpected: Vec<String>,
+    missing: Vec<String>,
+}
+
+fn split_linked_failures(failed: &FailedCases) -> LinkedSplit {
+    let mut accepted = Vec::new();
+    let mut unexpected = Vec::new();
+    for name in &failed.names {
+        if EXPECTED_LINKED_FAILURES.contains(&name.as_str()) {
+            accepted.push(name.clone());
+        } else {
+            unexpected.push(name.clone());
+        }
+    }
+    let mut missing = Vec::new();
+    if !failed.truncated() {
+        for expected in EXPECTED_LINKED_FAILURES {
+            if !failed.names.iter().any(|name| name.as_str() == *expected) {
+                missing.push((*expected).to_string());
+            }
+        }
+    }
+    LinkedSplit {
+        accepted,
+        unexpected,
+        missing,
+    }
 }
 
 /// Up to eight lines of a failed run that name a failure, so the separate
@@ -2511,5 +2743,314 @@ mod tests {
             lines[0].len()
         );
         assert!(lines[0].ends_with("..."), "the cut is marked");
+    }
+
+    /// The doctest rule line, as the run writes it.
+    const RULE: &str =
+        "===============================================================================";
+
+    /// One of the pin's three linked-run failure blocks, as the run wrote
+    /// it: the rule, the source position, the suite and case header, a
+    /// subcase line where the case has one, then the failed assertions. The
+    /// source paths are relative, so this file carries no home or mount
+    /// path. Index 2 is the crashing case, which doctest writes twice — once
+    /// with the subcase and once with the deepest-subcase note.
+    fn recorded_block(index: usize) -> String {
+        let lines: Vec<String> = match index {
+            0 => vec![
+                RULE.to_string(),
+                "tests/Conformance.test.cpp:5065:".to_string(),
+                "TEST SUITE: Conformance".to_string(),
+                "TEST CASE:  KillError".to_string(),
+                String::new(),
+                "tests/Conformance.test.cpp:5246: ERROR: CHECK_THROWS_AS( lua_pcall(T, 0, 0, 0), lua_exception ) did NOT throw at all!".to_string(),
+                String::new(),
+                "tests/Conformance.test.cpp:5247: ERROR: CHECK( lua_status(T) == LUA_ERRKILL ) is NOT correct!".to_string(),
+                "  values: CHECK( 0 == 7 )".to_string(),
+                String::new(),
+            ],
+            1 => vec![
+                RULE.to_string(),
+                "tests/SLConformance.test.cpp:758:".to_string(),
+                "TEST SUITE: SLConformance".to_string(),
+                "TEST CASE:  Yieldable C caller call contract".to_string(),
+                String::new(),
+                "tests/SLConformance.test.cpp:117: FATAL ERROR: callthrough.lua:41: a caught error comes straight back like a return".to_string(),
+                "stacktrace:".to_string(),
+                "[C] function assert".to_string(),
+                "callthrough.lua:41".to_string(),
+                String::new(),
+                "tests/SLConformance.test.cpp:344: ERROR: CHECK_EQ( std::string(lua_tolstring(L, (-1), __null)), std::string(\"OK\") ) is NOT correct!".to_string(),
+                "  values: CHECK_EQ( callthrough.lua:41: a caught error comes straight back like a return, OK )".to_string(),
+                String::new(),
+            ],
+            2 => vec![
+                RULE.to_string(),
+                "tests/SLExecutor.test.cpp:1834:".to_string(),
+                "TEST SUITE: SLExecutor".to_string(),
+                "TEST CASE:  SLExecutor out of memory during event dispatch".to_string(),
+                "  oversized argument push faults gracefully".to_string(),
+                String::new(),
+                "tests/SLExecutor.test.cpp:1834: FATAL ERROR: test case CRASHED: SIGABRT - Abort (abnormal termination) signal".to_string(),
+                String::new(),
+                RULE.to_string(),
+                "tests/SLExecutor.test.cpp:1834:".to_string(),
+                "TEST SUITE: SLExecutor".to_string(),
+                "TEST CASE:  SLExecutor out of memory during event dispatch".to_string(),
+                String::new(),
+                "DEEPEST SUBCASE STACK REACHED (DIFFERENT FROM THE CURRENT ONE):".to_string(),
+                "  oversized argument push faults gracefully".to_string(),
+                String::new(),
+            ],
+            other => panic!("no recorded block {other}"),
+        };
+        lines.join("\n") + "\n"
+    }
+
+    /// The linked run's whole output for `blocks` of the pin's three failure
+    /// blocks, plus the summary the run wrote.
+    fn recorded_linked_stdout(blocks: usize) -> String {
+        let mut text = String::from("[doctest] run with \"--help\" for options\n");
+        for index in 0..blocks {
+            text.push_str(&recorded_block(index));
+        }
+        text.push_str("[doctest] test cases:   451 |   448 passed | 3 failed | 42 skipped\n");
+        text.push_str("[doctest] assertions: 22229 | 22225 passed | 4 failed |\n");
+        text.push_str("[doctest] Status: FAILURE!\n");
+        text
+    }
+
+    /// One failure block for a made-up case, so a test can write as many as
+    /// it needs without carrying the pin's own.
+    fn made_up_block(index: usize) -> String {
+        [
+            RULE.to_string(),
+            "tests/Made.test.cpp:1:".to_string(),
+            "TEST SUITE: Made".to_string(),
+            format!("TEST CASE:  case {index}"),
+            String::new(),
+            "tests/Made.test.cpp:2: ERROR: CHECK( false ) is NOT correct!".to_string(),
+            String::new(),
+        ]
+        .join("\n")
+            + "\n"
+    }
+
+    /// The marking on the run the pin actually writes: every one of the three
+    /// is named as an accepted failure beside the decision file, nothing is
+    /// named as not accepted, nothing is named as missing, and the outcome is
+    /// `Accepted`. A wrong implementation that accepted every failure would
+    /// name a case the decision does not list, and one that named none would
+    /// leave the three unmarked, so both fail here.
+    #[test]
+    fn the_recorded_linked_run_marks_exactly_the_accepted_failures() {
+        let (lines, outcome) = mark_linked_failures(&recorded_linked_stdout(3), false);
+        assert!(
+            matches!(outcome, LinkedOutcome::Accepted),
+            "the run failed only in the accepted cases, got {outcome:?}"
+        );
+        let joined = lines.join("\n");
+        for name in EXPECTED_LINKED_FAILURES {
+            let wanted =
+                format!("expected failure, accepted upstream ({LINKED_FAILURE_DECISION}): {name}");
+            assert!(
+                joined.contains(&wanted),
+                "the run does not mark {name}: {joined}"
+            );
+        }
+        assert!(
+            !joined.contains("not accepted by"),
+            "no case is outside the decision: {joined}"
+        );
+        assert!(
+            !joined.contains("to fail; this run did not report it"),
+            "every accepted case failed: {joined}"
+        );
+        assert!(
+            !joined.contains("not exhaustive"),
+            "the scan kept every name: {joined}"
+        );
+        assert_eq!(
+            lines.len(),
+            EXPECTED_LINKED_FAILURES.len(),
+            "one line per accepted case"
+        );
+    }
+
+    /// A fourth failure is not absorbed by the marking: it is named as not
+    /// accepted, the outcome stops being `Accepted`, and the three are still
+    /// named beside it.
+    #[test]
+    fn a_failure_the_decision_does_not_accept_is_named() {
+        let mut stdout = recorded_linked_stdout(3);
+        stdout.push_str(&made_up_block(0));
+        let (lines, outcome) = mark_linked_failures(&stdout, false);
+        assert!(
+            matches!(outcome, LinkedOutcome::Failed),
+            "a case outside the decision is not an accepted failure, got {outcome:?}"
+        );
+        let joined = lines.join("\n");
+        let wanted = format!("not accepted by {LINKED_FAILURE_DECISION}: Made/case 0");
+        assert!(
+            joined.contains(&wanted),
+            "the fourth failure is not named: {joined}"
+        );
+        for name in EXPECTED_LINKED_FAILURES {
+            assert!(
+                joined.contains(&format!(
+                    "accepted upstream ({LINKED_FAILURE_DECISION}): {name}"
+                )),
+                "the three stay marked beside it: {joined}"
+            );
+        }
+    }
+
+    /// An accepted case that stopped failing is a change from the decision,
+    /// not a pass: it is named, and the outcome is not `Accepted`.
+    #[test]
+    fn an_accepted_failure_that_did_not_happen_is_named() {
+        let (lines, outcome) = mark_linked_failures(&recorded_linked_stdout(2), false);
+        assert!(
+            matches!(outcome, LinkedOutcome::Failed),
+            "one of the decision's cases did not fail, got {outcome:?}"
+        );
+        let joined = lines.join("\n");
+        let wanted = format!(
+            "{LINKED_FAILURE_DECISION} expects SLExecutor/SLExecutor out of memory during event dispatch to fail; this run did not report it"
+        );
+        assert!(
+            joined.contains(&wanted),
+            "the missing case is not named: {joined}"
+        );
+        assert!(
+            !joined.contains("not accepted by"),
+            "the two that failed are still accepted: {joined}"
+        );
+    }
+
+    /// A linked run that passes writes no failure block, so the decision no
+    /// longer describes the run; the report says so instead of staying
+    /// silent.
+    #[test]
+    fn a_linked_run_that_passes_names_the_decision_as_stale() {
+        let stdout = "[doctest] test cases:   451 |   451 passed | 0 failed | 42 skipped\n\
+                      [doctest] Status: SUCCESS!\n";
+        let (lines, outcome) = mark_linked_failures(stdout, true);
+        assert!(
+            matches!(outcome, LinkedOutcome::Passed),
+            "the run passed, got {outcome:?}"
+        );
+        let joined = lines.join("\n");
+        assert!(joined.contains("wrote no failure block"), "{joined}");
+        assert!(
+            joined.contains(LINKED_FAILURE_DECISION),
+            "the line points at the decision: {joined}"
+        );
+        assert!(
+            !joined.contains("expected failure"),
+            "no case is marked as failing: {joined}"
+        );
+    }
+
+    /// The scan of the run's output is bounded like the excerpt's and the
+    /// summary's: a stream of failure blocks keeps at most `FAILED_CASE_CAP`
+    /// names, says the list is not exhaustive, and reports no `missing` — a
+    /// name the cap dropped would otherwise read as an accepted case that no
+    /// longer fails.
+    #[test]
+    fn the_failure_scan_is_bounded_and_says_so() {
+        let mut stdout = String::new();
+        for index in 0..(FAILED_CASE_CAP + 20) {
+            stdout.push_str(&made_up_block(index));
+        }
+        let failed = failed_linked_cases(&stdout);
+        assert_eq!(failed.names.len(), FAILED_CASE_CAP, "the cap holds");
+        assert_eq!(
+            failed.blocks,
+            FAILED_CASE_CAP + 20,
+            "every block is counted"
+        );
+        assert!(failed.truncated(), "the report says the cap bit");
+        let (lines, outcome) = mark_linked_failures(&stdout, false);
+        assert!(
+            matches!(outcome, LinkedOutcome::Failed),
+            "a truncated scan cannot vouch for the decision, got {outcome:?}"
+        );
+        let joined = lines.join("\n");
+        assert!(joined.contains("not exhaustive"), "{joined}");
+        assert!(
+            !joined.contains("to fail; this run did not report it"),
+            "a dropped name is not read as a missing one: {joined}"
+        );
+    }
+
+    /// One enormous header line does not become one enormous name. The
+    /// captured stdout is bounded by `slua.output-bytes` but one line of it
+    /// can be most of that, and a suite or case header carries whatever the
+    /// run wrote after its marker, so each half is cut the way the excerpt's
+    /// and the summary's lines are cut — without the cut, a run whose output
+    /// is one long line would turn that line into a `String` of its own.
+    #[test]
+    fn an_enormous_case_header_is_cut_not_kept_whole() {
+        let enormous = "x".repeat(1_000_000);
+        let stdout = format!("TEST SUITE: {enormous}\nTEST CASE:  {enormous}\n");
+        let failed = failed_linked_cases(&stdout);
+        assert_eq!(failed.names.len(), 1, "the two headers are one name");
+        let name = &failed.names[0];
+        let bound = 2 * (FAILED_CASE_NAME_CHARS + 3) + 1;
+        assert!(
+            name.chars().count() <= bound,
+            "the name is cut at {} characters, not kept whole: {}",
+            bound,
+            name.chars().count()
+        );
+        assert!(name.ends_with("..."), "both halves are marked as cut");
+        assert!(
+            !name.contains(&enormous[..1000]),
+            "the body of the line is not in the name"
+        );
+    }
+
+    /// One case is one name whatever its blocks look like: the crashing case
+    /// writes two blocks and a subcase line, and a header with no suite
+    /// before it, or a suite with no case after it, names nothing.
+    #[test]
+    fn one_case_is_one_name_whatever_its_blocks_look_like() {
+        let failed = failed_linked_cases(&recorded_linked_stdout(3));
+        assert_eq!(
+            failed.names.len(),
+            EXPECTED_LINKED_FAILURES.len(),
+            "three cases from four blocks: {:?}",
+            failed.names
+        );
+        assert_eq!(failed.blocks, 4, "the run wrote four failure blocks");
+        assert!(!failed.truncated(), "four blocks fit the cap");
+        let orphan = failed_linked_cases("TEST CASE:  Orphan\n");
+        assert!(
+            orphan.names.is_empty(),
+            "a case with no suite is not nameable"
+        );
+        let bare = failed_linked_cases("TEST SUITE: Bare\n");
+        assert!(bare.names.is_empty(), "a suite with no case names nothing");
+    }
+
+    /// The pointer every expected-failure line carries resolves: the decision
+    /// file exists in the repository and names each of the three cases the
+    /// way the run does, so the marking cannot outlive its own authority.
+    #[test]
+    fn the_decision_the_report_points_at_exists_and_names_the_three() {
+        let path = crate::repo_root().join(LINKED_FAILURE_DECISION);
+        assert!(
+            path.is_file(),
+            "{} is not in the repository, so the report's pointer is stale",
+            LINKED_FAILURE_DECISION
+        );
+        let text = fs::read_to_string(&path).expect("the decision reads as UTF-8");
+        for name in EXPECTED_LINKED_FAILURES {
+            assert!(
+                text.contains(*name),
+                "the decision does not name {name}, so the marking is not its own"
+            );
+        }
     }
 }

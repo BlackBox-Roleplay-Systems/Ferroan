@@ -180,7 +180,11 @@
 //! next to the tree-default verdict. The unchanged doctest fails there — it
 //! tests the exception-mode behaviour the tree ships with — so the linked
 //! result is reported evidence, and the tree-default verdict, the doctest as
-//! the tree ships it, decides this command's exit code. Source acquisition,
+//! the tree ships it, decides this command's exit code. The cases that
+//! failure consists of are the ones D-Q293 accepts as upstream failures of
+//! the pinned engine: the report names each one it finds beside that decision
+//! file, names any case the decision does not accept, and names any accepted
+//! case the run did not report. Source acquisition,
 //! the source walk, extraction and each run's captured output are bounded
 //! (`slua.*` ids in LIMITS.md). It is not part of `cargo xtask check`.
 //!
