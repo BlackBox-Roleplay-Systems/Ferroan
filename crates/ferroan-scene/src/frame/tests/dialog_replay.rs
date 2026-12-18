@@ -1463,7 +1463,10 @@ fn the_moduleless_sections_keep_their_stances() {
 fn a_call_without_its_arguments_is_refused() {
     let recording = dlg_recording();
     let section = dlg_section(&recording, "dialog-present");
-    let cases: [(&str, fn(Uuid) -> SceneCall, &str); 3] = [
+    // The builder is a fn pointer, spelled through an alias: the tuple's
+    // inline type is past clippy's complexity bound.
+    type Case = (&'static str, fn(Uuid) -> SceneCall, &'static str);
+    let cases: [Case; 3] = [
         (
             "llDialog",
             |part| SceneCall {
@@ -1640,7 +1643,7 @@ fn a_bound_refusal_stops_the_script() {
             "{name}: the bound refusal did not stop the script with its own text"
         );
         assert!(
-            matches!(notes.last(), Some(RegionNote::Killed { message }) if message == &stop),
+            matches!(notes.last(), Some(RegionNote::Killed { message }) if message == stop),
             "{name}: the bound refusal left no kill note carrying its text: {notes:?}"
         );
     }
