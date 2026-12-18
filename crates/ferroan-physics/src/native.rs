@@ -38872,7 +38872,24 @@ mod tests {
                     "{name}: a1_pos lane {lane}"
                 );
             }
+            // The whole-lane restatement is the port's contract in one line;
+            // the lanes below are what grounds it — the pinned actor's own
+            // `_velocity` after `PlaceBackOnGround`, read back bit for bit, so
+            // the clearing is the recording's and not the test's, exactly as
+            // it is in the two un-bury blocks.
             assert_eq!(law.velocity, [0.0; 3], "{name}: the carry-back clears");
+            for (lane, (got, want)) in law
+                .velocity
+                .iter()
+                .zip(position_vec3(name, case, "a1_vel"))
+                .enumerate()
+            {
+                assert_eq!(
+                    got.to_bits(),
+                    want,
+                    "{name}: the law's cleared velocity lane {lane} is the recording's"
+                );
+            }
             assert!(law.forwards, "{name}: the call forwards");
             assert_eq!(
                 position_vec3(name, case, "a1_target"),
