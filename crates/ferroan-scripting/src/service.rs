@@ -50,14 +50,29 @@
 //! the address, the subject and the body under the email module's own caps
 //! (`email.address-chars`, `email.message-chars`, `email.queue`).
 //!
+//! # The send half (Q370)
+//!
+//! Q370 adds the family's three send calls and with them the door's fourth
+//! reach, [`ServiceDoor::email_send`], over [`EmailSend`]: `IEmailModule
+//! .SendEmail`'s five arguments and the nine prim facts the pin resolves inside
+//! the send. Those nine do not come through the door, because the pin resolves
+//! them from the scenes it holds and a door holds none; they arrive by the
+//! part-facts request [`PartFactsAsk`](crate::PartFactsAsk) is the seat of, on
+//! the Q460 pattern, and
+//! [`D-Q370`](../../../docs/decisions/D-Q370-service-lane-prim-facts-request.md)
+//! records the route and the two it refuses. The three-argument form's 4096 cap
+//! is counted in .NET `String.Length`, so in UTF-16 code units and not bytes,
+//! and is checked before the frame is asked for anything.
+//!
 //! The behaviour sources are OpenSim-Tranquillity at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
 //! (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs`,
 //! `Source/InWorldz.Phlox/Glue/SyscallShim.cs`,
 //! `Source/OpenSim.Region.Framework/Interfaces/IEmailModule.cs`,
 //! `Source/Phlox.ScriptEngine/PhloxEngine.cs`); no code is copied. The
-//! recording that proves the match is `fixtures/script-oracle/service_email.txt`
-//! and its replay is `crates/ferroan-region/tests/service_email.rs`.
+//! recordings that prove the match are `fixtures/script-oracle/service-email.txt`
+//! and `fixtures/script-oracle/email-sends.txt`, replayed by
+//! `crates/ferroan-region/tests/service_email.rs`.
 
 use std::sync::Arc;
 
@@ -933,12 +948,21 @@ mod tests {
 
     impl SendDoor {
         fn new(module: bool) -> Arc<Self> {
-            Arc::new(Self {
-                host: ServiceHost {
+            Self::with_host(
+                ServiceHost {
                     prim: Uuid::from_u128(0x370_0001),
                     owner: Uuid::from_u128(0x370_0002),
                     item: Uuid::from_u128(0x370_0003),
                 },
+                module,
+            )
+        }
+
+        /// A door over the host one section's recording names, so the send it
+        /// records carries that section's object and owner and not a fixed pair.
+        fn with_host(host: ServiceHost, module: bool) -> Arc<Self> {
+            Arc::new(Self {
+                host,
                 module,
                 account: Some(b"recipient@example.invalid".to_vec()),
                 sends: std::sync::Mutex::new(Vec::new()),
@@ -1374,5 +1398,300 @@ mod tests {
         assert!(two.is_err(), "neither arity");
         let five = body(&[LaneArg::Int(2), text("a"), text("b"), text("c"), text("d")]);
         assert!(five.is_err(), "and not three of them");
+    }
+    // ── The Q370 recording ─────────────────────────────────────────────────
+    //
+    // `fixtures/script-oracle/email-sends.txt` is the pin's: the three send calls
+    // over the pin's own engine at Pin10, one section each for the eleven
+    // arrangements `docs/plans/PHASE4-FUNCTIONS-COMMS.md` 196-200 names for this
+    // row, and every section recording the wake the call left on the frozen
+    // engine clock, the sends the module was asked for with their five arguments,
+    // the arrangement the recipient rules read, and the lines the script said.
+    // This replays each section through the bodies above with the arrangement the
+    // section itself records, and matches the two numbers the row is about — the
+    // wake and the send count — beside the owner the send was charged to and the
+    // absence of an event.
+    //
+    // What it does **not** replay is the scene side of the nine facts. The
+    // recording's `owner`, `root-creator`, `item-creator` and `group` lines are
+    // fed to the bodies as the `PartFacts` the pin's `m_host` and its parent
+    // held, so what is matched here is the bodies' rules and wakes and not
+    // `Scene::part_facts`'s production of the facts from a stored scene; that
+    // side is `crates/ferroan-scene`'s, and `docs/found/Q370.md` records the
+    // gap.
+
+    const SENDS_RECORDING: &str = include_str!("../../../fixtures/script-oracle/email-sends.txt");
+    const SENDS_DIGEST: &str = include_str!("../../../fixtures/script-oracle/email-sends.sha256");
+    const SENDS_LSL: &str = include_str!("../../../fixtures/script-oracle/email-sends.lsl");
+
+    fn send_sha256(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The recording's sections, each with its own lines, in file order.
+    fn send_sections(text: &str) -> Vec<(String, Vec<String>)> {
+        let mut out: Vec<(String, Vec<String>)> = Vec::new();
+        let mut current: Option<(String, Vec<String>)> = None;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("section ") {
+                if let Some(done) = current.take() {
+                    out.push(done);
+                }
+                current = Some((rest.to_owned(), Vec::new()));
+                continue;
+            }
+            if let Some((_, lines)) = current.as_mut() {
+                if !line.is_empty() {
+                    lines.push(line.to_owned());
+                }
+            }
+        }
+        if let Some(done) = current {
+            out.push(done);
+        }
+        out
+    }
+
+    /// One field of one section by its key, the key's trailing space included so
+    /// `sends` is not read off a `send` line.
+    fn send_field<'a>(lines: &'a [String], key: &str) -> Option<&'a str> {
+        lines
+            .iter()
+            .find_map(|line| line.strip_prefix(key))
+            .map(str::trim)
+    }
+
+    /// The scripts behind the `email-sends.lsl` markers, each with its body.
+    fn send_lsl_parts() -> Vec<(String, String)> {
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut name = String::new();
+        let mut body = String::new();
+        for line in SENDS_LSL.lines() {
+            if let Some(rest) = line.strip_prefix("// == ") {
+                if !name.is_empty() {
+                    parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
+                }
+                name = rest
+                    .strip_suffix(" ==")
+                    .expect("a marker ends with the name")
+                    .to_owned();
+                continue;
+            }
+            if !name.is_empty() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        assert!(!name.is_empty(), "email-sends.lsl holds no marker");
+        parts.push((name, body));
+        parts
+    }
+
+    #[test]
+    fn the_email_sends_recording_matches_the_p4_f3_6_row() {
+        // The digest is this set's own, so the file below is the pinned one and
+        // not an edited copy.
+        assert_eq!(
+            send_sha256(SENDS_RECORDING.as_bytes()),
+            SENDS_DIGEST.trim(),
+            "email-sends.txt does not match its email-sends.sha256"
+        );
+
+        let mut pin = None;
+        let mut engine = None;
+        let mut scripts: Vec<(String, String)> = Vec::new();
+        for line in SENDS_RECORDING
+            .lines()
+            .take_while(|line| !line.starts_with("section "))
+        {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin", revision] => pin = Some(*revision),
+                ["engine", name] => engine = Some(*name),
+                ["script", name, hash] => scripts.push((name.to_string(), hash.to_string())),
+                _ => panic!("unknown header line in email-sends.txt: {line}"),
+            }
+        }
+        // The pin literal is bound to the reference record it comes from.
+        let literal = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+        assert_eq!(pin, Some(literal));
+        let references = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/REFERENCES.md"
+        ))
+        .expect("REFERENCES.md");
+        let row = references
+            .lines()
+            .find(|line| line.starts_with("| `OpenSim-Tranquillity` "))
+            .expect("REFERENCES.md has no OpenSim-Tranquillity row");
+        assert!(
+            row.contains(&format!("`{literal}`")),
+            "the OpenSim-Tranquillity row of REFERENCES.md does not carry {literal}: {row}"
+        );
+        assert_eq!(engine, Some("InWorldz.Phlox"));
+
+        let parts = send_lsl_parts();
+        assert_eq!(
+            parts.len(),
+            scripts.len(),
+            "the marker count and the hash count differ"
+        );
+        for ((lsl_name, lsl_body), (script_name, sha)) in parts.iter().zip(&scripts) {
+            assert_eq!(lsl_name, script_name);
+            assert_eq!(
+                send_sha256(lsl_body.as_bytes()),
+                *sha,
+                "script {script_name} is not the source behind its marker"
+            );
+        }
+
+        let sections = send_sections(SENDS_RECORDING);
+        let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "email-module",
+                "email-no-module",
+                "targeted-2-owner",
+                "targeted-1-creator-match",
+                "targeted-1-creator-differs",
+                "targeted-2-group-owned",
+                "targeted-text-over-cap",
+                "targeted-no-module",
+                "targeted4-type2",
+                "targeted4-type0",
+                "targeted4-type1",
+            ],
+            "the sections are not the eleven the plan names for this row"
+        );
+
+        for (name, lines) in &sections {
+            let field = |key: &str| {
+                send_field(lines, key)
+                    .unwrap_or_else(|| panic!("section {name} has no `{key}` line"))
+            };
+            let wake: u32 = field("wake ")
+                .parse()
+                .unwrap_or_else(|error| panic!("section {name}'s wake is not a number: {error}"));
+            let sends: usize = field("sends ")
+                .parse()
+                .unwrap_or_else(|error| panic!("section {name}'s sends is not a number: {error}"));
+            let id = |key: &str| {
+                Uuid::parse_str(field(key))
+                    .unwrap_or_else(|error| panic!("section {name}'s {key} is not a UUID: {error}"))
+            };
+            let owner = id("owner ");
+            let facts = PartFacts {
+                name: "Q370 prim".to_owned(),
+                position: "(12, 40, 23)".to_owned(),
+                region: "Unit test region (256000, 256000)".to_owned(),
+                present: true,
+                local: vec![owner],
+                // The pin's `parent.OwnerID` and `parent.GroupID`, and the
+                // target-1 pair, read off the section's own arrangement lines.
+                group_owner: owner,
+                group_id: id("group "),
+                root_creator: id("root-creator "),
+                item_present: true,
+                item_creator: id("item-creator "),
+            };
+            let address = "addr@example.invalid";
+            let args: Vec<LaneArg> = match name.as_str() {
+                "email-module" | "email-no-module" => {
+                    vec![text(address), text("subj"), text("body")]
+                }
+                "targeted-2-owner" | "targeted-2-group-owned" | "targeted-no-module" => {
+                    vec![LaneArg::Int(2), text("subj"), text("body")]
+                }
+                "targeted-1-creator-match" | "targeted-1-creator-differs" => {
+                    vec![LaneArg::Int(1), text("subj"), text("body")]
+                }
+                // The pin counts .NET `String.Length`, so 4097 characters in the
+                // subject and four in the message are 4101 units against a cap
+                // of 4096 (LSLSystemAPI.cs 21580).
+                "targeted-text-over-cap" => {
+                    vec![LaneArg::Int(2), text(&"x".repeat(4097)), text("body")]
+                }
+                "targeted4-type2" => {
+                    vec![LaneArg::Int(2), text(address), text("subj"), text("body")]
+                }
+                "targeted4-type0" => {
+                    vec![LaneArg::Int(0), text(address), text("subj"), text("body")]
+                }
+                "targeted4-type1" => {
+                    vec![LaneArg::Int(1), text(address), text("subj"), text("body")]
+                }
+                other => {
+                    panic!("email-sends.txt carries a section this row does not name: {other}")
+                }
+            };
+            let door = SendDoor::with_host(
+                ServiceHost {
+                    prim: Uuid::from_u128(0x370_0001),
+                    owner,
+                    item: Uuid::from_u128(0x370_0003),
+                },
+                // The two `no-module` sections are the only ones whose scene
+                // holds no email module, and the pin's missing-module return is
+                // what `SendDoor` answers with `module: false`.
+                !name.ends_with("no-module"),
+            );
+            let ask: Arc<dyn PartFactsAsk> = Arc::new(FixedAsk(Some(facts)));
+            let body = if name.starts_with("email-") {
+                email_body(
+                    Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                    Some(Arc::clone(&ask)),
+                )
+            } else {
+                targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(ask))
+            };
+            let outcome = run(&body, &args);
+            assert_eq!(outcome.delay_ms, wake, "section {name}: the wake");
+            assert!(
+                outcome.event.is_none() && outcome.email.is_none(),
+                "section {name}: none of the three calls posts an event"
+            );
+            let taken = door.taken();
+            assert_eq!(taken.len(), sends, "section {name}: the sends");
+            for (index, sent) in taken.iter().enumerate() {
+                let recorded = send_field(lines, &format!("send {index} ")).unwrap_or_else(|| {
+                    panic!("section {name} records {sends} sends and no line {index}")
+                });
+                // The owner is the one the section's own arrangement line names,
+                // so a body that charged the send to another key fails. The
+                // address is not matched: for the targeted forms it is the
+                // account's email, which the pin's account service answers with
+                // and Ferroan's door answers with its own, so the two differ by
+                // harness and not by behaviour — what the recipient rule decides
+                // is that there is a send at all, and `sends` above is that.
+                assert!(
+                    recorded.contains(&format!("owner {owner}")),
+                    "section {name}: send {index} was charged to another owner: {recorded}"
+                );
+                assert!(
+                    !sent.address.is_empty(),
+                    "section {name}: send {index} had no address"
+                );
+            }
+            // The script said the line before the call and not the one after it:
+            // a deferred call parks its handler, and the frozen clock never
+            // reaches the wake. `Stub` logs and shouts nothing, so the debug
+            // channel carries nothing either.
+            let said: Vec<&str> = lines
+                .iter()
+                .filter_map(|line| line.strip_prefix("said "))
+                .collect();
+            assert_eq!(
+                said,
+                ["before"],
+                "section {name}: the lines the script said"
+            );
+            assert_eq!(field("debug "), "0", "section {name}: the debug channel");
+            assert_eq!(field("state "), "Sleeping", "section {name}: the run state");
+        }
     }
 }
