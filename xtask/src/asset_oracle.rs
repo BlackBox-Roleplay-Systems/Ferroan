@@ -1424,6 +1424,78 @@ pub fn profiles_service_verify() -> ExitCode {
     }
 }
 
+/// `cargo xtask profiles trust-verify`: the five caller-state observations
+/// re-recorded from the pin as it runs today, replayed through the Rust service
+/// and compared with `fixtures/profiles/trust.json`.
+///
+/// The five are the two questions Q34e's first-pass review raised, and neither
+/// is a reply the 61-step capture carries: what the pin's `POST /` answers while
+/// its JSON-RPC handler table is empty (before any connector touches the server,
+/// and after the connector a section that is not enabled builds), and what the
+/// trust gate sees when the request body carries the two caller keys the dispatch
+/// places itself. No step of this fixture carries a wall-clock stamp, so the
+/// comparison is a whole-reply byte compare.
+pub fn profiles_trust_verify() -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&PROFILES_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("profiles: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // The fresh recording this run owns; the committed fixture is the durable
+    // record and this task only reads it.
+    let fresh = root.join(".scratch/profiles-oracle/trust-fresh.json");
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args(["trust", "generate", &pin, &port.to_string()])
+        .arg(&fresh)
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("profiles: trust capture failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    // The replay: every test in the target, with the recording variable
+    // pointing at this run's fresh capture.
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(&root)
+        .env("FERROAN_PROFILES_TRUST_CAPTURE", &fresh)
+        .args([
+            "test",
+            "-p",
+            "ferroan-services",
+            "--test",
+            "profiles_service",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-services --test profiles_service");
+    match command.status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("profiles: profiles_service replay exited with {status}");
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("profiles: could not run cargo: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match compare_captures(&pin, &fresh, &root.join("fixtures/profiles/trust.json")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("profiles: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The fresh capture against the committed one, step by step. Both must be
 /// recorded at the pin this build checked, and the step counts must agree;
 /// then every field of every step is exact, the stamped steps have their two

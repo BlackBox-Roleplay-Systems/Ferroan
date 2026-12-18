@@ -28,6 +28,12 @@
 //! `cast_errors` array of `fixtures/profiles/scalars.json` records for a
 //! `params` that is not a map, the account provider this build degrades to the
 //! pin's settings-error answer, and the route's own body bound.
+//!
+//! Two of them read a second recording, `fixtures/profiles/trust.json`, for the
+//! caller states the 61 steps carry none of: what the pin's server answers with
+//! an empty JSON-RPC handler table and with the connector a section that is not
+//! enabled builds, and what the trust gate sees when the request body carries
+//! the two caller keys the dispatch places itself.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -126,6 +132,47 @@ fn config_with_accounts(profiles_db: &Path, accounts_db: &Path, account_provider
     config
 }
 
+/// The caller-state recording `fixtures/profiles/trust.json` holds, or — when
+/// the task sets it — the fresh recording `cargo xtask profiles trust-verify`
+/// just recorded from the same pin. A recording that is named and missing is a
+/// failure, not a skip, as `capture()` above is.
+fn trust_capture() -> Value {
+    let path = match std::env::var("FERROAN_PROFILES_TRUST_CAPTURE") {
+        Ok(path) => PathBuf::from(path),
+        Err(_) => {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/profiles/trust.json")
+        }
+    };
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} unreadable: {error}", path.display()));
+    let value: Value = serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("{} does not parse: {error}", path.display()));
+    assert_eq!(
+        value["pin"],
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+        "{} was recorded at another pin",
+        path.display()
+    );
+    assert_eq!(
+        value["backend"].as_str(),
+        Some("sqlite"),
+        "{}",
+        path.display()
+    );
+    value
+}
+
+/// One recorded step by its label; a recording without it is a failure naming
+/// the label, not a skip.
+fn recorded_step<'a>(capture: &'a Value, label: &str) -> &'a Value {
+    capture["steps"]
+        .as_array()
+        .expect("steps is an array")
+        .iter()
+        .find(|step| step["label"].as_str() == Some(label))
+        .unwrap_or_else(|| panic!("the recording carries no {label:?} step"))
+}
+
 /// The scalar record `fixtures/profiles/scalars.json` holds: the oracle's
 /// `scalars` mode output. Unlike the capture it carries no pin or backend
 /// field to check — every value in it is a literal in `ScalarCases.cs`, read
@@ -173,23 +220,35 @@ async fn fresh(prefix: &str) -> (ferroan_testkit::TempDir, ProfilesHttp) {
     (dir, http)
 }
 
-/// One JSON-RPC `POST /` from the content type the pin accepts.
-fn rpc_request(body: &str) -> Request<Body> {
-    Request::builder()
-        .method(Method::POST)
-        .uri("/")
-        .header(header::CONTENT_TYPE, "application/json-rpc")
-        .body(Body::from(body.as_bytes().to_vec()))
-        .expect("request")
-}
-
 /// One call through the real router from one peer: the status, the content
 /// type and the body bytes.
 async fn call(app: &axum::Router, peer: SocketAddr, body: &str) -> (u16, String, Bytes) {
+    call_shard(app, peer, body, false).await
+}
+
+/// The same call with or without the shard header the pin reads
+/// (`BaseHttpServer.cs` 1460 tests the header's presence and nothing else).
+async fn call_shard(
+    app: &axum::Router,
+    peer: SocketAddr,
+    body: &str,
+    shard: bool,
+) -> (u16, String, Bytes) {
+    let mut builder = Request::builder()
+        .method(Method::POST)
+        .uri("/")
+        .header(header::CONTENT_TYPE, "application/json-rpc");
+    if shard {
+        builder = builder.header("X-SecondLife-Shard", "fixture");
+    }
     let response = app
         .clone()
         .layer(axum::extract::connect_info::MockConnectInfo(peer))
-        .oneshot(rpc_request(body))
+        .oneshot(
+            builder
+                .body(Body::from(body.as_bytes().to_vec()))
+                .expect("request"),
+        )
         .await
         .expect("service");
     let status = response.status().as_u16();
@@ -305,8 +364,13 @@ async fn a_config_without_the_section_is_the_pins_exception() {
 }
 
 /// 81-84 through `ServerUtils.LoadPlugin<IUserProfilesService>`: the section
-/// names a plugin this build does not serve, which is the name the pin's type
-/// check refuses — the open refuses it too.
+/// names a plugin this build does not serve. The pin's type check refuses the
+/// name and answers null, but the connector stores that null and Robust starts
+/// with the eighteen names registered, each answering `-32604` from the
+/// handler's null dereference; the open here refuses instead. That is a
+/// divergence and not parity, and
+/// `D-Q34e-a-module-name-this-build-does-not-serve` records it, the pin's lines
+/// and what measuring the per-call answer would take.
 #[tokio::test]
 async fn a_module_name_that_is_not_served_is_refused() {
     let mut config = Config::default();
@@ -334,12 +398,43 @@ async fn a_module_name_that_is_not_served_is_refused() {
 /// 71-75: not enabled, and nothing is loaded and nothing registered — and the
 /// return comes before the plugin load, so a disabled section is the pin's
 /// silent disable even when its module name is one this build would refuse.
-/// The empty registry then answers the method the pin's server answers an
-/// unregistered name with: the capture's "unknown method" step records
-/// `-32600` "No handler defined for {method}", and the same envelope comes
-/// back here.
+///
+/// The answer the empty registry gives is the pin's own, measured rather than
+/// asserted. The recording posts one body twice to a single loopback
+/// `BaseHttpServer`: once before any connector touches it, so its JSON-RPC
+/// handler table is empty, and once after the connector these settings build,
+/// whose constructor returns at 71-75. Both answers are the same 200 with
+/// `-32600` "No handler defined for picks_update", which is the fact the
+/// first-pass review's check 7 questioned: `POST /` is the server's route and
+/// not the connector's — `BaseHttpServer.cs` 639-667 reaches
+/// `HandleJsonRpcRequests` for every request whose path is `/` whatever the
+/// handler table holds, and 1479-1483 is the no-handler arm that answers
+/// `-32600` — so a disabled section leaves the server answering the envelope an
+/// empty table gives, and not the 404 the review predicted. The review's 404 is
+/// reachable on the pin only through the other arm of that switch, a content
+/// type that is not `application/json-rpc`, which the capture's two typed steps
+/// record. Ferroan mounts the same route for a disabled section and answers the
+/// recorded bytes here.
 #[tokio::test]
 async fn a_disabled_section_registers_nothing() {
+    let capture = trust_capture();
+    let empty = recorded_step(&capture, "empty handler table");
+    let disabled = recorded_step(&capture, "disabled section");
+    // The pin's two measurements: the connector's disabled state changes nothing
+    // the server answers, which is what makes the empty registry the right seat
+    // for it.
+    assert_eq!(empty["status"], disabled["status"]);
+    assert_eq!(
+        empty["reply"], disabled["reply"],
+        "the pin answers the empty table and the disabled section alike"
+    );
+    assert_eq!(disabled["status"].as_u64(), Some(200));
+    assert_eq!(
+        disabled["requestType"].as_str(),
+        Some("application/json-rpc"),
+        "the step is the JSON-RPC arm of the switch"
+    );
+
     let mut config = Config::default();
     config.set("UserProfilesService", "Enabled", "false");
     config.set(
@@ -352,16 +447,27 @@ async fn a_disabled_section_registers_nothing() {
     assert!(http.closer().is_none(), "a disabled section opens no pool");
     assert!(http.accounts_closer().is_none());
     let peer = SocketAddr::from(([127, 0, 0, 1], 8080));
-    let (status, _content_type, body) = call(
+    let (status, content_type, body) = call(
         &http.into_router(),
         peer,
-        r#"{"jsonrpc":"2.0","id":"1","method":"picks_update","params":{}}"#,
+        disabled["body"].as_str().expect("body"),
     )
     .await;
-    assert_eq!(status, 200);
+    let context = format!("{}: ", disabled["label"].as_str().expect("label"));
     assert_eq!(
-        std::str::from_utf8(&body).expect("the envelope is text"),
-        r#"{"id":"1","jsonrpc":"2.0","error":{"code":-32600,"message":"No handler defined for picks_update"}}"#
+        status,
+        disabled["status"].as_u64().expect("status") as u16,
+        "{context}status"
+    );
+    assert_eq!(
+        content_type,
+        disabled["contentType"].as_str().expect("contentType"),
+        "{context}content type"
+    );
+    assert_eq!(
+        hex(&body),
+        disabled["reply"].as_str().expect("reply"),
+        "{context}reply"
     );
 }
 
@@ -481,6 +587,122 @@ async fn an_untrusted_caller_is_refused_from_the_eleven_and_reaches_the_seven() 
         assert_eq!(
             from_outside, from_loopback,
             "{name} answers both peers alike: no trust gate stands in front"
+        );
+    }
+    accounts_closer.close().await;
+    closer.close().await;
+    dir.assert_removed();
+}
+
+/// The two caller keys the dispatch places are **replaced**, not added to: a
+/// body that carries `__opensim_remote_address` or `__opensim_llhttprequest`
+/// itself does not get to answer with the value it carried. The first-pass
+/// review's check 4 named the gap — every witness before this round built a body
+/// omitting both keys, so nothing proved the dispatch's `insert`
+/// (`wire/rpc.rs` 316-317, where `BaseHttpServer.cs` 1459-1460 places them)
+/// overwrote a client-supplied entry rather than leaving a second one a `get`
+/// would answer. An appending ordered map would have let any caller forge the
+/// address and pass all eleven gates, so the three bodies below are the ones
+/// that tell the two apart.
+///
+/// The recording measures the replacement at the pin, from the loopback the
+/// trust list answers without a settings entry, and each body's two possible
+/// answers differ:
+///
+/// * a body carrying `__opensim_llhttprequest: true` with **no** shard header
+///   reaches its handler — the dispatch's `false` (1460) won, where the body's
+///   `true` would have answered `-32601` as the capture's four shard steps record;
+/// * a body carrying `__opensim_remote_address: "10.1.2.3"` reaches its handler —
+///   the dispatch's `127.0.0.1` (1459, `request.RemoteIPEndPoint.Address`) won,
+///   where the body's untrusted address would have answered `-32601`;
+/// * a body carrying a loopback address **and** `__opensim_llhttprequest: false`,
+///   posted with the shard header, is refused — the header's `true` won.
+///
+/// The untrusted half posts the same three bodies from `10.1.2.3`, the third
+/// without its header so the refusal comes from the address arm. The pin cannot
+/// be reached from a non-loopback peer by a recording that stays the same on
+/// every machine — its trust list answers loopback whatever the settings hold
+/// (`ControlPlaneAccess.cs` 139) — so those three answers rest on what the
+/// recording measured plus the two lines that produce the value: 1459-1460 read
+/// the socket's remote endpoint and the shard header and never the body, and the
+/// refusal of an address outside the list is measured by the capture's own shard
+/// steps and by the eighteen-name loop above. The sharp case is the third body
+/// from outside: it claims `127.0.0.1` in its own params and is refused, because
+/// the address the gate reads is the peer's.
+#[tokio::test]
+async fn a_forged_caller_key_is_replaced_by_the_dispatch() {
+    let (dir, http) = fresh("ferroan-profiles-forged").await;
+    let closer = http.closer().expect("the profiles pool");
+    let accounts_closer = http.accounts_closer().expect("the account pool");
+    let app = http.into_router();
+    let loopback = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let untrusted = SocketAddr::from(([10, 1, 2, 3], 51234));
+    let capture = trust_capture();
+    for label in [
+        "forged shard marker, no shard header",
+        "forged untrusted address",
+        "forged loopback address and false marker",
+    ] {
+        let step = recorded_step(&capture, label);
+        let body = step["body"].as_str().expect("body");
+        // The body really does carry the key it is named for, so the comparison
+        // below cannot pass on a body the gate never had to judge.
+        match label {
+            "forged shard marker, no shard header" => {
+                assert!(body.contains(r#""__opensim_llhttprequest":true"#), "{body}");
+                assert!(!body.contains("__opensim_remote_address"), "{body}");
+            }
+            "forged untrusted address" => {
+                assert!(
+                    body.contains(r#""__opensim_remote_address":"10.1.2.3""#),
+                    "{body}"
+                );
+                assert!(!body.contains("__opensim_llhttprequest"), "{body}");
+            }
+            "forged loopback address and false marker" => {
+                assert!(
+                    body.contains(r#""__opensim_remote_address":"127.0.0.1""#),
+                    "{body}"
+                );
+                assert!(
+                    body.contains(r#""__opensim_llhttprequest":false"#),
+                    "{body}"
+                );
+            }
+            other => panic!("the loop names a step this test does not describe: {other}"),
+        }
+        let (status, content_type, reply) = call_shard(
+            &app,
+            loopback,
+            body,
+            step["shard"].as_bool().expect("shard"),
+        )
+        .await;
+        let context = format!("{label}: ");
+        assert_eq!(
+            status,
+            step["status"].as_u64().expect("status") as u16,
+            "{context}status"
+        );
+        assert_eq!(
+            content_type,
+            step["contentType"].as_str().expect("contentType"),
+            "{context}content type"
+        );
+        assert_eq!(
+            hex(&reply),
+            step["reply"].as_str().expect("reply"),
+            "{context}reply"
+        );
+        // The same body from outside the trust list: the gate reads the peer's
+        // address, which the list does not answer, however the body describes
+        // the caller.
+        let (status, _content_type, reply) = call_shard(&app, untrusted, body, false).await;
+        assert_eq!(status, 200, "{context}status from outside");
+        assert_eq!(
+            std::str::from_utf8(&reply).expect("text"),
+            r#"{"id":"1","jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}"#,
+            "{context}a body's own caller keys do not answer from outside the trust list"
         );
     }
     accounts_closer.close().await;

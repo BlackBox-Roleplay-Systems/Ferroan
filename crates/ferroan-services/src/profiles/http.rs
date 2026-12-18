@@ -45,8 +45,17 @@
 //! names and the control-plane access, and registers the handlers through
 //! [`JsonRpcProfileHandlers::into_registry`]. A section that is not enabled
 //! registers nothing, as 71-75 returns before the plugin loads, and the empty
-//! registry then answers every method `-32600` the way the pin's server does
-//! with no handler table.
+//! registry then answers every method `-32600`. That is the pin's answer and not
+//! a stand-in for one: `POST /` is the server's route and not the connector's —
+//! `BaseHttpServer.cs` 639-667 reaches `HandleJsonRpcRequests` for every request
+//! whose path is `/` whatever the handler table holds, and 1479-1483 is the
+//! no-handler arm — so the pin's server answers the same envelope with an empty
+//! table. `fixtures/profiles/trust.json` records it twice, once before any
+//! connector touches the server and once after the connector a disabled section
+//! builds, byte-identically, and `a_disabled_section_registers_nothing` replays
+//! the second against the route below. Mounting no route for a disabled section
+//! would answer the 404 the pin's *other* content-type arm answers, which the
+//! capture's two typed steps record, and would depart from the pin here.
 //!
 //! The route is the wire layer's `POST /`: the raw `Content-Type` compared
 //! exactly, the body read to the wire layer's own bound — a body past it is
@@ -130,8 +139,12 @@ impl ProfilesHttp {
             });
         }
         // 81-84: the plugin the section names. This build serves the pin's
-        // `UserProfilesService` and nothing else, as the sibling connectors
-        // refuse a name for another plugin.
+        // `UserProfilesService` and nothing else, and refuses a name for another
+        // plugin — which is a divergence, not the pin's behaviour: the pin's
+        // `LoadPlugin` answers null for a name it cannot load or that does not
+        // implement the interface, the connector stores that null and Robust
+        // starts with eighteen names answering `-32604`. The entry that records
+        // the difference is `D-Q34e-a-module-name-this-build-does-not-serve`.
         let module = nonempty(config, SECTION, "LocalServiceModule").ok_or(
             ProfilesError::Config("No LocalServiceModule in config file"),
         )?;
@@ -256,9 +269,10 @@ fn wire_response(reply: WireReply) -> Response {
 /// service class, not the provider — so those configurations open working
 /// lookups there, while this crate's account store is SQLite alone until
 /// P1.A1 (#59) and those configurations degrade to the pin's own unavailable
-/// answer here (docs/found/Q34e.md records the divergence). A store that is
-/// configured and named but fails to open stays an error: that is
-/// infrastructure, not a configuration shape.
+/// answer here. D-Q34e-account-provider-degrades-to-the-settings-error records
+/// the divergence and what closes it. A store that is configured and named but
+/// fails to open stays an error: that is infrastructure, not a configuration
+/// shape.
 async fn open_accounts(
     config: &Config,
 ) -> Result<(Option<AccountService>, Option<PoolCloser>), ProfilesError> {
