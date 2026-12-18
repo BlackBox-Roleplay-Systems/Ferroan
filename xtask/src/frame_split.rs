@@ -2157,6 +2157,20 @@ fn compute_split(root: &Path, want: &[&str], list: bool) -> Result<Plan, String>
         .iter()
         .filter(|it| it.path.is_empty())
         .collect();
+    // A file that already declares one of the areas' modules is a partly split
+    // image. The command regenerates all four files from an unsplit base, and
+    // inserting the declarations a second time would leave the earlier block
+    // behind and a `split all` after it could not run, so refuse instead.
+    for area in AREAS.iter().filter(|a| want.contains(&a.name)) {
+        let decl = format!("mod {};", area.name);
+        if orig.contains(&decl.as_str()) {
+            return Err(format!(
+                "{FRAME} already declares `{decl}`, so the file is partly split and this command \
+                 regenerates the child modules from an unsplit base: take origin/main's \
+                 `frame.rs` and run `split all`."
+            ));
+        }
+    }
     if list {
         let mut report = vec![format!("the {} top-level items of {FRAME}:", top.len())];
         for it in &top {
@@ -3197,5 +3211,692 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
         drop(guard);
         assert!(!dir.exists(), "the guard left the scratch directory behind");
+    }
+
+    // ------------------------------------------------------------------
+    // the Q795b split
+    // ------------------------------------------------------------------
+
+    /// A fixture tree for `compute_split`: a root holding a small `frame.rs`,
+    /// `frame/scene_open.rs` and one file under `frame/tests/`, which is the
+    /// shape the command reads. The fixture is text for the scanner and not a
+    /// crate that compiles — the command reads braces, comments and attributes
+    /// and no more — so what these prove is the command's own arithmetic: what
+    /// it locates, what it cuts, what it widens, what it binds and what it
+    /// refuses. The real image is the one the record names.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(tag: &str) -> Fixture {
+            let dir =
+                std::env::temp_dir().join(format!("q795b-split-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            // `FRAME` is a repository-relative path, so the fixture's root is
+            // the directory it joins onto and `src` is what it lands in.
+            let frame = dir.join(FRAME);
+            let src = frame.parent().expect("the fixture frame has a directory");
+            std::fs::create_dir_all(src.join("frame").join("tests")).expect("the fixture tree");
+            std::fs::write(&frame, FIXTURE_FRAME).expect("the fixture frame");
+            std::fs::write(src.join("frame").join("scene_open.rs"), FIXTURE_OPEN)
+                .expect("the fixture scene_open");
+            std::fs::write(src.join("frame").join("tests").join("one.rs"), FIXTURE_TEST)
+                .expect("the fixture test file");
+            Fixture(dir)
+        }
+
+        fn root(&self) -> &Path {
+            &self.0
+        }
+
+        fn read_frame(&self) -> String {
+            std::fs::read_to_string(self.0.join(FRAME)).expect("the fixture frame")
+        }
+
+        fn write_frame(&self, text: &str) {
+            std::fs::write(self.0.join(FRAME), text).expect("the fixture frame");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The command's refusal. `expect_err` would need `Plan: Debug`, and a test
+    /// does not widen a production type to read one error string.
+    fn refusal(plan: Result<Plan, String>) -> String {
+        match plan {
+            Ok(_) => panic!("the command was expected to refuse"),
+            Err(text) => text,
+        }
+    }
+
+    /// The fixture's `frame.rs`. It holds Q795a's declaration line, two kept
+    /// functions and one gated one that read the moved names in the two ways a
+    /// reader can, the eight `inbound` items and the six `run` items, and one
+    /// type — `Scene` — no area names, which is what stays. `AttachmentList` is
+    /// named by no kept line, no gated line and no `scene_open` line and by
+    /// `fn run` alone, which is the shape that makes a child module bind a
+    /// sibling itself. `apply` carries the `#[cfg(test)]` gate on its own line,
+    /// which is the shape that proves an attribute moves with its item.
+    const FIXTURE_FRAME: &str = r#"// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+mod scene_open;
+
+fn kept_plain(post: Inbound) -> u64 {
+    apply_inbound(post, 0)
+}
+
+#[cfg(test)]
+fn kept_tests() -> u64 {
+    apply(Inbound::Ping, 0) + tick(0)
+}
+
+/// The queue's posts.
+enum Inbound {
+    /// A ping.
+    Ping,
+}
+
+/// One viewer's interest state.
+struct Interest {
+    busy: bool,
+}
+
+/// One presence's attachments.
+struct AttachmentList {
+    inner: u32,
+}
+
+impl AttachmentList {
+    fn lock(&self) -> u32 {
+        self.inner
+    }
+}
+
+/// One presence's avatar.
+struct Avatar {
+    pose: u32,
+}
+
+#[cfg(test)]
+fn apply(post: Inbound, count: u64) -> u64 {
+    count
+}
+
+fn apply_inbound(post: Inbound, count: u64) -> u64 {
+    count
+}
+
+impl Avatar {
+    fn new() -> Self {
+        Avatar { pose: 0 }
+    }
+}
+
+fn next_tick(due: u64) -> u64 {
+    due
+}
+
+fn sync_prim_bodies(count: u64) -> u64 {
+    count
+}
+
+fn hand_to_physics(count: u64) -> u64 {
+    count
+}
+
+fn run(scene: Scene, list: AttachmentList) -> u64 {
+    tick(scene.frame_count)
+}
+
+fn tick(count: u64) -> u64 {
+    count
+}
+
+fn may_wait_for(count: u64) -> u64 {
+    count
+}
+
+struct Scene {
+    frame_count: u64,
+}
+"#;
+
+    /// What `scene_open.rs` holds: production code of the frame's subtree, so a
+    /// name it reads is bound in `frame.rs` without a gate.
+    const FIXTURE_OPEN: &str = r#"// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+use super::*;
+
+fn open(scene: Scene) -> u64 {
+    run(scene, 0)
+}
+"#;
+
+    /// One of the test module's files, which reach `frame.rs`'s namespace
+    /// through a glob and are test code for a binding's purpose.
+    const FIXTURE_TEST: &str = r#"use super::*;
+
+fn one() -> u32 {
+    Avatar::new().pose
+}
+"#;
+
+    #[test]
+    fn the_split_moves_an_area_and_widens_what_it_moved() {
+        let fx = Fixture::new("moves");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let frame = &plan.frame_out;
+        // The declarations land after Q795a's, in one sorted run.
+        assert!(frame.contains("mod scene_open;\n"), "{frame}");
+        assert!(frame.contains("mod inbound;\nmod run;\n"), "{frame}");
+        // The moved items are out of the frame's file.
+        assert!(!frame.contains("enum Inbound {"), "{frame}");
+        assert!(!frame.contains("fn apply_inbound("), "{frame}");
+        assert!(!frame.contains("fn next_tick("), "{frame}");
+        // What stays is what the file held besides them, and the cut takes the
+        // blank line the run leaves behind with it.
+        assert!(
+            frame
+                .contains("fn kept_plain(post: Inbound) -> u64 {\n    apply_inbound(post, 0)\n}\n"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("struct Scene {\n    frame_count: u64,\n}\n"),
+            "{frame}"
+        );
+
+        let inbound = &plan.children[0].1;
+        assert!(
+            inbound.starts_with(
+                "// Copyright (c) 2026 Ferroan contributors\n// SPDX-License-Identifier: MIT\n"
+            ),
+            "{inbound}"
+        );
+        // The module doc is the area's own, and the glob comes after the
+        // siblings' uses, which is the order `cargo fmt` leaves.
+        assert!(
+            inbound.contains("//! The inbound queue and its application:"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("use super::*;\n\n/// The queue's posts.\npub(super) enum Inbound {"),
+            "{inbound}"
+        );
+        // The doc comment and the gate move with their item, and so does the
+        // `pub(super)` the move needs.
+        assert!(
+            inbound.contains("/// The queue's posts.\npub(super) enum Inbound {"),
+            "{inbound}"
+        );
+        assert!(
+            inbound
+                .contains("#[cfg(test)]\npub(super) fn apply(post: Inbound, count: u64) -> u64 {"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("pub(super) struct AttachmentList {\n    pub(super) inner: u32,\n}"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("impl AttachmentList {\n    pub(super) fn lock(&self) -> u32 {"),
+            "{inbound}"
+        );
+        assert!(
+            inbound.contains("pub(super) fn apply_inbound("),
+            "{inbound}"
+        );
+        // An enum's variants carry no visibility of their own, so they are not
+        // widened, and a `pub` item keeps the one it had.
+        assert!(inbound.contains("    /// A ping.\n    Ping,"), "{inbound}");
+
+        let run = &plan.children[1].1;
+        assert!(
+            run.contains("pub(super) fn run(scene: Scene, list: AttachmentList) -> u64 {\n    tick(scene.frame_count)\n}"),
+            "{run}"
+        );
+        // `run` names a sibling's item the frame binds only under `cfg(test)`,
+        // which is not there in a production build, so the child binds it
+        // itself, before the glob.
+        assert!(
+            run.contains("use super::inbound::AttachmentList;\nuse super::*;\n"),
+            "{run}"
+        );
+        // The frame binds `Inbound`, `apply_inbound` and `run` plainly, so a
+        // child needs no use for them; `AttachmentList` is the only sibling,
+        // and the glob is the only other `use super::` the file holds.
+        assert_eq!(run.matches("use super::inbound::").count(), 1, "{run}");
+        assert_eq!(run.matches("use super::").count(), 2, "{run}");
+    }
+
+    #[test]
+    fn the_split_binds_a_plain_name_and_gates_a_test_only_one() {
+        let fx = Fixture::new("binds");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let frame = &plan.frame_out;
+        // Read by kept production code, and by `scene_open.rs`: plain.
+        assert!(frame.contains("use inbound::Inbound;\n"), "{frame}");
+        assert!(frame.contains("use inbound::apply_inbound;\n"), "{frame}");
+        assert!(frame.contains("use run::run;\n"), "{frame}");
+        // Read by gated code and by the test module's file: gated, so a
+        // non-test build sees no import and warns of none.
+        assert!(
+            frame.contains("#[cfg(test)]\nuse inbound::Avatar;\n"),
+            "{frame}"
+        );
+        assert!(
+            frame.contains("#[cfg(test)]\nuse inbound::apply;\n"),
+            "{frame}"
+        );
+        assert!(frame.contains("#[cfg(test)]\nuse run::tick;\n"), "{frame}");
+        // Named by no production, no gated and no test line: no binding at all.
+        assert!(!frame.contains("Interest"), "{frame}");
+        assert!(!frame.contains("may_wait_for"), "{frame}");
+        assert!(!frame.contains("next_tick"), "{frame}");
+        // `AttachmentList` is bound by the child, not by the frame.
+        assert!(!frame.contains("AttachmentList"), "{frame}");
+        // One `use` per line in path order, which is what `cargo fmt` leaves,
+        // and every gated `use` in the file is one of these: a gate above a
+        // `use` is a binding, and the fixture's own `#[cfg(test)] fn kept_tests`
+        // is an attribute on an item that stays.
+        let lines: Vec<&str> = frame.lines().collect();
+        let mut uses: Vec<&str> = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            if !line.starts_with("use ") {
+                continue;
+            }
+            if i > 0 && lines[i - 1] == "#[cfg(test)]" {
+                uses.push("#[cfg(test)]");
+            }
+            uses.push(line);
+        }
+        assert!(
+            frame.contains("#[cfg(test)]\nfn kept_tests() -> u64 {"),
+            "{frame}"
+        );
+        assert_eq!(
+            uses,
+            vec![
+                "#[cfg(test)]",
+                "use inbound::Avatar;",
+                "use inbound::Inbound;",
+                "#[cfg(test)]",
+                "use inbound::apply;",
+                "use inbound::apply_inbound;",
+                "use run::run;",
+                "#[cfg(test)]",
+                "use run::tick;",
+            ],
+            "{frame}"
+        );
+    }
+
+    #[test]
+    fn the_split_reports_what_it_moved_and_what_it_bound() {
+        let fx = Fixture::new("reports");
+        let plan = compute_split(fx.root(), &["inbound", "run"], false).expect("the split");
+        let text = plan.report.join("\n");
+        assert!(text.contains("  inbound: 8 items, "), "{text}");
+        assert!(text.contains("  run: 6 items, "), "{text}");
+        assert!(
+            text.contains("14 items, "),
+            "every located item is counted once: {text}"
+        );
+        assert!(
+            text.contains("6 frame bindings (3 gated), 1 sibling bindings"),
+            "{text}"
+        );
+        assert!(text.contains("  binding: use inbound::Inbound;"), "{text}");
+        assert!(
+            text.contains("  binding (test only): use inbound::apply;"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  sibling in run: use super::inbound::AttachmentList;"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_split_refuses_an_area_the_file_no_longer_holds() {
+        let fx = Fixture::new("stale");
+        // Take `enum Inbound` out, which is what a file that was already split
+        // looks like to this area, and what a stale row in the table looks
+        // like to any file.
+        let text = fx.read_frame();
+        let cut = text.replacen(
+            "/// The queue's posts.\nenum Inbound {\n    /// A ping.\n    Ping,\n}\n\n",
+            "",
+            1,
+        );
+        assert_ne!(cut, text, "the fixture's enum is where the test expects it");
+        fx.write_frame(&cut);
+        let problem = refusal(compute_split(fx.root(), &["inbound"], false));
+        assert!(
+            problem.contains(
+                "the `inbound` area names a top-level `type` `Inbound` this file does not hold"
+            ),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("`split --list` prints every top-level item"),
+            "{problem}"
+        );
+        // One area's stale row does not block another's split, and the anchor
+        // is still there: `run` is whole whatever happened to `inbound`.
+        let plan = compute_split(fx.root(), &["run"], false)
+            .expect("a run-only split is not blocked by another area");
+        assert!(plan.frame_out.contains("mod run;\n"), "{}", plan.frame_out);
+    }
+
+    #[test]
+    fn the_split_refuses_a_file_that_already_declares_the_module() {
+        let fx = Fixture::new("declared");
+        let before = fx.read_frame();
+        let text = before.replacen("mod scene_open;\n", "mod scene_open;\nmod inbound;\n", 1);
+        assert_ne!(
+            text, before,
+            "the fixture's anchor is where the test expects it"
+        );
+        fx.write_frame(&text);
+        let problem = refusal(compute_split(fx.root(), &["inbound"], false));
+        assert!(
+            problem.contains("already declares `mod inbound;`"),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("regenerates the child modules from an unsplit base"),
+            "{problem}"
+        );
+        assert!(problem.contains("run `split all`"), "{problem}");
+        // Only the asked-for area is checked, so a file that already declares a
+        // *different* area's module still splits: that is how an area is added
+        // one at a time, and the refusal names the whole-file command for the
+        // shape that would leave an earlier block behind.
+        let plan = compute_split(fx.root(), &["run"], false)
+            .expect("another area's declaration does not block this one");
+        assert_eq!(
+            plan.frame_out.matches("mod inbound;").count(),
+            1,
+            "{}",
+            plan.frame_out
+        );
+        assert_eq!(
+            plan.frame_out.matches("mod run;").count(),
+            1,
+            "{}",
+            plan.frame_out
+        );
+    }
+
+    #[test]
+    fn the_split_lists_the_top_level_items_it_names() {
+        let fx = Fixture::new("lists");
+        let plan = compute_split(fx.root(), &["inbound"], true).expect("the list");
+        let text = plan.report.join("\n");
+        assert!(
+            text.starts_with("the 18 top-level items of crates/ferroan-scene/src/frame.rs:"),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 19, "{text}");
+        assert!(text.contains("type   Inbound ("), "{text}");
+        assert!(text.contains("type   Scene ("), "{text}");
+        assert!(text.contains("type   AttachmentList ("), "{text}");
+        assert!(text.contains("impl   AttachmentList ("), "{text}");
+        assert!(text.contains("fn     run ("), "{text}");
+        assert!(text.contains("mod    scene_open ("), "{text}");
+        // A listing reads and writes nothing.
+        assert!(plan.frame_out.is_empty());
+        assert!(plan.children.is_empty());
+        assert_eq!(
+            fx.read_frame(),
+            FIXTURE_FRAME,
+            "a listing leaves the file alone"
+        );
+    }
+
+    #[test]
+    fn a_moved_item_is_proven_to_differ_by_the_inserted_prefix_only() {
+        // A file's lines plus the empty one a trailing newline leaves, which is
+        // what `split('\n')` gives and what `moved_and_widened` bounds against.
+        let orig: Vec<&str> = vec![
+            "/// The scene.",
+            "struct Scene {",
+            "    frame_count: u64,",
+            "}",
+            "",
+        ];
+        let p = Placed {
+            area: 0,
+            kind: "type",
+            label: "Scene".to_string(),
+            start: 2,
+            end: 4,
+        };
+        let (block, n, ok) = moved_and_widened(&orig, &p).expect("the move");
+        // The doc comment is not the item's first line here, so the cut starts
+        // at the declaration and the comment stays in the frame's file.
+        assert_eq!(n, 2, "{block:?}");
+        assert_eq!(
+            block,
+            vec![
+                "pub(super) struct Scene {".to_string(),
+                "    pub(super) frame_count: u64,".to_string(),
+                "}".to_string()
+            ]
+        );
+        // The flag is a proof and not a check that can fail on this code: every
+        // line `widen_block` changes is the original with `WIDEN` inserted, so
+        // a move that edited a body could not pass it. It is here so a future
+        // `widen_block` that rewrites text is refused rather than written.
+        assert!(ok, "{block:?}");
+
+        // An item that runs past the file is refused.
+        let past = Placed {
+            area: 0,
+            kind: "type",
+            label: "Scene".to_string(),
+            start: 3,
+            end: 9,
+        };
+        assert!(moved_and_widened(&orig, &past).is_err());
+        // An item with no declaration line is refused.
+        let bare: Vec<&str> = vec!["    body()", "}", ""];
+        let nop = Placed {
+            area: 0,
+            kind: "fn",
+            label: "body".to_string(),
+            start: 1,
+            end: 2,
+        };
+        assert!(moved_and_widened(&bare, &nop).is_err());
+    }
+
+    #[test]
+    fn widening_inserts_the_prefix_and_touches_nothing_else() {
+        // A struct: the declaration and every private field.
+        let mut block: Vec<String> = [
+            "struct Scene {",
+            "    /// A field.",
+            "    frame_count: u64,",
+            "    pub already: u64,",
+            "    const_like: u64,",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let n = widen_block(&mut block, "type").expect("the struct widens");
+        assert_eq!(n, 3, "{block:?}");
+        assert_eq!(block[0], "pub(super) struct Scene {");
+        assert_eq!(block[1], "    /// A field.");
+        assert_eq!(block[2], "    pub(super) frame_count: u64,");
+        assert_eq!(block[3], "    pub already: u64,");
+        assert_eq!(block[4], "    pub(super) const_like: u64,");
+
+        // An enum: its variants carry no visibility of their own.
+        let mut block: Vec<String> = ["enum Inbound {", "    /// A ping.", "    Ping,", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let n = widen_block(&mut block, "type").expect("the enum widens");
+        assert_eq!(n, 1, "{block:?}");
+        assert_eq!(block[0], "pub(super) enum Inbound {");
+        assert_eq!(block[2], "    Ping,");
+
+        // An inherent impl widens its methods.
+        let mut block: Vec<String> = [
+            "impl Avatar {",
+            "    /// A constructor.",
+            "    fn new() -> Self {",
+            "        Avatar",
+            "    }",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let n = widen_block(&mut block, "impl").expect("the impl widens");
+        assert_eq!(n, 1, "{block:?}");
+        assert_eq!(block[0], "impl Avatar {");
+        assert_eq!(block[1], "    /// A constructor.");
+        assert_eq!(block[2], "    pub(super) fn new() -> Self {");
+
+        // A trait impl keeps the trait's own visibility on its methods.
+        let mut block: Vec<String> = ["impl Drop for Avatar {", "    fn drop(&mut self) {}", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let n = widen_block(&mut block, "impl").expect("the trait impl widens nothing");
+        assert_eq!(n, 0, "{block:?}");
+        assert_eq!(block[1], "    fn drop(&mut self) {}");
+
+        // A free function, a constant and a gated one.
+        let mut block = ["fn run(scene: Scene) -> u64 { 0 }"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        widen_block(&mut block, "fn").expect("the fn widens");
+        assert_eq!(block[0], "pub(super) fn run(scene: Scene) -> u64 { 0 }");
+        let mut block = ["const NO_RUNTIME_MARK: u32 = 1;"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        widen_block(&mut block, "const").expect("the const widens");
+        assert_eq!(block[0], "pub(super) const NO_RUNTIME_MARK: u32 = 1;");
+        let mut block = ["pub(crate) fn kept() {}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        let n = widen_block(&mut block, "fn").expect("a pub item keeps its pub");
+        assert_eq!(n, 0, "{block:?}");
+        assert_eq!(block[0], "pub(crate) fn kept() {}");
+
+        // An item with no declaration line is refused rather than widened.
+        let mut block = ["    body()", "}"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        assert!(widen_block(&mut block, "fn").is_err());
+    }
+
+    #[test]
+    fn the_widened_line_is_the_original_with_the_prefix_inserted() {
+        for line in [
+            "struct Scene {",
+            "    frame_count: u64,",
+            "        deep: u64,",
+            "fn run(scene: Scene) -> u64 {",
+            "\t fn tabbed() {}",
+        ] {
+            let widened = widen_line(line);
+            let indent = line.len() - line.trim_start().len();
+            assert_eq!(
+                widened,
+                format!("{}{WIDEN}{}", &line[..indent], &line[indent..]),
+                "{widened}"
+            );
+            // The invariant `moved_and_widened` refuses a move on: strip the
+            // prefix once and the child's line is the file's own.
+            assert_eq!(widened.replacen(WIDEN, "", 1), line, "{widened}");
+            assert_eq!(
+                widened,
+                widen_line(&widened.replacen(WIDEN, "", 1)),
+                "{widened}"
+            );
+        }
+        // What `widen_block` skips is what `has_pub` reads.
+        assert!(!has_pub("    frame_count: u64,"));
+        assert!(has_pub("    pub frame_count: u64,"));
+        assert!(has_pub("    pub(crate) frame_count: u64,"));
+        assert!(has_pub("pub"));
+        assert!(!has_pub("puberty: u32,"));
+    }
+
+    #[test]
+    fn a_reference_is_a_path_of_its_own() {
+        // A field or a method after a `.`, and a member after a `::`, are
+        // another item's, not a path to the moved name.
+        assert_eq!(count_refs("let x = write.apply(&mut scene);", "apply"), 0);
+        assert_eq!(count_refs("Request::Interest { settings }", "Interest"), 0);
+        assert_eq!(count_refs("crate::frame::Scene::default()", "Scene"), 0);
+        assert_eq!(count_refs("scene: &mut Scene,", "Scene"), 1);
+        assert_eq!(count_refs("Avatar::new(agent, pose),", "Avatar"), 1);
+        assert_eq!(count_refs("Interest { busy: false }", "Interest"), 1);
+        // A word boundary: a longer name that starts or ends with it is not a
+        // hit, which is what keeps `apply` from counting `apply_inbound`.
+        assert_eq!(count_refs("InterestGate { busy }", "Interest"), 0);
+        assert_eq!(count_refs("my_apply(x)", "apply"), 0);
+        assert_eq!(count_refs("apply_inbound(post, 0)", "apply"), 0);
+        assert_eq!(count_refs("apply(x) + apply(y)", "apply"), 2);
+    }
+
+    #[test]
+    fn the_declaration_keywords_and_field_shapes_are_read_off_the_text() {
+        assert_eq!(decl_keyword("struct Scene {"), Some("struct"));
+        assert_eq!(decl_keyword("pub(crate) enum Request {"), Some("enum"));
+        assert_eq!(decl_keyword("pub fn kept() {}"), Some("fn"));
+        assert_eq!(decl_keyword("pub const fn both() {}"), Some("const"));
+        assert_eq!(decl_keyword("    fn inner() {}"), Some("fn"));
+        assert_eq!(decl_keyword("impl Drop for Avatar {"), Some("impl"));
+        assert_eq!(decl_keyword("macro_rules! make {"), Some("macro_rules!"));
+        assert_eq!(decl_keyword("static COUNT: u32 = 1;"), Some("static"));
+        assert_eq!(decl_keyword("type Alias = u64;"), Some("type"));
+        // An attribute, a comment and a longer word that starts with a keyword
+        // declare nothing.
+        assert_eq!(decl_keyword("#[cfg(test)]"), None);
+        assert_eq!(decl_keyword("/// A doc comment."), None);
+        assert_eq!(decl_keyword("constANT: u32 = 1;"), None);
+        assert_eq!(decl_keyword("puberty: u32,"), None);
+        assert_eq!(decl_keyword("function_like: u32,"), None);
+
+        // A field: a lowercase or underscore name, then a colon that is not
+        // `::`, and not a `const` declaration.
+        assert!(field_line("frame_count: u64,"));
+        assert!(field_line("_hold: Option<u32>,"));
+        assert!(field_line("x: u64,"));
+        assert!(!field_line("a::b"));
+        assert!(!field_line("Frame: u64,"));
+        assert!(!field_line("fn lock(&self) {"));
+        assert!(!field_line("::colon"));
+        assert!(!field_line("const FOO: u32 = 1;"));
+        assert!(!field_line(""));
+
+        // The qualifiers an impl's method can carry before its `fn`.
+        assert!(fn_after_qualifiers("fn run() {}"));
+        assert!(fn_after_qualifiers("fn<'a>() {}"));
+        assert!(fn_after_qualifiers("async fn run() {}"));
+        assert!(fn_after_qualifiers("const fn run() {}"));
+        assert!(fn_after_qualifiers("unsafe fn run() {}"));
+        assert!(fn_after_qualifiers("default fn run() {}"));
+        assert!(fn_after_qualifiers("extern \"C\" fn run() {}"));
+        assert!(fn_after_qualifiers("async unsafe fn run() {}"));
+        assert!(!fn_after_qualifiers("pub(super) fn run() {}"));
+        assert!(!fn_after_qualifiers("function_like: u32,"));
+        assert!(!fn_after_qualifiers(""));
     }
 }
