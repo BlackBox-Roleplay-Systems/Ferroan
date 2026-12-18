@@ -2058,6 +2058,16 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
             if list {
                 return ExitCode::SUCCESS;
             }
+            // The formatter's edition is read before anything is written, so a
+            // manifest this command cannot read fails the run with the tree
+            // untouched.
+            let edition = match workspace_edition(&root) {
+                Ok(edition) => edition,
+                Err(problem) => {
+                    eprintln!("frame-split split: {problem}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let frame = root.join(FRAME);
             if let Err(error) = std::fs::write(&frame, &plan.frame_out) {
                 eprintln!(
@@ -2081,11 +2091,20 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            // Then the repository's formatter over what it wrote, so the result
-            // is what `cargo xtask check`'s `fmt --check` accepts. A widened
-            // field line can cross the width limit, and the wrap of it is
-            // rustfmt's and not this command's: the command reports the lines
-            // it changed rather than guessing them.
+            // Then the formatter, over the files this command wrote and no
+            // others, so the report below is complete by construction:
+            // `rustfmt` on the written paths with `skip_children`, which stops
+            // it following a `mod` declaration into `scene_open.rs`, the test
+            // files or anything else the command did not write, and the
+            // workspace edition read from the root manifest, since rustfmt's
+            // 2015 default does not parse this crate's `async`. rustfmt
+            // formats each file on its own text, the edition and the config it
+            // is given, and the repository holds no rustfmt.toml, so the wrap
+            // is the one `cargo fmt -p ferroan-scene` would leave on these
+            // files and the result is what `cargo xtask check`'s `fmt --check`
+            // accepts. A widened field line can cross the width limit, and the
+            // wrap of it is rustfmt's and not this command's: the command
+            // reports the lines it changed rather than guessing them.
             let mut written: Vec<(String, String)> = Vec::new();
             written.push((
                 FRAME.to_string(),
@@ -2097,21 +2116,25 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
                     std::fs::read_to_string(root.join(path)).unwrap_or_default(),
                 ));
             }
-            let cargo = env::var_os("CARGO")
+            let rustfmt = env::var_os("RUSTFMT")
                 .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from("cargo"));
-            let status = Command::new(&cargo)
-                .args(["fmt", "-p", "ferroan-scene"])
+                .unwrap_or_else(|| std::path::PathBuf::from("rustfmt"));
+            let status = Command::new(&rustfmt)
+                .arg("--edition")
+                .arg(&edition)
+                .arg("--config")
+                .arg("skip_children=true")
+                .args(written.iter().map(|(path, _)| path.as_str()))
                 .current_dir(&root)
                 .status();
             match status {
                 Ok(status) if status.success() => {}
                 Ok(status) => {
-                    eprintln!("frame-split split: cargo fmt exited with {status}");
+                    eprintln!("frame-split split: rustfmt exited with {status}");
                     return ExitCode::FAILURE;
                 }
                 Err(error) => {
-                    eprintln!("frame-split split: could not run cargo fmt: {error}");
+                    eprintln!("frame-split split: could not run rustfmt: {error}");
                     return ExitCode::FAILURE;
                 }
             }
@@ -2133,11 +2156,11 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
                     }
                 }
                 if diffs > 0 {
-                    println!("  cargo fmt re-wrote {diffs} line(s) of {path}");
+                    println!("  rustfmt re-wrote {diffs} line(s) of {path}");
                     changed += diffs;
                 }
             }
-            println!("cargo fmt changed {changed} line(s) in total");
+            println!("rustfmt changed {changed} line(s) in total");
             ExitCode::SUCCESS
         }
         Err(text) => {
@@ -2151,6 +2174,60 @@ fn split_usage(problem: &str) -> ExitCode {
     eprintln!("frame-split split: {problem}");
     eprintln!("usage: cargo xtask frame-split split [--list] <inbound|scene_state|run|all>...");
     ExitCode::from(2)
+}
+
+/// The workspace's Rust edition, read from the root manifest's
+/// `[workspace.package]` table. The formatter must parse the written files
+/// under the crate's own edition: `rustfmt` defaults to 2015, under which the
+/// frame's `async` is not a keyword and the files would not parse, and a
+/// hardcoded edition in this command would go stale the day the workspace
+/// moves.
+fn workspace_edition(root: &Path) -> Result<String, String> {
+    let path = root.join("Cargo.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let mut in_table = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_table = trimmed == "[workspace.package]";
+            continue;
+        }
+        if !in_table || !trimmed.starts_with("edition") {
+            continue;
+        }
+        let rest = &trimmed["edition".len()..];
+        if rest.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let value = rest.trim();
+        let Some(value) = value.strip_prefix('=').map(str::trim) else {
+            return Err(format!(
+                "{}: the edition line is not `edition = \"...\"`",
+                path.display()
+            ));
+        };
+        let Some(value) = value.strip_prefix('"') else {
+            return Err(format!(
+                "{}: the edition is not a quoted string",
+                path.display()
+            ));
+        };
+        let Some((value, _)) = value.rsplit_once('"') else {
+            return Err(format!(
+                "{}: the edition string is not closed",
+                path.display()
+            ));
+        };
+        if value.is_empty() {
+            return Err(format!("{}: the edition is empty", path.display()));
+        }
+        return Ok(value.to_string());
+    }
+    Err(format!(
+        "{} holds no edition under [workspace.package]",
+        path.display()
+    ))
 }
 
 /// One located item: the area it moves to and its range in `frame.rs`.
@@ -3670,6 +3747,41 @@ fn one() -> u32 {
             "{}",
             plan.frame_out
         );
+    }
+
+    #[test]
+    fn the_workspace_edition_is_read_from_the_root_manifest() {
+        let dir = std::env::temp_dir().join(format!("q795b-edition-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the fixture dir");
+        // The table is not the first one, and a commented-out edition and an
+        // `edition2`-shaped key sit before the real line, which the scan must
+        // skip rather than mistake for it.
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"other\"\n\n[workspace.package]\nversion = \"0.1.0\"\n#edition = \"1999\"\nedition2 = \"x\"\nedition = \"2024\"\nlicense = \"MIT\"\n",
+        )
+        .expect("the fixture manifest");
+        assert_eq!(
+            workspace_edition(&dir).expect("the edition"),
+            "2024",
+            "the scan reads the workspace edition and skips the lookalikes"
+        );
+        std::fs::write(dir.join("Cargo.toml"), "[workspace.package]\nedition = \"2021\"\n")
+            .expect("the fixture manifest");
+        assert_eq!(
+            workspace_edition(&dir).expect("the edition"),
+            "2021",
+            "the scan reads the table wherever it sits"
+        );
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n")
+            .expect("the fixture manifest");
+        let problem = match workspace_edition(&dir) {
+            Ok(_) => panic!("a manifest without the table is refused"),
+            Err(text) => text,
+        };
+        assert!(problem.contains("[workspace.package]"), "{problem}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
