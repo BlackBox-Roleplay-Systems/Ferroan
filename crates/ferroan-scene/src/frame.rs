@@ -8867,15 +8867,15 @@ fn answer(
             let state = scene.objects.part_state(local_id);
             let _ = reply.send(state);
         }
-        Request::PauseBotMovement { bot, owner, reply } => {
-            // `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278) (Q635).
-            let answer = scene.pause_bot_movement(bot, owner);
-            let _ = reply.send(answer);
-        }
         #[cfg(test)]
         Request::PartVehicle { local_id, reply } => {
             let store = scene.objects.part_vehicle(local_id);
             let _ = reply.send(store);
+        }
+        Request::PauseBotMovement { bot, owner, reply } => {
+            // `BotManager.PauseBotMovement` (`BotManager.cs` 1270–1278) (Q635).
+            let answer = scene.pause_bot_movement(bot, owner);
+            let _ = reply.send(answer);
         }
         #[cfg(test)]
         Request::PendingRays { reply } => {
