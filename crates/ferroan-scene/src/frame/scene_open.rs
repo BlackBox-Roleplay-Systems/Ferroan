@@ -220,6 +220,7 @@ impl TerrainFrame {
         // Q613's. Tests only: the production build has no field to fill.
         #[cfg(test)]
         let attached_seam = Arc::new(Mutex::new(Vec::new()));
+        let cast_refused_logs = Arc::new(Mutex::new(HashMap::new()));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -398,6 +399,7 @@ impl TerrainFrame {
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
             wind,
+            cast_refused_logs: Arc::clone(&cast_refused_logs),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -464,6 +466,8 @@ impl TerrainFrame {
             #[cfg(test)]
             attached_seam,
             stats,
+            #[cfg(test)]
+            cast_refused_logs,
         })
     }
 
