@@ -48,7 +48,7 @@
 // throws are CodecError variants whose Display carries the Framework text, and the
 // three script.codec bounds are Ferroan refusals the reference does not make.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Phlox's `iwStringCodec` alphabets and validate (P4.F1.14, Q349).
 //!

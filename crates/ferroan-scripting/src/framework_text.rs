@@ -15,7 +15,7 @@
 // Framework text directly at each throw, so that mapping is not carried here. The
 // character tables index a UTF-16 code unit, as the C# `char` does, and so answer for
 // the surrogate units themselves (never a letter or a digit). This port remains
-// available under MPL-2.0 and forms part of Ferroan's GPL-3.0-or-later work.
+// available under MPL-2.0 and forms part of Ferroan's MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
