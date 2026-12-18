@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! `sculpt-j2k generate` and `sculpt-j2k verify`: the Q140 (P3.10b) sculpt
-//! JPEG 2000 compare, the row's closing evidence, as one runnable command.
+//! JPEG 2000 compare, the row's blocking evidence, as one runnable command.
 //!
 //! The command drives `tools/sculpt-j2k-oracle`, which decodes with the pin's
 //! own CoreJ2K through the `Meshmerizer.cs` 669-684 cold-cache path, and decodes
