@@ -29,7 +29,12 @@
 //! reddens; a host that pushed the granter as a plain string cannot say the
 //! key gate's line (`the_restored_granter_is_a_key_not_a_plain_string`); and
 //! a session whose take-controls check was dropped says none of the denial
-//! section's four lines. The arms the recording does not carry are checked
+//! section's four lines; and one whose check always shouts, or whose
+//! constant does not name the take-controls bit, fails the probe beside the
+//! key gate (`the_take_controls_call_reads_the_restored_mask`), which drives
+//! the call from the arrival `changed` the document start posts — the
+//! recording reaches the call from `state_entry` at mask 0 only. The arms
+//! the recording does not carry are checked
 //! at the pin's own shapes beside them: the missing-attribute failures that
 //! throw the whole document (`XMRInstCtor.cs` 1089), the granter a zero
 //! mask never reads, the unparsable texts the two TryParse answers degrade
@@ -651,6 +656,91 @@ fn the_restored_granter_is_a_key_not_a_plain_string() {
         says,
         vec!["granter is the key".to_owned()],
         "the restored granter must be the engine's key, not a plain string"
+    );
+}
+
+/// The take-controls call reads the restored mask: the pin's `llTakeControls`
+/// checks the grant's mask first (`LSLSystemAPI.cs` 3420-3429) — without
+/// `PERMISSION_TAKE_CONTROLS` (`SlConst.cs` 218) it refuses with its own text
+/// on DEBUG_CHANNEL, and with the bit set it proceeds into the scene's half,
+/// where the granter's absence answers the pin's own no-presence silence
+/// (3430-3431) and the session holds no presence. The recording exercises
+/// the refusal from `state_entry` at mask 0 only — an import posts no
+/// `state_entry` — so this probe drives the call from the arrival `changed`
+/// the document start posts: the grant document's mask takes controls
+/// silently and the run says on and finishes, and the same call under a mask
+/// without the bit still refuses with the pin's text. An always-shout host,
+/// an always-silent host, or a constant that does not name bit 4 fails here.
+#[test]
+fn the_take_controls_call_reads_the_restored_mask() {
+    let take_script = "default\n{\n    changed(integer n)\n    {\n        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);\n        llSay(0, \"after take\");\n    }\n}\n";
+    let no_bit = GRANT_DOC.replace(
+        "<Permissions granter=\"00000000-0000-0000-0000-000000001919\" mask=\"4\"/>",
+        "<Permissions granter=\"00000000-0000-0000-0000-000000001919\" mask=\"1\"/>",
+    );
+    assert_ne!(no_bit, GRANT_DOC, "the mask substitution must land");
+
+    let thread = ScriptThread::start().expect("the script thread starts");
+    // The grant document: the take-controls bit is set, the call is silent
+    // and the run says on and finishes.
+    let grant_item = Uuid::from_u128(25004);
+    let (sink, notes) = channel_sink();
+    let grant = thread
+        .region_start_document(
+            grant_item,
+            grant_item,
+            take_script.as_bytes(),
+            GRANT_DOC.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the grant restore starts");
+    assert!(grant.failure.is_none());
+    assert!(grant.start.queued_changed && grant.start.ran_changed);
+    assert!(grant.start.finished);
+    let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+    assert_eq!(
+        says,
+        vec![(0, "after take".to_owned())],
+        "the granted mask must take controls silently"
+    );
+
+    // The same call under a mask without the bit: the pin's refusal, then
+    // the say that follows it.
+    let no_bit_item = Uuid::from_u128(25005);
+    let (sink, notes) = channel_sink();
+    let denied = thread
+        .region_start_document(
+            no_bit_item,
+            no_bit_item,
+            take_script.as_bytes(),
+            no_bit.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the no-bit restore starts");
+    assert!(denied.failure.is_none());
+    assert!(denied.start.queued_changed && denied.start.ran_changed);
+    assert!(denied.start.finished);
+    let says: Vec<(i32, String)> = start_says(&notes).iter().map(say_pair).collect();
+    assert_eq!(
+        says,
+        vec![
+            (
+                2147483647,
+                "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.".to_owned()
+            ),
+            (0, "after take".to_owned()),
+        ],
+        "a mask without the bit must still refuse with the pin's text"
     );
 }
 
