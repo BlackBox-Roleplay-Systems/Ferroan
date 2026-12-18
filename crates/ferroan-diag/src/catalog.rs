@@ -186,6 +186,7 @@ pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
+pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -268,6 +269,25 @@ pub const BOT_PERSISTENT_PER_OWNER: &str = "region.bot-persistent-per-owner";
 /// this cap and the owner's answers `REGION_CAP`; the same `>=` test and no
 /// unlimited gate as the other two.
 pub const BOT_PERSISTENT_PER_REGION: &str = "region.bot-persistent-per-region";
+/// Active persistent-bots rows one region read may carry (Q633). The pin reads
+/// every active row of the region with no `LIMIT` (`BotPersistenceManager.cs`
+/// 922-931 for the load, 806 for the orphan sweep, 1296-1301 for the list), and
+/// the only thing keeping that read bounded is the write-side invariant: a row
+/// is inserted only while the region's active count is below `MaxPerRegion`
+/// (606-613, `region.bot-persistent-per-region`). A store file holding more
+/// active rows than the cap — a cap lowered between restarts, or one seeded from
+/// elsewhere — breaks that invariant, and the three reads
+/// (`load_persistent_bots`, `RunCleanup`'s orphan sweep, `ListActiveBots`) would
+/// each size a `Vec`, a per-row loop and the respawn queue from the unbounded
+/// count. Each read is therefore bounded at the configured `MaxPerRegion` (one
+/// row past it is fetched to tell "at the cap" from "over it"), reporting this
+/// id and keeping the cap's worth when the file holds more. A legitimate region
+/// — active rows at or below the cap — is never truncated and never reports, so
+/// the bound changes nothing the pin's own write path allows; it only bounds the
+/// read of a file that already violates the invariant the write maintains.
+/// Charged under the route of the read that hit it (`bot.load-persistent`,
+/// `bot.cleanup`, `bot.admin`).
+pub const BOT_PERSISTENT_ACTIVE_ROWS: &str = "region.bot-persistent-active-rows";
 /// Bytes one stored bot appearance may carry (Q632). The pin reads no cap:
 /// `SetPersistent` packs the presence's appearance and writes the result
 /// (`BotPersistenceManager.cs` 294-310, 353-354) whatever its size. 1 MiB is
@@ -281,8 +301,30 @@ pub const BOT_APPEARANCE_BYTES: &str = "region.bot-appearance-bytes";
 /// their length. 255 is the class the pin writes these strings in, and the same
 /// number `region.npc-name-bytes` and `region.bot-outfit-name-bytes` use.
 /// Charged before either name is bound into the insert, under the route
-/// `bot.set-persistent`.
+/// `bot.set-persistent`. Q633 charges the same bound again on the two reads
+/// that fetch the columns back — `load_persistent_bots` and `ListActiveBots`
+/// (`RunCleanup`'s orphan sweep reads no name) — each SELECT fetching the cell
+/// through `substr(CAST(cell AS BLOB), 1, 256)` so an over-length name in a file
+/// seeded elsewhere never reaches a Rust `String`.
 pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
+/// Bytes one other stored cell of `persistent_bots` may carry on a read (Q633).
+/// The pin reads no cap on any of them: the six uuid cells are `UUID.Parse` of
+/// `reader.GetString` (`BotPersistenceManager.cs` 940-945 for the load,
+/// 1310-1311 and 1316 for the list), the three timestamps are `DateTime.Parse`
+/// (965-968), and `tags`/`custom_data` are `GetString` behind an `IsDBNull` test
+/// (953-954) — and the table declares none of them a length SQLite enforces
+/// (188-215). 64 KiB is far past the widest cell the pin's own writers produce
+/// (36 characters for a `UUID.ToString()`, the round-trip timestamp's 28, NULL
+/// for `custom_data` on every insert at 357, and a JSON array of tag strings for
+/// `tags` at 313-316) and is the same number `extra.bytes` puts on a stored
+/// per-object payload. Each of the three reads fetches every such cell through
+/// `substr(CAST(cell AS BLOB), 1, 65537)`, so a wide cell in a file seeded
+/// elsewhere is never materialised, and charges it per cell under the route of
+/// the read that fetched it (`bot.load-persistent`, `bot.cleanup`,
+/// `bot.admin`). A refused uuid or timestamp cell refuses its row, a refused
+/// `tags`/`custom_data` cell degrades to the pin's own NULL, and a refused
+/// `expires_at` refuses its row rather than reading as no expiry.
+pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at
@@ -301,6 +343,7 @@ pub const OBJECT_MEDIA_WHITELIST_BYTES: &str = "region.object-media-whitelist-by
 pub const OBJECT_MEDIA_URL_BYTES: &str = "region.object-media-url-bytes";
 pub const OBJECT_MEDIA_UPDATE_FACES: &str = "region.object-media-update-faces";
 pub const OBJECT_MEDIA_WHITELIST_ENTRIES: &str = "region.object-media-whitelist-entries";
+pub const EXPERIENCE_LLSD: &str = "region.experience-llsd";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";
@@ -609,6 +652,18 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// Bytes one text string of an outbound `ParcelMediaUpdate` may carry before
+/// the cut reports it (Q661): 255 for the `MediaURL`, `MediaType` and
+/// `MediaDesc`, the three fields `LLClientView.SendParcelMediaUpdate`
+/// (13081-13097) fills through `Util.StringToBytes256`. The pin truncates at
+/// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
+/// it here, as `estate.floater-text` and `region.info-text` do.
+pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
+/// The rule the divide's metre walk runs under (Q649): the packet's four
+/// bounds inside the region, so the walk visits at most the region's square
+/// metres. The refusal reports the four bounds measured and the count that
+/// broke the rule.
+pub const PARCEL_DIVIDE_WALK: &str = "parcel.divide-walk";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
