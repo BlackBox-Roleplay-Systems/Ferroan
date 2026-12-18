@@ -2870,9 +2870,11 @@ mod tests {
             );
 
             // One gather per save, as the pin runs one `ArchiveWriteRequest`
-            // per console line: the walk, then the region block, then — when
-            // `SaveAssets` holds — the fetch. The asked list spans the block's
-            // own `GatherAll` ask and the fetch phase's, in that order.
+            // per console line: the walk under its own `SaveAssets` gate
+            // (256), then the region block under neither gate, then — when
+            // `SaveAssets` holds — the fetch. The asked list spans the
+            // block's own `GatherAll` ask and the fetch phase's, in that
+            // order.
             let mut asked: Vec<String> = Vec::new();
             let mut source = |queried: Uuid| {
                 asked.push(queried.to_string());
@@ -2884,9 +2886,12 @@ mod tests {
                         data: data.clone(),
                     })
             };
+            let with_assets = !options.no_assets;
             let mut gatherer = UuidGatherer::new();
-            for group in &groups {
-                gatherer.add_for_scene_object(group);
+            if with_assets {
+                for group in &groups {
+                    gatherer.add_for_scene_object(group);
+                }
             }
             let inputs = RegionAssets {
                 terrain_textures: if changed {
@@ -2921,7 +2926,6 @@ mod tests {
                 .filter(|id| !recorded_member_ids.contains(id))
                 .collect();
 
-            let with_assets = !options.no_assets;
             let mut naming = Vec::new();
             let mut bodies = std::collections::HashMap::new();
             if with_assets {
