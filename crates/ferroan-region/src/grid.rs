@@ -1359,6 +1359,17 @@ fn check_result(reply: &FieldMap) -> Result<(), GridError> {
 mod tests {
     use super::*;
 
+    /// Count the refusals one limit id has reported. The diag metrics are a
+    /// process-wide counter, so a test snapshots the count before and after to
+    /// prove the bound fired exactly once.
+    fn limit_refusals(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     #[tokio::test]
     async fn root_arrival_forms_match_captured_csharp_exchanges() {
         use std::collections::VecDeque;
@@ -3271,6 +3282,9 @@ mod tests {
     async fn regions_by_name_stops_at_the_bound_and_reports_it() {
         use std::sync::{Arc, Mutex};
 
+        // Snapshot the diag count for the bound before the call.
+        let before = limit_refusals(GRID_NAME_SEARCH_ROWS);
+
         // Build a reply with 300 rows, past the 256 bound. The format matches
         // the grid service's XML-RPC reply: <ServerResponse> with <region0>,
         // <region1>, etc. elements.
@@ -3325,6 +3339,14 @@ mod tests {
 
         // The client stops at 256 rows, the bound.
         assert_eq!(rows.len(), 256, "the bound stops the read at 256 rows");
+
+        // The bound is reported through ferroan-diag: exactly one hit landed.
+        let after = limit_refusals(GRID_NAME_SEARCH_ROWS);
+        assert_eq!(
+            after - before,
+            1,
+            "the bound reports exactly one refusal at 257"
+        );
 
         serving.abort();
     }
