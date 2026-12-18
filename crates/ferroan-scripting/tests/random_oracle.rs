@@ -418,7 +418,7 @@ fn the_region_start_entry_resolves_the_random_family() {
     let item = Uuid::from_u128(0x340F16);
     let asset = Uuid::from_u128(0x9340F16);
     let (sink, notes) = channel_sink();
-    thread
+    let start = thread
         .region_start(
             item,
             asset,
@@ -430,10 +430,18 @@ fn the_region_start_entry_resolves_the_random_family() {
             None,
         )
         .expect("the region start was accepted");
-    // The verdict is collected from the sink across every drive of the
-    // start, because a loaded host can end the first drive before
-    // `state_entry` does and the scheduler drives the rest
-    // (`verdict_then_settle`).
+    // The drive's readout stays under test for the one fact no host speed
+    // can move: this drive's say outbox did not stop at a cap. The other
+    // readout the old test asserted, `ran_state_entry`, is the one host
+    // speed moves -- a loaded host can end the drive before `state_entry`
+    // does and the scheduler drives the rest, the shape the record's
+    // CI-fix section names -- so the verdict is collected from the sink
+    // across every drive instead (`verdict_then_settle`).
+    assert!(
+        !start.says_truncated,
+        "the say outbox stopped at a cap: {:?}",
+        start.says
+    );
     let says = verdict_then_settle(&notes);
     assert_eq!(
         says.len(),
