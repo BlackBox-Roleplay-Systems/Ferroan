@@ -726,6 +726,15 @@ int ferroan_executor_region_handler_active(const FerroanRegion *region);
  * when the sleep stands, 1 on a refusal (text in err): a null handle, a
  * duration that is not finite and positive, a session that holds no
  * script, or a session inside an execute call. A refusal changes nothing.
+ *
+ * The duration carries no upper bound and owes none. This is not outside
+ * input under AGENTS.md section 6: production never calls the entry, its
+ * write is one float into a field the engine already owns and installs
+ * nothing for between drives (`Script.cpp` 319-324), the figure is copied
+ * and retained nowhere, and the drive drops an unmarked sleep at both
+ * places it reads one, so no path serves it or charges memory for it. A
+ * production caller would owe its own bound and its own limit id; the
+ * reasoning is recorded in `docs/limits/script.region-start-slices.md`.
  */
 int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *region, float seconds,
                                                   char *err, size_t err_cap);
