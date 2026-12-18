@@ -2742,6 +2742,47 @@ mod tests {
         assert!(stores.names().contains(&"presence_logout"));
     }
 
+    /// The legacy version's parse is the one read that can throw: a
+    /// `FormatException` at 377–378 lands in the catch (437–440), which
+    /// only logs, so the method answers false at 442 with the reason the
+    /// member read assigned and the versions the context stood at — the
+    /// question fails and the create never runs.
+    #[tokio::test]
+    async fn the_unparseable_version_answer_fails_the_question() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.answer_query(b"{\"success\":true,\"version\":\"SIMULATION/x.y\"}");
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new("key", "")),
+            "the catch answers false with the member read's reason"
+        );
+        assert_eq!(launch.sends().len(), 1);
+    }
+
+    /// The negotiated-version branch opens on the member's presence: a null
+    /// member's `TryGetValue` is true and the indexer's Unknown is not null,
+    /// so the branch runs and `AsReal` zeroes both reads — the failure test
+    /// fires on the zeroed inbound and the question fails with the reason
+    /// the member read assigned.
+    #[tokio::test]
+    async fn the_null_negotiated_version_opens_the_branch_and_fails() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.answer_query(
+            b"{\"success\":true,\"reason\":\"no\",\"negotiated_inbound_version\":null}",
+        );
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new("key", "no"))
+        );
+        assert_eq!(launch.sends().len(), 1);
+    }
+
     /// The transport failures, as the pin's error map answers them: the
     /// question's send failure leaves `has_Result` false, the failure test
     /// fires on the top read's false and assigns the error map's `Message`

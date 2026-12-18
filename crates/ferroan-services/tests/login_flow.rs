@@ -2315,8 +2315,7 @@ async fn the_launch_wire_matches_the_recording() {
             // comparison instead.
             if let Some(pinned) = entry["compressed_bytes"].as_u64() {
                 assert_eq!(
-                    send.compressed_bytes,
-                    pinned as usize,
+                    send.compressed_bytes, pinned as usize,
                     "{id}: the send's length is not the pin's"
                 );
             }
