@@ -19,29 +19,43 @@
 //! `llFindNotecardTextCount` (10435-10457), and the three `os` reads
 //! (13971-14000) over `OsslNotecardLines` (13958-13969).
 //!
-//! What this file does not cover, and why: the frame's own deferred answer —
-//! the reply the `Request::ScriptScene` arm leaves on the scene, the job that
-//! carries it to the fetch, and `notecard_q376_fetched` sending the value down
-//! it when the worker's card lands. A test driving that through a real region
-//! start hung past its own wait on a loaded host and was set aside rather than
-//! committed red or `#[ignore]`d; `docs/found/Q376.md` records the gap and the
-//! entry records the machinery.
+//! The frame's own machinery is covered here too, driven through its real
+//! paths: a cold synchronous read deferring to the region's fetch queue with
+//! its reply parked for the answer, the one-deferral collision guard that
+//! answers a second arriving call instead of queueing behind the parked one,
+//! the three `os` arms' VeryHigh gate in both stances, the count find's
+//! inline key, and the recording's own `line` script compiled and run through
+//! a real region start. The earlier round's test of the deferred answer hung
+//! for the reason `docs/found/Q376.md` now records: it read the start's
+//! outcome before answering the fetch the start's own script was parked on,
+//! and neither could finish without the other.
 //!
 //! The pin's harness carries no `DeferServiceCall` (SchedulerHarness.cs sets
 //! none), so `SyscallShim.Defer` ran every body inline (SyscallShim.cs
 //! 1130-1140) and the recording holds the body's answer whatever the asset
 //! cache held. Ferroan answers the same value from its own fetch worker.
 
-use super::notecard_replay::card_row;
-use super::notecard_sync_oracle_replay::{NOTECARD_SYNC_PREFIX, notecard_sync_sections};
+use super::notecard_replay::{
+    NC_TICK, NC_WAIT, Run, card_row, notecard_config, notecard_frame, script_item, script_row,
+};
+use super::notecard_sync_oracle_replay::{
+    NOTECARD_SYNC_PREFIX, notecard_sync_lsl_sources, notecard_sync_sections,
+};
 use super::*;
 use crate::notecard::{
-    Card, NOTECARD_EOF, NOTECARD_NAK, invalid_pattern_body, inventory_notecard_asset,
-    notecard_find_line, notecard_match_cap, notecard_match_count, notecard_matches,
-    notecard_not_found_body, notecard_not_found_short_body, notecard_pattern, notecard_sync_line,
-    ossl_notecard_text,
+    Card, NOTECARD_EOF, NOTECARD_NAK, NotecardFetch, NotecardInbox, NotecardJob, NotecardQ376Read,
+    invalid_pattern_body, inventory_notecard_asset, notecard_find_line, notecard_match_cap,
+    notecard_match_count, notecard_matches, notecard_not_found_body, notecard_not_found_short_body,
+    notecard_pattern, notecard_sync_line, ossl_notecard_text,
 };
-use ferroan_scripting::DEBUG_CHANNEL;
+use ferroan_scripting::scene_ids::{
+    SCENE_FIND_NOTECARD_TEXT_COUNT, SCENE_FIND_NOTECARD_TEXT_SYNC,
+    SCENE_FIND_NOTECARD_TEXT_SYNC_LIST, SCENE_GET_NOTECARD_LINE_SYNC, SCENE_OS_GET_NOTECARD,
+    SCENE_OS_GET_NOTECARD_LINE, SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
+};
+use ferroan_scripting::{DEBUG_CHANNEL, SceneAnswer, SceneArgs, SceneValue, SessionId};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 /// The three-line card every section reads, as the run's `card card` line
 /// names it: `SyncCardText` in the set.
@@ -420,5 +434,548 @@ fn the_os_reads_are_the_text_the_pin_recorded() {
             shout(&notecard_not_found_body(&uuid_miss_name())),
         ],
         "the os section's shouts are not the pin's four"
+    );
+}
+
+// ── The frame's own machinery, driven through its real paths ────────────────
+
+/// The frame-level tests' prim and script item: this row's key space at a
+/// tail the recording stores no row under, so no test id can collide with a
+/// recorded one.
+const SYNC_FRAME_ROOT: u128 = 0x376_F010;
+const SYNC_FRAME_ITEM: u128 = 0x376_F011;
+
+/// The prim the frame-level tests drive: the script item the calls carry and
+/// the run's three cards, the same rows the recorded sections read.
+fn sync_frame_part() -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(SYNC_FRAME_ROOT);
+    part.items.push(script_row(SYNC_FRAME_ITEM, "main"));
+    for (name, _text, item, asset) in CARDS {
+        part.items.push(card_row(item, asset, name));
+    }
+    part
+}
+
+/// One `llGetNotecardLineSync` call's arguments: the card's name and the
+/// line.
+fn line_args(name: &str, line: i32) -> SceneArgs {
+    SceneArgs {
+        ints: vec![line],
+        texts: vec![name.as_bytes().to_vec()],
+        ..SceneArgs::default()
+    }
+}
+
+/// One `os` notecard read's arguments: the card's name, and the line for the
+/// line read (`args=si`, 13971 at Pin10).
+fn os_args(func: i32, name: &str, line: i32) -> SceneArgs {
+    let mut args = SceneArgs {
+        texts: vec![name.as_bytes().to_vec()],
+        ..SceneArgs::default()
+    };
+    if func == SCENE_OS_GET_NOTECARD_LINE {
+        args.ints = vec![line];
+    }
+    args
+}
+
+/// One scene call through the frame's real request path — the `ScriptScene`
+/// arm, `scene_call` and the dispatch arm the binding names — and the
+/// channel its answer rides. A deferred notecard read parks the answer for
+/// its fetch, so the caller polls the inbox and answers the job before this
+/// channel carries a value.
+fn scene_call_send(
+    frame: &TerrainFrame,
+    func: i32,
+    args: SceneArgs,
+) -> mpsc::Receiver<SceneAnswer> {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func,
+                // The nil form the sibling replays hold for a handler that
+                // never reads the call's session (Q510); the seven notecard
+                // handlers read the item and the owner, not the session.
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(Uuid::from_u128(SYNC_FRAME_ROOT)),
+                item: Some(Uuid::from_u128(SYNC_FRAME_ITEM)),
+                args,
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx
+}
+
+/// The job the frame's inbox holds by the deadline. The job lands when the
+/// frame processes the call that queued it, and a loaded host stretches the
+/// wait like every other one here.
+fn poll_job(inbox: &mut NotecardInbox) -> NotecardJob {
+    let deadline = Instant::now() + NC_WAIT;
+    loop {
+        match inbox.try_recv() {
+            Ok(job) => return job,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the read queued no fetch for the inbox"
+                );
+                std::thread::sleep(NC_TICK);
+            }
+            Err(other) => panic!("the notecard inbox {other:?}"),
+        }
+    }
+}
+
+/// Answer a job with the card its asset holds in the run's three, the way
+/// the region's worker answers it: the card the fetch came back with.
+fn answer_with_run_card(frame: &TerrainFrame, job: NotecardJob) {
+    for (name, text, _item, asset) in CARDS {
+        if Uuid::from_u128(asset) == job.asset {
+            let text = if text.is_empty() {
+                card_text(name)
+            } else {
+                text.to_owned()
+            };
+            frame
+                .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(&text))))
+                .expect("the answer posts");
+            return;
+        }
+    }
+    panic!(
+        "the frame fetched an asset the run stores no card under: {}",
+        job.asset
+    );
+}
+
+/// The value a parked call's fetch answers, or the panic that says which
+/// call went unanswered.
+fn value_text<E: std::fmt::Display>(answer: Result<SceneAnswer, E>, what: &str) -> Vec<u8> {
+    match answer {
+        Ok(SceneAnswer::Value(SceneValue::Text(text))) => text,
+        Ok(other) => panic!("{what} answered {other:?}"),
+        Err(error) => panic!("{what} was never answered: {error}"),
+    }
+}
+
+/// A cold synchronous read is the pin's deferral reproduced from the frame's
+/// end: the call queues its fetch and parks its reply, nothing answers it
+/// until the fetch lands, the landing answers the parked call with the
+/// card's own value, and the card the fetch brought back is left cached —
+/// the pin's `AssetService` behaviour the cache write stands in for — so the
+/// next read of the card is a hit answered now with no job behind it.
+#[test]
+fn a_synchronous_read_defers_its_fetch_and_the_card_it_brings_back_is_answered_and_cached() {
+    let frame = notecard_frame(notecard_config(""), vec![sync_frame_part()]);
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+
+    let rx = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("card", 0));
+    let job = poll_job(&mut inbox);
+    assert_eq!(job.asset, Uuid::from_u128(0x376_0001), "the job's asset");
+    assert_eq!(
+        job.asker,
+        Uuid::from_u128(SYNC_FRAME_ITEM),
+        "the job's asker"
+    );
+    assert_eq!(job.name, "card", "the job's name");
+    assert_eq!(
+        job.q376,
+        Some(NotecardQ376Read::Line(0)),
+        "the job's read is not the call's own"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "the parked call was answered before its fetch"
+    );
+
+    answer_with_run_card(&frame, job);
+    assert_eq!(
+        value_text(rx.recv_timeout(NC_WAIT), "the parked call"),
+        b"alpha".to_vec(),
+        "the parked call's value is not the card's line 0"
+    );
+
+    // The same card's line 1: the cache holds the card the fetch cached, so
+    // the read is answered from it and queues nothing.
+    let rx = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("card", 1));
+    assert_eq!(
+        value_text(rx.recv_timeout(NC_WAIT), "the cached read"),
+        b"beta".to_vec(),
+        "the cached read's value is not the card's line 1"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "the cached read queued a job behind the cache"
+    );
+}
+
+/// One deferral at a time. A second read arriving while the first is parked
+/// is answered with the fetch's own failure shape — the EOF value
+/// `llGetNotecardLineSync`'s body answers when its fetch fails — and queues
+/// no job, so the landing job can only answer the call it was queued for:
+/// the parked sender is never taken over, never answered early, and the park
+/// is free again when the fetch lands. Every assertion here fails on the
+/// guard this replaced, which answered the parked call and then queued a
+/// second job against the second call's sender.
+#[test]
+fn a_second_read_arriving_while_one_is_parked_is_answered_and_queues_no_job() {
+    let frame = notecard_frame(notecard_config(""), vec![sync_frame_part()]);
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+
+    let rx1 = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("card", 0));
+    let job1 = poll_job(&mut inbox);
+
+    let rx2 = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("card", 1));
+    assert_eq!(
+        value_text(rx2.recv_timeout(NC_WAIT), "the newcomer"),
+        NOTECARD_EOF.as_bytes().to_vec(),
+        "the newcomer is not answered the fetch's failure shape"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "a second job queued behind the parked call"
+    );
+    assert!(
+        rx1.try_recv().is_err(),
+        "the parked call was answered early: the collision moved its sender"
+    );
+
+    // The first job still answers the first call, with the card's own value.
+    answer_with_run_card(&frame, job1);
+    assert_eq!(
+        value_text(rx1.recv_timeout(NC_WAIT), "the parked call"),
+        b"alpha".to_vec(),
+        "the parked call's value is not the card's line 0"
+    );
+
+    // And the park is free again: a third read of another card defers.
+    let rx3 = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("long", 0));
+    let job3 = poll_job(&mut inbox);
+    assert!(
+        rx3.try_recv().is_err(),
+        "the third call was answered before its fetch"
+    );
+    answer_with_run_card(&frame, job3);
+    assert_eq!(
+        value_text(rx3.recv_timeout(NC_WAIT), "the third call"),
+        b"head".to_vec(),
+        "the third call's value is not the long card's line 0"
+    );
+}
+
+/// The three `os` arms' VeryHigh gate, in both stances the recording's two
+/// `os` sections hold. The shipped stance refuses all three at the gate with
+/// the pin's thrown text — two spaces after "denied" as `OsslGate.cs`
+/// 208-212 spells them, the shipped allowed level VeryLow against the
+/// functions' VeryHigh — before any body runs and with no job queued; the
+/// raised stance (`OSFunctionThreatLevel = VeryHigh`, the recording's `os`
+/// section's own config) admits them, and the admitted read is the body's:
+/// deferred to the fetch, answered by it with the value the recording holds.
+#[test]
+fn the_three_os_reads_run_the_veryhigh_gate_before_their_body() {
+    let frame = notecard_frame(notecard_config(""), vec![sync_frame_part()]);
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    for (func, name) in [
+        (SCENE_OS_GET_NOTECARD_LINE, "osGetNotecardLine"),
+        (SCENE_OS_GET_NOTECARD, "osGetNotecard"),
+        (
+            SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
+            "osGetNumberOfNotecardLines",
+        ),
+    ] {
+        let rx = scene_call_send(&frame, func, os_args(func, "card", 0));
+        let expected = format!(
+            "OSSL Permission Error: {name} permission denied.  \
+             Allowed threat level is VeryLow but function threat level is VeryHigh"
+        );
+        match rx.recv_timeout(NC_WAIT) {
+            Ok(SceneAnswer::Failed(text)) => {
+                assert_eq!(text, expected, "the gate's refusal of {name}")
+            }
+            Ok(other) => panic!("{name} answered {other:?}, not the gate's refusal"),
+            Err(error) => panic!("{name} was never answered: {error}"),
+        }
+    }
+    assert!(inbox.try_recv().is_err(), "a refused os read queued a job");
+
+    let frame = notecard_frame(
+        notecard_config("\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n"),
+        vec![sync_frame_part()],
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let rx = scene_call_send(
+        &frame,
+        SCENE_OS_GET_NOTECARD,
+        os_args(SCENE_OS_GET_NOTECARD, "card", 0),
+    );
+    let job = poll_job(&mut inbox);
+    assert_eq!(
+        job.q376,
+        Some(NotecardQ376Read::OsslAll),
+        "the admitted read's payload is not the os read"
+    );
+    answer_with_run_card(&frame, job);
+    assert_eq!(
+        value_text(rx.recv_timeout(NC_WAIT), "the admitted os read"),
+        recorded("os", "os-all=").as_bytes().to_vec(),
+        "the admitted os read is not the value the pin recorded"
+    );
+}
+
+/// The five arms the deferred-answer tests above do not name: the integer
+/// find and the list find answer their deferred fetches with the line and
+/// the stride, the count find answers its query key inline with the pin's
+/// none-pause (10437) and its job takes the event branch, and the two
+/// remaining `os` arms answer from the cache the earlier fetches filled —
+/// the gate, the body and the value read all behind one call each.
+#[test]
+fn the_remaining_synchronous_arms_answer_through_the_frame() {
+    let frame = notecard_frame(
+        notecard_config("\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n"),
+        vec![sync_frame_part()],
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+
+    // The integer find: the first line at or after `from` holding `text`
+    // under the case the call names — line 0 of the run's card.
+    let rx = scene_call_send(
+        &frame,
+        SCENE_FIND_NOTECARD_TEXT_SYNC,
+        SceneArgs {
+            ints: vec![0, 1],
+            texts: vec![b"card".to_vec(), b"a".to_vec()],
+            ..SceneArgs::default()
+        },
+    );
+    let job = poll_job(&mut inbox);
+    assert_eq!(
+        job.q376,
+        Some(NotecardQ376Read::FindLine {
+            text: "a".to_owned(),
+            from: 0,
+            case_sensitive: true,
+        }),
+        "the integer find's payload is not the call's own"
+    );
+    answer_with_run_card(&frame, job);
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::Value(SceneValue::Int(line))) => {
+            assert_eq!(line, 0, "the integer find's line is not the first match")
+        }
+        Ok(other) => panic!("the integer find answered {other:?}"),
+        Err(error) => panic!("the integer find was never answered: {error}"),
+    }
+
+    // The list find: the strided matches of the pattern over the seventy-line
+    // card, compared with the walk the recording's section pins.
+    let rx = scene_call_send(
+        &frame,
+        SCENE_FIND_NOTECARD_TEXT_SYNC_LIST,
+        SceneArgs {
+            ints: vec![0, 0],
+            texts: vec![b"many".to_vec(), b"[0-9]+".to_vec()],
+            ..SceneArgs::default()
+        },
+    );
+    let job = poll_job(&mut inbox);
+    assert!(
+        matches!(job.q376, Some(NotecardQ376Read::FindList { .. })),
+        "the list find's payload is not the call's own"
+    );
+    answer_with_run_card(&frame, job);
+    let want = notecard_matches(
+        &Card::new(&card_text("many")),
+        "[0-9]+",
+        0,
+        notecard_match_cap(0),
+    )
+    .expect("the pattern parses");
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::Value(SceneValue::List(found))) => {
+            let got: Vec<i32> = found
+                .into_iter()
+                .map(|element| match element {
+                    ListValue::Int(number) => number,
+                    other => panic!("the list's element is not an integer: {other:?}"),
+                })
+                .collect();
+            assert_eq!(got, want, "the list find's stride");
+        }
+        Ok(other) => panic!("the list find answered {other:?}"),
+        Err(error) => panic!("the list find was never answered: {error}"),
+    }
+
+    // The count find: the key inline, the pause the pin's 10437 refuses and
+    // no shout on the cold read; the job then takes the event branch and
+    // fans the count out to the asker's prim, where no session holds the
+    // item in this drive, so the event lands where the pin's
+    // `HasOrIsLoading` skips it and the frame's own line is all this reads.
+    let rx = scene_call_send(
+        &frame,
+        SCENE_FIND_NOTECARD_TEXT_COUNT,
+        SceneArgs {
+            texts: vec![b"long".to_vec(), b"[ab]".to_vec()],
+            ..SceneArgs::default()
+        },
+    );
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(key),
+            sleep_ms,
+            shout,
+        }) => {
+            assert_eq!(sleep_ms, 0, "the count's pause is the pin's none (10437)");
+            assert!(shout.is_none(), "the cold count's inline answer shouts");
+            let drawn = Uuid::parse_str(&String::from_utf8_lossy(&key)).expect("the count's key");
+            assert_ne!(drawn, Uuid::nil(), "the count answered the nil key");
+        }
+        Ok(other) => panic!("the count answered {other:?}"),
+        Err(error) => panic!("the count was never answered: {error}"),
+    }
+    let job = poll_job(&mut inbox);
+    assert!(
+        matches!(job.q376, Some(NotecardQ376Read::MatchCount { .. })),
+        "the count's payload is not the call's own"
+    );
+    answer_with_run_card(&frame, job);
+
+    // The two remaining `os` arms, admitted by the raised stance and answered
+    // from the cache: the line read the recording's `os` section holds, and
+    // the seventy-line card's count from its `os-many-count` say.
+    let rx = scene_call_send(
+        &frame,
+        SCENE_OS_GET_NOTECARD_LINE,
+        os_args(SCENE_OS_GET_NOTECARD_LINE, "card", 0),
+    );
+    assert_eq!(
+        value_text(rx.recv_timeout(NC_WAIT), "the os line read"),
+        recorded("os", "os-line0=").as_bytes().to_vec(),
+        "the os line read is not the value the pin recorded"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "the cached os line read queued a job"
+    );
+
+    let rx = scene_call_send(
+        &frame,
+        SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES,
+        os_args(SCENE_OS_GET_NUMBER_OF_NOTECARD_LINES, "many", 0),
+    );
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::Value(SceneValue::Int(count))) => assert_eq!(
+            count,
+            recorded_int("os", "os-many-count="),
+            "the os count is not the value the pin recorded"
+        ),
+        Ok(other) => panic!("the os count answered {other:?}"),
+        Err(error) => panic!("the os count was never answered: {error}"),
+    }
+    assert!(
+        inbox.try_recv().is_err(),
+        "the cached os count read queued a job"
+    );
+}
+
+/// The recording's own `line` script compiled and run through a real region
+/// start: the engine's table lookup (`GetNotecardLineSync` under the `ll`
+/// table, the name the `lsl=` key carries) is part of what this drives, and
+/// a binding registered under the wrong name refuses the start here as it
+/// once did in production. Every read the script makes is synchronous, so
+/// the first drive parks on each fetch — the start's outcome only lands when
+/// the drive completes, and the drive completes only after the fetches
+/// answer it. The answers therefore come from a thread of their own: the
+/// earlier round's test read the start's outcome first and deadlocked, the
+/// deadlock `docs/found/Q376.md` records. What comes back is the whole
+/// recorded section — every say in the order the engine made them — and the
+/// session at rest behind it.
+#[test]
+fn the_recorded_line_script_compiles_and_runs_through_the_deferred_answer() {
+    let frame = Arc::new(notecard_frame(notecard_config(""), vec![sync_frame_part()]));
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, SYNC_FRAME_ITEM);
+
+    // The source is the one the hash test pins to the recording.
+    let source = notecard_sync_lsl_sources()
+        .into_iter()
+        .find(|(tag, _)| *tag == "line")
+        .expect("the recording's line script")
+        .1;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let served = Arc::new(AtomicUsize::new(0));
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let responder = {
+        let frame = Arc::clone(&frame);
+        let stop = Arc::clone(&stop);
+        let served = Arc::clone(&served);
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + NC_WAIT;
+            loop {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                match inbox.try_recv() {
+                    Ok(job) => {
+                        answer_with_run_card(&frame, job);
+                        served.fetch_add(1, Ordering::AcqRel);
+                    }
+                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "the recorded script's reads never queued their fetches"
+                        );
+                        std::thread::sleep(NC_TICK);
+                    }
+                    Err(other) => panic!("the notecard inbox {other:?}"),
+                }
+            }
+        })
+    };
+
+    let outcome = run
+        .start_hold(
+            &frame,
+            script_item(SYNC_FRAME_ITEM, Uuid::from_u128(SYNC_FRAME_ROOT)),
+            source.as_bytes(),
+            tx,
+        )
+        .blocking_wait()
+        .expect("the start answers");
+    stop.store(true, Ordering::Release);
+    responder.join().expect("the responder ran");
+    assert_eq!(
+        served.load(Ordering::Acquire),
+        3,
+        "the recorded script's fetches are not the card, the long card and the many card"
+    );
+
+    let RegionScriptOutcome::Started {
+        ran_state_entry, ..
+    } = &outcome
+    else {
+        panic!("the recorded script did not start: {outcome:?}");
+    };
+    assert!(
+        *ran_state_entry,
+        "the start's state_entry did not complete: the deferred answer never woke the script"
+    );
+
+    // Every say of the recording's `line` section, in order, and nothing
+    // else reaching the sink.
+    run.wait_say_prefix("done");
+    run.assert_quiet();
+    let got: Vec<String> = run.says_on(0).iter().map(|s| (*s).to_owned()).collect();
+    let want: Vec<String> = says("line")
+        .into_iter()
+        .filter(|(channel, _)| *channel == 0)
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(
+        got, want,
+        "the frame's says are not the pin's recorded ones"
     );
 }
