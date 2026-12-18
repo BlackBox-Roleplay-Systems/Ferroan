@@ -1716,6 +1716,11 @@ pub(crate) enum Request {
         id: u64,
         reply: oneshot::Sender<bool>,
     },
+    /// Install the dialog door (Q367), or remove it with `None`.
+    DialogDoor {
+        door: Option<Arc<dyn DialogDoor>>,
+        reply: oneshot::Sender<()>,
+    },
     /// The resolved `[Dwell]` section, installed before logins (Q654):
     /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
     /// before the first client.
@@ -1875,11 +1880,6 @@ pub(crate) enum Request {
     /// Install the instant-message door (Q369), or remove it with `None`.
     InstantMessageDoor {
         door: Option<Arc<dyn InstantMessageDoor>>,
-        reply: oneshot::Sender<()>,
-    },
-    /// Install the dialog door (Q367), or remove it with `None`.
-    DialogDoor {
-        door: Option<Arc<dyn DialogDoor>>,
         reply: oneshot::Sender<()>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
@@ -8721,6 +8721,10 @@ fn answer(
                 }
             }
         }
+        Request::DialogDoor { door, reply } => {
+            scene.dialog_door = door;
+            let _ = reply.send(());
+        }
         Request::DwellModule { enabled, reply } => {
             scene.dwell_module = enabled;
             let _ = reply.send(());
@@ -8850,10 +8854,6 @@ fn answer(
         }
         Request::InstantMessageDoor { door, reply } => {
             scene.instant_message = door;
-            let _ = reply.send(());
-        }
-        Request::DialogDoor { door, reply } => {
-            scene.dialog_door = door;
             let _ = reply.send(());
         }
         Request::Interest { settings, reply } => {
