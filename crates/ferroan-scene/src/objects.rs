@@ -218,9 +218,10 @@ pub struct ObjectPart {
     /// `Util.ReadBoolean` at `Util.cs` 3829–3838), no database column does, and
     /// `SoundModule.LoopSound` (335–336, 357–358) reads it to set the `QUEUE`
     /// flag bit. Its only writer in the pin is `SetSoundQueueing`
-    /// (`SoundModule.cs` 456–460), which is P5.73a (Q613); until that row lands
-    /// every part answers the value its archive carried, false for one with no
-    /// element.
+    /// (`SoundModule.cs` 456–460), which Q613 ports as
+    /// `TerrainFrame::set_sound_queueing`; until a script row (`llSetSoundQueueing`,
+    /// P4.S10) calls the door every part answers the value its archive carried,
+    /// false for one with no element.
     pub sound_queueing: bool,
     pub texture_animation: Vec<u8>,
     pub particles: Vec<u8>,

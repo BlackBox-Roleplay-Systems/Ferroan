@@ -2246,10 +2246,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
-    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
-    // `SoundModule` values the frame does not own.
+    // `[Sounds] MaxDistance`, `RegionInfo.RegionHandle` and the `[Sounds]
+    // Module` gate, the `SoundModule` values the frame does not own (Q613).
     frame
-        .set_sound(config.sound_max_distance, config.handle())
+        .set_sound(
+            config.sound_max_distance,
+            config.handle(),
+            config.sound_enabled,
+        )
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -4452,6 +4456,22 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
                     out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
                         ferroan_client::attached_sound_gain_change(&change),
+                    ));
+                }
+                // `SendPlayAttachedSound` (Q613): the same task-category,
+                // reliable, non-zero-coded packet the gain change rides.
+                ferroan_scene::AvatarPacket::AttachedSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSound(
+                        ferroan_client::attached_sound(&sound),
+                    ));
+                }
+                // `SendPreLoadSound` (Q613): the sender sets
+                // `Header.Zerocoded` (3302), so the circuit asks for the zero
+                // coding and `build_raw` clears the flag when it does not
+                // help, as `SendPacketData` does (774–792).
+                ferroan_scene::AvatarPacket::PreloadSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::PreloadSound(
+                        ferroan_client::preload_sound(&sound),
                     ));
                 }
 
