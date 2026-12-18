@@ -105,6 +105,7 @@ mod environment;
 mod environment_module;
 mod error;
 mod estate;
+pub mod estate_console;
 pub mod estate_floater;
 mod estate_store;
 pub mod features;
@@ -138,6 +139,7 @@ mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod parcel_media;
 pub mod parcels;
 mod particles;
 mod payloads;
@@ -168,6 +170,7 @@ mod stored_scene;
 mod terrain_brush;
 pub mod terrain_handshake;
 pub mod terrain_image;
+pub mod terrain_terragen;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -220,6 +223,7 @@ pub use estate::{
     EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
     open_estate_on, open_stored_estate_on,
 };
+pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
@@ -254,8 +258,8 @@ pub use ferroan_scripting::{
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
-    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
-    object_chat_packet,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink,
+    landed_z, object_chat_packet,
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
