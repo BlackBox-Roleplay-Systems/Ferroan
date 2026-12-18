@@ -225,6 +225,38 @@ internal static class Program
         J2KDecoderConfiguration decoderConfig,
         string name)
     {
+        // The declared canvas is bounded before anything decodes it. The check
+        // below the decode bounds the tool's own two planes, but by then CoreJ2K
+        // has already allocated whatever the codestream declared, and a stream
+        // inside the 64 MiB input ceiling can declare a canvas far larger than
+        // that ceiling suggests: JPEG 2000 dimensions are 32-bit, so a few
+        // hundred bytes of header can declare a gigapixel image. The Rust side of
+        // the same run probes and checks before it parses; this puts the C# side
+        // in the same order, so the ceiling limits the decoder's allocation and
+        // not only the planes this program holds.
+        (long declaredWidth, long declaredHeight) = DeclaredCanvas(encoded, name);
+        // Two tests, in this order, and the split is about overflow: a dimension
+        // is 32-bit unsigned, so two of them can multiply past a long, and the
+        // product is only taken out once both dimensions are known to sit under
+        // the ceiling, where it cannot. The first branch therefore refuses a zero
+        // canvas and an over-long dimension without multiplying, and the second
+        // refuses a canvas whose area is over the ceiling with a true count.
+        if (declaredWidth == 0
+            || declaredHeight == 0
+            || declaredWidth > MaxCanvasSamples
+            || declaredHeight > MaxCanvasSamples)
+        {
+            throw new InvalidDataException(
+                $"{name}: the codestream declares {declaredWidth}x{declaredHeight}, a zero canvas or one side over the {MaxCanvasSamples} samples a plane may declare (sculpt-j2k.canvas-samples)");
+        }
+
+        long declaredSamples = declaredWidth * declaredHeight;
+        if (declaredSamples > MaxCanvasSamples)
+        {
+            throw new InvalidDataException(
+                $"{name}: the codestream declares {declaredWidth}x{declaredHeight} ({declaredSamples} samples), over the {MaxCanvasSamples} a plane may declare (sculpt-j2k.canvas-samples)");
+        }
+
         // Meshmerizer.cs 679 writes `var j2k = J2kImage.FromBytes(...)`; the
         // static type it infers is InterleavedImage, which is what carries
         // `As<SKBitmap>()`, `NumberOfComponents`, `GetPixel` and `BitDepths`.
@@ -395,6 +427,139 @@ internal static class Program
         }
         return rgb;
     }
+
+    /// <summary>
+    /// The canvas a codestream declares, read out of its SIZ marker segment and
+    /// nothing else, so the ceiling can be applied before a decoder allocates.
+    /// Both numbers come from the input, so every read is bounds-checked and
+    /// anything unexpected is refused rather than guessed at.
+    /// </summary>
+    /// <remarks>
+    /// The walk covers the two shapes this tool actually sees: the three preset
+    /// files the oracle itself encodes are JP2 containers whose codestream sits
+    /// in a `jp2c` box, and the pin's stock textures are bare codestreams that
+    /// start with SOC. A marker segment other than SOC carries its length right
+    /// after the marker, so the walk can step over it without decoding it.
+    /// </remarks>
+    private static (long Width, long Height) DeclaredCanvas(byte[] data, string name)
+    {
+        int position = CodestreamStart(data, name);
+        while (position + 2 <= data.Length)
+        {
+            if (data[position] != 0xFF)
+            {
+                throw new InvalidDataException(
+                    $"{name}: the byte at {position} is not 0xFF, so this is not a JPEG 2000 codestream");
+            }
+
+            byte marker = data[position + 1];
+            // SOC carries no length; the first segment follows it.
+            if (marker == 0x4F)
+            {
+                position += 2;
+                continue;
+            }
+
+            if (position + 4 > data.Length)
+            {
+                throw new InvalidDataException(
+                    $"{name}: the marker segment header at {position} runs past the end of the input");
+            }
+
+            long length = ReadBE16(data, position + 2);
+            if (length < 2 || length > data.Length - position - 2)
+            {
+                throw new InvalidDataException(
+                    $"{name}: the segment at {position} declares {length} bytes, which does not fit the input");
+            }
+
+            if (marker == 0x51)
+            {
+                // SIZ: Lsiz, then Rsiz, then Xsiz and Ysiz, each four bytes big
+                // endian, so Xsiz starts six bytes past the marker and Ysiz ten.
+                if (length < 12 || position + 14 > data.Length)
+                {
+                    throw new InvalidDataException(
+                        $"{name}: the SIZ segment at {position} declares {length} bytes, too few to hold a canvas");
+                }
+
+                return (ReadBE32(data, position + 6), ReadBE32(data, position + 10));
+            }
+
+            position += (int)(2 + length);
+        }
+
+        throw new InvalidDataException(
+            $"{name}: no SIZ marker segment before the end of the input, so the canvas it declares is unknown");
+    }
+
+    /// <summary>
+    /// Where the codestream starts: past the `jp2c` box of a JP2 file, or at byte
+    /// zero when the input is a bare codestream. Only box headers are walked, and
+    /// a box whose declared length runs past the input is refused rather than
+    /// followed.
+    /// </summary>
+    private static int CodestreamStart(byte[] data, string name)
+    {
+        // The JP2 signature box: length 12, type "jP  ", then four hash bytes.
+        if (data.Length < 12
+            || data[0] != 0x00
+            || data[1] != 0x00
+            || data[2] != 0x00
+            || data[3] != 0x0C
+            || data[4] != 0x6A
+            || data[5] != 0x50
+            || data[6] != 0x20
+            || data[7] != 0x20)
+        {
+            return 0;
+        }
+
+        int position = 12;
+        while (position + 8 <= data.Length)
+        {
+            long length = ReadBE32(data, position);
+            if (length == 1)
+            {
+                throw new InvalidDataException(
+                    $"{name}: the JP2 box at {position} uses the 64-bit length, which this probe does not walk");
+            }
+
+            if (length == 0)
+            {
+                // A zero length runs the box to the end of the file.
+                length = data.Length - position;
+            }
+
+            if (length < 8 || length > data.Length - position)
+            {
+                throw new InvalidDataException(
+                    $"{name}: the JP2 box at {position} declares {length} bytes, which cannot fit the input");
+            }
+
+            if (data[position + 4] == (byte)'j'
+                && data[position + 5] == (byte)'p'
+                && data[position + 6] == (byte)'2'
+                && data[position + 7] == (byte)'c')
+            {
+                return position + 8;
+            }
+
+            position += (int)length;
+        }
+
+        throw new InvalidDataException(
+            $"{name}: a JP2 file with no jp2c box, so there is no codestream to bound");
+    }
+
+    private static long ReadBE16(byte[] data, int offset) =>
+        ((long)data[offset] << 8) | data[offset + 1];
+
+    private static long ReadBE32(byte[] data, int offset) =>
+        ((long)data[offset] << 24)
+        | ((long)data[offset + 1] << 16)
+        | ((long)data[offset + 2] << 8)
+        | data[offset + 3];
 
     private static string Sha256(byte[] data) => Convert.ToHexString(SHA256.HashData(data));
 
