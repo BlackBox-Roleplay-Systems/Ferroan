@@ -400,7 +400,7 @@ pub fn dotnet_single(value: f32) -> String {
     let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
     let digits = digits.trim_end_matches('0');
     let digits = if digits.is_empty() { "0" } else { digits };
-    if exp10 < -4 || exp10 > 8 {
+    if !(-4..=8).contains(&exp10) {
         // Scientific: one digit, a point only when more follow, then E±nn.
         let head = &digits[..1];
         let tail = &digits[1..];
@@ -431,7 +431,7 @@ pub fn dotnet_single(value: f32) -> String {
             format!(
                 "{sign}{}.{}",
                 &digits[..whole],
-                &digits[whole..].trim_end_matches('0')
+                digits[whole..].trim_end_matches('0')
             )
         }
     }
@@ -692,7 +692,13 @@ mod tests {
             (1.4e-45, "1E-45"),
             (-0.0001234, "-0.0001234"),
             (0.1, "0.1"),
-            (12345.6789, "12345.679"),
+            // The same value the probe was fed, in the exponent form the two
+            // cases above and below already use: `clippy::excessive_precision`
+            // reads four decimal places on a five-digit integer part as more
+            // precision than an `f32` carries, and the measurement is the
+            // point of the case — .NET printed `12345.679` for it, which is
+            // what caught this port's inverted integer and fraction split.
+            (1.23456789e4, "12345.679"),
             (256.0, "256"),
             (1.5, "1.5"),
             (-2.25, "-2.25"),
