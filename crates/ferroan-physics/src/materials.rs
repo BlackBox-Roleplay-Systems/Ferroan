@@ -338,6 +338,7 @@ mod replay {
                 phantom: false,
                 physical,
                 convex: false,
+                shape_none: false,
                 dynamics: physical.then(|| crate::PrimDynamics {
                     density: bits(t[at("density")]),
                     gravity_modifier: bits(t[at("grav")]),
@@ -346,6 +347,7 @@ mod replay {
                 link_root: t[at("link")].parse().expect("link"),
                 friction: bits(t[at("friction")]),
                 restitution: bits(t[at("restitution")]),
+                rotation_axis_locks: 0,
             });
         }
         assert_eq!(prims.len(), 9);
@@ -835,6 +837,7 @@ mod replay {
             phantom: false,
             physical,
             convex: false,
+            shape_none: false,
             dynamics: physical.then_some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -843,6 +846,7 @@ mod replay {
             link_root: local,
             friction: 0.7,
             restitution: 0.3,
+            rotation_axis_locks: 0,
         };
         assert_eq!(
             physics
@@ -950,6 +954,7 @@ mod replay {
             phantom: false,
             physical: true,
             convex: false,
+            shape_none: false,
             dynamics: Some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
@@ -958,6 +963,7 @@ mod replay {
             link_root: 7001,
             friction: 0.7,
             restitution: 0.3,
+            rotation_axis_locks: 0,
         };
         assert_eq!(
             physics

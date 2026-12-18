@@ -60,6 +60,25 @@ sealed class RecordingBackend : IPhysicsBackend
     internal readonly Dictionary<uint, uint> SensorStates = new();
     internal readonly List<string> SensorLog = new();
 
+    // Off unless the avatar-status diagnostic is recording the per-avatar
+    // terrain cast (JoltScene.cs 826). Each avatar the handler casts for
+    // consumes the next script: a hit answers its point, a null entry answers
+    // a miss and leaves the handler's terrainZ NaN. AvatarGroundLog keeps the
+    // cast and its answer in the order the handler made them, as the replay
+    // compares them. A cast stays unexpected when this is clear.
+    internal bool RecordAvatarGround;
+    internal readonly List<RayHit?> AvatarGroundScripts = new();
+    internal readonly List<string> AvatarGroundLog = new();
+    internal int AvatarGroundCasts;
+
+    // Off unless the avatar-status diagnostic builds one character per
+    // reported avatar: `_avatars` is keyed by the handle CreateCharacter
+    // answers (JoltScene.cs 1097-1098), so a backend answering the same handle
+    // every time would collapse the avatars into one entry. The character
+    // compile leaves this clear and keeps its one-character rule.
+    internal bool RecordManyCharacters;
+    uint _nextCharacter = 1;
+
     // Off for the character compile. An analytic case sets this and records the
     // dimensions CookPrimShape passes. A vertex array is still unexpected.
     internal bool RecordAnalytic;
@@ -98,6 +117,14 @@ sealed class RecordingBackend : IPhysicsBackend
     // Off unless the crossing capture is restoring a parked body or removing one.
     // Those calls are accepted and not stored as gravity writes.
     internal bool RecordCrossing;
+    // Off unless the vehicle capture is restoring a parked body under a vehicle
+    // prim. A vehicle prim's restore also applies the vehicle's own body params
+    // (JoltPrim.cs 2755-2767): the friction-min, sleeping, continuous-collision
+    // and activation calls are accepted under this flag alone, so the ordinary
+    // crossing capture, whose prim has no vehicle and whose pin makes none of
+    // these calls, keeps throwing on them. The step provider is never attached,
+    // because the capture's prim never steps one.
+    internal bool RecordVehicleRestore;
     internal int RebuildRequests;
     internal readonly List<uint> RemovedBodies = new();
     internal int Activates;
@@ -114,17 +141,29 @@ sealed class RecordingBackend : IPhysicsBackend
 
     public CharacterId CreateCharacter(in CharacterDesc desc)
     {
-        if (CreatedOnce)
+        if (CreatedOnce && !RecordManyCharacters)
             throw new InvalidOperationException("the character compile created a second character");
         CreatedOnce = true;
         Created = desc;
         MarkerUserData = desc.UserData;
-        return new CharacterId(1);
+        // The avatar-status recording builds one character per reported avatar
+        // and keys `_avatars` by the handle this answers (JoltScene.cs
+        // 1097-1098), so it asks for a distinct handle each time. Every other
+        // capture leaves RecordManyCharacters clear and keeps the one-character
+        // rule and the handle 1 it was written against.
+        return new CharacterId(RecordManyCharacters ? _nextCharacter++ : 1);
     }
 
     public void SetCharacterMovement(CharacterId character, Vector3 desiredVelocity, bool jump, bool flying)
     {
         Moves.Add(new Movement(desiredVelocity, jump, flying));
+    }
+
+    // Pin10 added this to IPhysicsBackend (IPhysicsBackend.cs 887); no oracle
+    // of this tool calls it, so a call is unexpected on either pin.
+    public void SetCharacterCarry(CharacterId character, Vector3 velocity, float holdSeconds = 0f)
+    {
+        Unexpected();
     }
 
     public void SetCharacterShape(CharacterId character, float capsuleHalfHeight, float capsuleRadius)
@@ -412,7 +451,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyFrictionMin(BodyId body, bool min)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public float GetShapeVolume(ShapeId shape)
@@ -473,7 +512,7 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void ActivateBody(BodyId body)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
         Activates++;
     }
@@ -483,12 +522,12 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyAllowSleeping(BodyId body, bool allow)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public void SetBodyContinuousCollision(BodyId body, ContinuousCollision mode)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordVehicleRestore)
             Unexpected();
     }
     public void SetBodyWantsContactEvents(BodyId body, bool wants)
@@ -579,10 +618,41 @@ sealed class RecordingBackend : IPhysicsBackend
     {
         Unexpected();
     }
-    public bool RayCast(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, out RayHit hit)
+    // Pin10 added this to IPhysicsBackend (IPhysicsBackend.cs 980); no oracle
+    // of this tool calls it, so a call is unexpected on either pin.
+    public bool ShapeCast(ShapeId shape, Vector3 origin, Quaternion orientation, Vector3 direction,
+        float maxDistance, QueryFilter filter, out RayHit hit, BodyId movingBody = default)
     {
         hit = default;
         return Unexpected<bool>();
+    }
+    public bool RayCast(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, out RayHit hit)
+    {
+        hit = default;
+        if (!RecordAvatarGround)
+            return Unexpected<bool>();
+        // The avatar-status diagnostic casts one ray per avatar it is not NaN
+        // about (JoltScene.cs 825-827), so the log counts the casts and the
+        // script answers them in order. A cast past the last script is a miss,
+        // which is what an unscripted ray answers: the handler leaves its
+        // terrainZ NaN rather than throwing, and the recording says so.
+        int index = AvatarGroundCasts++;
+        AvatarGroundLog.Add("cast " + index.ToString(CultureInfo.InvariantCulture)
+            + " filter " + ((uint)filter).ToString(CultureInfo.InvariantCulture)
+            + " origin " + SensorHex(origin.X) + " " + SensorHex(origin.Y) + " " + SensorHex(origin.Z)
+            + " direction " + SensorHex(direction.X) + " " + SensorHex(direction.Y) + " " + SensorHex(direction.Z)
+            + " max " + SensorHex(maxDistance));
+        if (index >= AvatarGroundScripts.Count || AvatarGroundScripts[index] is not RayHit answer)
+        {
+            AvatarGroundLog.Add("answer miss");
+            return false;
+        }
+        hit = answer;
+        AvatarGroundLog.Add("answer hit point " + SensorHex(answer.Point.X) + " " + SensorHex(answer.Point.Y)
+            + " " + SensorHex(answer.Point.Z) + " body " + answer.Body.Value.ToString(CultureInfo.InvariantCulture)
+            + " userdata " + answer.UserData.ToString(CultureInfo.InvariantCulture)
+            + " distance " + SensorHex(answer.Distance));
+        return true;
     }
     public int RayCastAll(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, Span<RayHit> hits)
     {

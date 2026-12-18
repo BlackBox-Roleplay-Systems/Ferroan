@@ -90,34 +90,142 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+mod dotnet_sort;
 mod dotnet_tables;
+mod formatstrings;
+mod list_sort;
+mod lists;
+mod local_time;
 mod net;
-mod omv;
+mod numeric;
+pub(crate) mod omv;
+// The four `osAES` bodies of P4.F1.15 (Q353), beside the string bodies they
+// read the engine's bytes through.
+mod ossl_aes;
+// The four draw bodies of P4.G16.1's worked example (Q522, via Q432d need
+// 2): both `osDrawLine` forms and the two polygon calls, the pure path's
+// first list-carrying bindings.
+mod ossl_draw;
+// The three `osSetPenColor` bodies of P4.G16.2's worked example (Q523, via
+// Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
+// pure path's first float and vector arguments.
+mod ossl_pen_color;
+// The six deprecated host calls of Q492 (P4.G10.6): the four particle bursts
+// and the prim URL pair, all six stubs at the pin.
+mod prim_url;
+// The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
+// engine; the module doc carries the pin's bodies, the shouts and the stops.
+mod regex;
+// The two RSA bodies of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`.
+mod rsa;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
 // module (E0761). The directory is the module root; Q341's file moved in
 // unchanged as `strings.rs`, and its names are re-exported here so the
-// `crate::functions::` paths keep resolving for the shim's C entry.
+// `crate::functions::` paths keep resolving for the shim's C entry. Since
+// Q432b that entry is generated from the markers in `src/bindings/`, and the
+// list below is what the generated dispatch names: a binding row adds its
+// body here and re-exports it, and nothing else.
 mod strings;
+// The Pacific wall clock of P4.G23.1 (Q546), the body behind the
+// `osGetPSTWallclock` scene binding. It reads no scene state, so the frame
+// relays it: the float answer has no pure-binding route (`Outcome` carries an
+// integer or a text only) and the scene bridge is the one that carries a
+// float (D181).
+mod wallclock;
 
+/// The walk's throttle sleep, re-exported for the binding's unit test (the
+/// port's own tests name it directly).
+#[cfg(test)]
+pub(crate) use formatstrings::THROTTLE_SLEEP_MS;
+pub use formatstrings::{
+    IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, iw_format_string_with, os_format_string,
+};
+pub(crate) use formatstrings::{engine_now_ms, transcode_text};
+pub(crate) use numeric::{is_uuid, unix_time_to_timestamp, verify_type};
+pub(crate) use ossl_aes::{
+    ossl_aes_decrypt_entry, ossl_aes_decrypt_from_entry, ossl_aes_encrypt_entry,
+    ossl_aes_encrypt_to_entry,
+};
+// The four draw bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use ossl_draw::{
+    os_draw_filled_polygon, os_draw_line, os_draw_line_to, os_draw_polygon,
+};
+// The three pen-colour bodies, re-exported for the generated dispatch as
+// every binding row's body is.
+pub(crate) use ossl_pen_color::{
+    os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
+};
+// The six Q492 bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use prim_url::{
+    make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
+};
+pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
-    PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int, delete_sub_string,
-    get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
-    string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+    base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
+    escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+    replace_sub_string_entry, reverse_string, string_length, string_to_base64, string_trim,
+    sub_string_index, sub_string_index_iw_entry, to_lower, to_upper, unescape_url, xor_base64,
+    xor_base64_strings_correct_entry, xor_base64_strings_entry,
+};
+
+pub use lists::{
+    IwInt, IwList, IwListError, iw_list_includes_elements, iw_list_remove_duplicates,
+    iw_list_remove_elements, iw_match_list, iw_reverse_list,
+};
+
+// The two parser ports the particle-system rules of Q506 reuse from the
+// scene side: the NumberStyles.Float component parse and the UUID.TryParse
+// walk, both checked against the pin's recordings in Q362.
+pub use net::try_parse_float_component;
+pub use omv::uuid_try_parse;
+
+// The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
+// engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
+// way Q506's rules reach the two parsers above.
+pub use strings::string_to_bytes_no_term;
+
+// The pin's UTF-8 encoder's answer for the string the engine holds (Q364):
+// an unpaired UTF-16 unit leaves as U+FFFD's `EF BF BD` and a joined pair as
+// its four UTF-8 bytes. The scene's chat path reaches it for `llWhisper` and
+// `llShout`, the two calls whose message the frame reads as text; the shim's
+// own `strict_utf8_text` is the same rule on the say's side of the boundary.
+pub use strings::strict_utf8_text;
+
+pub(crate) use regex::{
+    ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
+    os_regex_is_match, os_replace_string,
+};
+
+// The three local-time bodies of P4.G27.11 (Q567), re-exported for the
+// generated dispatch as every binding row's body is. The two long-date and
+// long-time renderings beside them are Q546's: the region frame reads them for
+// the creation stamps, which are region settings and not scene parts, so they
+// are public rather than dispatch bodies.
+pub use local_time::{dotnet_long_date, dotnet_long_time};
+pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
+// The Pacific wall clock of P4.G23.1 (Q546), public for the same reason: the
+// frame's scene handler relays it and this crate's own tests fix its instants.
+pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
+
+// The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
+pub use list_sort::{
+    ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
 };
 
 // The .NET value conversions the P4.F2.1 list accessors (Q354) read through
-// the D123 bridge: `executor.rs` dispatches the `PURE_*` ids to these and the
-// OpenMetaverse UUID test, and the engine handlers in `executor.cpp` push and
-// pull the answers. The parse path (`iw_parse_string2_list`) reads `cast_to_int`
-// and `float_to_integer` through this module's own bodies.
+// the shim's named list-access entries: `executor.rs` exports these eight to
+// `executor.cpp`'s handlers, which read one list element and push the answer,
+// and the parse path (`iw_parse_string2_list`) reads `cast_to_int` and
+// `float_to_integer` through this module's own bodies. The UUID test itself is
+// main's `pub use omv::uuid_try_parse` above.
 pub(crate) use net::{
     cast_to_float, cast_to_int, fixed_six, quaternion_fixed_six, try_parse_lsl_rotation,
     try_parse_lsl_vector, vector_fixed_six,
 };
-pub(crate) use omv::uuid_try_parse;
-
 use std::collections::HashSet;
 
 use ferroan_diag::{
@@ -766,7 +874,7 @@ fn display(value: &LslValue) -> String {
 /// the components of a vector and rotation specifier, because the pin keys
 /// those members with `spec.ToString()` under the same culture
 /// (`LSLSystemAPI.cs` 18066–18069, 18108, 18120).
-pub(crate) fn single_text(value: f32, en_us: bool) -> String {
+pub fn single_text(value: f32, en_us: bool) -> String {
     if value.is_nan() {
         return "NaN".to_string();
     }
@@ -807,46 +915,49 @@ pub(crate) fn single_text(value: f32, en_us: bool) -> String {
     )
 }
 
+/// The element as the pin's `llGetListEntryType` and `llList2String`
+/// read it: the type code, then the text. A string that parses as a UUID
+/// reports TYPE_KEY (4); the float, vector and rotation texts are the
+/// six-digit forms (`Encoding.Fixed`, F6). The pure-function rows' recordings
+/// are written in this form, so each one compares against the engine's own
+/// reading of the element.
+#[cfg(test)]
+pub(crate) fn render(value: &LslValue) -> (i32, String) {
+    match value {
+        LslValue::Int(i) => (1, i.to_string()),
+        LslValue::Float(f) => (2, net::fixed_six(*f)),
+        LslValue::Str(s) => {
+            if omv::uuid_try_parse(s).is_some() {
+                (4, s.clone())
+            } else {
+                (3, s.clone())
+            }
+        }
+        LslValue::Vector(v) => (
+            5,
+            format!(
+                "<{}, {}, {}>",
+                net::fixed_six(v[0]),
+                net::fixed_six(v[1]),
+                net::fixed_six(v[2])
+            ),
+        ),
+        LslValue::Rotation(q) => (
+            6,
+            format!(
+                "<{}, {}, {}, {}>",
+                net::fixed_six(q[0]),
+                net::fixed_six(q[1]),
+                net::fixed_six(q[2]),
+                net::fixed_six(q[3])
+            ),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The element as the pin's `llGetListEntryType` and `llList2String`
-    /// read it: the type code, then the text. A string that parses as a UUID
-    /// reports TYPE_KEY (4); the float, vector and rotation texts are the
-    /// six-digit forms (`Encoding.Fixed`, F6).
-    fn render(value: &LslValue) -> (i32, String) {
-        match value {
-            LslValue::Int(i) => (1, i.to_string()),
-            LslValue::Float(f) => (2, net::fixed_six(*f)),
-            LslValue::Str(s) => {
-                if omv::uuid_try_parse(s).is_some() {
-                    (4, s.clone())
-                } else {
-                    (3, s.clone())
-                }
-            }
-            LslValue::Vector(v) => (
-                5,
-                format!(
-                    "<{}, {}, {}>",
-                    net::fixed_six(v[0]),
-                    net::fixed_six(v[1]),
-                    net::fixed_six(v[2])
-                ),
-            ),
-            LslValue::Rotation(q) => (
-                6,
-                format!(
-                    "<{}, {}, {}, {}>",
-                    net::fixed_six(q[0]),
-                    net::fixed_six(q[1]),
-                    net::fixed_six(q[2]),
-                    net::fixed_six(q[3])
-                ),
-            ),
-        }
-    }
 
     #[test]
     fn an_empty_source_is_the_empty_list() {

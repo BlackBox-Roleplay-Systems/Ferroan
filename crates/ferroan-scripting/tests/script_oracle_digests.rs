@@ -8,11 +8,10 @@
 //! never edit the same digest line. This test walks the fixtures directory
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
-//! input must have its `<set>.sha256`; and the count must not fall below the
-//! sixteen the tool records. So neither a digest lost from those sixteen nor a
-//! digest never written at all passes unseen, and no row has to keep a list
-//! here. `verify` adds the other half, failing on any file in the directory no
-//! set writes.
+//! input must have its `<set>.sha256`; and the count must not fall below a
+//! fixed floor. So neither a digest lost below that floor nor a digest never
+//! written at all passes unseen, and no row has to keep a list here. `verify`
+//! adds the other half, failing on any file in the directory no set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -51,12 +50,10 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The sixteen sets the oracle records. The digests split at eleven (Q432;
-    // timers landed with Q258 before the split), and Q337's `vec` and Q360's
-    // three `json*` sets joined before this test was carried onto main; Q361's
-    // `json-set` joined with that merge, so the floor is sixteen. A set is only
-    // ever added, so fewer means a digest went missing.
-    assert!(sets >= 16, "found {sets} recording sets");
+    // The sets are discovered by the walk above, and a set is only ever added.
+    // This number is a fixed lower bound, not a count of the sets: no row raises
+    // it when its own set joins. Fewer than the floor means a digest went missing.
+    assert!(sets >= 31, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"
@@ -64,9 +61,10 @@ fn every_recording_set_matches_its_digest() {
     // The loop above keys on the `.sha256` names, so on its own a recording that
     // lands with no digest beside it is never read and `sets` does not move.
     // This requires the sibling, which is what the recipe already tells every row
-    // to write. The two files that are inputs and not recordings end in
-    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`), the convention the tool's
-    // own `Inputs` lists follow, so the rule needs no list a row has to keep.
+    // to write. The files that are inputs and not recordings end in
+    // `-cases.txt` (`int-cases.txt`, `vec-cases.txt`, `rot-cases.txt`,
+    // `ossl-cases.txt` and `hash-cases.txt`), the convention the tool's own
+    // `Inputs` lists follow, so the rule needs no list a row has to keep.
     for name in &names {
         let Some(stem) = name.strip_suffix(".txt") else {
             continue;
