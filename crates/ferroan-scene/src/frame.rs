@@ -29190,11 +29190,15 @@ mod tests {
     #[test]
     fn ll_region_say_to_answers_its_refusals_with_nothing() {
         let rig = Q365Rig::new(Uuid::from_u128(0x6502));
-        let (started, chats) = rig.say(
-            "default { state_entry() { \
-             llRegionSayTo((key)\"00000000-0000-0000-0000-000000000000\", 2147483647, \"debug\"); \
-             llRegionSayTo(NULL_KEY, 7, \"null\"); } }",
+        // `DEBUG_CHANNEL` is written into the source through the constant and
+        // not as the literal it happens to be, so the script this compiles
+        // cannot drift from the test's own assertion about it.
+        let source = format!(
+            "default {{ state_entry() {{ \
+             llRegionSayTo((key)\"00000000-0000-0000-0000-000000000000\", {DEBUG_CHANNEL}, \"debug\"); \
+             llRegionSayTo(NULL_KEY, 7, \"null\"); }} }}"
         );
+        let (started, chats) = rig.say(&source);
         assert!(chats.is_empty(), "a refusal spoke a chat line: {chats:?}");
         match started {
             RegionScriptOutcome::Started { says, .. } => {
