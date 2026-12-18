@@ -724,7 +724,7 @@ fn section_frame(
     }
     if let Some(values) = reported {
         frame
-            .set_reported_stats(Some(values))
+            .set_reported_stats(Some(values.to_vec()))
             .expect("the frame is running")
             .blocking_wait()
             .expect("the reported stats did not install");

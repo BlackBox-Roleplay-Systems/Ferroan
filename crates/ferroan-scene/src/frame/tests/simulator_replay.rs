@@ -16,9 +16,15 @@
 //! reads the per-function `Allow_` lines both ways, `console-disabled` the
 //! console's own shipped `false` line, `threats` the Severe ceiling over the
 //! row's whole happy path, `stats` and `stats-reported` the forty-one-float
-//! list of the untouched and the published-beat arrays, `switch-off-scene`
-//! and `switch-off-pure` the master switch off on each gate path, and
-//! `console-body` the console's `true` line.
+//! lists of the untouched field and of the array the recording installed by
+//! reflection over the pin's field, `switch-off-scene` and `switch-off-pure`
+//! the master switch off on each gate path, and `console-body` the console's
+//! `true` line. The array a real beat publishes is the longer,
+//! forty-eight-entry one the jolt-file stats fixture records from the pin's
+//! own reporter (`SimStatsReporter.cs` 258, 403); the harness scene here is
+//! never active, so no section of this recording can carry that length
+//! (Q545), and the handler's half of it rides
+//! `the_stats_handler_answers_the_beats_array_length`.
 //!
 //! The two readings no recording can carry as bytes ride verdicts and the
 //! token Q460's `llGetEnv` recording settled. The version text is Ferroan's
@@ -1404,7 +1410,7 @@ fn the_stats_reported_section_replays_the_installed_array() {
     }
     let frame = sim_frame(section);
     frame
-        .set_reported_stats(Some(values))
+        .set_reported_stats(Some(values.to_vec()))
         .expect("the frame is running")
         .blocking_wait()
         .expect("the reported stats did not install");
@@ -1415,6 +1421,53 @@ fn the_stats_reported_section_replays_the_installed_array() {
     );
     assert_says("stats-reported", &sink_says(&notes), section);
     assert_run_settled(section, &frame);
+}
+
+/// The handler's answer at the length a published beat leaves (Q545): the
+/// pin's field is the beat's `StatsIndex.ArraySize` (48) entries after the
+/// first beat on an active scene (`SimStatsReporter.cs` 258, 403 at Pin10
+/// `7dbaf74dd6`), and `osGetRegionStats` copies the field whole
+/// (`LSLSystemAPI.cs` 11796-11803), so a region that has beaten answers
+/// forty-eight floats and a script indexing `STATS_SCRIPT_NPCS` (47,
+/// `LSL_Constants.cs` 900) reads the NPC slot instead of past the list. The
+/// script-oracle recording cannot carry this — the harness scene is never
+/// active, so the pin's heartbeat returns at once (`SimStatsReporter.cs`
+/// 248-251) and never republishes — so the pin's real published array is
+/// recorded in the jolt-file stats fixture instead, and the beat that writes
+/// it is witnessed by `the_beat_leaves_the_array_ll_get_sim_stats_indexes`
+/// in `sim_stats.rs`; this test witnesses the handler's half: the stored
+/// array comes back whole, at its own length, element for element.
+#[test]
+fn the_stats_handler_answers_the_beats_array_length() {
+    let recording = sim_recording();
+    let section = recording.section("stats-reported");
+    let frame = sim_frame(section);
+    let mut values: Vec<f32> = Vec::with_capacity(crate::sim_stats::SIM_STATS_ARRAY_LEN);
+    for index in 0..crate::sim_stats::SIM_STATS_ARRAY_LEN {
+        values.push(index as f32 + 0.5);
+    }
+    frame
+        .set_reported_stats(Some(values.clone()))
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the reported stats did not install");
+    match sim_call_answer(&frame, SCENE_GET_REGION_STATS, SceneArgs::default()) {
+        SceneAnswer::Value(SceneValue::List(list)) => {
+            assert_eq!(
+                list.len(),
+                crate::sim_stats::SIM_STATS_ARRAY_LEN,
+                "the beaten list is not the array the beat publishes"
+            );
+            for (index, value) in list.iter().enumerate() {
+                assert_eq!(
+                    *value,
+                    ListValue::Float(values[index]),
+                    "the beaten list's element {index} is not the installed one"
+                );
+            }
+        }
+        other => panic!("the beaten osGetRegionStats did not answer a list: {other:?}"),
+    }
 }
 
 /// The threats section through the region-start path on Linux: the five
@@ -1698,7 +1751,7 @@ fn the_frame_answers_the_two_scene_calls_through_the_bridge() {
     }
     let reported = sim_frame(recording.section("stats-reported"));
     reported
-        .set_reported_stats(Some(values))
+        .set_reported_stats(Some(values.to_vec()))
         .expect("the frame is running")
         .blocking_wait()
         .expect("the reported stats did not install");
