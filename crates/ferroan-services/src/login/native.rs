@@ -3005,8 +3005,13 @@ mod tests {
         );
         let principal = admitted.account.principal_id.to_string();
         assert_eq!(value["agent_id"].as_str(), Some(principal.as_str()));
-        // 1076: the caps path is a random UUID's text — fresh per login, so
-        // the test fixes its shape and not its value.
+        // 1076: the caps path is `CapsUtil.GetRandomCapsObjectPath()`'s
+        // text — `UUID.Random().ToString()` (CapsUtil.cs 53–57), a bare
+        // canonical UUID, fresh per login — so the test fixes its shape and
+        // not its value: the canonical parse is the bare-UUID shape a
+        // compound or prefixed path fails, and the recording's fold keeps a
+        // value's runs, so a compound would not answer the bare marker there
+        // either.
         let caps = value["caps_path"].as_str().expect("the caps path");
         assert!(Uuid::parse_str(caps).is_ok());
         // 1079 + 990: the circuit code is the random draw under 2^31.

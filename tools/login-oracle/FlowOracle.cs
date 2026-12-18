@@ -3567,7 +3567,8 @@ static class FlowOracle
         builder.Append("Keep-Alive, Connection), the body gunzipped when the send compressed it and\n");
         builder.Append("folded over the three members nothing outside fixes: the random circuit code\n");
         builder.Append("(990), the random caps path (CapsUtil.cs 53-57) and the random session (367),\n");
-        builder.Append("each to its shape marker, and the body's byte count where the body carries no\n");
+        builder.Append("each to its shape marker (the two UUID members run by run, so a compound value's\n");
+        builder.Append("separators survive the fold), and the body's byte count where the body carries no\n");
         builder.Append("random member — the access questions' own count, byte for byte; the create\n");
         builder.Append("posts' counts answer null, because the random members' digit counts leak into\n");
         builder.Append("every raw length and the fold replaces the values but not the bytes, and\n");
@@ -3675,7 +3676,10 @@ static class FlowOracle
     /// <summary>
     /// A body as JSON with the members nothing outside fixes folded to their
     /// shape: the random circuit code (990), the random caps path
-    /// (CapsUtil.cs 53-57) and the random session (367). The secure session
+    /// (CapsUtil.cs 53-57) and the random session (367) — the circuit code
+    /// to its class marker, the two UUIDs run by run, so a compound value's
+    /// separators survive the fold and the bare random UUID answers the
+    /// marker it always did. The secure session
     /// (487-489's token parse), the service session id (96-107's rotation),
     /// the versions and positions the answers script and everything the
     /// appearance conversion produced are the case's own and are recorded as
@@ -3706,7 +3710,18 @@ static class FlowOracle
             case JsonValueKind.String when member == "circuit_code":
                 return "\"<uint32>\"";
             case JsonValueKind.String when member is "caps_path" or "session_id":
-                return "\"<uuid>\"";
+                // The UUID text folds run by run, so the value's own shape
+                // survives: the bare random UUID (CapsUtil.cs 53-57, 367)
+                // answers "<uuid>" exactly as the whole-value marker did,
+                // and a compound path would answer "<uuid>/<uuid>" rather
+                // than the bare marker.
+                return JsonString(
+                    Regex.Replace(
+                        element.GetString() ?? string.Empty,
+                        "[0-9a-fA-F-]{36}",
+                        "<uuid>"
+                    )
+                );
             default:
                 return element.GetRawText();
         }

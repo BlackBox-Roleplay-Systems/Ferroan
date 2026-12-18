@@ -2157,8 +2157,11 @@ async fn read_one_request(
 /// nothing outside fixes answer as their markers when they are string
 /// members — the random circuit code (990), the random caps path
 /// (`CapsUtil.cs` 53–57) and the random session (367) — at any depth,
-/// arrays inheriting the member name. The secure session (487–489's token
-/// parse) is the case's own and is compared as it came.
+/// arrays inheriting the member name. The two UUID members fold run by run
+/// (`[0-9a-fA-F-]{36}` to `<uuid>`, the pattern the recording's own fold
+/// uses), so a compound value's separators survive the fold and the bare
+/// random UUID answers the marker it always did. The secure session
+/// (487–489's token parse) is the case's own and is compared as it came.
 fn fold_member(member: &str, value: &serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => serde_json::Value::Object(
@@ -2171,11 +2174,51 @@ fn fold_member(member: &str, value: &serde_json::Value) -> serde_json::Value {
         }
         serde_json::Value::String(text) => match member {
             "circuit_code" => serde_json::Value::String("<uint32>".to_string()),
-            "caps_path" | "session_id" => serde_json::Value::String("<uuid>".to_string()),
+            "caps_path" | "session_id" => {
+                // The pattern, the subject and the replacement are fixed and
+                // small; a refused call answers the bare marker, so the fold
+                // stays deterministic either way.
+                let folded = ferroan_regex::replace("[0-9a-fA-F-]{36}", text, "<uuid>", -1, 0)
+                    .unwrap_or_else(|_| "<uuid>".to_string());
+                serde_json::Value::String(folded)
+            }
             _ => serde_json::Value::String(text.clone()),
         },
         other => other.clone(),
     }
+}
+
+/// The fold keeps a value's shape: the bare random UUID answers the marker
+/// it always did, and a compound value answers its runs with the separators
+/// between them — the shape the whole-value fold erased and the wire
+/// comparison would otherwise not carry.
+#[test]
+fn the_uuid_fold_keeps_a_compound_value_runs() {
+    let bare = serde_json::Value::String("6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5a".to_string());
+    assert_eq!(
+        fold_member("caps_path", &bare),
+        serde_json::Value::String("<uuid>".to_string()),
+        "the bare random UUID must answer the marker it always did"
+    );
+    let compound = serde_json::Value::String(
+        "6f9a1c2e-3d4b-4a59-8c7e-0f1e2d3c4b5a/0a1b2c3d-4e5f-4a69-8b7c-0d1e2f3a4b5c".to_string(),
+    );
+    assert_eq!(
+        fold_member("caps_path", &compound),
+        serde_json::Value::String("<uuid>/<uuid>".to_string()),
+        "a compound value's runs and separators must survive the fold"
+    );
+    assert_eq!(
+        fold_member("session_id", &bare),
+        serde_json::Value::String("<uuid>".to_string()),
+    );
+    assert_eq!(
+        fold_member(
+            "circuit_code",
+            &serde_json::Value::String("1234567".to_string())
+        ),
+        serde_json::Value::String("<uint32>".to_string()),
+    );
 }
 
 /// The case with the recording's masked port in the live listener's place:
