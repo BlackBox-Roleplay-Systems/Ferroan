@@ -311,6 +311,7 @@ mod ferrobot;
 mod ferrobot_build;
 mod ferrobot_chat;
 mod fixture_oracle;
+mod fold;
 mod form_compare;
 mod frame_split;
 mod friends_oracle;
@@ -374,6 +375,7 @@ fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
        cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
+       cargo xtask fold-entries [--check] [--doc architecture|testing|script-oracle]   (write those folders back into the generated sections of ARCHITECTURE.md, docs/TESTING.md and tools/script-oracle/README.md, D-Q797; --check writes nothing and fails on a stale section)
        cargo xtask frame-split measure <rev> --since <date> [--file <path>]... [--json <path>]   (the Q795 hunk-heat measurement behind docs/found/Q795.md)
        cargo xtask frame-split verify-move <commit>   (Q795a's move, re-proved byte for byte; pinned to 83becf414210cffdb4c595c7585e70114d731774, refuses any other commit)
        cargo xtask frame-split verify-sort <commit>   (Q795a's sort, re-proved a permutation in name order; pinned to 8c579463738415842f7831e7780cc3694b109c4d, refuses any other commit)
@@ -610,6 +612,7 @@ fn main() -> ExitCode {
         ["check"] => check(false),
         ["docs"] => docs::run(None),
         ["docs", list] => docs::run(Some(list)),
+        ["fold-entries", tail @ ..] => fold::run(tail),
         ["frame-split", "measure", ..] => frame_split::measure(&refs[2..]),
         ["frame-split", "verify-move", ..] => frame_split::verify_move(&refs[2..]),
         ["frame-split", "verify-sort", ..] => frame_split::verify_sort(&refs[2..]),

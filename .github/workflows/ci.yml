@@ -175,6 +175,9 @@ jobs:
       - name: Check documentation only
         if: steps.scope.outputs.docs_only == 'true'
         run: cargo xtask check --docs-only
+      - name: Check the folded entry sections
+        if: steps.scope.outputs.folded == 'true'
+        run: cargo xtask fold-entries --check
       - name: Build container images
         if: steps.scope.outputs.docs_only != 'true'
         run: cargo xtask docker build

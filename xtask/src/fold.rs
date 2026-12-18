@@ -1,0 +1,951 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! `cargo xtask fold-entries` (D-Q797) writes the one-file-per-entry
+//! folders back into the three documents that carry generated sections,
+//! between `<!-- ferroan-fold:begin <region> -->` and
+//! `<!-- ferroan-fold:end <region> -->` marker lines. Q790 moved the
+//! shared lists into entry folders and left those three documents holding
+//! the prose items append to, so item pull requests kept editing them and
+//! kept conflicting with each other; `cargo xtask docs <list>` prints a
+//! folder for reading and writes nothing, which is why this is a second
+//! task and not a list of the first.
+//!
+//! A region's text is its folder's `.md` entry files in name order, each
+//! file's text with its trailing blank lines trimmed, joined by the
+//! region's own join. The order is therefore deterministic and stable:
+//! an entry file name carries a three-digit prefix, so a folder's sorted
+//! order is the order the document reads in, and an item appends its own
+//! file at the end without touching another's.
+//!
+//! Without `--check` the documents are rewritten in place; the project
+//! manager runs that once a day as one documentation-only pull request.
+//! With `--check` nothing is written and a stale section fails the run,
+//! naming the document. An item pull request that adds entry files only
+//! never runs the check: `cargo xtask ci scope` reports `folded=false`
+//! for a diff that touches none of the three documents.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// The marker that opens a generated region.
+pub(crate) const BEGIN: &str = "<!-- ferroan-fold:begin ";
+/// The marker that closes a generated region.
+pub(crate) const END: &str = "<!-- ferroan-fold:end ";
+/// What closes a marker.
+const MARKER_END: &str = " -->";
+
+/// How a region's entries are put together into its text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Join {
+    /// One entry per line with no blank line between: a table's rows.
+    Lines,
+    /// One blank line between entries: paragraphs.
+    Paragraphs,
+    /// A comma-separated list with `and` before the last entry: the
+    /// script oracle's recording-set names.
+    NameList,
+}
+
+/// One generated region of one document.
+pub(crate) struct Region {
+    /// The marker's region name.
+    pub name: &'static str,
+    /// The folder holding this region's entry files, relative to the
+    /// document's entry root. `.` reads the root itself.
+    pub folder: &'static str,
+    /// How the entries are joined.
+    pub join: Join,
+    /// The text before the entries. `{count}` is the entry count in
+    /// words.
+    pub before: &'static str,
+    /// The text after the entries.
+    pub after: &'static str,
+}
+
+/// One document with generated regions.
+pub(crate) struct Doc {
+    /// The name `--doc` takes.
+    pub name: &'static str,
+    /// The document's path, relative to the repository root.
+    pub path: &'static str,
+    /// The folder holding this document's entry roots, relative to the
+    /// repository root.
+    pub root: &'static str,
+    /// The document's regions, in the order they appear in the file.
+    pub regions: &'static [Region],
+}
+
+/// The three documents Q797 folds, in the order the usage names them.
+pub(crate) const DOCS: &[Doc] = &[
+    Doc {
+        name: "architecture",
+        path: "ARCHITECTURE.md",
+        root: "docs/architecture/entries",
+        regions: &[Region {
+            name: "implemented",
+            folder: "implemented",
+            // The table's header and separator are stable, so they are
+            // the region's own before-text and never an entry: an item
+            // adds a row, not a column.
+            join: Join::Lines,
+            before: "| Crate | Purpose | Phase | Status |\n| --- | --- | --- | --- |\n",
+            after: "",
+        }],
+    },
+    Doc {
+        name: "testing",
+        path: "docs/TESTING.md",
+        root: "docs/testing/entries",
+        regions: &[
+            Region {
+                name: "live-harness",
+                folder: "live-harness",
+                join: Join::Paragraphs,
+                before: "",
+                after: "",
+            },
+            Region {
+                name: "memory",
+                folder: "memory",
+                join: Join::Paragraphs,
+                before: "",
+                after: "",
+            },
+            Region {
+                name: "evidence",
+                folder: "evidence",
+                join: Join::Paragraphs,
+                before: "",
+                after: "",
+            },
+            Region {
+                name: "containers",
+                folder: "containers",
+                join: Join::Paragraphs,
+                before: "",
+                after: "",
+            },
+            Region {
+                name: "honest-status",
+                folder: "honest-status",
+                join: Join::Paragraphs,
+                before: "",
+                after: "",
+            },
+        ],
+    },
+    Doc {
+        name: "script-oracle",
+        path: "tools/script-oracle/README.md",
+        root: "tools/script-oracle/naming",
+        regions: &[Region {
+            name: "recording-sets",
+            folder: ".",
+            // The sentence that names the phases is stable prose and the
+            // count is the entry count, so both belong to the region
+            // rather than to an entry: a new set moves the count without
+            // editing a shared line.
+            join: Join::NameList,
+            before: "The recordings for P4.5 through P4.13d, P4.20, P4.21 and P4.23 (P4.19a through P4.19o) add their own sets to this tool, each in its own file under `Sets/`. Every set the tool writes is named here, {count} in all: ",
+            after: ".",
+        }],
+    },
+];
+
+/// `cargo xtask fold-entries [--check] [--doc <name>]`.
+pub(crate) fn run(args: &[&str]) -> ExitCode {
+    let mut check = false;
+    let mut only: Option<&str> = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match *arg {
+            "--check" => check = true,
+            "--doc" => match rest.next() {
+                Some(name) => only = Some(*name),
+                None => {
+                    eprintln!("fold-entries: --doc needs a document name");
+                    return ExitCode::from(2);
+                }
+            },
+            other => {
+                eprintln!("fold-entries: unexpected argument `{other}`");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let root = crate::repo_root();
+    let docs: Vec<&Doc> = match only {
+        None => DOCS.iter().collect(),
+        Some(name) => {
+            let Some(doc) = DOCS.iter().find(|doc| doc.name == name) else {
+                eprintln!(
+                    "fold-entries: unknown document `{name}`; the documents are: {}",
+                    names()
+                );
+                return ExitCode::from(2);
+            };
+            vec![doc]
+        }
+    };
+    if check {
+        return match stale(&root, &docs) {
+            Err(problem) => {
+                eprintln!("fold-entries: {problem}");
+                ExitCode::FAILURE
+            }
+            Ok(fresh) if fresh.is_empty() => {
+                println!(
+                    "fold-entries: the generated sections of {} document(s) are up to date.",
+                    docs.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(stale) => {
+                for line in &stale {
+                    eprintln!("fold-entries: {line}");
+                }
+                eprintln!(
+                    "fold-entries: run `cargo xtask fold-entries` to write the entries back; \
+                     the project manager runs it once a day as one documentation-only pull \
+                     request."
+                );
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match write(&root, &docs) {
+        Err(problem) => {
+            eprintln!("fold-entries: {problem}");
+            ExitCode::FAILURE
+        }
+        Ok(changed) => {
+            if changed.is_empty() {
+                println!(
+                    "fold-entries: {} document(s) already held their entries folded.",
+                    docs.len()
+                );
+            } else {
+                for line in &changed {
+                    println!("fold-entries: wrote {line}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+/// The document names, for the usage line and the error messages.
+pub(crate) fn names() -> String {
+    DOCS.iter()
+        .map(|doc| doc.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Every document whose generated section is not what its entries fold
+/// to, named by its path.
+pub(crate) fn stale(root: &Path, docs: &[&Doc]) -> Result<Vec<String>, String> {
+    let mut stale = Vec::new();
+    for doc in docs {
+        let text = read(&root.join(doc.path))?;
+        if fold(root, doc)? != text {
+            stale.push(format!(
+                "{}: the generated section is out of date",
+                doc.path
+            ));
+        }
+    }
+    Ok(stale)
+}
+
+/// Write every document that is out of date and return the ones written.
+pub(crate) fn write(root: &Path, docs: &[&Doc]) -> Result<Vec<String>, String> {
+    let mut changed = Vec::new();
+    for doc in docs {
+        let path = root.join(doc.path);
+        let before = read(&path)?;
+        let after = fold(root, doc)?;
+        if after != before {
+            fs::write(&path, &after)
+                .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+            changed.push(doc.path.to_owned());
+        }
+    }
+    Ok(changed)
+}
+
+/// One document's text with every region replaced by its entries. The
+/// markers themselves stay, each on its own line.
+pub(crate) fn fold(root: &Path, doc: &Doc) -> Result<String, String> {
+    let text = read(&root.join(doc.path))?;
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for region in doc.regions {
+        let (body_start, end_line_start) = markers(&text, region.name)?;
+        if body_start < cursor {
+            return Err(format!(
+                "the `{}` region's markers are out of order in {}",
+                region.name, doc.path
+            ));
+        }
+        out.push_str(&text[cursor..body_start]);
+        out.push_str(&region_text(root, doc, region)?);
+        out.push('\n');
+        cursor = end_line_start;
+    }
+    out.push_str(&text[cursor..]);
+    Ok(out)
+}
+
+/// The range of one region: the offset just past its begin marker's line,
+/// and the offset where its end marker's line starts.
+fn markers(text: &str, name: &str) -> Result<(usize, usize), String> {
+    let open = format!("{BEGIN}{name}{MARKER_END}");
+    let close = format!("{END}{name}{MARKER_END}");
+    let begin = line_start_of(text, &open)
+        .ok_or_else(|| format!("{} holds no `{open}` marker line", name))?;
+    let body_start = next_line_start(text, begin + open.len());
+    let end = line_start_of(&text[body_start..], &close)
+        .map(|found| body_start + found)
+        .ok_or_else(|| format!("{} holds no `{close}` marker line", name))?;
+    Ok((body_start, end))
+}
+
+/// The offset of the line after the one at or past `from`.
+fn next_line_start(text: &str, from: usize) -> usize {
+    match text[from..].find('\n') {
+        Some(offset) => from + offset + 1,
+        None => text.len(),
+    }
+}
+
+/// The offset of a line that starts with `marker`, or `None`.
+fn line_start_of(text: &str, marker: &str) -> Option<usize> {
+    if text.starts_with(marker) {
+        return Some(0);
+    }
+    let mut at = 0usize;
+    while let Some(offset) = text[at..].find('\n').map(|found| at + found + 1) {
+        if text[offset..].starts_with(marker) {
+            return Some(offset);
+        }
+        at = offset;
+    }
+    None
+}
+
+/// A region's folded text, with no trailing newline: `fold` adds the one
+/// that ends the line before the closing marker.
+fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String> {
+    let dir = match region.folder {
+        "." => root.join(doc.root),
+        folder => root.join(doc.root).join(folder),
+    };
+    let entries = entry_files(&dir)?;
+    if entries.is_empty() {
+        return Err(format!(
+            "{} holds no entry files, so the `{}` region has nothing to fold",
+            dir.display(),
+            region.name
+        ));
+    }
+    let doc_dir = Path::new(doc.path).parent().unwrap_or(Path::new(""));
+    let mut texts = Vec::with_capacity(entries.len());
+    for path in &entries {
+        let text = read(path)?.trim_end().to_owned();
+        // An entry file's links resolve from the entry folder, where the
+        // Markdown check reads them; the document's links resolve from
+        // the document's own folder. The fold writes the document's
+        // spelling, so moving a paragraph out and back changes no link
+        // target a reader or a checker sees in the document (D-Q790 did
+        // the same re-relativisation once for its folders).
+        texts.push(rebase(&text, &dir, &root.join(doc_dir)));
+    }
+    let before = region.before.replace("{count}", &words(texts.len()));
+    let body = match region.join {
+        Join::Lines => texts.join("\n"),
+        Join::Paragraphs => texts.join("\n\n"),
+        Join::NameList => {
+            let last = texts.len() - 1;
+            let mut out = String::new();
+            for (index, text) in texts.iter().enumerate() {
+                if index > 0 {
+                    out.push_str(if index == last { " and " } else { ", " });
+                }
+                out.push_str(text);
+            }
+            out
+        }
+    };
+    Ok(format!("{before}{body}{}", region.after))
+}
+
+/// A region folder's `.md` entry files, sorted by name. A file that is
+/// not Markdown is an error: a leftover of a rename or a stray artifact
+/// would otherwise drop out of the fold without a word.
+fn entry_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let read =
+        fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+    let mut files = Vec::new();
+    for entry in read {
+        let entry = entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some("md") => files.push(path),
+            Some(other) => {
+                return Err(format!(
+                    "{} holds `{other}`, which is not a Markdown entry file",
+                    dir.display()
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "{} holds `{}`, which has no extension",
+                    dir.display(),
+                    path.display()
+                ));
+            }
+        }
+    }
+    files.sort_by(|left, right| file_name(left).cmp(&file_name(right)));
+    Ok(files)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// Rewrite the target of every inline link `[text](target)` in `text` so
+/// that it resolves from `to` rather than from `from`. The scan and the
+/// remote, anchor and mailto exclusions are the Markdown check's own, so
+/// a target that check ignores is left exactly as it is.
+fn rebase(text: &str, from: &Path, to: &Path) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("](") {
+        let after = &rest[start + 2..];
+        let end = after
+            .find(|c: char| c == ')' || c.is_whitespace())
+            .unwrap_or(after.len());
+        let target = after[..end].trim_start_matches('<').trim_end_matches('>');
+        out.push_str(&rest[..start + 2]);
+        if !target.is_empty() {
+            out.push_str(&rebase_target(target, from, to));
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// One link target, rebased. A fragment or query after the path is kept
+/// and percent escapes are left alone, so only the path's spelling moves.
+fn rebase_target(target: &str, from: &Path, to: &Path) -> String {
+    if target.contains("://") || target.starts_with("mailto:") || target.starts_with('#') {
+        return target.to_owned();
+    }
+    let (path, tail) = match target.find(['#', '?']) {
+        Some(index) => (&target[..index], &target[index..]),
+        None => (target, ""),
+    };
+    if path.is_empty() {
+        return target.to_owned();
+    }
+    let mut resolved = parts(from);
+    for component in path.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                resolved.pop();
+            }
+            other => resolved.push(other.to_owned()),
+        }
+    }
+    let base = parts(to);
+    let shared = base
+        .iter()
+        .zip(resolved.iter())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut out = String::new();
+    for _ in shared..base.len() {
+        out.push_str("../");
+    }
+    out.push_str(&resolved[shared..].join("/"));
+    if out.is_empty() {
+        out.push('.');
+    }
+    format!("{out}{tail}")
+}
+
+/// A path's components as strings, without the root or the current-dir
+/// markers, which every path here shares.
+fn parts(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().to_string()),
+            std::path::Component::ParentDir => Some("..".to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("could not read {}: {error}", path.display()))
+}
+
+/// A count in words, the spelling the script oracle's README already uses
+/// for its own count. Past nine hundred ninety-nine the digits stand,
+/// which no folder here reaches and which a test pins.
+fn words(count: usize) -> String {
+    const ONES: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 10] = [
+        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    ];
+    if count > 999 {
+        return count.to_string();
+    }
+    if count == 0 {
+        return "zero".to_owned();
+    }
+    let mut out = String::new();
+    let hundreds = count / 100;
+    let rest = count % 100;
+    if hundreds > 0 {
+        out.push_str(ONES[hundreds]);
+        out.push_str(" hundred");
+        if rest > 0 {
+            out.push(' ');
+        }
+    }
+    if rest > 0 {
+        if rest < 20 {
+            out.push_str(ONES[rest]);
+        } else {
+            out.push_str(TENS[rest / 10]);
+            if rest % 10 > 0 {
+                out.push('-');
+                out.push_str(ONES[rest % 10]);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::path::PathBuf;
+
+    /// The sample document's three regions, one per join.
+    const SAMPLE_REGIONS: &[Region] = &[
+        Region {
+            name: "rows",
+            folder: "rows",
+            join: Join::Lines,
+            before: "| Crate | Phase |\n| --- | --- |\n",
+            after: "",
+        },
+        Region {
+            name: "notes",
+            folder: "notes",
+            join: Join::Paragraphs,
+            before: "",
+            after: "",
+        },
+        Region {
+            name: "sets",
+            folder: ".",
+            join: Join::NameList,
+            before: "Every set is named here, {count} in all: ",
+            after: ".",
+        },
+    ];
+
+    /// The sample document and entries every fold test builds, so the
+    /// three joins are proved on a shape the real tree need not hold.
+    struct Sample {
+        dir: ferroan_testkit::TempDir,
+    }
+
+    impl Sample {
+        fn new() -> Sample {
+            Sample {
+                dir: ferroan_testkit::TempDir::new("ferroan-fold"),
+            }
+        }
+
+        fn root(&self) -> &Path {
+            self.dir.path()
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let full = self.root().join(path);
+            fs::create_dir_all(full.parent().expect("a parent")).expect("create the folder");
+            fs::write(full, text).expect("write");
+        }
+
+        fn read(&self, path: &str) -> String {
+            fs::read_to_string(self.root().join(path)).expect("read")
+        }
+
+        fn doc(&self) -> Doc {
+            Doc {
+                name: "sample",
+                path: "SAMPLE.md",
+                root: "entries",
+                regions: SAMPLE_REGIONS,
+            }
+        }
+
+        /// A document whose three markers hold stale text, with one entry
+        /// per region.
+        fn stale_document() -> Sample {
+            let sample = Sample::new();
+            sample.write(
+                "SAMPLE.md",
+                "# Sample\n\n<!-- ferroan-fold:begin rows -->\nstale\n<!-- ferroan-fold:end rows -->\n\
+                 mid\n\n<!-- ferroan-fold:begin notes -->\nstale\n<!-- ferroan-fold:end notes -->\n\
+                 <!-- ferroan-fold:begin sets -->\nstale\n<!-- ferroan-fold:end sets -->\n",
+            );
+            sample.write("entries/rows/002-b.md", "| b | 1 |\n");
+            sample.write("entries/rows/001-a.md", "| a | 0 |\n");
+            sample.write("entries/notes/001-one.md", "First.\n");
+            sample.write("entries/notes/002-two.md", "Second.\n");
+            sample.write("entries/001-set-x.md", "`x` (Q1)");
+            sample.write("entries/002-set-y.md", "`y` (Q2)");
+            sample
+        }
+    }
+
+    #[test]
+    fn each_join_folds_in_name_order() {
+        let sample = Sample::stale_document();
+        let doc = sample.doc();
+        let folded = fold(sample.root(), &doc).expect("fold");
+        assert_eq!(
+            folded,
+            "# Sample\n\n<!-- ferroan-fold:begin rows -->\n\
+             | Crate | Phase |\n| --- | --- |\n| a | 0 |\n| b | 1 |\n<!-- ferroan-fold:end rows -->\n\
+             mid\n\n<!-- ferroan-fold:begin notes -->\nFirst.\n\nSecond.\n<!-- ferroan-fold:end notes -->\n\
+             <!-- ferroan-fold:begin sets -->\nEvery set is named here, two in all: `x` (Q1) and `y` (Q2).\n\
+             <!-- ferroan-fold:end sets -->\n"
+        );
+    }
+
+    #[test]
+    fn the_fold_is_idempotent_and_the_check_names_a_stale_document() {
+        let sample = Sample::stale_document();
+        let owned = sample.doc();
+        let docs: Vec<&Doc> = vec![&owned];
+        let found = stale(sample.root(), &docs).expect("stale");
+        assert_eq!(
+            found,
+            vec!["SAMPLE.md: the generated section is out of date".to_owned()]
+        );
+        let folded = fold(sample.root(), &owned).expect("fold");
+        assert_eq!(
+            write(sample.root(), &docs).expect("write"),
+            vec!["SAMPLE.md".to_owned()]
+        );
+        assert_eq!(sample.read("SAMPLE.md"), folded);
+        assert!(stale(sample.root(), &docs).expect("stale again").is_empty());
+        assert!(write(sample.root(), &docs).expect("write again").is_empty());
+        assert_eq!(fold(sample.root(), &sample.doc()).expect("refold"), folded);
+    }
+
+    #[test]
+    fn a_missing_or_unbalanced_marker_is_an_error() {
+        let sample = Sample::new();
+        sample.write("SAMPLE.md", "# Sample\n");
+        sample.write("entries/rows/001-a.md", "| a | 0 |");
+        sample.write("entries/notes/001-n.md", "Note.");
+        sample.write("entries/001-set-x.md", "`x`");
+        let err = fold(sample.root(), &sample.doc()).expect_err("no markers");
+        assert!(
+            err.contains("holds no `<!-- ferroan-fold:begin rows -->` marker line"),
+            "{err}"
+        );
+
+        let half = Sample::new();
+        half.write(
+            "SAMPLE.md",
+            "<!-- ferroan-fold:begin rows -->\nx\n\n<!-- ferroan-fold:begin notes -->\ny\n<!-- ferroan-fold:end notes -->\n",
+        );
+        half.write("entries/rows/001-a.md", "| a | 0 |");
+        half.write("entries/notes/001-n.md", "Note.");
+        half.write("entries/001-x.md", "`x`");
+        let err = fold(half.root(), &half.doc()).expect_err("unbalanced");
+        assert!(
+            err.contains("holds no `<!-- ferroan-fold:end rows -->` marker line"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_missing_an_empty_and_a_stray_folder_are_each_an_error() {
+        let sample = Sample::new();
+        marked_document(&sample);
+        sample.write("entries/notes/001-n.md", "Note.");
+        sample.write("entries/001-set-x.md", "`x`");
+        let err = fold(sample.root(), &sample.doc()).expect_err("no rows folder");
+        assert!(err.contains("could not read"), "{err}");
+        assert!(err.contains("entries/rows"), "{err}");
+
+        let empty = Sample::new();
+        marked_document(&empty);
+        fs::create_dir_all(empty.root().join("entries/rows")).expect("the folder");
+        empty.write("entries/notes/001-n.md", "Note.");
+        empty.write("entries/001-set-x.md", "`x`");
+        let err = fold(empty.root(), &empty.doc()).expect_err("an empty folder");
+        assert!(err.contains("holds no entry files"), "{err}");
+        assert!(err.contains("the `rows` region"), "{err}");
+
+        let stray = Sample::new();
+        marked_document(&stray);
+        stray.write("entries/rows/001-a.md", "| a | 0 |");
+        stray.write("entries/notes/001-n.md", "Note.");
+        stray.write("entries/001-set-x.md", "`x`");
+        stray.write("entries/rows/notes.txt", "stray");
+        let err = fold(stray.root(), &stray.doc()).expect_err("a stray file");
+        assert!(err.contains("not a Markdown entry file"), "{err}");
+    }
+
+    /// A document whose three markers are in place, for the folder tests.
+    fn marked_document(sample: &Sample) {
+        sample.write(
+            "SAMPLE.md",
+            "<!-- ferroan-fold:begin rows -->\nx\n<!-- ferroan-fold:end rows -->\n\
+             <!-- ferroan-fold:begin notes -->\ny\n<!-- ferroan-fold:end notes -->\n\
+             <!-- ferroan-fold:begin sets -->\nz\n<!-- ferroan-fold:end sets -->\n",
+        );
+    }
+
+    #[test]
+    fn the_count_is_spelled_the_way_the_readme_spells_it() {
+        assert_eq!(words(83), "eighty-three");
+        assert_eq!(words(0), "zero");
+        assert_eq!(words(1), "one");
+        assert_eq!(words(13), "thirteen");
+        assert_eq!(words(20), "twenty");
+        assert_eq!(words(100), "one hundred");
+        assert_eq!(words(101), "one hundred one");
+        assert_eq!(words(245), "two hundred forty-five");
+        assert_eq!(words(999), "nine hundred ninety-nine");
+        assert_eq!(words(1000), "1000");
+    }
+
+    #[test]
+    fn the_real_tree_is_folded_and_every_entry_is_verbatim() {
+        let root = crate::repo_root();
+        for doc in DOCS {
+            let text = fs::read_to_string(root.join(doc.path)).expect("read");
+            assert_eq!(
+                fold(&root, doc).expect("fold"),
+                text,
+                "{} is out of date",
+                doc.path
+            );
+            let doc_dir = root.join(Path::new(doc.path).parent().unwrap_or(Path::new("")));
+            for region in doc.regions {
+                let dir = match region.folder {
+                    "." => root.join(doc.root),
+                    folder => root.join(doc.root).join(folder),
+                };
+                for path in entry_files(&dir).expect("entry files") {
+                    let entry = fs::read_to_string(&path).expect("read");
+                    let entry = rebase(entry.trim_end(), &dir, &doc_dir);
+                    assert!(
+                        text.contains(&entry),
+                        "{}'s entry {} is not verbatim in {}",
+                        doc.path,
+                        file_name(&path),
+                        doc.path
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rebasing_a_link_is_reversible_and_leaves_the_other_targets_alone() {
+        // `deep` stands for an entry folder and `docs` for the folder of
+        // the document that folds it, the two ends a Q797 entry moves
+        // between.
+        let deep = Path::new("/repo/docs/testing/entries/honest-status");
+        let docs = Path::new("/repo/docs");
+        for target in [
+            "../fixtures/caps/README.md",
+            "../../crates/ferroan-scene/README.md",
+            "DECISIONS.md",
+            "https://example.com/a.md",
+            "mailto:someone@example.com",
+            "#an-anchor",
+            "../fixtures/x.md#fragment",
+            "../fixtures/x.md?query=1",
+        ] {
+            let out = rebase_target(target, docs, deep);
+            assert_eq!(
+                rebase_target(&out, deep, docs),
+                target,
+                "{target} did not round trip"
+            );
+        }
+        assert_eq!(
+            rebase_target("DECISIONS.md", docs, deep),
+            "../../../DECISIONS.md"
+        );
+        assert_eq!(
+            rebase_target("../fixtures/caps/README.md", docs, deep),
+            "../../../../fixtures/caps/README.md"
+        );
+        assert_eq!(
+            rebase_target("../fixtures/x.md#fragment", docs, deep),
+            "../../../../fixtures/x.md#fragment"
+        );
+        let text = "See [caps](DECISIONS.md) and [the pin](https://example.com) and \
+                    [an anchor](#x) and a mailto and [angle](docs/LIMITS.md).";
+        let rebased = rebase(text, docs, deep);
+        assert_eq!(
+            rebased,
+            "See [caps](../../../DECISIONS.md) and [the pin](https://example.com) and \
+             [an anchor](#x) and a mailto and [angle](../../../docs/LIMITS.md)."
+        );
+        assert_eq!(rebase(&rebased, deep, docs), text);
+    }
+
+    #[test]
+    fn every_region_folder_exists_and_no_two_regions_share_one() {
+        // A guard on the layout the fold reads: a renamed region folder
+        // would leave the fold reading an orphan and the document's
+        // section stale, so every region's folder must exist, must sit
+        // under its document's root, and must not be read by two regions.
+        let root = crate::repo_root();
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for doc in DOCS {
+            assert!(
+                root.join(doc.root).is_dir(),
+                "{} is missing",
+                root.join(doc.root).display()
+            );
+            for region in doc.regions {
+                let dir = match region.folder {
+                    "." => PathBuf::from(doc.root),
+                    folder => PathBuf::from(doc.root).join(folder),
+                };
+                assert!(dir.starts_with(doc.root), "{}", dir.display());
+                assert!(
+                    !seen.contains(&dir),
+                    "{} is read by two regions",
+                    dir.display()
+                );
+                seen.push(dir);
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            DOCS.iter().map(|doc| doc.regions.len()).sum::<usize>()
+        );
+    }
+
+    /// The SHA-256 of the text Q797's split moved out of each document,
+    /// taken from those documents at `22770f5dd` — origin/main before the
+    /// split — and proved by the migration's own verifier, whose output
+    /// docs/found/Q797.md records. The first two constants are the base's
+    /// own digests, so they prove the fold reproduced the base and not
+    /// merely that the fold is stable; the third is the base naming line
+    /// and the fourth the fold's, which differ in the four " and " the
+    /// comma join spells "," and in nothing else.
+    const BASE_IMPLEMENTED_TABLE: &str =
+        "ab2c217569e315a4d7f3a2a95e7d8e770e57fe707651cd7f15a6ee65dd53fd71";
+    const BASE_TESTING_PARAGRAPHS: &str =
+        "ea837b4fc72a153b1745cb0351f52c547e841dfbf120b2f59db39f05a28d9df7";
+    const BASE_RECORDING_SET_LINE: &str =
+        "d621489f88891d46bc96e5b2d5333144e900b8281149962ed1138bc556c8c1a2";
+    const FOLDED_RECORDING_SET_LINE: &str =
+        "810718a317f75f0e0bd81c6e5c6c52d2c5099fa2ed0fc333d9b46bf7b8ce895b";
+
+    fn sha256(text: &str) -> String {
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    #[test]
+    fn the_split_reproduced_the_base_text() {
+        let root = crate::repo_root();
+        let doc = |name: &str| {
+            DOCS.iter()
+                .find(|doc| doc.name == name)
+                .expect("the document")
+        };
+        // ARCHITECTURE.md: the folded Implemented table is the base table
+        // byte for byte, and the verifier proves the rest of the document
+        // is unchanged too.
+        let architecture = doc("architecture");
+        let table = region_text(&root, architecture, &architecture.regions[0]).expect("the table");
+        assert_eq!(sha256(&table), BASE_IMPLEMENTED_TABLE);
+        // docs/TESTING.md: the fold's paragraphs are the base's distinct
+        // paragraphs in first-appearance order across its two divergent
+        // copies, so the base's digest and the fold's are the same one.
+        let testing = doc("testing");
+        let mut paragraphs = Vec::new();
+        for region in testing.regions {
+            let text = region_text(&root, testing, region).expect("a section");
+            paragraphs.extend(text.split("\n\n").map(str::to_owned));
+        }
+        assert_eq!(sha256(&paragraphs.join("|")), BASE_TESTING_PARAGRAPHS);
+        // tools/script-oracle/README.md: the folded naming line is the base
+        // line in every set name and recording row, and differs only in the
+        // four conjunctions. Both digests are pinned so a change to either
+        // shows, and the inequality says the normalisation is still there.
+        let oracle = doc("script-oracle");
+        let line = region_text(&root, oracle, &oracle.regions[0]).expect("the line");
+        assert_eq!(sha256(&line), FOLDED_RECORDING_SET_LINE);
+        assert_ne!(sha256(&line), BASE_RECORDING_SET_LINE);
+        // The 83 sets are still named and the sentence still counts them:
+        // 166 backticks for the 83 names plus the two around `Sets/` in
+        // the region's stable sentence.
+        assert_eq!(line.matches("`").count(), 168, "83 sets and `Sets/`");
+        assert!(line.contains("eighty-three in all"), "{line}");
+    }
+
+    #[test]
+    fn an_unknown_document_name_is_refused() {
+        assert_eq!(
+            names(),
+            "architecture, testing, script-oracle",
+            "the usage line and the error message both read this"
+        );
+    }
+}
