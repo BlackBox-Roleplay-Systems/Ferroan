@@ -746,17 +746,25 @@ fn nini_get_bool(text: &str) -> Result<bool, String> {
     }
 }
 
-/// The integer text the .NET parses take: trimmed of the six ASCII
-/// whitespaces — space, tab, LF, CR, FF and VT, and nothing else, as the
-/// probe rounds measured with the NBSP, EN QUAD, U+3000 and U+2028 wrappers
-/// refusing — an optional sign, and ASCII digits only: `int.Parse("1_000")`
-/// is the recorded refusal, so no digit separators. The digits come back as
-/// text because a value past `i128` still answers the target type's overflow
-/// text, which the caller knows.
+/// The integer text the .NET parses take, by the rule the probe rounds
+/// measured on the pinned runtime: the leading six ASCII whitespaces —
+/// space, tab, LF, CR, FF and VT, and nothing else, the NBSP, EN QUAD,
+/// U+3000 and U+2028 wrappers refusing — then the trailing NULs, then the
+/// trailing whitespaces again, with no loop: `"5\0"`, `"0\0\0"` and `"5 \0"`
+/// parse while `"5\0 "`, `"5\0\t"` and a leading NUL throw (Q33d round 8's
+/// probe, and this round's over `Convert.ToUInt32`, the pin's deserializer —
+/// which decodes `&#0;` into the member text — and Nini's `GetInt`). An
+/// optional sign follows, and ASCII digits only: `int.Parse("1_000")` is the
+/// recorded refusal, so no digit separators. The digits come back as text
+/// because a value past `i128` still answers the target type's overflow text,
+/// which the caller knows.
 fn dotnet_int_digits(text: &str) -> Result<(bool, &str), String> {
     let malformed = || format!("The input string '{text}' was not in a correct format.");
-    let trimmed =
-        text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0c}' | '\u{0b}'));
+    let whitespace = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0c}' | '\u{0b}');
+    let trimmed = text
+        .trim_start_matches(whitespace)
+        .trim_end_matches('\0')
+        .trim_end_matches(whitespace);
     if trimmed.is_empty() {
         return Err(malformed());
     }
@@ -1665,6 +1673,59 @@ mod tests {
                 "Alias value not found: \u{a0}true\u{a0}. Add it to the Alias property.".to_owned()
             )
         );
+    }
+
+    /// The trailing-NUL half of the integer rule, which the first port
+    /// dropped: the strip is the leading six whitespaces, then the trailing
+    /// NULs, then the trailing whitespaces again, with no loop — Q33d round
+    /// 8's probe over the stored-cell reads, and this round's over the
+    /// request and config paths: the pin's deserializer decodes `&#0;` into
+    /// the member text, `Convert.ToUInt32("21\0")` answers 21,
+    /// `Convert.ToInt32("-5\0")` answers -5, and Nini's `GetInt` takes the
+    /// same spellings in memory while refusing `"5\0 "` and a leading NUL
+    /// with the runtime's own text inside.
+    #[test]
+    fn the_integer_parses_take_the_trailing_nul_the_probes_recorded() {
+        // The accepts, through both readers the rule serves.
+        assert_eq!(
+            convert_to_u32(&Value::String("21\u{0}".to_owned())).unwrap_or_else(|e| panic!("{e}")),
+            21
+        );
+        assert_eq!(
+            convert_to_u32(&Value::String("5 \u{0}".to_owned())).unwrap_or_else(|e| panic!("{e}")),
+            5
+        );
+        assert_eq!(
+            convert_to_i32(&Value::String("-5\u{0}".to_owned())).unwrap_or_else(|e| panic!("{e}")),
+            -5
+        );
+        assert_eq!(nini_get_int("21\u{0}").unwrap_or_else(|e| panic!("{e}")), 21);
+        assert_eq!(nini_get_int("0\u{0}\u{0}\u{0}").unwrap_or_else(|e| panic!("{e}")), 0);
+        assert_eq!(nini_get_int("5 \u{0}").unwrap_or_else(|e| panic!("{e}")), 5);
+        assert_eq!(nini_get_int("-5\u{0}").unwrap_or_else(|e| panic!("{e}")), -5);
+        // The refusals keep the probe's order: a NUL after trailing
+        // whitespace or a tab is not stripped, a leading NUL is not
+        // stripped, and the Unicode wrappers still refuse.
+        assert_eq!(
+            convert_to_u32(&Value::String("5\u{0} ".to_owned())),
+            Err("The input string '5\u{0} ' was not in a correct format.".to_owned())
+        );
+        assert_eq!(
+            nini_get_int("5\u{0}\t"),
+            Err("The input string '5\u{0}\t' was not in a correct format.".to_owned())
+        );
+        assert_eq!(
+            nini_get_int("\u{0}21"),
+            Err("The input string '\u{0}21' was not in a correct format.".to_owned())
+        );
+        assert_eq!(
+            nini_get_int("\u{a0}5\u{a0}"),
+            Err("The input string '\u{a0}5\u{a0}' was not in a correct format.".to_owned())
+        );
+        // The six-whitespace and sign faces keep their recorded answers
+        // through the new strip order.
+        assert_eq!(nini_get_int(" 5 ").unwrap_or_else(|e| panic!("{e}")), 5);
+        assert_eq!(nini_get_int("-1").unwrap_or_else(|e| panic!("{e}")), -1);
     }
 
     /// The `UUID` constructor: every shape the probe rounds settled.
