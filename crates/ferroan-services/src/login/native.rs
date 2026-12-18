@@ -95,9 +95,14 @@ use crate::inventory::FolderBase;
 
 use super::failed::FailedLoginResponse;
 use super::god_kill::{self, Outcome};
+use super::launch::{
+    self, AgentCircuit, AttemptBudget, WireAppearance, make_agent, random_circuit_code,
+    set_service_urls,
+};
 use super::response::Vector3;
 use super::service::LoginRequest;
 use super::startup::{DEFAULT_MAX_AGENT_GROUPS, Startup};
+use crate::avatar::AvatarAppearance;
 
 /// `TeleportFlags.ViaHome` (`Constants.cs` 119): the home branch's flag
 /// (730).
@@ -281,6 +286,40 @@ pub trait LoginStores: Send + Sync {
         y: i32,
         max_count: i32,
     ) -> super::service::LoginFuture<'_, Result<Option<Vec<RegionRow>>, Failure>>;
+
+    /// `IAvatarService.GetAppearance(account.PrincipalID)` (635,
+    /// `IAvatarService.cs` 274–460 over the stored rows). `None` is the
+    /// pin's null answer — the failed fetch `ToAvatarAppearance` answers on
+    /// any exception — which `MakeAgent` (1072–1073) answers with a fresh
+    /// default appearance. The pin's null-service guard at 633 has no
+    /// counterpart: the seam always holds the avatar service, the convention
+    /// `docs/found/Q36c.md` records for the other null guards.
+    fn avatar_appearance(
+        &self,
+        principal: Uuid,
+    ) -> super::service::LoginFuture<'_, Result<Option<AvatarAppearance>, Failure>>;
+
+    /// `IUserAccountService.StoreUserAccount(account)` (1148), the write-back
+    /// `SetServiceURLs` makes when any account URL is new or changed
+    /// (1119, 1131, 1142, 1147). The pin stores the account object it holds;
+    /// the seam names the account and carries the merged URLs, and the mount
+    /// reads the account back, replaces its `ServiceURLs` and stores it. The
+    /// answer is the pin's bool; a refusal throws into the catch at
+    /// 691–696 like the pin's `StoreUserAccount` exception does.
+    fn store_user_account(
+        &self,
+        account: &AccountRow,
+        service_urls: &[(String, String)],
+    ) -> super::service::LoginFuture<'_, Result<bool, Failure>>;
+
+    /// `IGridUserService.LoggedIn(PrincipalIDstr)` (654,
+    /// `GridUserService.cs` 233–255): marks the record online with the login
+    /// timestamp and answers the updated info. The timestamp is wall clock;
+    /// the recordings fold it the way they fold the session id at 367.
+    fn grid_user_logged_in(
+        &self,
+        principal: &str,
+    ) -> super::service::LoginFuture<'_, Result<GridUserInfoRow, Failure>>;
 }
 
 /// `UserAccount`, the members the admission and the continuation read.
@@ -298,6 +337,14 @@ pub struct AccountRow {
     pub first_name: String,
     /// `LastName`, as above.
     pub last_name: String,
+    /// `ServiceURLs` (`SetServiceURLs` 1099–1112): the account's stored
+    /// service URLs as the row store reads the column, space-separated
+    /// `UrlEncode(key)=UrlEncode(value)` pairs (`UserAccountService.cs`
+    /// 231–249). `None` is the pin's null answer, which returns before the
+    /// `SRV_` branch and leaves the circuit empty; the pin's loader always
+    /// builds the dictionary (231, 248), so the `None` arm has no production
+    /// counterpart and `docs/found/Q36d.md` records it.
+    pub service_urls: Option<Vec<(String, String)>>,
 }
 
 impl AccountRow {
@@ -414,7 +461,8 @@ pub struct Decision {
     pub flags: u32,
 }
 
-/// What a passed admission hands the continuation (P1.13c and P1.13d).
+/// What a passed admission hands the continuation (P1.13c and P1.13d): the
+/// settled state plus the circuit the launch built.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Admitted {
     /// `session = UUID.Random()` (367).
@@ -442,12 +490,45 @@ pub struct Admitted {
     /// `destinationIsLocal` (625): the gatekeeper is null at this pin, so
     /// this is always `true` until P1.14 lands a gatekeeper.
     pub destination_is_local: bool,
+    /// The circuit the launch built (642–643's `aCircuit`, 1061–1094), which
+    /// the reply carries (673–678; P1.13f). `decision`'s destination and
+    /// `where_` are the landed ones (644, 1006–1007): a fallback region that
+    /// took the agent replaced them.
+    pub circuit: AgentCircuit,
+}
+
+/// What the admission's `LaunchAgentAtGrid` port answers: the pin's
+/// `aCircuit` or null, with its three `out`s — `where`, `reason` and `dest` —
+/// as one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Launch {
+    /// The circuit the launch succeeded with (1055–1056), the region it
+    /// landed on (1054: the destination, or the fallback that answered) and
+    /// `where` — `"safe"` when a fallback region took the agent (1006). The
+    /// circuit is boxed for the same reason [`Admission::Admitted`] boxes
+    /// its payload: it dwarfs a refusal, which would otherwise size every
+    /// failed launch the same as a landed one.
+    Landed {
+        /// The built circuit (991–992).
+        circuit: Box<AgentCircuit>,
+        /// The landed region (644's `dest`).
+        destination: RegionRow,
+        /// The launch's `where` (968, 1006).
+        where_: String,
+    },
+    /// The launch-failure path's reason (645–651): the text
+    /// `LLFailedLoginResponse("key", reason, "false")` carries.
+    Refused {
+        /// The last attempt's reason (970's empty text when nothing ran).
+        reason: String,
+    },
 }
 
 /// What [`LLLoginService::admit`] answers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Admission {
-    /// One of the pin's failed replies (376–522).
+    /// One of the pin's failed replies (376–522), including the launch
+    /// failure path's (645–651).
     Refused(FailedLoginResponse),
     /// The admission passed; the reply is the continuation's. Boxed because
     /// `Admitted` carries the settled decision and dwarfs the two failures,
@@ -468,11 +549,17 @@ impl Admission {
     }
 }
 
-/// `LLLoginService`: the constructor's reads, the stores and the two senders.
+/// `LLLoginService`: the constructor's reads, the stores and the three
+/// senders.
 pub struct LLLoginService {
     startup: Startup,
     stores: Arc<dyn LoginStores>,
     http: Arc<dyn god_kill::GodKillSender>,
+    /// The launch client the continuation's `LaunchAgentDirectly` (1153–
+    /// 1162) speaks the `SimulationServiceConnector` wire through: the pin's
+    /// `m_RemoteSimulationService`, the `SimulationService` plugin (255–256),
+    /// which in Ferroan is the built-in wire client the caller hands in.
+    launch: Arc<dyn launch::LaunchSender>,
     /// `m_MinLoginLevel` (124), which `login level` and `login reset` change
     /// (1204–1215), `SetLevel` assigns (347) and the admission reads (450).
     min_login_level: Mutex<i32>,
@@ -490,14 +577,19 @@ impl std::fmt::Debug for LLLoginService {
 
 impl LLLoginService {
     /// The constructor's two halves: [`super::startup::open`]'s reads and the
-    /// stores and client the admission and the god-kill need. The pin builds
-    /// its client per download (180) and per send (`InstantMessageServiceConnector.cs`
-    /// 56); this one is the caller's and carries the two fixed deadlines per
-    /// request, so a grid that configures neither opens no connection.
+    /// stores and clients the admission, the god-kill and the launch need.
+    /// The pin builds its client per download (180) and per send
+    /// (`InstantMessageServiceConnector.cs` 56, `SimulationServiceConnector`'s
+    /// own `WebUtil.GetNewGlobalHttpClient` per request); these are the
+    /// caller's and carry the fixed deadlines per request, so a grid that
+    /// configures nothing opens no connection. One `reqwest::Client` can back
+    /// both senders: it implements [`god_kill::GodKillSender`] and
+    /// [`launch::LaunchSender`] alike.
     pub fn new(
         startup: Startup,
         stores: Arc<dyn LoginStores>,
         http: Arc<dyn god_kill::GodKillSender>,
+        launch: Arc<dyn launch::LaunchSender>,
     ) -> Self {
         let welcome_message = Mutex::new(startup.welcome_message.clone());
         let min_login_level = Mutex::new(startup.min_login_level);
@@ -505,6 +597,7 @@ impl LLLoginService {
             startup,
             stores,
             http,
+            launch,
             min_login_level,
             welcome_message,
         }
@@ -945,18 +1038,242 @@ impl LLLoginService {
             decision.flags |= TELEPORT_GODLIKE;
         }
 
-        Ok(Admission::Admitted(Box::new(Admitted {
+        // 629–654: Q36d's continuation — the avatar, the launch, the failure
+        // path and the login marker. The pin's try block runs to 689 and its
+        // catch at 691–696 wraps all of it, so every store read below answers
+        // a `Failure` and the `?`s throw into the same catch the admission's
+        // reads do.
+
+        // 632–636: the avatar. The pin's null-service guard at 633 has no
+        // counterpart (the convention [`LoginStores::inventory_configured`]
+        // records); the fetch's null answer is the failed fetch, which
+        // `MakeAgent` (1072–1073) answers with a fresh default appearance.
+        let avatar = self
+            .stores
+            .avatar_appearance(account.principal_id)
+            .await
+            .map_err(|_| ())?;
+        let avatar = avatar.as_ref().map(WireAppearance::from_stored);
+
+        // 641–643: the launch. The pin's `where`, `reason` and `dest` outs
+        // are [`Launch`]'s answer, and 644's `destination = dest` reads the
+        // landed row from it.
+        let launch = self
+            .launch_at_grid(
+                &account,
+                avatar.as_ref(),
+                session,
+                secure_session,
+                request,
+                &decision,
+            )
+            .await?;
+
+        match launch {
+            Launch::Refused { reason } => {
+                // 645–651: the launch-failure path. The pin's 647 logout is
+                // unconditional (unlike the exception path's `?.` at 694),
+                // and a refusal from it throws into the catch at 691–696
+                // like the pin's does.
+                self.stores.presence_logout(session).await.map_err(|_| ())?;
+                // 648: the pin's own line, with the launch's reason.
+                tracing::info!(
+                    "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: {2}",
+                    request.first,
+                    request.last,
+                    reason
+                );
+                // 649: the general constructor (89–94) with the launch's own
+                // reason text; `login = "false"` is the constructor's.
+                Ok(Admission::Refused(FailedLoginResponse::new("key", &reason)))
+            }
+            Launch::Landed {
+                circuit,
+                destination,
+                where_: landed_where,
+            } => {
+                // 644: destination = dest — the landed region, a fallback's
+                // when one took the agent, with 1006's "safe" beside it.
+                decision.destination = Some(destination);
+                decision.where_ = landed_where;
+                // 653–654: only now we can assume a login. The record the
+                // grid-user service answers is the updated one; its Login
+                // timestamp is wall clock and the recordings fold it the way
+                // they fold the session id at 367.
+                let principal_id = account.principal_id.to_string();
+                let grid_user = Some(
+                    self.stores
+                        .grid_user_logged_in(&principal_id)
+                        .await
+                        .map_err(|_| ())?,
+                );
+                // 656–689: the friends fetch and the reply are P1.13f's.
+                Ok(Admission::Admitted(Box::new(Admitted {
+                    session,
+                    secure_session,
+                    real_id: token.real_id,
+                    account,
+                    scope_id,
+                    grid_user,
+                    skeleton,
+                    home,
+                    decision,
+                    destination_is_local,
+                    circuit: *circuit,
+                })))
+            }
+        }
+    }
+
+    /// `LaunchAgentAtGrid` (964–1059): the local branch (977–1013) — the
+    /// whole of it at this pin, because the gatekeeper is always null (625)
+    /// and the user-agent branch (1015–1053) is P1.14b3's, recorded only.
+    ///
+    /// The pin picks its connector between the local simulation service
+    /// (982–983, the constructor's argument at 275) and the remote one
+    /// (984–985, the `SimulationService` plugin loaded at 255–256); Ferroan's
+    /// login client is the remote wire and is built in, so the selection
+    /// collapses into the one sender [`LLLoginService::new`] takes, and the
+    /// pin's null-connector answer (987–988) — a failed login with the empty
+    /// reason, before the circuit is built — has no counterpart while a
+    /// sender is always held. `docs/found/Q36d.md` records that departure and
+    /// the one the `UserAgentService` config leaves: a grid that configures
+    /// one gets the pin's indirect launch, which Ferroan answers with the
+    /// direct one until P1.14b3 lands.
+    ///
+    /// The relaunch loop (995–1012) is the pin's, with Ferroan's bound:
+    /// [`launch::LAUNCH_ATTEMPTS`] `LaunchAgentDirectly` attempts in total,
+    /// reported under `login.launch-attempts` when the grid's list runs past
+    /// it, where the pin walks uncapped.
+    async fn launch_at_grid(
+        &self,
+        account: &AccountRow,
+        avatar: Option<&WireAppearance>,
+        session: Uuid,
+        secure_session: Uuid,
+        request: &LoginRequest,
+        decision: &Decision,
+    ) -> Result<Launch, ()> {
+        // 968: where = currentWhere. 970: reason = string.Empty.
+        let mut where_ = decision.where_.clone();
+        let mut reason = String::new();
+        // 964–966's destination: 607–615 refused a null one before the
+        // launch runs, so the row is here; the arm keeps the pin's shape for
+        // an invariant it cannot break.
+        let Some(mut destination) = decision.destination.clone() else {
+            return Ok(Launch::Refused { reason });
+        };
+
+        // 990: circuitCode = (uint)Random.Shared.Next().
+        let circuit_code = random_circuit_code();
+        // 1091 + 1096–1151: SetServiceURLs runs inside the pin's MakeAgent;
+        // here the merge runs first, because its write-back (1147–1148) has
+        // to precede the launch sends either way.
+        let urls = set_service_urls(
+            account.service_urls.as_deref(),
+            &self.startup.login_keys,
+            &self.startup.gatekeeper_url,
+        );
+        if urls.write_back {
+            // 1147–1148: the grid operator overrode the defaults, so store
+            // the correct ones. A refusal from it throws into the catch at
+            // 691–696 like the pin's StoreUserAccount exception does.
+            self.stores
+                .store_user_account(account, &urls.account)
+                .await
+                .map_err(|_| ())?;
+        }
+        // 991–992: MakeAgent. The pin's `clientIP.Address.ToString()` is the
+        // request's address without its port.
+        let mut circuit = make_agent(
+            account,
+            avatar,
             session,
             secure_session,
-            real_id: token.real_id,
-            account,
-            scope_id,
-            grid_user,
-            skeleton,
-            home,
-            decision,
-            destination_is_local,
-        })))
+            circuit_code,
+            decision.position,
+            &request.client_ip.ip().to_string(),
+            &request.client_version,
+            &request.channel,
+            &request.mac,
+            &request.id0,
+            urls.circuit,
+        );
+
+        // 994: the primary attempt at the destination. The budget counts it:
+        // the bound is eight LaunchAgentDirectly attempts in total.
+        let mut budget = AttemptBudget::new();
+        budget.spend();
+        let attempt = launch::launch_agent_directly(
+            &*self.launch,
+            &destination,
+            &mut circuit,
+            decision.flags,
+        )
+        .await;
+        let mut success = attempt.success;
+        reason = attempt.reason;
+
+        // 995–1012: the fallback relaunches. 995's grid-service null guard
+        // has no counterpart: the seam always holds the grid service (the
+        // convention [`LoginStores::inventory_configured`] records).
+        if !success {
+            // 998: the grid's fallback list, walked from the ORIGINAL
+            // destination's world coordinates — the pin reads
+            // destination.RegionLocX/Y, and `destination` stays the original
+            // until a relaunch lands.
+            let fallbacks = self
+                .stores
+                .fallback_regions(
+                    account.scope_id,
+                    destination.region_loc_x,
+                    destination.region_loc_y,
+                )
+                .await
+                .map_err(|_| ())?;
+            // 999: a null list is nothing to walk.
+            if let Some(fallbacks) = fallbacks {
+                for region in fallbacks {
+                    // docs/limits/login.launch-attempts: the pin walks the
+                    // list uncapped; Ferroan stops at the bound and reports.
+                    if !budget.spend() {
+                        budget.report_stop();
+                        break;
+                    }
+                    // 1003: the relaunch carries ViaRegionID, at the same
+                    // circuit — a failed CreateAgent never rotated its
+                    // service session id (96–107), and the context is fresh
+                    // per attempt (1155).
+                    let attempt = launch::launch_agent_directly(
+                        &*self.launch,
+                        &region,
+                        &mut circuit,
+                        decision.flags | TELEPORT_VIA_REGION_ID,
+                    )
+                    .await;
+                    success = attempt.success;
+                    reason = attempt.reason;
+                    if success {
+                        // 1006–1008: the agent is safe, and the region that
+                        // took it is the destination.
+                        where_ = "safe".to_string();
+                        destination = region;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 1054–1058: dest = destination; the circuit, or null.
+        if success {
+            Ok(Launch::Landed {
+                circuit: Box::new(circuit),
+                destination,
+                where_,
+            })
+        } else {
+            Ok(Launch::Refused { reason })
+        }
     }
 
     /// `FindDestination` (701–898): the destination decision for one start
@@ -1605,6 +1922,9 @@ mod tests {
         DefaultRegions(Uuid),
         FallbackRegions(Uuid, i32, i32),
         OnlineRegions(Uuid, i32, i32, i32),
+        AvatarAppearance(Uuid),
+        StoreUserAccount(Uuid, Vec<(String, String)>),
+        GridUserLoggedIn(String),
     }
 
     /// One folder of the skeleton the gate lets through (539–546). The
@@ -1650,6 +1970,9 @@ mod tests {
         fallbacks: Result<Option<Vec<RegionRow>>, Failure>,
         online: Result<Option<Vec<RegionRow>>, Failure>,
         region_by_name: Result<Option<RegionRow>, Failure>,
+        avatar: Result<Option<AvatarAppearance>, Failure>,
+        store_account: Result<bool, Failure>,
+        logged_in: Result<GridUserInfoRow, Failure>,
     }
 
     impl Mock {
@@ -1662,6 +1985,7 @@ mod tests {
                     user_level: 0,
                     first_name: "Fixture".to_string(),
                     last_name: "Resident".to_string(),
+                    service_urls: None,
                 }),
                 token: Ok(AuthToken {
                     token: "00000000-0000-4000-8000-000000000002".to_string(),
@@ -1681,6 +2005,17 @@ mod tests {
                 fallbacks: Ok(Some(Vec::new())),
                 online: Ok(Some(Vec::new())),
                 region_by_name: Ok(None),
+                // 635's null answer: the pin's fixture installs no avatar
+                // service, so the circuit carries the fresh default.
+                avatar: Ok(None),
+                // 1148's answer; no case below writes URLs back.
+                store_account: Ok(true),
+                // 654's answer: the record marked online. The Login
+                // timestamp is wall clock and the recordings fold it.
+                logged_in: Ok(GridUserInfoRow {
+                    online: true,
+                    ..GridUserInfoRow::fabricated()
+                }),
             }
         }
 
@@ -1705,6 +2040,9 @@ mod tests {
                     Call::DefaultRegions(_) => "default_regions",
                     Call::FallbackRegions(_, _, _) => "fallback_regions",
                     Call::OnlineRegions(_, _, _, _) => "online_regions",
+                    Call::AvatarAppearance(_) => "avatar_appearance",
+                    Call::StoreUserAccount(_, _) => "store_user_account",
+                    Call::GridUserLoggedIn(_) => "grid_user_logged_in",
                 })
                 .collect()
         }
@@ -1882,6 +2220,209 @@ mod tests {
                 .push(Call::OnlineRegions(scope, x, y, max_count));
             Box::pin(std::future::ready(self.online.clone()))
         }
+
+        fn avatar_appearance(
+            &self,
+            principal: Uuid,
+        ) -> super::super::service::LoginFuture<'_, Result<Option<AvatarAppearance>, Failure>>
+        {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::AvatarAppearance(principal));
+            Box::pin(std::future::ready(self.avatar.clone()))
+        }
+
+        fn store_user_account(
+            &self,
+            account: &AccountRow,
+            service_urls: &[(String, String)],
+        ) -> super::super::service::LoginFuture<'_, Result<bool, Failure>> {
+            self.calls.lock().unwrap().push(Call::StoreUserAccount(
+                account.principal_id,
+                service_urls.to_vec(),
+            ));
+            Box::pin(std::future::ready(self.store_account))
+        }
+
+        fn grid_user_logged_in(
+            &self,
+            principal: &str,
+        ) -> super::super::service::LoginFuture<'_, Result<GridUserInfoRow, Failure>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(Call::GridUserLoggedIn(principal.to_string()));
+            Box::pin(std::future::ready(self.logged_in.clone()))
+        }
+    }
+
+    /// One launch send the recording answered, in the order the launch made
+    /// it: the method, the URL, whether the body went compressed, and the
+    /// body itself — the packed JSON the tests read `teleport_flags`, the
+    /// service URLs and the circuit's fields off. The body is the wire's
+    /// pre-compression text: the pin's gzip happens in `WebUtil` (618–628)
+    /// and the recording compares the uncompressed bytes, the way the flow
+    /// oracle's wire cases gunzip both sides.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct LaunchSend {
+        method: launch::LaunchMethod,
+        url: String,
+        gzip: bool,
+        body: Vec<u8>,
+    }
+
+    /// A launch transport that records the sends and answers programmed
+    /// bodies, the way the flow oracle's `SimStub` answers the pin's stub.
+    /// The defaults answer the access question and the create successfully —
+    /// a canonical member map the client reads `success` and `reason` from —
+    /// so an admission that reaches the launch lands; a case programs the
+    /// failure it wants. The bodies are the wire's own shapes, so the client
+    /// parses what the test programmed rather than a shortcut beside it.
+    #[derive(Default)]
+    struct RecordingLaunch(StdMutex<LaunchLog>);
+
+    struct LaunchLog {
+        sends: Vec<LaunchSend>,
+        query_access: Vec<u8>,
+        create_agent: Vec<u8>,
+        create_retry: Vec<u8>,
+        query_fails: bool,
+        create_fails: bool,
+        create_retry_fails: bool,
+        /// The body the first compressed post answers, once: the relaunch
+        /// loop's failure shape — the destination fails, the fallback lands —
+        /// needs the two compressed posts to answer differently.
+        first_create: Option<Vec<u8>>,
+        create_posts: usize,
+    }
+
+    impl Default for LaunchLog {
+        fn default() -> Self {
+            Self {
+                sends: Vec::new(),
+                // 360–361's read: the member map's success and reason.
+                query_access: b"{\"success\":true,\"reason\":\"\"}".to_vec(),
+                create_agent: b"{\"success\":true,\"reason\":\"\"}".to_vec(),
+                create_retry: b"{\"success\":true,\"reason\":\"\"}".to_vec(),
+                query_fails: false,
+                create_fails: false,
+                create_retry_fails: false,
+                first_create: None,
+                create_posts: 0,
+            }
+        }
+    }
+
+    impl RecordingLaunch {
+        /// The sends, in order.
+        fn sends(&self) -> Vec<LaunchSend> {
+            self.0.lock().unwrap().sends.clone()
+        }
+
+        /// The sends of one method, in order.
+        fn sends_of(&self, method: launch::LaunchMethod) -> Vec<LaunchSend> {
+            self.sends()
+                .into_iter()
+                .filter(|send| send.method == method)
+                .collect()
+        }
+
+        /// Program the access question's answer: a body, or a transport
+        /// failure the pin's error map takes.
+        fn answer_query(&self, body: &[u8]) {
+            self.0.lock().unwrap().query_access = body.to_vec();
+        }
+
+        fn fail_query(&self) {
+            self.0.lock().unwrap().query_fails = true;
+        }
+
+        /// Program the compressed create post's answer.
+        fn answer_create(&self, body: &[u8]) {
+            self.0.lock().unwrap().create_agent = body.to_vec();
+        }
+
+        /// Program the FIRST compressed post's answer alone; the later ones
+        /// take the default.
+        fn answer_first_create(&self, body: &[u8]) {
+            self.0.lock().unwrap().first_create = Some(body.to_vec());
+        }
+
+        fn fail_create(&self) {
+            self.0.lock().unwrap().create_fails = true;
+        }
+
+        /// Program the uncompressed retry's answer.
+        fn answer_create_retry(&self, body: &[u8]) {
+            self.0.lock().unwrap().create_retry = body.to_vec();
+        }
+
+        fn fail_create_retry(&self) {
+            self.0.lock().unwrap().create_retry_fails = true;
+        }
+    }
+
+    impl launch::LaunchSender for RecordingLaunch {
+        fn send<'a>(
+            &'a self,
+            method: launch::LaunchMethod,
+            url: &'a str,
+            body: &'a [u8],
+            gzip: bool,
+            _keepalive: bool,
+        ) -> super::super::service::LoginFuture<'a, Result<launch::LaunchReply, launch::LaunchError>>
+        {
+            let mut log = self.0.lock().unwrap();
+            log.sends.push(LaunchSend {
+                method,
+                url: url.to_string(),
+                gzip,
+                body: body.to_vec(),
+            });
+            let (fails, reply) = match (method, gzip) {
+                (launch::LaunchMethod::QueryAccess, _) => (log.query_fails, &log.query_access),
+                (launch::LaunchMethod::Post, true) => {
+                    let first = log.create_posts == 0;
+                    log.create_posts += 1;
+                    let body = match (&log.first_create, first) {
+                        (Some(first), true) => first,
+                        _ => &log.create_agent,
+                    };
+                    (log.create_fails, body)
+                }
+                (launch::LaunchMethod::Post, false) => (log.create_retry_fails, &log.create_retry),
+            };
+            let reply = if fails {
+                Err(launch::LaunchError::Transport)
+            } else {
+                Ok(launch::LaunchReply {
+                    body: reply.clone(),
+                })
+            };
+            Box::pin(std::future::ready(reply))
+        }
+    }
+
+    fn launch_recorder() -> Arc<RecordingLaunch> {
+        Arc::new(RecordingLaunch::default())
+    }
+
+    /// The `teleport_flags` member of one packed `CreateAgent` body (93):
+    /// the pin sends the flags as the decimal text.
+    fn packed_flags(body: &[u8]) -> u32 {
+        let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+        value["teleport_flags"].as_str().unwrap().parse().unwrap()
+    }
+
+    /// The count of one limit's refusals, so a test reads the delta its own
+    /// run made: the counter is process-wide and tests share the executable.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
     }
 
     fn startup() -> Startup {
@@ -1929,11 +2470,15 @@ mod tests {
     }
 
     fn service(stores: Arc<Mock>) -> LLLoginService {
-        service_with(stores, sender())
+        service_with(stores, sender(), launch_recorder())
     }
 
-    fn service_with(stores: Arc<Mock>, sender: Arc<RecordingSender>) -> LLLoginService {
-        LLLoginService::new(startup(), stores, sender)
+    fn service_with(
+        stores: Arc<Mock>,
+        sender: Arc<RecordingSender>,
+        launch: Arc<RecordingLaunch>,
+    ) -> LLLoginService {
+        LLLoginService::new(startup(), stores, sender, launch)
     }
 
     /// A transport that records what the admission posts and answers as
@@ -1971,6 +2516,9 @@ mod tests {
         // 442, 487, 498: the account, the authentication, the GridUser fetch.
         // 539, 553: the skeleton and the presence login. 763 short-circuits
         // the nil last region, and 765's default regions answer the decision.
+        // 635 and 654: the avatar fetch and the login marker, with the
+        // launch's two sends between them — the access question and the
+        // create — which the recording sender holds, not the store.
         assert_eq!(
             stores.names(),
             vec![
@@ -1979,9 +2527,543 @@ mod tests {
                 "grid_user_info",
                 "inventory_skeleton",
                 "presence_login_agent",
-                "default_regions"
+                "default_regions",
+                "avatar_appearance",
+                "grid_user_logged_in",
             ]
         );
+    }
+
+    /// The launch-failure path (645–651), mirroring the flow oracle's
+    /// `godlike-flag` case: the stub-shaped create answer — the member map
+    /// with success false and the empty reason the `SimStub` gives — is the
+    /// attempt's, the empty fallback list gives the loop nothing to walk,
+    /// and the login answers `LLFailedLoginResponse("key", reason, "false")`
+    /// after the logout, with the login marker never running.
+    #[tokio::test]
+    async fn the_launch_failure_answers_the_pins_failed_login() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.answer_create(b"{\"success\":false,\"reason\":\"\"}");
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new("key", ""))
+        );
+        // 995–998: the failure walks the grid's fallback list — empty here,
+        // so no relaunch ran — and 647 logs the agent out.
+        assert_eq!(
+            stores.names(),
+            vec![
+                "user_account",
+                "authenticate",
+                "grid_user_info",
+                "inventory_skeleton",
+                "presence_login_agent",
+                "default_regions",
+                "avatar_appearance",
+                "fallback_regions",
+                "presence_logout",
+            ]
+        );
+        // The question and the compressed create — and the retry never ran:
+        // only the bare `false` body earns it (139), and the member map
+        // answers the attempt as it stands (133–141).
+        assert_eq!(launch.sends_of(launch::LaunchMethod::QueryAccess).len(), 1);
+        let posts = launch.sends_of(launch::LaunchMethod::Post);
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].gzip);
+    }
+
+    /// 139–165: the bare `false` is the one answer that earns the
+    /// uncompressed retry, and the retry's own answer decides the attempt.
+    /// A member map reads like any success (152–158, with the compression
+    /// warning the pin logs); a bare `false` answers the fixed `error`
+    /// (162–165); a transport failure on the retry answers the caught text
+    /// [D74] keeps. The three share the first answer, so each runs its own
+    /// recorder.
+    ///
+    /// [D74]: ../../../docs/DECISIONS.md
+    #[tokio::test]
+    async fn the_bare_false_answer_walks_the_pins_retry() {
+        // The retry's member map answers the attempt (152–158): the landing
+        // is the primary destination's, at two posts — the compressed one
+        // and the uncompressed retry — and the fallback walk never runs.
+        let launch = launch_recorder();
+        launch.answer_first_create(b"false");
+        let stores = shared(Mock::new());
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let Admission::Admitted(..) = login.admit(&login_request()).await else {
+            panic!("the retry's member map answers the attempt");
+        };
+        let posts = launch.sends_of(launch::LaunchMethod::Post);
+        assert_eq!(
+            posts.len(),
+            2,
+            "the bare false earned one retry and no more (139–144)"
+        );
+        assert!(posts[0].gzip, "the first create post is compressed (132)");
+        assert!(
+            !posts[1].gzip,
+            "the retry is uncompressed (WebUtil 511–520)"
+        );
+        assert!(
+            !stores.names().contains(&"fallback_regions"),
+            "the retry's member success ends the launch (994)"
+        );
+
+        // The retry's bare `false` answers the fixed reason (162–165): the
+        // member map's canonical answer has no `Message`, so the ternary at
+        // 165 takes its other arm.
+        let launch = launch_recorder();
+        launch.answer_first_create(b"false");
+        launch.answer_create_retry(b"false");
+        let stores = shared(Mock::new());
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new("key", launch::CREATE_FALSE_REASON)),
+            "the retry's bare false is the answer 165 names"
+        );
+        assert_eq!(
+            launch.sends_of(launch::LaunchMethod::Post).len(),
+            2,
+            "the fixed reason comes from the retry, which ran once"
+        );
+
+        // The retry's transport failure answers the caught text: the pin's
+        // `ErrorResponseMap` carries no lowercase `success` (869–877), so
+        // the retry's member read throws into the catch (168–172) and the
+        // reason is the fixed transport text.
+        let launch = launch_recorder();
+        launch.answer_first_create(b"false");
+        launch.fail_create_retry();
+        let stores = shared(Mock::new());
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new(
+                "key",
+                launch::CREATE_CAUGHT_REASON
+            )),
+            "the retry's transport failure is the caught reason"
+        );
+    }
+
+    /// The relaunch loop (995–1012): the bare `false` earns the retry, the
+    /// retry's member failure sends the loop to the grid's fallback list,
+    /// the relaunch carries `ViaRegionID` (1003) at the same circuit, and
+    /// the landing answers `"safe"` (1006) with the fallback region as the
+    /// destination (1007, 1054, 644). The home branch's decision (730:
+    /// `ViaLogin | ViaHome`, no `ViaRegionID`) keeps the relaunch's flag
+    /// join observable.
+    #[tokio::test]
+    async fn the_fallback_relaunch_carries_via_region_id_and_lands_safe() {
+        let home = region(
+            Uuid::parse_str("00000000-0000-4000-8000-000000000050").unwrap(),
+            "Home Region",
+        );
+        let landed = region(
+            Uuid::parse_str("00000000-0000-4000-8000-000000000040").unwrap(),
+            "Fallback Region",
+        );
+        let stores = mock(|m| {
+            m.grid_user = Ok(Some(GridUserInfoRow {
+                online: false,
+                last_region: Uuid::nil(),
+                last_position: "128, 128, 30".into(),
+                last_look: "0, 0, 0".into(),
+                home_region: home.region_id,
+                home_position: "128, 128, 30".into(),
+                home_look: "0, 0, 0".into(),
+            }));
+            m.region = Ok(Some(home.clone()));
+            m.fallbacks = Ok(Some(vec![landed.clone()]));
+        });
+        let launch = launch_recorder();
+        // The destination's compressed post answers the bare `false`, the
+        // retry's member map answers the failure the loop walks away from,
+        // and the fallback's compressed create succeeds on the default body.
+        launch.answer_first_create(b"false");
+        launch.answer_create_retry(b"{\"success\":false,\"reason\":\"error\"}");
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let mut request = login_request();
+        request.start_location = "home".into();
+        let Admission::Admitted(admitted) = login.admit(&request).await else {
+            panic!("the relaunch lands: {:?}", login.admit(&request).await);
+        };
+        assert_eq!(admitted.decision.where_, "safe");
+        assert_eq!(admitted.decision.destination.as_ref(), Some(&landed));
+        // 653–654: the marker ran after the landing.
+        assert_eq!(stores.names().last(), Some(&"grid_user_logged_in"));
+        assert!(admitted.grid_user.as_ref().is_some_and(|row| row.online));
+        let sends = launch.sends();
+        assert_eq!(sends.len(), 5);
+        // The question went to the decision's home region first and the
+        // relaunch's to the fallback (312, 122).
+        assert!(
+            sends[0]
+                .url
+                .contains("00000000-0000-4000-8000-000000000050")
+        );
+        assert!(
+            sends[3]
+                .url
+                .contains("00000000-0000-4000-8000-000000000040")
+        );
+        // The flags: the home branch's 160 on the primary, the relaunch's
+        // `ViaRegionID` joined (1003).
+        assert_eq!(packed_flags(&sends[1].body), 160);
+        assert_eq!(packed_flags(&sends[4].body), 160 | TELEPORT_VIA_REGION_ID);
+    }
+
+    /// The question's failure is the attempt's (1159): the member map's
+    /// reason answers, and the create never runs.
+    #[tokio::test]
+    async fn the_query_access_failure_answers_its_reason_without_a_create() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.answer_query(b"{\"success\":false,\"reason\":\"no access\"}");
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new("key", "no access"))
+        );
+        assert_eq!(launch.sends().len(), 1);
+        assert_eq!(launch.sends()[0].method, launch::LaunchMethod::QueryAccess);
+        assert!(stores.names().contains(&"presence_logout"));
+    }
+
+    /// The transport failures: the pin's error map carries no `success`
+    /// member, so the question's read throws and the 304 initializer stands
+    /// (437–442); the create's read throws into the catch that answers
+    /// Ferroan's fixed text (168–172) — and neither earns the retry, which
+    /// belongs to the bare `false` answer alone (139).
+    #[tokio::test]
+    async fn the_transport_failures_answer_their_own_reasons() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.fail_query();
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new(
+                "key",
+                launch::QUERY_UNREADABLE_REASON
+            ))
+        );
+        // The failure stops the attempt: no create ran.
+        assert_eq!(launch.sends().len(), 1);
+
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        launch.fail_create();
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new(
+                "key",
+                launch::CREATE_CAUGHT_REASON
+            ))
+        );
+        // The question, then the one compressed post: the transport failure
+        // earns no retry.
+        let sends = launch.sends();
+        assert_eq!(sends.len(), 2);
+        assert!(sends[1].gzip);
+    }
+
+    /// The attempts bound (`docs/limits/login.launch-attempts`): the pin
+    /// walks the grid's fallback list uncapped; Ferroan stops at eight
+    /// `LaunchAgentDirectly` attempts in total, answers the last attempt's
+    /// reason the way the pin's exhausted loop does, and reports the stop.
+    #[tokio::test]
+    async fn the_attempt_bound_stops_the_fallback_walk_and_reports() {
+        let many: Vec<RegionRow> = (0..12)
+            .map(|index| {
+                region(
+                    Uuid::from_bytes([u8::try_from(index).unwrap_or_default() + 60; 16]),
+                    "Fallback Region",
+                )
+            })
+            .collect();
+        let stores = mock(|m| m.fallbacks = Ok(Some(many)));
+        let launch = launch_recorder();
+        launch.answer_create(b"{\"success\":false,\"reason\":\"no\"}");
+        let before = refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::LOGIN_LAUNCH_ATTEMPTS,
+        );
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::new("key", "no"))
+        );
+        // Eight attempts: one question and one compressed create each. The
+        // member map answers, so the bare-`false` retry never runs, and the
+        // walk stopped with four of the twelve regions untried.
+        assert_eq!(
+            launch.sends_of(launch::LaunchMethod::QueryAccess).len(),
+            launch::LAUNCH_ATTEMPTS
+        );
+        assert_eq!(
+            launch.sends_of(launch::LaunchMethod::Post).len(),
+            launch::LAUNCH_ATTEMPTS
+        );
+        let after = refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::LOGIN_LAUNCH_ATTEMPTS,
+        );
+        assert_eq!(after, before + 1);
+    }
+
+    /// `SetServiceURLs` (1096–1151): the stored URL overridden by the config
+    /// key, the write-back (1147–1148) with the merged account URLs, and the
+    /// circuit carrying the override in both pack forms (233–255). The
+    /// write-back precedes the launch sends in the code's order; the flow
+    /// comparison pins the order against the recording's call sequence.
+    #[tokio::test]
+    async fn the_service_urls_write_back_and_the_circuit_carries_the_override() {
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "UserAccountService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
+        config.set("LoginService", "SRV_GridURI", "http://new.example");
+        let startup = super::super::startup::reads(&config).unwrap();
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+                scope_id: Uuid::nil(),
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: Some(vec![(
+                    "GridURI".to_string(),
+                    "http://old.example".to_string(),
+                )]),
+            })
+        });
+        let launch = launch_recorder();
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch.clone());
+        let Admission::Admitted(admitted) = login.admit(&login_request()).await else {
+            panic!("the write-back does not refuse the login");
+        };
+        // 1147–1148: the account written back with the merged URL — the
+        // override in place, the gatekeeper not added (the config has none).
+        assert!(stores.calls().contains(&Call::StoreUserAccount(
+            stores.account.clone().unwrap().principal_id,
+            vec![("GridURI".to_string(), "http://new.example/".to_string())],
+        )));
+        // 1133 + 233–255: the circuit's pack carries the override, the old
+        // array form and the map form.
+        let create = launch
+            .sends_of(launch::LaunchMethod::Post)
+            .into_iter()
+            .next()
+            .expect("the create post");
+        let value: serde_json::Value = serde_json::from_slice(&create.body).unwrap();
+        assert_eq!(
+            value["serviceurls"]["GridURI"].as_str(),
+            Some("http://new.example/")
+        );
+        let urls = value["service_urls"].as_array().expect("the array form");
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0].as_str(), Some("GridURI"));
+        assert_eq!(urls[1].as_str(), Some("http://new.example/"));
+        // The circuit the admission carries holds the same pairs.
+        assert_eq!(
+            admitted.circuit.service_urls,
+            vec![("GridURI".to_string(), "http://new.example/".to_string())]
+        );
+    }
+
+    /// The fetched avatar reaches the circuit (635, 1070–1078): the pack
+    /// carries the record's serial and height, and the fetch ran with the
+    /// account's principal.
+    #[tokio::test]
+    async fn the_fetched_avatar_reaches_the_circuit() {
+        let avatar = AvatarAppearance {
+            serial: 42,
+            height: 1.85,
+            ..AvatarAppearance::default()
+        };
+        let stores = mock(|m| m.avatar = Ok(Some(avatar)));
+        let launch = launch_recorder();
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let Admission::Admitted(admitted) = login.admit(&login_request()).await else {
+            panic!("the avatar does not refuse the login");
+        };
+        assert_eq!(admitted.circuit.appearance.serial, 42);
+        assert_eq!(admitted.circuit.appearance.height, 1.85);
+        // 635: the fetch ran with the account's principal.
+        assert!(stores.calls().contains(&Call::AvatarAppearance(
+            stores.account.clone().unwrap().principal_id
+        )));
+    }
+
+    /// The circuit's request-side fields (991–992, 1083–1090) and the
+    /// question's body (314–335): the address without its port, the viewer
+    /// text the getter transforms, the two session ids, the agent, the
+    /// random caps path and circuit code, and the version keys over the
+    /// fresh context.
+    #[tokio::test]
+    async fn the_circuit_and_question_carry_the_pins_fields() {
+        let stores = shared(Mock::new());
+        let launch = launch_recorder();
+        let login = service_with(stores.clone(), sender(), launch.clone());
+        let Admission::Admitted(admitted) = login.admit(&login_request()).await else {
+            panic!("the admission passes");
+        };
+        let create = launch
+            .sends_of(launch::LaunchMethod::Post)
+            .into_iter()
+            .next()
+            .expect("the create post");
+        let value: serde_json::Value = serde_json::from_slice(&create.body).unwrap();
+        // 1086: clientIP.Address.ToString() — no port.
+        assert_eq!(value["client_ip"].as_str(), Some("192.0.2.10"));
+        // 216: the Viewer getter — the bare version takes the channel prefix.
+        assert_eq!(value["viewer"].as_str(), Some("Unknown Unknown"));
+        assert_eq!(value["channel"].as_str(), Some("Unknown"));
+        // 1083–1084, 1067: the session ids and the agent.
+        let session = admitted.session.to_string();
+        assert_eq!(value["session_id"].as_str(), Some(session.as_str()));
+        let secure_session = admitted.secure_session.to_string();
+        assert_eq!(
+            value["secure_session_id"].as_str(),
+            Some(secure_session.as_str())
+        );
+        let principal = admitted.account.principal_id.to_string();
+        assert_eq!(value["agent_id"].as_str(), Some(principal.as_str()));
+        // 1076: the caps path is a random UUID's text — fresh per login, so
+        // the test fixes its shape and not its value.
+        let caps = value["caps_path"].as_str().expect("the caps path");
+        assert!(Uuid::parse_str(caps).is_ok());
+        // 1079 + 990: the circuit code is the random draw under 2^31.
+        let code: u32 = value["circuit_code"].as_str().unwrap().parse().unwrap();
+        assert!(code < 0x8000_0000);
+        // The question: the version keys, the fresh context, the empty
+        // feature list and the null home URI (1157–1158).
+        let query = launch
+            .sends_of(launch::LaunchMethod::QueryAccess)
+            .into_iter()
+            .next()
+            .expect("the question");
+        let value: serde_json::Value = serde_json::from_slice(&query.body).unwrap();
+        assert_eq!(value["my_version"].as_str(), Some("SIMULATION/0.3"));
+        assert_eq!(
+            value["simulation_service_supported_min"].as_f64(),
+            Some(0.3)
+        );
+        assert_eq!(
+            value["simulation_service_supported_max"].as_f64(),
+            Some(0.8)
+        );
+        assert_eq!(value["simulation_service_accepted_min"].as_f64(), Some(0.3));
+        assert_eq!(value["simulation_service_accepted_max"].as_f64(), Some(0.8));
+        assert_eq!(value["viaTeleport"].as_bool(), Some(true));
+        assert_eq!(value["position"].as_str(), Some("<128, 128, 0>"));
+        assert_eq!(value["context"]["InboundVersion"].as_f64(), Some(0.8));
+        assert_eq!(value["context"]["OutboundVersion"].as_f64(), Some(0.8));
+        assert_eq!(value["context"]["WearablesCount"].as_i64(), Some(-1));
+        assert!(
+            value["features"]
+                .as_array()
+                .expect("the features")
+                .is_empty()
+        );
+        assert!(value.get("agent_home_uri").is_none());
+    }
+
+    /// The continuation's store reads take the pin's exception path (691–
+    /// 696) like the admission's do: the avatar fetch (635), the write-back
+    /// (1148) and the login marker (654) each throw into the catch, and the
+    /// catch's logout runs and `InternalError` answers.
+    #[tokio::test]
+    async fn the_continuation_store_failures_take_the_exception_path() {
+        // 635's fetch.
+        let stores = mock(|m| m.avatar = Err(Failure));
+        let login = service(stores.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::internal_error())
+        );
+        assert_eq!(
+            stores.names(),
+            vec![
+                "user_account",
+                "authenticate",
+                "grid_user_info",
+                "inventory_skeleton",
+                "presence_login_agent",
+                "default_regions",
+                "avatar_appearance",
+                "presence_logout",
+            ]
+        );
+
+        // 654's marker: the launch landed, and the marker's refusal is the
+        // exception.
+        let stores = mock(|m| m.logged_in = Err(Failure));
+        let login = service(stores.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::internal_error())
+        );
+        let names = stores.names();
+        assert_eq!(names[names.len() - 2], "grid_user_logged_in");
+        assert_eq!(names[names.len() - 1], "presence_logout");
+
+        // 1148's write-back: the config overrides a stored URL, and the
+        // store's refusal is the exception before any send runs.
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "UserAccountService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
+        config.set("LoginService", "SRV_GridURI", "http://new.example");
+        let startup = super::super::startup::reads(&config).unwrap();
+        let stores = mock(|m| {
+            m.store_account = Err(Failure);
+            m.account = Some(AccountRow {
+                principal_id: Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
+                scope_id: Uuid::nil(),
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: Some(vec![(
+                    "GridURI".to_string(),
+                    "http://old.example".to_string(),
+                )]),
+            })
+        });
+        let launch = launch_recorder();
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::internal_error())
+        );
+        // The write-back ran and was refused; the launch never ran.
+        assert!(stores.calls().contains(&Call::StoreUserAccount(
+            stores.account.clone().unwrap().principal_id,
+            vec![("GridURI".to_string(), "http://new.example/".to_string())],
+        )));
+        assert!(launch.sends().is_empty());
     }
 
     /// A subscriber that keeps every line at INFO and above, so the admission's
@@ -2081,10 +3163,11 @@ mod tests {
             ..login_request()
         };
         let _ = login.admit(&marked).await;
-        // The first admission ends at the default regions (765), so the
-        // second one's authentication is the eighth recorded call.
-        let Call::Authenticate { passwd, .. } = &stores.calls()[7] else {
-            panic!("the eighth call is the second authentication");
+        // The first admission ends at the login marker (654), after the
+        // default regions (765) and the avatar fetch (635), so the second
+        // one's authentication is the tenth recorded call.
+        let Call::Authenticate { passwd, .. } = &stores.calls()[9] else {
+            panic!("the tenth call is the second authentication");
         };
         assert_eq!(passwd, "$1$abc");
     }
@@ -2144,6 +3227,7 @@ mod tests {
                 user_level: 0,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
         let mut config = Config::default();
@@ -2156,7 +3240,7 @@ mod tests {
         config.set("LoginService", "MinLoginLevel", "100");
         let mut startup = super::super::startup::reads(&config).unwrap();
         startup.min_login_level = 100;
-        let login = LLLoginService::new(startup, stores.clone(), sender());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
@@ -2174,6 +3258,7 @@ mod tests {
                 user_level: 200,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
         let login = service(stores.clone());
@@ -2196,6 +3281,7 @@ mod tests {
                 user_level: 0,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
         let mut request = login_request();
@@ -2220,6 +3306,7 @@ mod tests {
                 user_level: 0,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
         let mut request = login_request();
@@ -2237,6 +3324,7 @@ mod tests {
                 user_level: 0,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
         request.scope_id = scope;
@@ -2262,7 +3350,7 @@ mod tests {
             .unwrap()
             .allowed_clients;
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup, stores.clone(), sender());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
         // 381–385: a version with a space in it is the name on its own.
         let mut request = login_request();
         request.client_version = "firestorm 7.2.0".into();
@@ -2284,6 +3372,7 @@ mod tests {
             super::super::startup::reads(&config).unwrap(),
             stores.clone(),
             sender(),
+            launch_recorder(),
         );
         let mut request = login_request();
         request.client_version = "7.2.0".into();
@@ -2314,7 +3403,7 @@ mod tests {
         startup.denied_macs = "aa:bb:cc".into();
         startup.denied_id0s = "zz".into();
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup, stores.clone(), sender());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
         let mut request = login_request();
         request.mac = "a:bb".into();
         let admission = login.admit(&request).await;
@@ -2337,6 +3426,7 @@ mod tests {
             },
             stores.clone(),
             sender(),
+            launch_recorder(),
         );
         let admission = login.admit(&request).await;
         assert_eq!(
@@ -2370,10 +3460,11 @@ mod tests {
         };
         assert!(admitted.grid_user.is_some());
         // 502–509: the presence read, then the clear. No god-kill and no
-        // refusal. 539 onward is the continuation the Q36b boundary stopped
-        // at: the skeleton, the presence login, the record's last region
-        // (763, which the fixture's grid service does not know), and the
-        // default regions (765) that answer the decision.
+        // refusal. 539, 553: the skeleton and the presence login. 763 is the
+        // record's last region (which the fixture's grid service does not
+        // know), and the default regions (765) answer the decision. 635 and
+        // 654: the avatar fetch and the login marker, which the launch sits
+        // between.
         assert_eq!(
             stores.names(),
             vec![
@@ -2385,7 +3476,9 @@ mod tests {
                 "inventory_skeleton",
                 "presence_login_agent",
                 "region_by_uuid",
-                "default_regions"
+                "default_regions",
+                "avatar_appearance",
+                "grid_user_logged_in",
             ]
         );
         assert_eq!(
@@ -2472,7 +3565,7 @@ mod tests {
             }));
         });
         let sender = sender();
-        let login = service_with(stores.clone(), sender.clone());
+        let login = service_with(stores.clone(), sender.clone(), launch_recorder());
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
@@ -2637,7 +3730,8 @@ mod tests {
         let stores = shared(Mock::new());
         let mut startup = startup();
         assert!(!startup.allow_remote_set_login_level);
-        let login = LLLoginService::new(startup.clone(), stores.clone(), sender());
+        let login =
+            LLLoginService::new(startup.clone(), stores.clone(), sender(), launch_recorder());
         let reply = login.set_level("F", "L", "p", 5).await;
         assert_eq!(
             reply,
@@ -2656,9 +3750,10 @@ mod tests {
                 user_level: 200,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
-        let login = LLLoginService::new(startup, stores.clone(), sender());
+        let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder());
         let reply = login.set_level("F", "L", "p", 5).await;
         // 350: the bool `true`, against 307's string `"false"`.
         assert_eq!(
@@ -2670,7 +3765,7 @@ mod tests {
     #[tokio::test]
     async fn the_console_commands_write_the_pins_own_lines() {
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup(), stores, sender());
+        let login = LLLoginService::new(startup(), stores, sender(), launch_recorder());
         assert_eq!(
             login.command(&["login", "level", "50"]),
             CommandOutcome {
@@ -2754,11 +3849,12 @@ mod tests {
                 user_level: 200,
                 first_name: "Fixture".to_string(),
                 last_name: "Resident".to_string(),
+                service_urls: None,
             })
         });
         let mut config = startup();
         config.allow_remote_set_login_level = true;
-        let login = LLLoginService::new(config, stores, sender());
+        let login = LLLoginService::new(config, stores, sender(), launch_recorder());
 
         poison(&login.min_login_level);
         poison(&login.welcome_message);

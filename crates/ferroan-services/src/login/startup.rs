@@ -236,6 +236,14 @@ pub struct Startup {
     pub allow_duplicate_presences: bool,
     /// `[Messaging] MessageKey` (233–235), the god-kill's message key.
     pub message_key: String,
+    /// The `[LoginService]` section's keys in load order, with their values:
+    /// the snapshot [`super::launch::set_service_urls`] reads where the pin
+    /// calls `m_LoginServerConfig.GetKeys()` per login (1115). The loaded
+    /// config is immutable after it and no console command writes the
+    /// section, so the snapshot and the pin's read enumerate the same keys
+    /// in the same order. Not printed by the `Debug` impl: the section
+    /// carries `WelcomeMessage` (191), operator text the dump keeps out.
+    pub login_keys: Vec<(String, String)>,
 }
 
 impl std::fmt::Debug for Startup {
@@ -391,6 +399,11 @@ fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
         max_agent_groups: DEFAULT_MAX_AGENT_GROUPS,
         allow_duplicate_presences: false,
         message_key: String::new(),
+        // 1115's read, taken once: the section's keys in load order.
+        login_keys: config
+            .keys(section)
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect(),
     };
 
     // 142–172: the four access-control texts, each bounded on its own.

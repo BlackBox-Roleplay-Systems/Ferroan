@@ -1,27 +1,26 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q36b: `LLLoginService`'s constructor, its admission, its `SetLevel` and
-//! its three console commands, against the flow recordings.
+//! Q36b–Q36d: `LLLoginService`'s constructor, its admission through the
+//! launch, its `SetLevel` and its three console commands, against the flow
+//! recordings.
 //!
 //! Every comparison here is against a file `cargo xtask login flow generate`
 //! wrote by constructing the pin's real `LLLoginService` at
 //! OpenSim-NGC/OpenSim-Tranquillity @
-//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with six `DispatchProxy`
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with seven `DispatchProxy`
 //! recorders over its protected fields (`fixtures/login/flow`); none is
 //! against a Ferroan round trip. The recordings carry the pin's outputs
 //! *and* the inputs its stubs were configured with, so each case below
 //! feeds Ferroan the same inputs and compares only its outputs.
 //!
-//! The row's admission stops at `LLLoginService.cs` 522, where the pin's
-//! does not: the inventory gate (524–533), the skeleton fetch (539–546) and
-//! the presence `LoginAgent` (548–562) are P1.13c's. The recording runs
-//! past that line, so a case whose recorded sequence reaches
-//! `IInventoryService` is one the pin answered *after* 522 — Ferroan
-//! answers [`Admitted`] there and its call sequence is compared against
-//! the recording's prefix. That is the boundary the row names, checked
-//! rather than assumed: the prefix ends at the last call the row ports,
-//! and no case is compared against a shorter one.
+//! Q36d moved the boundary from the `Godlike` join at 628 to the launch's
+//! answer at 654, so every case the admission answers is compared against
+//! the recording's whole call sequence and reply. The one case whose reply
+//! no static name carries — `godlike-flag`, whose launch fails at
+//! `CreateAgent` — is compared in its own test, its `ISimulationService`
+//! lines rendered by [`LaunchRecorder`] from the wire bodies the real
+//! parsing read.
 //!
 //! The god-kill is the one send the recording captures from the wire, so
 //! `god-kill-request.xml` is the pin's own body and is compared member by
@@ -37,12 +36,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
+use ferroan_services::avatar::AvatarAppearance;
 use ferroan_services::inventory::FolderBase;
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
-    GodKillSender, GridUserInfoRow, LLLoginService, LoginFuture, LoginRequest, LoginStores,
-    RegionRow, Session, TELEPORT_GODLIKE, TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill,
-    god_kill_body, god_kill_fields, startup,
+    GodKillSender, GridUserInfoRow, LLLoginService, LaunchError, LaunchMethod, LaunchReply,
+    LaunchSender, LoginFuture, LoginRequest, LoginStores, RegionRow, Session, TELEPORT_GODLIKE,
+    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill, god_kill_body, god_kill_fields, startup,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -196,6 +196,14 @@ impl Store {
                 user_level: account["level"].as_i64().unwrap_or_default() as i32,
                 first_name: first,
                 last_name: last,
+                // The recording's account stubs carry no `ServiceURLs`, and
+                // no case configures an `SRV_` key the merge would write
+                // back, so `StoreUserAccount` never runs here. The account
+                // service's own loader always builds the dictionary
+                // (`UserAccountService.cs` 231, 248), so the pin's null arm
+                // has no production counterpart either; `docs/found/Q36d.md`
+                // names the departure.
+                service_urls: None,
             }),
             refuses,
             token: AuthToken {
@@ -477,6 +485,76 @@ impl LoginStores for Store {
         ));
         Box::pin(std::future::ready(Ok(self.regions.online.clone())))
     }
+
+    fn avatar_appearance(
+        &self,
+        _principal: Uuid,
+    ) -> LoginFuture<'_, Result<Option<AvatarAppearance>, Failure>> {
+        // No recorded case installs an avatar service, so the pin's null
+        // guard at 633 skips the fetch everywhere and no case carries an
+        // `IAvatarService.GetAppearance` line. The harness answers the
+        // guard's shape — no call, and the pin's null fetch, which
+        // `MakeAgent` (1072–1073) turns into the default appearance. The
+        // launch recording's cases will carry their stored rows through
+        // `stubs.avatar` once the oracle's avatar stub lands.
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    fn store_user_account(
+        &self,
+        account: &AccountRow,
+        _service_urls: &[(String, String)],
+    ) -> LoginFuture<'_, Result<bool, Failure>> {
+        // 1148's write-back, rendered the way the recording renders a
+        // `UserAccount` (`FlowOracle.cs`'s `Render`): the pin stores the
+        // account object it holds, merged URLs included. No recorded case
+        // reaches it — the merge writes back only when an account URL is
+        // new or changed, and no case configures an `SRV_` key.
+        self.note(format!(
+            "IUserAccountService.StoreUserAccount(UserAccount{{principal={}, scope={}, level={}, first={}, last={}}})",
+            account.principal_id,
+            account.scope_id,
+            account.user_level,
+            json_string(&account.first_name),
+            json_string(&account.last_name),
+        ));
+        Box::pin(std::future::ready(Ok(true)))
+    }
+
+    fn grid_user_logged_in(
+        &self,
+        principal: &str,
+    ) -> LoginFuture<'_, Result<GridUserInfoRow, Failure>> {
+        // 654's call: the login marker, rendered beside the record
+        // lookup's line. No recorded case reaches it — the only launch the
+        // admission recording runs fails at `CreateAgent` — so the answer
+        // is the configured record, and the rendering is the convention
+        // the oracle's grid-user stub will carry when a success case lands.
+        self.note(format!("IGridUserService.LoggedIn(\"{principal}\")"));
+        Box::pin(std::future::ready(Ok(self
+            .grid_user
+            .clone()
+            .unwrap_or_else(GridUserInfoRow::fabricated))))
+    }
+}
+
+impl Store {
+    /// The row one of the grid's lists holds, keyed by its id: the launch
+    /// lines' `GridRegion` rendering reads the region name back, and a
+    /// fallback row is not in `by_uuid`.
+    fn region_by_id(&self, region_id: Uuid) -> Option<RegionRow> {
+        if let Some(row) = self.regions.by_uuid.get(&region_id) {
+            return Some(row.clone());
+        }
+        self.regions
+            .defaults
+            .iter()
+            .flatten()
+            .chain(self.regions.fallback.iter().flatten())
+            .chain(self.regions.online.iter().flatten())
+            .find(|row| row.region_id == region_id)
+            .cloned()
+    }
 }
 
 /// The spelling the recording gives a session `UUID.Random()` made (367): a
@@ -487,6 +565,31 @@ fn session_spelling(session: Uuid) -> String {
     } else {
         format!("session=<not-v4>{session}")
     }
+}
+
+/// A string the way the recording's `Render` quotes one
+/// (`FlowOracle.cs`'s `JsonString`): backslash, quote, the three short
+/// escapes, and every other control, DEL and non-ASCII character as a
+/// lowercase `\uXXXX`. The launch lines' region names and URIs go through
+/// it, so a name carrying an escape renders the same on both sides.
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if c < ' ' || c as u32 >= 0x7F => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The sender the god-kill is recorded through. The pin's real send is a
@@ -521,6 +624,231 @@ impl GodKillSender for Sender {
     }
 }
 
+// The launch: the recording's `ISimulationService` lines, answered through
+// Ferroan's wire seam.
+
+/// One send, structured, beside the line it renders: the wire shape the
+/// godlike test asserts — the gzip and keep-alive flags each of the pin's
+/// two call sites carries (326's uncompressed, keep-alive access question
+/// and 132's compressed create).
+#[derive(Clone)]
+struct LaunchSend {
+    method: LaunchMethod,
+    url: String,
+    gzip: bool,
+    keepalive: bool,
+    body: Vec<u8>,
+}
+
+/// The launch seam's stand-in for a recorded case. The pin's `SimStub`
+/// (`FlowOracle.cs`) implements `ISimulationService` and records its
+/// signature lines; Ferroan's seam is the wire, so this answers the same
+/// observables — the access answer and the create answer, each carrying the
+/// stub's empty reason — through JSON bodies the real parsing reads, and
+/// records the same lines into the shared call log.
+///
+/// The bodies are the shapes a region answering at the interface level
+/// answers through the connector: a JSON map the canonicalizer unpacks into
+/// `_Result` (`WebUtil.cs` 706–743), so the connector's first branch reads
+/// the members (137–140 for the create, 355–361 for the access question)
+/// and a failure never reaches the bare-`false` retry at 144. The stub's
+/// `QueryAccessResult` and `CreateAgentResult` become the bodies'
+/// `success`; the stub's `reason = string.Empty` its `reason`.
+struct LaunchRecorder {
+    store: Arc<Store>,
+    query_access: bool,
+    create_agent: bool,
+    sends: Mutex<Vec<LaunchSend>>,
+}
+
+impl LaunchRecorder {
+    fn from_case(case: &serde_json::Value, store: Arc<Store>) -> Self {
+        let sim = &case["stubs"]["sim"];
+        Self {
+            store,
+            // The stub's defaults are the recording's: an installed stub
+            // answers access and refuses the create unless the case says
+            // otherwise, which is the shape every recorded launch case
+            // carries.
+            query_access: sim["query_access"].as_bool().unwrap_or(true),
+            create_agent: sim["create_agent"].as_bool().unwrap_or(false),
+            sends: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn log(&self) -> Vec<LaunchSend> {
+        self.sends.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The line the pin's `SimStub` renders for one call, in its `Sig`
+    /// shape: the label, the method and the arguments comma-joined, with
+    /// `out reason=` as the literal marker the stub writes — it records no
+    /// reason value, and the reason the wire answer carries is compared
+    /// through the reply instead.
+    fn render(&self, method: LaunchMethod, url: &str, body: &[u8]) -> String {
+        let parsed: serde_json::Value = serde_json::from_slice(body)
+            .unwrap_or_else(|error| panic!("the launch body is not JSON: {error}"));
+        match method {
+            LaunchMethod::QueryAccess => {
+                // 312: ServerURI + "agent/" + agentID + "/" + RegionID + "/".
+                let (server_uri, mut ids) = split_launch_url(url, 2).unwrap_or_else(|| {
+                    panic!("the access URL {url:?} is not the shape 312 concatenates")
+                });
+                let region_id = ids.remove(0);
+                let agent_id = ids.remove(0);
+                let region = self.store.region_by_id(region_id).unwrap_or_else(|| {
+                    panic!(
+                        "the access question went to region {region_id}, which no stub row holds"
+                    )
+                });
+                // The home URI the access question carries: 1157's null, so
+                // the member is absent and the stub renders `null`.
+                let home = match parsed.get("agent_home_uri") {
+                    Some(value) if !value.is_null() => json_string(
+                        value
+                            .as_str()
+                            .unwrap_or_else(|| panic!("the home URI member is not a string")),
+                    ),
+                    _ => "null".to_string(),
+                };
+                let via = parsed
+                    .get("viaTeleport")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or_else(|| panic!("the access body carries no viaTeleport"));
+                format!(
+                    "ISimulationService.QueryAccess({}, {}, {}, {}, {}, features={}, out reason=)",
+                    grid_region(region_id, &region.region_name, &server_uri),
+                    agent_id,
+                    home,
+                    via,
+                    parenthesised(parsed.get("position"), "position"),
+                    rendered_features(parsed.get("features")),
+                )
+            }
+            LaunchMethod::Post => {
+                // 122: ServerURI + "agent/" + AgentID + "/". The region the
+                // create names is the body's `destination_uuid`, which
+                // PackData writes (89–92); the URL carries no region id.
+                let (server_uri, mut ids) = split_launch_url(url, 1).unwrap_or_else(|| {
+                    panic!("the create URL {url:?} is not the shape 122 concatenates")
+                });
+                let agent_id = ids.remove(0);
+                let region_id = Uuid::parse_str(
+                    parsed
+                        .get("destination_uuid")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_else(|| panic!("the create body carries no destination_uuid")),
+                )
+                .unwrap_or_else(|error| panic!("the destination_uuid is not a UUID: {error}"));
+                let region = self.store.region_by_id(region_id).unwrap_or_else(|| {
+                    panic!("the create went to region {region_id}, which no stub row holds")
+                });
+                let flags = parsed
+                    .get("teleport_flags")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_else(|| panic!("the create body carries no teleport_flags"));
+                // The source is 1160's null, so the stub renders `null` and
+                // PackData writes no `source_*` members (78–88).
+                format!(
+                    "ISimulationService.CreateAgent(null, {}, flags={}, agent={}, startpos={}, out reason=)",
+                    grid_region(region_id, &region.region_name, &server_uri),
+                    flags,
+                    agent_id,
+                    parenthesised(parsed.get("start_pos"), "start_pos"),
+                )
+            }
+        }
+    }
+}
+
+impl LaunchSender for LaunchRecorder {
+    fn send<'a>(
+        &'a self,
+        method: LaunchMethod,
+        url: &'a str,
+        body: &'a [u8],
+        gzip: bool,
+        keepalive: bool,
+    ) -> LoginFuture<'a, Result<LaunchReply, LaunchError>> {
+        let line = self.render(method, url, body);
+        self.sends
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(LaunchSend {
+                method,
+                url: url.to_string(),
+                gzip,
+                keepalive,
+                body: body.to_vec(),
+            });
+        self.store.note(line);
+        let success = match method {
+            LaunchMethod::QueryAccess => self.query_access,
+            LaunchMethod::Post => self.create_agent,
+        };
+        Box::pin(std::future::ready(Ok(LaunchReply {
+            body: format!(r#"{{"success": {success}, "reason": ""}}"#).into_bytes(),
+        })))
+    }
+}
+
+/// Splits the URL the connector builds — `server_uri` then `agent/` then
+/// the ids the pin concatenates (312 for the access question, 122 for the
+/// create) — into the server URI exactly as the row held it and the `count`
+/// trailing id segments, rightmost first.
+fn split_launch_url(url: &str, count: usize) -> Option<(String, Vec<Uuid>)> {
+    let inner = url.strip_suffix('/')?;
+    let mut parts = inner.rsplitn(count + 1, '/');
+    let mut ids = Vec::with_capacity(count);
+    for _ in 0..count {
+        ids.push(parts.next()?.parse::<Uuid>().ok()?);
+    }
+    let prefix = parts.next()?.strip_suffix("agent")?;
+    Some((prefix.to_string(), ids))
+}
+
+/// The `GridRegion` rendering the stub's line carries: `Render`'s shape —
+/// the id, the name quoted, the server URI exactly as the row held it. The
+/// URI is the URL's own prefix, which 312 and 122 concatenate the row from,
+/// so it is the row's value however the recording masked it elsewhere.
+fn grid_region(region_id: Uuid, name: &str, server_uri: &str) -> String {
+    format!(
+        "GridRegion{{regionId={region_id}, name={}, serverUri={}}}",
+        json_string(name),
+        json_string(server_uri),
+    )
+}
+
+/// A vector member as the stub renders it: `Render(Vector3)` writes
+/// `(x, y, z)` and the body carries `Vector3.ToString()`'s `<x, y, z>`
+/// (316's `position.ToString()`); the components' spellings are the same
+/// shortest round-trip form on both sides.
+fn parenthesised(member: Option<&serde_json::Value>, name: &str) -> String {
+    let text = member
+        .and_then(|value| value.as_str())
+        .unwrap_or_else(|| panic!("the launch body carries no {name} member"));
+    let inner = text
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .unwrap_or_else(|| panic!("the {name} member {text:?} is not a Vector3 spelling"));
+    format!("({inner})")
+}
+
+/// The features member as the stub's line hard-codes it: the login's caller
+/// passes an empty list (1157), so the body always carries an empty array
+/// and the stub records `features=[]`; a non-empty one would render its
+/// UUIDs the way the recording's arrays render, joined and bracketed.
+fn rendered_features(member: Option<&serde_json::Value>) -> String {
+    let array = member
+        .and_then(|value| value.as_array())
+        .unwrap_or_else(|| panic!("the access body carries no features member"));
+    let items: Vec<String> = array
+        .iter()
+        .map(|item| item.as_str().unwrap_or("null").to_string())
+        .collect();
+    format!("[{}]", items.join(", "))
+}
+
 /// The service one recorded case built, through the production constructor.
 /// The service the recording's own case built. Ferroan reads the same ini text,
 /// and the rows the ini format could not carry go in through [`Config::set`],
@@ -530,6 +858,7 @@ async fn service_for(
     case: &serde_json::Value,
     store: Arc<Store>,
     sender: Arc<Sender>,
+    launch: Arc<LaunchRecorder>,
 ) -> LLLoginService {
     let mut config = Config::parse(&text_of(case, "config"))
         .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
@@ -540,7 +869,7 @@ async fn service_for(
     let opened = startup::open(&config, &http)
         .await
         .unwrap_or_else(|error| panic!("the recorded config refuses: {error}"));
-    LLLoginService::new(opened, store, sender)
+    LLLoginService::new(opened, store, sender, launch)
 }
 
 /// The config rows a case installed on the source rather than wrote into the
@@ -1123,9 +1452,10 @@ async fn download_cases(port: u16, dead: u16) {
 // The admission.
 
 /// The eight failed replies the recording can name, and the line each is
-/// answered at. The last two are answered past the row's 522, so a case
-/// whose recorded reply is one of them and whose sequence reaches the
-/// inventory service is one Ferroan answers with [`Admitted`].
+/// answered at. Every case whose reply is one of them is compared whole —
+/// call sequence and reply — since Q36d moved the boundary to the launch's
+/// answer at 654; the ninth reply the recording answers, `godlike-flag`'s,
+/// is the general constructor and is compared in its own test.
 fn named_reply(name: &str) -> Option<fn() -> FailedLoginResponse> {
     type Constructor = fn() -> FailedLoginResponse;
     let statics: [(&str, Constructor); 8] = [
@@ -1198,18 +1528,21 @@ async fn the_admission_matches_the_recording() {
 
         let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, store.clone(), sender.clone()).await;
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender.clone(), launch).await;
         let admission = service.admit(&request_of(&case)).await;
 
-        // The call sequence, against the whole recording. Q36c moved the
-        // boundary from 522 to the launch at 629, so every case the admission
-        // answers is compared whole: the inventory gate, the skeleton fetch,
-        // the presence login, the home region and the destination call are all
-        // in the recording and all in Ferroan's sequence now. The one case the
-        // admission answers and the pin does not — `godlike-flag`, whose launch
-        // the pin runs and Ferroan's boundary stops before — answers a reply
-        // with no `LLFailedLoginResponse.` prefix and is skipped above; its
-        // flags are compared in `the_godlike_join_reaches_the_launch`.
+        // The call sequence, against the whole recording. Q36d moved the
+        // boundary from the Godlike join at 628 to the launch's answer at
+        // 654, so every case the admission answers is compared whole: the
+        // inventory gate, the skeleton fetch, the presence login, the home
+        // region, the destination call and the launch are all in the
+        // recording and all in Ferroan's sequence now. The one case the
+        // admission answers and the static replies do not name —
+        // `godlike-flag`, whose launch fails at `CreateAgent` — answers the
+        // general constructor (649) with the launch's reason and is skipped
+        // above; its launch lines and reply are compared in
+        // `the_godlike_launch_matches_the_recording`.
         let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
         assert_eq!(
             store.log(),
@@ -1317,22 +1650,26 @@ async fn the_admission_matches_the_recording() {
     }
     // Forty-five cases: thirty-six the admission answers and compares whole,
     // seven SetLevel and one console (both in their own tests below), and
-    // `godlike-flag`, whose launch the pin runs past the row's boundary at 628
-    // and whose reply is therefore the launch-failure `LLFailedLoginResponse`
-    // with no static name — skipped above and compared in
-    // `the_godlike_join_reaches_the_launch`.
+    // `godlike-flag`, whose launch fails at `CreateAgent` and whose reply is
+    // therefore the failure path's general `LLFailedLoginResponse` with no
+    // static name — skipped above and compared in
+    // `the_godlike_launch_matches_the_recording`.
     //
-    // Q36c moved the boundary from 522 to the launch, so every case the
-    // admission answers is compared whole: the eleven the Q36b recording left
-    // as "past 522" — the empty-skeleton refusals, `live-session-nil-last-region`
-    // and `live-session-null-grid-user`, which reach the gate because 511's and
+    // Q36c moved the boundary from 522 to the Godlike join, and Q36d from the
+    // join to the launch's answer at 654, so every case the admission answers
+    // is compared whole: the eleven the Q36b recording left as "past 522" —
+    // the empty-skeleton refusals, `live-session-nil-last-region` and
+    // `live-session-null-grid-user`, which reach the gate because 511's and
     // 502's guards fail on a nil region and a missing record, and
     // `exception-null-skeleton`, whose null skeleton with `RequireInventory` off
-    // throws on the count at 540 — now answer the reply the pin answered, and
-    // the seven Q36c cases added here (the inventory gate with no service and
-    // with a null skeleton, the presence login's failure, the two start
-    // locations that match no form, the `uri:` `@` path's null destination and
-    // the fabricated grid user) join them.
+    // throws on the count at 540 — answer the reply the pin answered, and the
+    // seven Q36c cases added here (the inventory gate with no service and with
+    // a null skeleton, the presence login's failure, the two start locations
+    // that match no form, the `uri:` `@` path's null destination and the
+    // fabricated grid user) join them. None of the thirty-six reaches the
+    // continuation: each refuses before the join, so the launch never runs for
+    // them and the only case whose sequence carries `ISimulationService` lines
+    // is `godlike-flag`, compared in its own test.
     assert_eq!(
         compared, 36,
         "the recording's admission cases changed count"
@@ -1356,7 +1693,8 @@ async fn the_destination_matches_the_recording() {
         let id = text_of(&case, "id");
         let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, store.clone(), sender).await;
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender, launch).await;
 
         // The inputs the drive built, in the admission's order: the account
         // (442-448), the record (497-498, fabricated at 592-598 when the fetch
@@ -1462,13 +1800,17 @@ async fn the_destination_matches_the_recording() {
     );
 }
 
-/// The Godlike join (627-628), against the one place its product is observable:
-/// the `flags` argument the launch carries to `CreateAgent` (1161). The pin
-/// runs the launch and the recording's `CreateAgent` line carries the joined
-/// flags; Ferroan's boundary stops at the join, so its admission answers
-/// `Admitted` with the same flags in its decision.
+/// The Godlike join (627-628) and the launch it feeds, against the one case
+/// that runs past the join: `godlike-flag`'s recording carries the whole
+/// launch — the access question, the create at the joined flags, the
+/// fallback walk and the failure path's logout — because the pin's `SimStub`
+/// answers the create with a failure. Q36d moved the boundary from the join to
+/// the launch's answer at 654, so the case is compared whole: the call
+/// sequence with the launch lines the seam's stand-in renders into it, the
+/// wire shape each of the pin's two call sites carries, and the reply the
+/// failure path (645-651) constructs.
 #[tokio::test]
-async fn the_godlike_join_reaches_the_launch() {
+async fn the_godlike_launch_matches_the_recording() {
     let case = cases("admission.json")
         .into_iter()
         .find(|case| text_of(case, "id") == "godlike-flag")
@@ -1499,34 +1841,92 @@ async fn the_godlike_join_reaches_the_launch() {
 
     let store = Arc::new(Store::from_case(&case));
     let sender = Sender::new(Outcome::Delivered);
-    let service = service_for(&case, store.clone(), sender).await;
-    let Admission::Admitted(admitted) = service.admit(&request_of(&case)).await else {
-        panic!("{id}: the godlike admission passes and carries the decision");
-    };
+    let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+    let service = service_for(&case, store.clone(), sender, launch.clone()).await;
 
-    // The pre-launch calls, against the recording's prefix: Ferroan's boundary
-    // stops at the join, so it makes the account, authentication, record,
-    // skeleton, presence and home-region calls and no simulation call.
-    let boundary = recorded
-        .iter()
-        .position(|call| call.starts_with("ISimulationService."))
-        .unwrap_or_else(|| panic!("{id}: the godlike case made no simulation call"));
+    // The launch fails — the stub answers the create with a failure and the
+    // grid's fallback list is null — so the admission answers the failure
+    // path's reply: the general constructor (649) with the stub's empty
+    // reason, which the stand-in's answer body carries too.
+    let Admission::Refused(reply) = service.admit(&request_of(&case)).await else {
+        panic!("{id}: the godlike launch fails and the admission refuses");
+    };
     assert_eq!(
-        store.log(),
-        recorded[..boundary]
-            .iter()
-            .map(|call| comparable(call))
-            .collect::<Vec<_>>(),
-        "{id}: the godlike admission did not make the calls the pin made before the launch"
+        reply,
+        FailedLoginResponse::new("key", ""),
+        "{id}: the reply is not the failure path's with the stub's empty reason"
     );
 
-    // The flags the join left, against the pin's and against the bits.
+    // The whole call sequence: the stand-in renders the pin's
+    // `ISimulationService` lines into the same log, so the sequence carries
+    // the access question, the create, the fallback walk and the logout the
+    // recording carries, in its order.
+    let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
     assert_eq!(
-        admitted.decision.flags, pinned_flags,
+        store.log(),
+        expected,
+        "{id}: the godlike admission did not make the calls the pin made, in its order"
+    );
+
+    // The wire shape each of the pin's two call sites carries: the access
+    // question is uncompressed and keeps its connection alive (326), the
+    // create is compressed and closes (132). Two sends and no more — the
+    // JSON-map failure never reaches the bare-`false` retry at 144, and the
+    // null fallback list ends the walk after the one attempt.
+    let sends = launch.log();
+    assert_eq!(
+        sends.len(),
+        2,
+        "{id}: the launch made other sends than the pin's two"
+    );
+    let query = sends
+        .iter()
+        .find(|send| send.method == LaunchMethod::QueryAccess)
+        .unwrap_or_else(|| panic!("{id}: the launch made no access question"));
+    assert!(
+        !query.gzip && query.keepalive,
+        "{id}: the access question is not the shape 326 sends"
+    );
+    let create = sends
+        .iter()
+        .find(|send| send.method == LaunchMethod::Post)
+        .unwrap_or_else(|| panic!("{id}: the launch made no create"));
+    assert!(
+        create.gzip && !create.keepalive,
+        "{id}: the create is not the shape 132 sends"
+    );
+
+    // The URLs, against the two concatenations: the home region's row the
+    // destination decision answered, whose URI is empty, so the question
+    // went to 312's shape and the create to 122's.
+    let agent = uuid_of(&case["stubs"]["account"], "principal");
+    let home = uuid_of(&case["stubs"]["grid_user"], "home_region");
+    assert_eq!(
+        query.url,
+        format!("agent/{agent}/{home}/"),
+        "{id}: the access question did not go to the URL 312 concatenates"
+    );
+    assert_eq!(
+        create.url,
+        format!("agent/{agent}/"),
+        "{id}: the create did not go to the URL 122 concatenates"
+    );
+
+    // The flags the join left, on the wire body, against the pin's and
+    // against the bits.
+    let flags: u32 = serde_json::from_slice::<serde_json::Value>(&create.body)
+        .expect("the create body is JSON")
+        .get("teleport_flags")
+        .and_then(|value| value.as_str())
+        .unwrap_or_else(|| panic!("{id}: the create body carries no teleport_flags"))
+        .parse()
+        .unwrap_or_else(|error| panic!("{id}: the create body's flags do not parse: {error}"));
+    assert_eq!(
+        flags, pinned_flags,
         "{id}: Ferroan's flags are not the ones the pin's launch carried"
     );
     assert_eq!(
-        admitted.decision.flags,
+        flags,
         TELEPORT_VIA_LOGIN | TELEPORT_VIA_HOME | TELEPORT_GODLIKE,
         "{id}: the level-200 join is ViaLogin | ViaHome | Godlike"
     );
@@ -1849,7 +2249,8 @@ async fn set_level_matches_the_recording() {
             .collect();
         let store = Arc::new(Store::from_case(&case));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&case, store.clone(), sender).await;
+        let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+        let service = service_for(&case, store.clone(), sender, launch).await;
         let request = request_of(&case);
         let level = 137;
         let answered = service
@@ -1954,7 +2355,8 @@ async fn the_console_commands_match_the_recording() {
 
     let store = Arc::new(Store::from_case(&case));
     let sender = Sender::new(Outcome::Delivered);
-    let service = service_for(&case, store, sender).await;
+    let launch = Arc::new(LaunchRecorder::from_case(&case, store.clone()));
+    let service = service_for(&case, store, sender, launch).await;
 
     // The oracle echoes each command it dispatches and captures what the
     // pin wrote to its console beside it.
