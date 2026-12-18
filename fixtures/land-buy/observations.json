@@ -38,6 +38,10 @@
       {
         "name": "LandSetSale",
         "value": 16384
+      },
+      {
+        "name": "ObjectSetForSale",
+        "value": 549755813888
       }
     ],
     "saleAndDirectoryMask": 69764
@@ -7307,6 +7311,1324 @@
           }
         ],
         "sent": [],
+        "lastSequence": 0,
+        "objectSales": [],
+        "logErrors": []
+      }
+    },
+    {
+      "input": {
+        "id": "p538-sell-worn-skipped",
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "flags": 671162447,
+        "startSalePrice": 500,
+        "startAuthBuyer": null,
+        "ownerUserLevel": 0,
+        "buyGroupId": null,
+        "final": false,
+        "buyGroupOwned": false,
+        "removeContribution": false,
+        "unknownParcel": false,
+        "area": 768,
+        "price": 500,
+        "allowLandResell": true,
+        "estateManagers": false,
+        "member": false,
+        "powers": 0,
+        "moneyModule": true,
+        "sellEnabled": true,
+        "money": null,
+        "preValidated": false,
+        "noPermissionsModule": false,
+        "settings": null,
+        "rig": {
+          "seedCoverage": null,
+          "viewers": [
+            {
+              "tag": "buyer",
+              "x": 32,
+              "y": 32,
+              "root": true,
+              "npc": false
+            }
+          ],
+          "neighbours": null,
+          "prims": [
+            {
+              "tag": "worn",
+              "x": 16,
+              "y": 16,
+              "owner": "owner",
+              "masks": null,
+              "attached": true
+            },
+            {
+              "tag": "ground",
+              "x": 40,
+              "y": 40,
+              "owner": "owner",
+              "masks": null
+            }
+          ],
+          "buySellModule": true,
+          "preSequence": 0
+        }
+      },
+      "observed": {
+        "afterValidate": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 0,
+          "transactionId": 0
+        },
+        "afterBuy": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "afterTransfer": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "storedLocalId": 1,
+        "claimDateUpdated": true,
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671162447,
+          "category": 0,
+          "status": 0,
+          "salePrice": 500,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 0,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000b1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "category": 0,
+          "status": 0,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 500,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "parcels": [],
+        "prims": [
+          {
+            "tag": "worn",
+            "localId": 720001,
+            "owner": "00000000-0000-4000-8000-0000000000a1"
+          },
+          {
+            "tag": "ground",
+            "localId": 720002,
+            "owner": "00000000-0000-4000-8000-0000000000a1"
+          }
+        ],
+        "viewers": [
+          {
+            "tag": "buyer",
+            "agent": "00000000-0000-4000-8000-0000000000b1",
+            "root": true,
+            "npc": false,
+            "child": false,
+            "presenceType": "User",
+            "position": [
+              32,
+              32,
+              2
+            ],
+            "invulnerable": true,
+            "currentParcel": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ],
+        "sent": [
+          {
+            "step": 1,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 0,
+            "length": 1024,
+            "digest": "091589d9eb23cf92"
+          },
+          {
+            "step": 2,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 1,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 3,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 2,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 4,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 3,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 5,
+            "kind": "landProperties",
+            "to": "buyer",
+            "sequenceId": 0,
+            "snapSelection": true,
+            "requestResult": 0,
+            "parcelLocalId": 1,
+            "objectBonus": 1,
+            "parcelCapacity": 15000,
+            "simCapacity": 0,
+            "regionFlags": 336723968
+          }
+        ],
+        "lastSequence": 0,
+        "objectSales": [
+          {
+            "step": 0,
+            "client": "buyer",
+            "category": "00000000-0000-0000-0000-000000000000",
+            "localId": 720002,
+            "saleType": 1,
+            "salePrice": 0
+          }
+        ],
+        "logErrors": []
+      }
+    },
+    {
+      "input": {
+        "id": "p538-sell-worn-admin",
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "flags": 671162447,
+        "startSalePrice": 500,
+        "startAuthBuyer": null,
+        "ownerUserLevel": 200,
+        "buyGroupId": null,
+        "final": false,
+        "buyGroupOwned": false,
+        "removeContribution": false,
+        "unknownParcel": false,
+        "area": 768,
+        "price": 500,
+        "allowLandResell": true,
+        "estateManagers": false,
+        "member": false,
+        "powers": 0,
+        "moneyModule": true,
+        "sellEnabled": true,
+        "money": null,
+        "preValidated": false,
+        "noPermissionsModule": false,
+        "settings": null,
+        "rig": {
+          "seedCoverage": null,
+          "viewers": [
+            {
+              "tag": "buyer",
+              "x": 32,
+              "y": 32,
+              "root": true,
+              "npc": false
+            }
+          ],
+          "neighbours": null,
+          "prims": [
+            {
+              "tag": "worn",
+              "x": 16,
+              "y": 16,
+              "owner": "owner",
+              "masks": null,
+              "attached": true
+            },
+            {
+              "tag": "ground",
+              "x": 40,
+              "y": 40,
+              "owner": "owner",
+              "masks": null
+            }
+          ],
+          "buySellModule": true,
+          "preSequence": 0
+        }
+      },
+      "observed": {
+        "afterValidate": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 0,
+          "transactionId": 0
+        },
+        "afterBuy": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "afterTransfer": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "storedLocalId": 1,
+        "claimDateUpdated": true,
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671162447,
+          "category": 0,
+          "status": 0,
+          "salePrice": 500,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 0,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000b1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "category": 0,
+          "status": 0,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 500,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "parcels": [],
+        "prims": [
+          {
+            "tag": "worn",
+            "localId": 720001,
+            "owner": "00000000-0000-4000-8000-0000000000a1"
+          },
+          {
+            "tag": "ground",
+            "localId": 720002,
+            "owner": "00000000-0000-4000-8000-0000000000a1"
+          }
+        ],
+        "viewers": [
+          {
+            "tag": "buyer",
+            "agent": "00000000-0000-4000-8000-0000000000b1",
+            "root": true,
+            "npc": false,
+            "child": false,
+            "presenceType": "User",
+            "position": [
+              32,
+              32,
+              2
+            ],
+            "invulnerable": true,
+            "currentParcel": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ],
+        "sent": [
+          {
+            "step": 1,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 0,
+            "length": 1024,
+            "digest": "091589d9eb23cf92"
+          },
+          {
+            "step": 2,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 1,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 3,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 2,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 4,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 3,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 5,
+            "kind": "landProperties",
+            "to": "buyer",
+            "sequenceId": 0,
+            "snapSelection": true,
+            "requestResult": 0,
+            "parcelLocalId": 1,
+            "objectBonus": 1,
+            "parcelCapacity": 15000,
+            "simCapacity": 0,
+            "regionFlags": 336723968
+          }
+        ],
+        "lastSequence": 0,
+        "objectSales": [
+          {
+            "step": 0,
+            "client": "buyer",
+            "category": "00000000-0000-0000-0000-000000000000",
+            "localId": 720002,
+            "saleType": 1,
+            "salePrice": 0
+          }
+        ],
+        "logErrors": []
+      }
+    },
+    {
+      "input": {
+        "id": "p538-sell-group-deeded",
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "flags": 671162447,
+        "startSalePrice": 500,
+        "startAuthBuyer": null,
+        "ownerUserLevel": 0,
+        "buyGroupId": null,
+        "final": false,
+        "buyGroupOwned": false,
+        "removeContribution": false,
+        "unknownParcel": false,
+        "area": 768,
+        "price": 500,
+        "allowLandResell": true,
+        "estateManagers": false,
+        "member": false,
+        "powers": 0,
+        "sellMembership": {
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "powers": 549755813888
+        },
+        "moneyModule": true,
+        "sellEnabled": true,
+        "money": null,
+        "preValidated": false,
+        "noPermissionsModule": false,
+        "settings": null,
+        "rig": {
+          "seedCoverage": null,
+          "viewers": [
+            {
+              "tag": "buyer",
+              "x": 32,
+              "y": 32,
+              "root": true,
+              "npc": false
+            }
+          ],
+          "neighbours": null,
+          "prims": [
+            {
+              "tag": "deeded",
+              "x": 16,
+              "y": 16,
+              "owner": "owner",
+              "masks": null,
+              "group": "00000000-0000-4000-8000-0000000000f1"
+            }
+          ],
+          "buySellModule": true,
+          "preSequence": 0
+        }
+      },
+      "observed": {
+        "afterValidate": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 0,
+          "transactionId": 0
+        },
+        "afterBuy": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "afterTransfer": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "storedLocalId": 1,
+        "claimDateUpdated": true,
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671162447,
+          "category": 0,
+          "status": 0,
+          "salePrice": 500,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 0,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000b1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "category": 0,
+          "status": 0,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 500,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "parcels": [],
+        "prims": [
+          {
+            "tag": "deeded",
+            "localId": 720001,
+            "owner": "00000000-0000-4000-8000-0000000000f1"
+          }
+        ],
+        "viewers": [
+          {
+            "tag": "buyer",
+            "agent": "00000000-0000-4000-8000-0000000000b1",
+            "root": true,
+            "npc": false,
+            "child": false,
+            "presenceType": "User",
+            "position": [
+              32,
+              32,
+              2
+            ],
+            "invulnerable": true,
+            "currentParcel": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ],
+        "sent": [
+          {
+            "step": 1,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 0,
+            "length": 1024,
+            "digest": "091589d9eb23cf92"
+          },
+          {
+            "step": 2,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 1,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 3,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 2,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 4,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 3,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 5,
+            "kind": "landProperties",
+            "to": "buyer",
+            "sequenceId": 0,
+            "snapSelection": true,
+            "requestResult": 0,
+            "parcelLocalId": 1,
+            "objectBonus": 1,
+            "parcelCapacity": 15000,
+            "simCapacity": 0,
+            "regionFlags": 336723968
+          }
+        ],
+        "lastSequence": 0,
+        "objectSales": [
+          {
+            "step": 0,
+            "client": "buyer",
+            "category": "00000000-0000-0000-0000-000000000000",
+            "localId": 720001,
+            "saleType": 1,
+            "salePrice": 0
+          }
+        ],
+        "logErrors": []
+      }
+    },
+    {
+      "input": {
+        "id": "p538-sell-group-deeded-without-power",
+        "ownerId": null,
+        "groupId": null,
+        "groupOwned": false,
+        "flags": 671162447,
+        "startSalePrice": 500,
+        "startAuthBuyer": null,
+        "ownerUserLevel": 0,
+        "buyGroupId": null,
+        "final": false,
+        "buyGroupOwned": false,
+        "removeContribution": false,
+        "unknownParcel": false,
+        "area": 768,
+        "price": 500,
+        "allowLandResell": true,
+        "estateManagers": false,
+        "member": false,
+        "powers": 0,
+        "sellMembership": {
+          "groupId": "00000000-0000-4000-8000-0000000000f1",
+          "powers": 0
+        },
+        "moneyModule": true,
+        "sellEnabled": true,
+        "money": null,
+        "preValidated": false,
+        "noPermissionsModule": false,
+        "settings": null,
+        "rig": {
+          "seedCoverage": null,
+          "viewers": [
+            {
+              "tag": "buyer",
+              "x": 32,
+              "y": 32,
+              "root": true,
+              "npc": false
+            }
+          ],
+          "neighbours": null,
+          "prims": [
+            {
+              "tag": "deeded",
+              "x": 16,
+              "y": 16,
+              "owner": "owner",
+              "masks": null,
+              "group": "00000000-0000-4000-8000-0000000000f1"
+            }
+          ],
+          "buySellModule": true,
+          "preSequence": 0
+        }
+      },
+      "observed": {
+        "afterValidate": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 0,
+          "transactionId": 0
+        },
+        "afterBuy": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "afterTransfer": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-4000-8000-0000000000a1",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "storedLocalId": 1,
+        "claimDateUpdated": true,
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671162447,
+          "category": 0,
+          "status": 0,
+          "salePrice": 500,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 0,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000b1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "category": 0,
+          "status": 0,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 500,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "parcels": [],
+        "prims": [
+          {
+            "tag": "deeded",
+            "localId": 720001,
+            "owner": "00000000-0000-4000-8000-0000000000f1"
+          }
+        ],
+        "viewers": [
+          {
+            "tag": "buyer",
+            "agent": "00000000-0000-4000-8000-0000000000b1",
+            "root": true,
+            "npc": false,
+            "child": false,
+            "presenceType": "User",
+            "position": [
+              32,
+              32,
+              2
+            ],
+            "invulnerable": true,
+            "currentParcel": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ],
+        "sent": [
+          {
+            "step": 0,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 0,
+            "length": 1024,
+            "digest": "091589d9eb23cf92"
+          },
+          {
+            "step": 1,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 1,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 2,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 2,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 3,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 3,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 4,
+            "kind": "landProperties",
+            "to": "buyer",
+            "sequenceId": 0,
+            "snapSelection": true,
+            "requestResult": 0,
+            "parcelLocalId": 1,
+            "objectBonus": 1,
+            "parcelCapacity": 15000,
+            "simCapacity": 0,
+            "regionFlags": 336723968
+          }
+        ],
+        "lastSequence": 0,
+        "objectSales": [],
+        "logErrors": []
+      }
+    },
+    {
+      "input": {
+        "id": "p538-sell-nil-previous-owner",
+        "ownerId": "00000000-0000-0000-0000-000000000000",
+        "groupId": null,
+        "groupOwned": false,
+        "flags": 671162447,
+        "startSalePrice": 500,
+        "startAuthBuyer": null,
+        "ownerUserLevel": 0,
+        "buyGroupId": null,
+        "final": false,
+        "buyGroupOwned": false,
+        "removeContribution": false,
+        "unknownParcel": false,
+        "area": 768,
+        "price": 500,
+        "allowLandResell": true,
+        "estateManagers": false,
+        "member": false,
+        "powers": 0,
+        "moneyModule": true,
+        "sellEnabled": true,
+        "money": null,
+        "preValidated": false,
+        "noPermissionsModule": false,
+        "settings": null,
+        "rig": {
+          "seedCoverage": null,
+          "viewers": [
+            {
+              "tag": "buyer",
+              "x": 32,
+              "y": 32,
+              "root": true,
+              "npc": false
+            }
+          ],
+          "neighbours": null,
+          "prims": [
+            {
+              "tag": "nil-owned",
+              "x": 16,
+              "y": 16,
+              "owner": "nil",
+              "masks": null
+            }
+          ],
+          "buySellModule": true,
+          "preSequence": 0
+        }
+      },
+      "observed": {
+        "afterValidate": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-0000-0000-000000000000",
+          "economyValidated": true,
+          "amountDebited": 0,
+          "transactionId": 0
+        },
+        "afterBuy": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-0000-0000-000000000000",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "afterTransfer": {
+          "landValidated": true,
+          "parcelOwnerId": "00000000-0000-0000-0000-000000000000",
+          "economyValidated": true,
+          "amountDebited": 500,
+          "transactionId": 0
+        },
+        "storedLocalId": 1,
+        "claimDateUpdated": true,
+        "before": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-0000-0000-000000000000",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671162447,
+          "category": 0,
+          "status": 0,
+          "salePrice": 500,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 0,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "after": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "Your Parcel",
+          "description": "a stored description",
+          "ownerId": "00000000-0000-4000-8000-0000000000b1",
+          "groupId": "00000000-0000-0000-0000-000000000000",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "category": 0,
+          "status": 0,
+          "salePrice": 0,
+          "authBuyerId": "00000000-0000-0000-0000-000000000000",
+          "claimPrice": 500,
+          "landingType": 2,
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "userLookAt": [
+            0,
+            0,
+            0
+          ],
+          "musicUrl": "https://example.test/stored-music",
+          "mediaUrl": "https://example.test/stored",
+          "mediaId": "00000000-0000-0000-0000-000000000000",
+          "mediaAutoScale": 0,
+          "mediaType": "none/none",
+          "mediaDescription": "",
+          "mediaWidth": 0,
+          "mediaHeight": 0,
+          "mediaLoop": false,
+          "obscureMedia": false,
+          "obscureMusic": false,
+          "passPrice": 0,
+          "passHours": 0,
+          "dwell": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "auctionId": 0,
+          "otherCleanTime": 0,
+          "seeAvs": true,
+          "anyAvSounds": true,
+          "groupAvSounds": true,
+          "area": 65536,
+          "simwideArea": 0,
+          "access": []
+        },
+        "parcels": [],
+        "prims": [
+          {
+            "tag": "nil-owned",
+            "localId": 720001,
+            "owner": "00000000-0000-0000-0000-000000000000"
+          }
+        ],
+        "viewers": [
+          {
+            "tag": "buyer",
+            "agent": "00000000-0000-4000-8000-0000000000b1",
+            "root": true,
+            "npc": false,
+            "child": false,
+            "presenceType": "User",
+            "position": [
+              32,
+              32,
+              2
+            ],
+            "invulnerable": true,
+            "currentParcel": "00000000-0000-4000-8000-0000000000c1"
+          }
+        ],
+        "sent": [
+          {
+            "step": 0,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 0,
+            "length": 1024,
+            "digest": "091589d9eb23cf92"
+          },
+          {
+            "step": 1,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 1,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 2,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 2,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 3,
+            "kind": "parcelOverlay",
+            "to": "buyer",
+            "sequenceId": 3,
+            "length": 1024,
+            "digest": "59463d9326ca3e34"
+          },
+          {
+            "step": 4,
+            "kind": "landProperties",
+            "to": "buyer",
+            "sequenceId": 0,
+            "snapSelection": true,
+            "requestResult": 0,
+            "parcelLocalId": 1,
+            "objectBonus": 1,
+            "parcelCapacity": 15000,
+            "simCapacity": 0,
+            "regionFlags": 336723968
+          }
+        ],
         "lastSequence": 0,
         "objectSales": [],
         "logErrors": []

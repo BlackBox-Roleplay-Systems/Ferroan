@@ -42,6 +42,16 @@
 // seen on one object per viewer in the order the pin made them. The pin's own
 // code makes every decision; the rig only stands where the viewer stands.
 //
+// Q713's review-fix round added the five cases at the end of the list: the
+// sale walk's four permission rules a position-only filter loses — the
+// primsOverMe rebuild's attachment exclusion (LandManagementModule.cs 1205),
+// the administrator answer's place behind the attachment refusal (1900 ahead
+// of 1903), the deeded group's membership answer read from the group service
+// (PermissionsModule.cs 1921 over 530-541), and the nil actor's refusal ahead
+// of every check (1896). The rig grew with them: a prim can be deeded (its
+// owner is its group) or worn (`AttachmentPoint`), and the group module's
+// two-argument `GetMembershipData` answers a declared group for a sell case.
+//
 // It writes fixtures/land-buy/. Ordinary `cargo xtask check` does not run it.
 // See README.md.
 
@@ -113,7 +123,10 @@ static class Program
 
     /// <summary>The tag an id resolves from. The rig names every viewer and
     /// prim owner by tag so the record can name it back, and an unknown tag is
-    /// a mistake in the case list rather than a new agent.</summary>
+    /// a mistake in the case list rather than a new agent. <c>nil</c> is the
+    /// nil UUID, which the nil-previous-owner case owns a prim with: 1896's
+    /// <c>userID.IsZero()</c> guard refuses the actor before any owner
+    /// comparison, and the prim makes the refusal the only possible answer.</summary>
     static UUID AgentOf(string tag) => tag switch
     {
         "buyer" => Buyer,
@@ -123,6 +136,7 @@ static class Program
         "npc" => Npc,
         "estate" => EstateOwner,
         "manager" => Manager,
+        "nil" => UUID.Zero,
         _ => throw new InvalidOperationException("the rig names no agent " + tag),
     };
 
@@ -201,8 +215,31 @@ static class Program
     /// <summary>One prim over the region, which
     /// <c>SellLandObjects</c>' walk (1893-1900) takes from the parcel's
     /// <c>primsOverMe</c>. <c>Masks</c> sets the root part's base and owner
-    /// masks together; null leaves the shape's own.</summary>
-    record Prim(string Tag, int X, int Y, string Owner = "owner", uint? Masks = null);
+    /// masks together; null leaves the shape's own. <c>Group</c> deeds the
+    /// prim to that group — the part's owner becomes the group id, so the
+    /// UUID overload's group branch (1917-1919, <c>OwnerID</c> equal to
+    /// <c>GroupID</c>) is the one it reaches — and <c>Attached</c> wears it,
+    /// which the primsOverMe rebuild drops before the walk ever sees it
+    /// (LandManagementModule.cs 1205, <c>!sog.IsAttachment</c>). Both leave
+    /// their key out when unset, so the cases recorded before this round keep
+    /// their exact input.</summary>
+    record Prim(
+        string Tag,
+        int X,
+        int Y,
+        string Owner = "owner",
+        uint? Masks = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string Group = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        bool Attached = false);
+
+    /// <summary>The group service's answer for one group in a sell case: the
+    /// group the deeded prim carries and the powers <c>GetMembershipData</c>
+    /// answers for anyone asking about it. <c>Powers</c> 0 is a member with
+    /// no powers, which <c>IsGroupMember</c>'s second clause (539) refuses
+    /// the sale power for.</summary>
+    record GroupAnswer(string GroupId, ulong Powers);
 
     /// <summary>
     /// The P5.38 rig for one case: the seeded parcel's coverage, the viewers
@@ -252,6 +289,16 @@ static class Program
         // The groups module's answer for the group being bought for.
         bool Member = false,
         ulong Powers = 0,
+        // The groups module's answer for a deeded prim's group: the UUID
+        // overload's group branch (1917-1921) asks IsGroupMember about the
+        // prim's GroupID, and IsGroupMember (530-541) reads
+        // GroupsModule.GetMembershipData — the group service, not the
+        // seller's client cache. Null keeps the shipped shape: only the group
+        // being bought for answers, and a deeded prim is refused as a
+        // stranger's prim is. The attribute leaves the key out of every case
+        // that declares none.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        GroupAnswer SellMembership = null,
         // The money module: subscribe the shipped handlers, or a stand-in
         // for the gate shapes the shipped module cannot produce. With both
         // off the region holds no money handler at all — the state this
@@ -586,6 +633,102 @@ static class Program
                     new Viewer("buyer", 32, 32),
                     new Viewer("other", 192, 192),
                 ])),
+
+        // ---- Q713 review-fix round: the sale walk's filters -------------
+        //
+        // The five cases below record the four rules the walk's permission
+        // answer has that a position-only filter loses: the primsOverMe
+        // rebuild's attachment exclusion, the administrator answer's place
+        // behind it, the deeded group's membership answer read from the group
+        // service, and the nil actor's refusal ahead of every check. Each
+        // pairs the refused object with one the pin does sell where the rule
+        // allows it, so an empty `objectSales` is never the only thing the
+        // record says.
+
+        // The worn prim's exclusion: `EventManagerOnParcelPrimCountUpdate`
+        // (1195-1211) rebuilds primsOverMe with `!sog.IsDeleted &&
+        // !sog.IsAttachment` (1205), so the attachment never enters the walk
+        // 1893-1900 runs, and `CanSellObjectByUserID` would refuse it at
+        // 1900-1901 in any case. Both prims stand under the parcel's previous
+        // owner with the shape's own transferable masks, so the ground prim's
+        // sale is the owner's own (`sog.OwnerID.Equals(userID)`), and the
+        // worn one's absence is 1205's — a port that filtered the walk on
+        // position alone sells both, and the record names the one that moved.
+        new("p538-sell-worn-skipped",
+            Flags: BaseFlags | (uint)(ParcelFlags.ForSale | ParcelFlags.SellParcelObjects),
+            StartSalePrice: 500, Price: 500,
+            Rig: new Rig(Viewers: [new Viewer("buyer", 32, 32)], BuySellModule: true,
+                Prims:
+                [
+                    new Prim("worn", 16, 16, "owner", Attached: true),
+                    new Prim("ground", 40, 40, "owner"),
+                ])),
+        // The administrator's sale, and the order the attachment refusal
+        // holds in it: `IsAdministrator(userID)` (1903) answers before the
+        // owner masks and the owner, but the attachment refusal (1900) is
+        // ahead of it, so the grid-administrator seller — account level 200,
+        // the `IsGridAdministrator` answer 641-660 reads, as
+        // `buy-resale-admin-owner` makes one for the land itself — moves the
+        // ground prim through 1903 and the worn one stays. A port that read
+        // the administrator before the attachment, or that never saw the
+        // attachment bit, sells both here.
+        new("p538-sell-worn-admin", OwnerUserLevel: 200,
+            Flags: BaseFlags | (uint)(ParcelFlags.ForSale | ParcelFlags.SellParcelObjects),
+            StartSalePrice: 500, Price: 500,
+            Rig: new Rig(Viewers: [new Viewer("buyer", 32, 32)], BuySellModule: true,
+                Prims:
+                [
+                    new Prim("worn", 16, 16, "owner", Attached: true),
+                    new Prim("ground", 40, 40, "owner"),
+                ])),
+        // The deeded prim's group branch: `sog.GroupID` non-zero and
+        // `sog.OwnerID` equal to it (1917-1919), then `IsGroupMember(sog.
+        // GroupID, userID, GroupPowers.ObjectSetForSale)` (1921), and
+        // `IsGroupMember` (530-541) reads `GroupsModule.GetMembershipData` —
+        // the group service, not the seller's client cache; the presence
+        // overload's `GroupMemberPowers(groupID, sp, …)` at 1955 is that
+        // one, and the land sale does not reach it (LandObject.cs 1897 over
+        // Scene.Permissions.cs 383-397). The rig's group module answers the
+        // deeded prim's group with the sale power — `ObjectSetForSale` is
+        // 1 << 39 in the OpenMetaverse 1.2.9 package the pin binds, dumped
+        // from `OpenMetaverse.dll` — so the pin sells the deeded prim to the
+        // previous owner's request, and a port that read the client's
+        // membership cache (empty for a seller who logged out) or refused
+        // every deeded object leaves it here unsold.
+        new("p538-sell-group-deeded",
+            Flags: BaseFlags | (uint)(ParcelFlags.ForSale | ParcelFlags.SellParcelObjects),
+            StartSalePrice: 500, Price: 500,
+            SellMembership: new GroupAnswer(ParcelGroup.ToString(),
+                (ulong)GroupPowers.ObjectSetForSale),
+            Rig: new Rig(Viewers: [new Viewer("buyer", 32, 32)], BuySellModule: true,
+                Prims: [new Prim("deeded", 16, 16, Group: ParcelGroup.ToString())])),
+        // The same deeded prim with a member who holds no powers:
+        // `GetMembershipData` answers a membership whose `GroupPowers` are 0,
+        // and `IsGroupMember`'s second clause (539) asks `(GroupPowers &
+        // powers) == powers`, so the sale power is not there and the prim
+        // stays. This is the case that tells a sale for every deeded object
+        // apart from the pin's: the previous one records the sale, this one
+        // its refusal, and only the powers term differs.
+        new("p538-sell-group-deeded-without-power",
+            Flags: BaseFlags | (uint)(ParcelFlags.ForSale | ParcelFlags.SellParcelObjects),
+            StartSalePrice: 500, Price: 500,
+            SellMembership: new GroupAnswer(ParcelGroup.ToString(), 0),
+            Rig: new Rig(Viewers: [new Viewer("buyer", 32, 32)], BuySellModule: true,
+                Prims: [new Prim("deeded", 16, 16, Group: ParcelGroup.ToString())])),
+        // The nil actor: `CanSellObjectByUserID` returns false on
+        // `userID.IsZero()` at 1896, ahead of the attachment refusal (1900)
+        // and the administrator answer (1903), so a parcel whose owner is the
+        // nil UUID sells nothing — not even the prim owned by the nil UUID
+        // itself, which an owner comparison alone would admit
+        // (`sog.OwnerID.Equals(userID)` at 1914). The buy itself stores: the
+        // gate reads the packet's buyer, and 764's previousOwner is the
+        // stored nil the walk then refuses. A port without the nil term sells
+        // the nil-owned prim here, where the pin records nothing.
+        new("p538-sell-nil-previous-owner", OwnerId: UUID.Zero.ToString(),
+            Flags: BaseFlags | (uint)(ParcelFlags.ForSale | ParcelFlags.SellParcelObjects),
+            StartSalePrice: 500, Price: 500,
+            Rig: new Rig(Viewers: [new Viewer("buyer", 32, 32)], BuySellModule: true,
+                Prims: [new Prim("nil-owned", 16, 16, "nil")])),
     ];
 
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
@@ -658,9 +801,20 @@ static class Program
             if (m != "GetMembershipData" || a.Length != 2)
                 throw Unexpected(m);
             // `HasGroupPowers` (1878-1882) asks the group being bought for.
-            return c.Member && (UUID)a[0] == buyGroup
-                ? new GroupMembershipData { GroupPowers = c.Powers }
-                : null;
+            if (c.Member && (UUID)a[0] == buyGroup)
+                return new GroupMembershipData { GroupPowers = c.Powers };
+            // The UUID overload's group branch (1917-1921) asks
+            // `IsGroupMember(sog.GroupID, userID, ObjectSetForSale)` about a
+            // deeded prim's group, and `IsGroupMember` (530-541) reads
+            // `GroupsModule.GetMembershipData` — the group service, not the
+            // seller's client cache; the presence overload's
+            // `GroupMemberPowers(groupID, sp, …)` at 1955 is that one. The
+            // answer names no user: the only asker on this path is the
+            // parcel's previous owner, and a case that declares none answers
+            // no membership, so a deeded prim is refused as a stranger's is.
+            if (c.SellMembership is { } sell && (UUID)a[0] == new UUID(sell.GroupId))
+                return new GroupMembershipData { GroupPowers = sell.Powers };
+            return null;
         }));
 
         if (!c.NoPermissionsModule)
@@ -1014,27 +1168,42 @@ static class Program
         {
             var shape = PrimitiveBaseShape.CreateBox();
             shape.TextureEntry = null;
+            // A deeded prim's owner is its group id — 1917-1919 asks
+            // `OwnerID` equal to `GroupID` before the membership answer —
+            // and the part's constructor writes the creator into `OwnerID`
+            // (SceneObjectPart.cs 486), so the group id is the creator here.
+            UUID? deeded = spec.Group is { } groupText ? new UUID(groupText) : null;
+            UUID owner = deeded ?? AgentOf(spec.Owner);
             var part = new SceneObjectPart(
-                AgentOf(spec.Owner), shape, new Vector3(spec.X, spec.Y, 2),
+                owner, shape, new Vector3(spec.X, spec.Y, 2),
                 Quaternion.Identity, Vector3.Zero)
             {
                 UUID = Id("d" + ++primSeq),
                 Name = spec.Tag,
                 CreationDate = 1600000000,
             };
+            if (deeded is { } groupId)
+                part.GroupID = groupId;
             if (spec.Masks is { } masks)
             {
                 part.BaseMask = masks;
                 part.OwnerMask = masks;
             }
             var group = new SceneObjectGroup(part);
+            if (spec.Attached)
+                // The `AttachmentPoint` setter is the flag's writer
+                // (SceneObjectGroup.cs 452-457): `IsAttachment` and the
+                // shape's state byte together. The rebuild at 1205 reads
+                // `IsAttachment` and drops the prim before `TriggerParcel
+                // PrimCountAdd` ever sees it.
+                group.AttachmentPoint = 1;
             if (!scene.AddNewSceneObject(group, true))
                 throw new InvalidOperationException("the scene refused prim " + spec.Tag);
             Prims.Add(new
             {
                 tag = spec.Tag,
                 localId = group.LocalId,
-                owner = AgentOf(spec.Owner).ToString(),
+                owner = owner.ToString(),
             });
         }
 
@@ -1390,8 +1559,17 @@ static class Program
         });
     }
 
+    /// The named enum value, written in its own underlying type: the parcel
+    /// flags and the two land powers fit a uint, but `ObjectSetForSale` is
+    /// 1 << 39 and a UInt32 conversion of it throws (the object sale's group
+    /// branch asks about that one, 1921). The JSON writes both as plain
+    /// integers, so the records this helper made before keep their shape.
     static object Named(string name, Enum value) =>
-        new { name, value = Convert.ToUInt32(value) };
+        new
+        {
+            name,
+            value = Convert.ChangeType(value, Enum.GetUnderlyingType(value.GetType())),
+        };
 
     static int Main(string[] args)
     {
@@ -1440,8 +1618,11 @@ static class Program
                 // The masks and the enum values the handlers read and write,
                 // named bit by bit and read off the package the pin binds, so
                 // the port's constants are the pin's numbers and not a reading
-                // of them. Every case carries the same four and two, so they
-                // sit here once rather than in each record.
+                // of them. Every case carries the same four and three, so they
+                // sit here once rather than in each record: the three group
+                // powers are the deed the group buy needs (1878-1882), the
+                // sale the parcel edit stores, and the sale power the object
+                // sale's group branch asks about (1921).
                 numbers = new
                 {
                     saleAndDirectory = new[]
@@ -1455,6 +1636,7 @@ static class Program
                     {
                         Named("LandDeed", GroupPowers.LandDeed),
                         Named("LandSetSale", GroupPowers.LandSetSale),
+                        Named("ObjectSetForSale", GroupPowers.ObjectSetForSale),
                     },
                     saleAndDirectoryMask = SaleAndDirectory,
                 },

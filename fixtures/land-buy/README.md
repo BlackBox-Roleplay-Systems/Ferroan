@@ -1,6 +1,6 @@
 # Land-buy observations from Pin10
 
-`observations.json` records what the pinned land buy produces for 44 inputs:
+`observations.json` records what the pinned land buy produces for 49 inputs:
 `Scene.ProcessParcelBuy` (`Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs`
 301-313 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) through the
 real `TriggerValidateLandBuy` and `TriggerLandBuy` (`EventManager.cs` 2339-2359,
@@ -29,13 +29,15 @@ transfer (756) and no fixture may pin a wall clock, so the record proves it
 moved. The 31 cases recorded before Q713 hold no clients and no presences, so
 the transfer handler's two sends (1818-1819) and `SellLandObjects`' presence
 lookups have nothing to walk and their record is those seven fields alone. The
-13 cases Q713 added carry a `rig` input and seven more observed fields, listed
-under "The P5.38 record" below. The `numbers` section carries the four sale and
-directory bits and the two group powers the handlers read and write, named bit by
-bit and read off the package the pin binds — `ForSale` 4, `ForSaleObjects` 128,
+18 cases Q713 added — 13 under P5.38 and the five the review-fix round
+appended — carry a `rig` input and seven more observed fields, listed under "The
+P5.38 record" below. The `numbers` section carries the four sale and directory
+bits and the three group powers the handlers read and write, named bit by bit
+and read off the package the pin binds — `ForSale` 4, `ForSaleObjects` 128,
 `SellParcelObjects` 65536, `ShowDirectory` 4096, `LandDeed` 4096, `LandSetSale`
-16384, and the 69764 mask the transfer clears — so the port's constants are the
-pin's numbers and not a reading of them. The `console` section is the proof the
+16384, `ObjectSetForSale` 549755813888 (1 << 39), and the 69764 mask the
+transfer clears — so the port's constants are the pin's numbers and not a
+reading of them. The `console` section is the proof the
 run reached `RegisterCommands` (181, 2698-2716) rather than faulting there: the
 five commands the permissions and land modules put on the console.
 
@@ -131,7 +133,7 @@ five commands the permissions and land modules put on the console.
 
 ## The P5.38 record
 
-The 13 cases whose input carries a `rig` add seven fields to `observed`, after
+The 18 cases whose input carries a `rig` add seven fields to `observed`, after
 the seven every case carries, so a case without a rig keeps the shape it had and
 the 31 recorded before Q713 are untouched.
 
@@ -141,9 +143,18 @@ every case recorded before Q713 seeds), `viewers` in the order they are
 installed, each with the position it stands at and whether the case asked for a
 root and for an npc, `neighbours` the parcels beside the seeded one with the
 rectangle each holds and the owner each has, `prims` the ones over the region
-with the owner each has and the optional permission masks it carries, no case
-setting any, `buySellModule` whether the region holds one, and `preSequence` a
-land-properties sequence the seed holds before the buy.
+with the owner each has, the optional permission masks it carries (no case
+setting any), the group it is deeded to and whether it is worn — the last two
+keys the review-fix round added, left out of every case that declares neither,
+so the 13 recorded before it keep their exact input — `buySellModule` whether
+the region holds one, and `preSequence` a land-properties sequence the seed
+holds before the buy. The input's own `sellMembership` answers the groups
+module for a deeded prim's group: the UUID overload's group branch (1917-1921)
+asks `IsGroupMember` about the prim's `GroupID`, and `IsGroupMember` (530-541)
+reads `GroupsModule.GetMembershipData` — the group service, not the seller's
+client cache. Null keeps the shipped shape, where only the group being bought
+for answers, and the attribute leaves the key out of every case that declares
+none.
 
 - `parcels` and `prims`: what the rig placed beside the seeded parcel and over
   it, each with the tag the case named it by, so a recorded `localId` reads back
@@ -282,6 +293,50 @@ land-properties sequence the seed holds before the buy.
   `before.flags`; a port that sold the parcel's objects on the flag rather than on
   the transfer would sell in the first and not in the second, and neither of these
   does.
+
+The five cases the review-fix round appended — the recording the review found
+could not tell the two defects it named apart from a correct port — cover the
+worn prim, the deeded prim's group branch and the nil actor:
+
+- `p538-sell-worn-skipped` and `p538-sell-worn-admin`: the object sale over
+  prims that are worn. `attached` seats the prim through the `AttachmentPoint`
+  setter (SceneObjectGroup.cs 452-457), the flag the `primsOverMe` rebuild
+  drops before the walk ever sees it (LandManagementModule.cs 1205,
+  `!sog.IsDeleted && !sog.IsAttachment`). Both cases stand a worn prim and a
+  ground prim over the parcel, both under the previous owner, and both record
+  the walk selling only the ground prim — the first as an ordinary seller, the
+  second with `ownerUserLevel` 200, the answer `IsGridAdministrator` (641-660)
+  reads from the account service, which the administrator branch at 1903
+  admits through. The attachment refusal (1900) is ahead of the administrator
+  (1903), so the worn prim stays in the administrator's case too. A port that
+  filtered the walk on position alone sells both in each case, and one that
+  read the administrator before the attachment sells both as well; the record
+  names the one sale in each.
+- `p538-sell-group-deeded` and `p538-sell-group-deeded-without-power`: the
+  UUID overload's group branch — the deeded prim's `GroupID` non-zero and its
+  `OwnerID` equal to it (1917-1919), then `IsGroupMember(sog.GroupID, userID,
+  GroupPowers.ObjectSetForSale)` (1921), which reads `GroupsModule.
+  GetMembershipData` (530-541) — the group service the `sellMembership` input
+  answers, not the seller's client cache. The first answers the sale power
+  (`ObjectSetForSale` is 1 << 39 in the OpenMetaverse 1.2.9 package the pin
+  binds, recorded in `numbers`) and the pin sells the deeded prim; the second
+  answers a membership whose powers are 0, and `IsGroupMember`'s second clause
+  (539) asks `(GroupPowers & powers) == powers`, so the sale power is not
+  there and the prim stays. The two differ in the powers alone, which is the
+  point: a port that read the seller's client membership cache — empty for a
+  seller who logged out — or that refused every deeded object leaves the first
+  case's prim unsold, and a port that sells every deeded object records a sale
+  in the second where the pin records none. The buyer is present and the buy
+  stores in both, so an empty `objectSales` is the refusal and not a refused
+  buy.
+- `p538-sell-nil-previous-owner`: a parcel whose stored owner is the nil UUID
+  (`ownerId` zero) with a prim owned by the nil UUID itself. The user id
+  overload returns false on `userID.IsZero()` at 1896, ahead of the attachment
+  refusal (1900) and the administrator answer (1903), so nothing sells — not
+  even the prim an owner comparison alone would admit
+  (`sog.OwnerID.Equals(userID)` at 1914, and nil equals nil). The buy itself
+  stores: `after.ownerId` is the buyer viewer's agent. A port without the nil
+  term sells the nil-owned prim here, where the pin records nothing.
 
 ## Reproduce
 
