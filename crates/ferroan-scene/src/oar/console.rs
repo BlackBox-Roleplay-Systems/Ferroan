@@ -30,7 +30,7 @@
 //     (GetUserIdByName)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `load oar` as `HandleLoadOarConsoleCommand` parses it.
 //!
@@ -47,7 +47,9 @@ use crate::parcels::vector_text::{parse_f32, vector3};
 
 const MIN_SIMULATION_HEIGHT: f32 = -100.0;
 const MAX_SIMULATION_HEIGHT: f32 = 50_000.0;
-const DEFAULT_PATH: &str = "region.oar";
+/// `ArchiverModule.DEFAULT_OAR_BACKUP_FILENAME`, which both archiver console
+/// commands fall back to. `save_console` shares it.
+pub(super) const DEFAULT_PATH: &str = "region.oar";
 /// `float.Parse("NaN")` in the en-US culture. Rust's `f32::NAN` is the other sign.
 const PARSE_NAN: u32 = 0xFFC0_0000;
 
@@ -283,16 +285,23 @@ fn resolve_user(built: &mut Built, lookup: &mut impl FnMut(&str, &str) -> Option
     }
 }
 
-struct Parts {
-    flag: &'static str,
-    name: String,
+/// One argument split into its prefix, name, separator and value.
+///
+/// `save_console` parses `save oar` with the same `NDesk.Options` rules, so this
+/// is shared rather than written twice.
+pub(crate) struct Parts {
+    pub(crate) flag: &'static str,
+    pub(crate) name: String,
     /// `=` or `:` when the argument had one. A short bundle keeps it.
-    separator: Option<char>,
+    pub(crate) separator: Option<char>,
     /// `None` when the argument has no `=` or `:`. `Some("")` is an empty value.
-    value: Option<String>,
+    pub(crate) value: Option<String>,
 }
 
-fn option_parts(argument: &str) -> Option<Parts> {
+/// The NDesk option token the two console tables share. `crate::iar::save_console`
+/// parses the `save iar` line with the same split the OAR load and save use, so
+/// the two tables cannot drift apart on `--`, `=` and `:`.
+pub(crate) fn option_parts(argument: &str) -> Option<Parts> {
     let (flag, rest) = if let Some(rest) = argument.strip_prefix("--") {
         ("--", rest)
     } else if let Some(rest) = argument.strip_prefix('-') {

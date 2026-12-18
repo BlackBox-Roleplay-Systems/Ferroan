@@ -8,20 +8,22 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
-// GPL-3.0-or-later work.
+// MIT-licensed work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
 //! Ordinary-prim crossing failure and leaving the simulation.
 //!
-//! `CrossingFailure` (`JoltPrim.cs` 944–955) runs only while the prim is parked
+//! `CrossingFailure` (`JoltPrim.cs` 944–958) runs only while the prim is parked
 //! for a crossing. X and Y move to 0.5 m inside the region. Z is lifted 0.2 m
-//! and clamped to the simulation band. Linear velocity becomes zero. The
-//! actor's cached angular velocity is not written. When `Unpark` puts the
+//! and clamped to the simulation band. Linear velocity becomes zero. A prim
+//! with a vehicle stops its motors there (`_vehicle?.StopMotors()`, 954, inside
+//! the away lock and before `Unpark`, 955 — P3.84): [`crossing_failure_vehicle`].
+//! The actor's cached angular velocity is not written. When `Unpark` puts the
 //! parked body back, the body's linear and angular velocities are both set to
 //! zero (`JoltPrim.cs` 873–877). A missing parked body returns before those
-//! body writes. This port does not cook the replacement. Stopping a vehicle's
-//! motors is P3.84. A crossing that succeeds is Phase 4.
+//! body writes. This port does not cook the replacement. A crossing that
+//! succeeds is Phase 4.
 //!
 //! `LeaveOutOfBounds` (902–908) keeps X and Y, clamps Z to the body band, copies
 //! the orientation it was given, and zeros both velocities. `LeaveEngine` sets
@@ -118,13 +120,26 @@ pub enum CrossingError {
     InvalidRegion,
 }
 
-/// `CrossingFailure`. [`CrossingError::InvalidRegion`] is the `Math.Clamp`
-/// throw, before any pose write. A missing parked body is [`Unpark::Rebuild`]
-/// after the pose write.
-pub fn crossing_failure(mut prim: EdgePrim) -> Result<(EdgePrim, Unpark), CrossingError> {
-    if prim.away != RegionAway::Crossing {
-        return Ok((prim, Unpark::Unchanged));
+/// The vehicle half of `CrossingFailure`: `_vehicle?.StopMotors()` (954). The
+/// host's controller implements it with its own [`VehicleController::stop_motors`]
+/// (VehicleController.cs 875–891: both motors and the banking turn off, their
+/// directions kept as settings; a host that defers queues the stop for the next
+/// Update, which is what the region's vehicle drive does, `JoltPrim.cs` 2536).
+pub trait CrossingVehicle {
+    /// `StopMotors`.
+    fn stop_motors(&mut self);
+}
+
+impl CrossingVehicle for crate::vehicle_step::VehicleController {
+    fn stop_motors(&mut self) {
+        crate::vehicle_step::VehicleController::stop_motors(self);
     }
+}
+
+/// The pose half of `CrossingFailure` (944–956): the interior clamps, the Z lift
+/// and clamp, the zeroed linear velocity and the cleared away flag. The body
+/// swap and the motor stop are the callers'.
+fn crossing_failure_pose(mut prim: EdgePrim) -> Result<EdgePrim, CrossingError> {
     let x_max = (prim.region_x as f32) - EDGE_MARGIN;
     let y_max = (prim.region_y as f32) - EDGE_MARGIN;
     if EDGE_MARGIN > x_max || EDGE_MARGIN > y_max {
@@ -136,6 +151,12 @@ pub fn crossing_failure(mut prim: EdgePrim) -> Result<(EdgePrim, Unpark), Crossi
         (prim.position[2] + FAILURE_LIFT).clamp(MIN_SIMULATION_HEIGHT, MAX_SIMULATION_HEIGHT);
     prim.linear = [0.0; 3];
     prim.away = RegionAway::None;
+    Ok(prim)
+}
+
+/// The body half of `Unpark` (955): the parked body is the prim's body again, or
+/// a missing one asks for a rebuild.
+fn unpark_body(mut prim: EdgePrim) -> (EdgePrim, Unpark) {
     let outcome = if prim.parked == 0 {
         Unpark::Rebuild
     } else {
@@ -143,7 +164,37 @@ pub fn crossing_failure(mut prim: EdgePrim) -> Result<(EdgePrim, Unpark), Crossi
         prim.parked = 0;
         Unpark::Restored
     };
-    Ok((prim, outcome))
+    (prim, outcome)
+}
+
+/// `CrossingFailure`. [`CrossingError::InvalidRegion`] is the `Math.Clamp`
+/// throw, before any pose write. A missing parked body is [`Unpark::Rebuild`]
+/// after the pose write.
+pub fn crossing_failure(prim: EdgePrim) -> Result<(EdgePrim, Unpark), CrossingError> {
+    if prim.away != RegionAway::Crossing {
+        return Ok((prim, Unpark::Unchanged));
+    }
+    Ok(unpark_body(crossing_failure_pose(prim)?))
+}
+
+/// `CrossingFailure` for a prim with a vehicle (944–958): the same guard, clamps
+/// and zeroed velocity as [`crossing_failure`], then `_vehicle?.StopMotors()`
+/// (954) inside the away lock, before `Unpark` (955). The pin's own controller
+/// implements [`CrossingVehicle`]; `None` takes the same path as
+/// [`crossing_failure`], and a test pins that equivalence for every away value.
+/// The no-vehicle fixture cases pin [`crossing_failure`] itself.
+pub fn crossing_failure_vehicle<V: CrossingVehicle + ?Sized>(
+    prim: EdgePrim,
+    vehicle: Option<&mut V>,
+) -> Result<(EdgePrim, Unpark), CrossingError> {
+    if prim.away != RegionAway::Crossing {
+        return Ok((prim, Unpark::Unchanged));
+    }
+    let prim = crossing_failure_pose(prim)?;
+    if let Some(vehicle) = vehicle {
+        vehicle.stop_motors();
+    }
+    Ok(unpark_body(prim))
 }
 
 /// `LeaveOutOfBounds`. X and Y stay. Z uses the body band, which is wider than
@@ -166,7 +217,8 @@ pub fn leave_out_of_bounds(mut prim: BoundsPrim, orientation: [f32; 4]) -> Bound
 mod tests {
     use super::{
         BoundsPrim, CrossingError, EdgePrim, MAX_BODY_Z, MAX_SIMULATION_HEIGHT, MIN_BODY_Z,
-        MIN_SIMULATION_HEIGHT, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
+        MIN_SIMULATION_HEIGHT, RegionAway, Unpark, crossing_failure, crossing_failure_vehicle,
+        leave_out_of_bounds,
     };
     use sha2::{Digest, Sha256};
 
@@ -354,6 +406,166 @@ mod tests {
             .map(|byte| format!("{byte:02X}"))
             .collect::<String>();
         assert_eq!(got, field(header, "digest "));
+    }
+
+    /// The self-review finding on the `None` arm: nothing called the vehicle
+    /// variant without a vehicle until now. A `None` vehicle takes the same
+    /// guard, pose and unpark path as [`crossing_failure`], and the pin's own
+    /// controller is the type parameter so this matches the replay's wiring.
+    /// With `None` there is no controller to stop, so any implementation that
+    /// reached for the vehicle would have to unwrap and panic here.
+    #[test]
+    fn a_null_vehicle_matches_the_ordinary_crossing_failure() {
+        for away in [
+            RegionAway::None,
+            RegionAway::Crossing,
+            RegionAway::OutOfBounds,
+        ] {
+            for (body, parked) in [(1, 2), (0, 0)] {
+                for (region_x, region_y) in [(256, 256), (0, 0)] {
+                    let prim = EdgePrim {
+                        region_x,
+                        region_y,
+                        away,
+                        position: [-4.0, 300.0, 10.0],
+                        linear: [1.0, 2.0, 3.0],
+                        angular: [4.0, 5.0, 6.0],
+                        body,
+                        parked,
+                    };
+                    let ordinary = crossing_failure(prim);
+                    let vehicle = crossing_failure_vehicle::<crate::vehicle_step::VehicleController>(
+                        prim, None,
+                    );
+                    match (ordinary, vehicle) {
+                        (Err(one), Err(other)) => assert_eq!(one, other, "{away:?}"),
+                        (Ok((one, outcome)), Ok((two, vehicle_outcome))) => {
+                            assert_eq!(one.position, two.position, "{away:?}");
+                            assert_eq!(one.linear, two.linear, "{away:?}");
+                            assert_eq!(one.angular, two.angular, "{away:?}");
+                            assert_eq!(one.away, two.away, "{away:?}");
+                            assert_eq!(one.region_x, two.region_x, "{away:?}");
+                            assert_eq!(one.region_y, two.region_y, "{away:?}");
+                            assert_eq!(one.body, two.body, "{away:?}");
+                            assert_eq!(one.parked, two.parked, "{away:?}");
+                            assert_eq!(outcome, vehicle_outcome, "{away:?}");
+                        }
+                        _ => panic!("one threw and the other did not: {away:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// F112: the recorded input is 20 bytes
+    /// (`00000080003c00006fe9f4b306ca3d80003c0000`). The generated harness
+    /// decodes it with its own reader and calls `leave_out_of_bounds`
+    /// 20 000 times. That function is loop-free and allocation-free, so the
+    /// recorded timeout is an artifact of the harness, not of this module.
+    /// This test decodes the input once with the finding's reader, checks
+    /// the documented contract on the result, and then runs 20 000 calls to
+    /// show the function completes far inside any budget.
+    #[test]
+    fn f112_leave_out_of_bounds_completes() {
+        /// The finding's reader, restricted to the methods the decode uses.
+        struct Cur<'a> {
+            b: &'a [u8],
+            i: usize,
+        }
+
+        impl<'a> Cur<'a> {
+            fn new(b: &'a [u8]) -> Self {
+                Cur { b, i: 0 }
+            }
+
+            fn take(&mut self, n: usize) -> &'a [u8] {
+                let start = self.i.min(self.b.len());
+                let end = (start + n).min(self.b.len());
+                self.i = end;
+                &self.b[start..end]
+            }
+
+            fn byte(&mut self) -> u8 {
+                match self.take(1).first() {
+                    Some(v) => *v,
+                    None => 0,
+                }
+            }
+
+            fn u32(&mut self) -> u32 {
+                let taken = self.take(4);
+                let mut buf = [0u8; 4];
+                for (k, slot) in buf.iter_mut().enumerate() {
+                    *slot = *taken.get(k).unwrap_or(&0);
+                }
+                u32::from_le_bytes(buf)
+            }
+
+            fn f32(&mut self) -> f32 {
+                f32::from_bits(self.u32())
+            }
+        }
+
+        fn away_of(b: u8) -> RegionAway {
+            match b % 3 {
+                0 => RegionAway::None,
+                1 => RegionAway::Crossing,
+                _ => RegionAway::OutOfBounds,
+            }
+        }
+
+        fn bounds_from(c: &mut Cur<'_>) -> (BoundsPrim, [f32; 4]) {
+            let prim = BoundsPrim {
+                position: [c.f32(), c.f32(), c.f32()],
+                orientation: [c.f32(), c.f32(), c.f32(), c.f32()],
+                linear: [c.f32(), c.f32(), c.f32()],
+                angular: [c.f32(), c.f32(), c.f32()],
+                away: away_of(c.byte()),
+                body: c.u32(),
+                parked: c.u32(),
+                removed: c.byte() & 1 == 1,
+            };
+            let orient = [c.f32(), c.f32(), c.f32(), c.f32()];
+            (prim, orient)
+        }
+
+        let input: [u8; 20] = [
+            0x00, 0x00, 0x00, 0x80, 0x00, 0x3C, 0x00, 0x00, 0x6F, 0xE9, 0xF4, 0xB3, 0x06, 0xCA,
+            0x3D, 0x80, 0x00, 0x3C, 0x00, 0x00,
+        ];
+        let mut cursor = Cur::new(&input);
+        let (prim, orient) = bounds_from(&mut cursor);
+        // The 20-byte input runs out after the orientation: both velocities
+        // are zero, the away byte reads as 0 (None), the body and parked ids
+        // are 0 and nothing is removed.
+        assert_eq!(prim.linear, [0.0; 3]);
+        assert_eq!(prim.angular, [0.0; 3]);
+        assert_eq!(prim.away, RegionAway::None);
+        assert_eq!(prim.body, 0);
+        assert_eq!(prim.parked, 0);
+        assert!(!prim.removed);
+
+        let left = leave_out_of_bounds(prim, orient);
+        assert!(left.position[2] >= MIN_BODY_Z && left.position[2] <= MAX_BODY_Z);
+        assert_eq!(left.orientation, orient);
+        assert_eq!(left.linear, [0.0; 3]);
+        assert_eq!(left.angular, [0.0; 3]);
+        assert_eq!(left.away, RegionAway::OutOfBounds);
+        assert_eq!(left.body, 0);
+        assert!(!left.removed);
+
+        // The replays prove the budget, not the mapping: comparing each
+        // result against one built by the same call would prove nothing
+        // (AGENTS.md §6). The contract is pinned by the asserts above.
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            let prim = std::hint::black_box(prim);
+            let orient = std::hint::black_box(orient);
+            std::hint::black_box(leave_out_of_bounds(prim, orient));
+        }
+        let elapsed = started.elapsed();
+        println!("f112: 20 000 leave_out_of_bounds calls in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
     }
 
     fn hash_words(digest: &mut Sha256, words: &[f32]) {

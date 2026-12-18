@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Extract the four Q6 control-plane exchanges from a local test-grid capture.
 //! Only generated identities and test endpoint addresses are substituted. The
@@ -16,8 +16,12 @@ use serde_json::{Map, Value, json};
 
 #[path = "object_cross_capture.rs"]
 pub(super) mod object_cross;
+#[path = "script_teleport_capture.rs"]
+pub(super) mod script_teleport;
 #[path = "seated_cross_capture.rs"]
 pub(super) mod seated_cross;
+#[path = "seeded_sit_capture.rs"]
+pub(super) mod seeded_sit;
 
 const MAX_CAPTURE: u64 = 64 * 1024 * 1024;
 const MAX_BODY: u64 = 1024 * 1024;
@@ -35,6 +39,7 @@ pub fn generate(directory: &Path) -> Result<String, String> {
         directory,
         true,
         Some((login.circuit_code, login.session_id)),
+        true,
     )?;
     let provenance = login.value;
     let target = crate::repo_root().join("fixtures/region-login");
@@ -87,19 +92,34 @@ pub fn generate(directory: &Path) -> Result<String, String> {
     Ok("login fixtures: four C# request/reply exchanges scrubbed".to_string())
 }
 
-pub fn compare(directory: &Path) -> Result<String, String> {
-    let actual = extract(directory, false, None)?;
+/// The login fixture comparison. `region_exchange` says whether the home
+/// region's register and deregister exchanges are expected in the Robust
+/// private capture: a `--rust grid` run's regions post both to the Rust
+/// service instead (Q29f), and that surface's equality with C# is
+/// `live compare grid`'s, so those two names drop out and the
+/// bot-to-region exchanges still compare against the fixture.
+pub fn compare(directory: &Path, region_exchange: bool) -> Result<String, String> {
+    let actual = extract(directory, false, None, region_exchange)?;
     let path = crate::repo_root().join("fixtures/region-login/exchanges.json");
     let expected: Value = serde_json::from_slice(&bounded(&path, MAX_BODY)?)
         .map_err(|error| format!("invalid login fixture: {error}"))?;
-    for name in ["register", "deregister", "query-access", "create-agent"] {
+    let names: &[&str] = if region_exchange {
+        &["register", "deregister", "query-access", "create-agent"]
+    } else {
+        &["query-access", "create-agent"]
+    };
+    for name in names.iter().copied() {
         if actual[name] != expected[name] {
             return Err(format!(
                 "grid login HTTP differs for {name}; inspect the private captures under .scratch/live/grid"
             ));
         }
     }
-    Ok("grid login http: register, QueryAccess, CreateAgent, deregister match C#".to_string())
+    Ok(if region_exchange {
+        "grid login http: register, QueryAccess, CreateAgent, deregister match C#".to_string()
+    } else {
+        "grid login http: QueryAccess, CreateAgent match C#; the regions registered with ferroan-robust, whose /grid `live compare grid` compares with C#".to_string()
+    })
 }
 
 /// Both harness accounts admitted. Responses match the committed C# fixtures.
@@ -1541,6 +1561,7 @@ fn extract(
     directory: &Path,
     allow_neighbour_deregister: bool,
     circuit: Option<(u32, uuid::Uuid)>,
+    region_exchange: bool,
 ) -> Result<Value, String> {
     let private = records(&directory.join("proxy-robust-private.cap"))?;
     let home = records(&directory.join("proxy-home.cap"))?;
@@ -1608,7 +1629,11 @@ fn extract(
             ),
         );
     }
-    if normalizer.home_port.is_empty() {
+    // A `--rust grid` run's regions post their register and deregister forms
+    // to the Rust service, so the private capture holds neither (Q29f); the
+    // loop above simply finds nothing and the two requirements below drop
+    // out. The bot-to-region exchanges carry on unchanged.
+    if region_exchange && normalizer.home_port.is_empty() {
         return Err("capture has no home-region register exchange".to_string());
     }
     for (index, record) in home.iter().enumerate() {
@@ -1653,7 +1678,12 @@ fn extract(
     if circuit.is_some() && mismatched_circuit && !output.contains_key("create-agent") {
         return Err("create-agent does not match the C# login circuit".to_string());
     }
-    for name in ["register", "deregister", "query-access", "create-agent"] {
+    let required: &[&str] = if region_exchange {
+        &["register", "deregister", "query-access", "create-agent"]
+    } else {
+        &["query-access", "create-agent"]
+    };
+    for name in required.iter().copied() {
         if !output.contains_key(name) {
             return Err(format!("capture has no {name} exchange"));
         }
@@ -2121,6 +2151,34 @@ mod tests {
         assert!(message.text().is_err());
     }
 
+    #[test]
+    fn the_region_exchange_gate_moves_with_the_run_kind() {
+        // Empty captures: neither side holds an exchange. A run whose regions
+        // register with Robust (no `--rust grid`) must be told the home-region
+        // register is missing; a `--rust grid` run, whose regions post that
+        // form to the Rust service instead (Q29f), must be told about the
+        // first bot-to-region exchange the fixture still requires.
+        let dir = ferroan_testkit::TempDir::new("region-exchange");
+        for name in ["proxy-robust-private.cap", "proxy-home.cap"] {
+            std::fs::write(
+                dir.path().join(name),
+                ferroan_capture::write_capture(&[]).unwrap(),
+            )
+            .unwrap();
+        }
+        let err = compare(dir.path(), true).expect_err("empty captures");
+        assert!(
+            err.contains("capture has no home-region register exchange"),
+            "{err}"
+        );
+        let err = compare(dir.path(), false).expect_err("empty captures");
+        assert!(
+            err.contains("capture has no query-access exchange"),
+            "{err}"
+        );
+        assert!(!err.contains("home-region register"), "{err}");
+    }
+
     fn http_pair(request: &str, response: &str) -> [Record; 2] {
         [
             Record {
@@ -2426,16 +2484,18 @@ mod tests {
         assert_eq!(height, NEIGHBOUR_AVATAR_HEIGHT);
         let half_box = (height + NEIGHBOUR_PHYSICS_BOX_ADJUST) * 0.5_f32;
 
-        let dir = std::env::temp_dir().join(format!("neighbour-landing-{}", uuid::Uuid::new_v4()));
-        super::super::prepare_neighbour_landing("child-view", &dir)
+        let dir = ferroan_testkit::TempDir::new("neighbour-landing");
+        super::super::prepare_neighbour_landing("child-view", dir.path())
             .await
             .unwrap();
-        assert!(!dir.exists());
-        super::super::prepare_neighbour_landing("neighbour", &dir)
+        // The guard owns the folder, so a child-view pass must leave it empty
+        // rather than seed the neighbour store.
+        assert!(!dir.path().join("OpenSim.db").exists());
+        super::super::prepare_neighbour_landing("neighbour", dir.path())
             .await
             .unwrap();
         let map = ferroan_scene::open_terrain(
-            &format!("Data Source={}", dir.join("OpenSim.db").display()),
+            &format!("Data Source={}", dir.path().join("OpenSim.db").display()),
             super::super::NEIGHBOUR_UUID.parse().unwrap(),
             256,
             256,
@@ -2444,7 +2504,6 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        let _ = fs::remove_dir_all(dir);
         let [x, y, z] = LANDING;
         let seeded = map.height_at(x, y);
         assert_eq!(seeded, neighbour_landing_floor(height));

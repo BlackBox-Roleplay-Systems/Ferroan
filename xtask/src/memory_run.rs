@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! `cargo xtask live memory [--bulk]` (P0.10n11): the C# and Ferroan region
 //! processes side by side, on the same scenes, with bots logged in.
@@ -382,6 +382,7 @@ fn start(
             asset_uri: None,
             account_uri: None,
             auth_uri: None,
+            grid_uri: None,
             griduser_uri: None,
             agentprefs_uri: None,
             presence_uri: None,
@@ -392,9 +393,12 @@ fn start(
             patch_materials: false,
             viewer_cache: false,
             probe_parts: false,
+            sit_store: false,
             basic_physics: !ferroan,
             groups_uri: None,
             objects_culling: false,
+            teleport_probe: None,
+            remote_console: false,
         },
         step.passwords,
         false,
