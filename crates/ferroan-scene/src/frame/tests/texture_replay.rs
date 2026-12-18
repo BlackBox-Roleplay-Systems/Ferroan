@@ -424,6 +424,15 @@ fn tx_recording() -> TxRecording {
         ["privacy", "noperm", "faces", "anim", "anim-off", "link"],
         "the recording's sections are not the six texture facts"
     );
+    // Every section's part is built from `blank_part`, a box, and the texture
+    // handlers read the side count through `number_of_sides` on that shape (the
+    // same `part_texture` path `read_texture_id` uses); the recording's `sides`
+    // line is the pin's count for the same box, so each section must record
+    // exactly it. The recorded cases do not tell six sides from four — a face
+    // past the count answers zero and the ALL_SIDES write reads back on face
+    // three either way — so a part reporting the wrong count would otherwise
+    // answer every case and leave the compare green.
+    let box_sides = crate::prim_appearance::number_of_sides(&crate::xml::blank_part().shape);
     for section in &sections {
         assert_eq!(
             section.engine, "InWorldz.Phlox",
@@ -453,10 +462,10 @@ fn tx_recording() -> TxRecording {
             "the {} section left events in the queue",
             section.name
         );
-        assert!(
-            section.sides > 0,
-            "the {} section records no sides",
-            section.name
+        assert_eq!(
+            section.sides, box_sides,
+            "the {} section records {} sides; Ferroan's box part reports {}",
+            section.name, section.sides, box_sides
         );
         let root = section.prim("root");
         assert_eq!(

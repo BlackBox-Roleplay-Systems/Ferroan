@@ -1473,6 +1473,72 @@ mod tests {
         assert_eq!(rgba_at(&entry, 0), [1.0, 0.0, 0.0, 0.5]);
     }
 
+    // ── The texture-id and offset/rotation writes of the G12.6 row (Q500) ──
+    //
+    // SetTexture's ALL_SIDES loop tests `FaceTextures[i] != null` and leaves a
+    // face the wire lacked absent; OffsetTexture's and RotateTexture's run
+    // `CreateFace(i)` and create every face below the count. ScaleTexture runs
+    // the same create loop and the recording's faces section writes it at
+    // ALL_SIDES, so it is not repeated here. The exact shorts an offset or
+    // rotation lands on are the recording's subject — offset0 and rot0 round-trip
+    // them — so these assert the loop reaches the faces and the write lands, not
+    // the short.
+
+    #[test]
+    fn set_face_texture_id_all_sides_does_not_create_an_absent_face() {
+        // SetTexture (LSLSystemAPI.cs 7213-7251 at Pin10): a face inside
+        // [0, sides) is created and written, but the ALL_SIDES loop tests
+        // `FaceTextures[i] != null`, so a face the wire never created stays
+        // absent and only the default texture takes the id. A removed `has_face`
+        // guard would create the four faces below and fail these asserts.
+        let id = Uuid::from_u128(0xCCCC_CCCC_CCCC_CCCC_CCCC_CCCC_CCCC_CCCC);
+        let mut entry = painted(2, (1.0, 1.0, 1.0, 1.0));
+        set_face_texture_id(&mut entry, 6, ALL_SIDES, id);
+        // The two faces the wire created take the id. llGetTexture's ALL_SIDES
+        // read (texture_id_at, LSLSystemAPI.cs 9528-9541 at Pin10) answers face
+        // zero, so it reads the same id and not the nil a face outside
+        // [0, sides) answers — the read's face-zero arm pinned with the write's.
+        assert_eq!(texture_id_at(&entry, 6, 0), id);
+        assert_eq!(texture_id_at(&entry, 6, 1), id);
+        assert_eq!(texture_id_at(&entry, 6, ALL_SIDES), id);
+        // The four it left out are not created — the pin's own test.
+        assert!(!entry.has_face(2), "an absent face was created");
+        assert!(!entry.has_face(5), "an absent face was created");
+        // An absent face reads the default through the effective face, which took
+        // the id, and the default itself carries it.
+        assert_eq!(texture_id_at(&entry, 6, 4), id);
+        assert_eq!(entry.default_view().map(|view| view.texture_id), Some(id));
+    }
+
+    #[test]
+    fn set_face_offset_and_rotation_all_sides_create_every_face() {
+        // OffsetTexture (7474-7503) and RotateTexture (7506-7529) at Pin10 run
+        // `CreateFace(i)` over every face below the count in their ALL_SIDES
+        // loop — the opposite of SetTexture's test above — so a face the wire
+        // left out is created, inherits the default face's value and takes the
+        // written one. A loop that filtered, as SetTexture's does, fails the
+        // `has_face` asserts.
+        let mut entry = painted(2, (1.0, 1.0, 1.0, 1.0));
+        set_face_offset(&mut entry, 6, ALL_SIDES, 0.5, 0.25);
+        for index in 0..6 {
+            assert!(entry.has_face(index), "face {index} was not created");
+        }
+        // The offset write landed (no longer the default zero) and the face the
+        // wire lacked (4) answers it the same as a face it had (0).
+        let offset0 = texture_offset_of(&entry, 6, 0);
+        assert_ne!(offset0, [0.0, 0.0, 0.0], "the offset write did not land");
+        assert_eq!(texture_offset_of(&entry, 6, 4), offset0);
+
+        let mut entry = painted(2, (1.0, 1.0, 1.0, 1.0));
+        set_face_rotation(&mut entry, 6, ALL_SIDES, 1.5707964);
+        for index in 0..6 {
+            assert!(entry.has_face(index), "face {index} was not created");
+        }
+        let rot0 = texture_rot_of(&entry, 6, 0);
+        assert_ne!(rot0, 0.0, "the rotation write did not land");
+        assert_eq!(texture_rot_of(&entry, 6, 4), rot0);
+    }
+
     #[test]
     fn wood_to_stone_rewrites_friction_and_an_unknown_material_does_not() {
         let stone = apply_material(3, 0.6, 0.5, 0).expect("stone");
