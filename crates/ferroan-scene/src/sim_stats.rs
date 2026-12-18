@@ -831,12 +831,13 @@ mod tests {
         // (`docs/found/Q545.md` records the gap); the bare beat leaves them
         // at zero, as the pin's bare-scene beat does — the jolt-file stats
         // fixture records the pin's own zeros there.
-        for slot in 43..=46 {
+        for (offset, value) in values[43..=46].iter().enumerate() {
             assert_eq!(
-                values[slot].to_bits(),
+                value.to_bits(),
                 0.0_f32.to_bits(),
-                "internal slot {slot} reads {}, not zero",
-                values[slot]
+                "internal slot {} reads {}, not zero",
+                43 + offset,
+                value
             );
         }
         // Slot 47 is `SceneGraph.GetRootNPCCount` (`SimStatsReporter.cs`
