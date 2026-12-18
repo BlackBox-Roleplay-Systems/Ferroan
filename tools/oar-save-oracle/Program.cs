@@ -7,11 +7,11 @@
 // parcel-media block `ArchiveOneRegion` runs beside the object walk
 // (`ArchiveWriteRequest.cs` 299–338).
 //
-// Five groups of cases. The `saves` group calls
-// ArchiverModule.HandleSaveOarConsoleCommand on an in-process scene and reads
-// the archive back with the pinned TarArchiveReader, so the member paths and
-// their order are the writer's own and not a re-derivation of them. The
-// `grammar` group runs the console forms the seven recorded lines never use —
+// The `saves` group calls ArchiverModule.HandleSaveOarConsoleCommand on an
+// in-process scene and reads the archive back with the pinned TarArchiveReader,
+// so the member paths and their order are the writer's own and not a
+// re-derivation of them. The `grammar` group runs the console forms the seven
+// recorded lines never use —
 // the `--` pieces, the `+` and `-` suffixes, the bundles and inline values of
 // the two short options that take a value, and the unregistered forms —
 // through the handler's own `NDesk.Options` registrations copied verbatim and
