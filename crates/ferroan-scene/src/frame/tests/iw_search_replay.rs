@@ -1121,3 +1121,108 @@ fn an_unparseable_pattern_stops_both_search_families_with_the_engine_text() {
         );
     }
 }
+
+/// The gone host, whose answer no recording reaches: the harness rez's its
+/// script into a live part and removes none mid-run. The pin throws for three
+/// of the five — `m_host.LinkNum` at 5956 and `m_host.ParentGroup.Parts` at
+/// 18500 and 18520 are unguarded — while the bridge has no throw for a scene
+/// read (Q432c's rule, D181's gone-part clause), so all five answer their
+/// empty or void value and the script goes on; `docs/found/Q558.md` records
+/// the divergence. This test holds Ferroan's side of the rule: the two calls
+/// that reach the host through `GetLinkParts`' null-group leg (7052-7053)
+/// answer what the pin's null host answers, and the three that throw answer
+/// the recorded divergence. Beside Q535's and Q369's gone-part tests, and
+/// reddened by a handler that refused a gone host, that answered a
+/// non-empty selection or that stopped the script.
+#[test]
+fn a_gone_host_answers_the_empty_list_and_the_remove_nothing() {
+    // A frame holding the replay's root prim, and an owner no stored part
+    // carries: the gone shape every call below takes.
+    let frame = iws_frame(vec![iws_part(
+        Uuid::from_u128(IWS_ROOT_UUID),
+        IWS_LINK_ROOT,
+        IWS_ROOT_NAME,
+        IWS_ROOT_DESC,
+    )]);
+
+    // The four searches, each at the recording's own INCLUDE type (-2), so no
+    // refusal stands between the call and the selection: the empty list is
+    // the gone host's answer and not a candidate's, and the matcher never
+    // runs because there is nothing to match.
+    let gone = Uuid::from_u128(IWS_GONE);
+    let searches = [
+        (
+            SCENE_SEARCH_INVENTORY,
+            SceneArgs {
+                ints: vec![IWS_NOTECARD, -2],
+                texts: vec![b"card".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+        (
+            SCENE_SEARCH_LINK_INVENTORY,
+            SceneArgs {
+                ints: vec![IWS_LINK_ROOT, IWS_NOTECARD, -2],
+                texts: vec![b"card".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+        (
+            SCENE_SEARCH_LINKS_BY_NAME,
+            SceneArgs {
+                ints: vec![-2, 0],
+                texts: vec![b"alpha".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+        (
+            SCENE_SEARCH_LINKS_BY_DESC,
+            SceneArgs {
+                ints: vec![-2, 0],
+                texts: vec![b"alpha".to_vec()],
+                ..SceneArgs::default()
+            },
+        ),
+    ];
+    for (func, args) in searches {
+        let answer = iws_call_answer(
+            &frame,
+            SceneCall {
+                func,
+                session: SessionId::Item(Uuid::nil()),
+                owner: SceneOwner::Part(gone),
+                item: None,
+                args,
+            },
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::List(Vec::new())),
+            "call {func} did not answer the gone host with the empty list"
+        );
+    }
+
+    // The remove over `LINK_SET` (-1): nothing. The pin's own null host
+    // answers it the same way through `GetLinkParts`' yield break, and
+    // Ferroan's walk over an empty selection removes nothing and answers the
+    // void.
+    let answer = iws_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_REMOVE_LINK_INVENTORY,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(gone),
+            item: None,
+            args: SceneArgs {
+                ints: vec![-1],
+                texts: vec![b"card".to_vec()],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the remove did not answer the gone host with nothing"
+    );
+}
