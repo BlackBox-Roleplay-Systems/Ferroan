@@ -75,8 +75,8 @@ use crate::arrival::{land_at_complete, land_at_initial, string_to_bytes};
 use crate::chat::{ChatSeat, DEBUG_CHANNEL, RegionChat, ViewerBound};
 use crate::datagram_log::DatagramLog;
 use crate::entity_feed::{
-    AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS,
-    kill_packets, terse_packets,
+    AvatarPacket, EntityFeed, QUEUE_EMPTY_BELOW, QUEUE_EMPTY_INTERVAL, QUEUE_EMPTY_MS, agent_alert,
+    alert_message, kill_packets, terse_packets,
 };
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::server_teleport::{
@@ -90,7 +90,10 @@ use crate::throttle::{
 use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
 };
-use crate::world_map::{CircuitWorldMap, MapBlockRequestData, WorldMap};
+use crate::world_map::{
+    CircuitWorldMap, MapBlockRequestData, MapSearchAlert, NO_MATCHES_ALERT, SHORT_NAME_ALERT,
+    WorldMap,
+};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_DATAGRAM,
@@ -102,10 +105,10 @@ use ferroan_protocol::msgs::{
     AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
     DisableSimulator, EconomyDataRequest, EstateCovenantRequest, EstateOwnerMessage,
     ForceObjectSelect, ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest,
-    MapBlockRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy,
-    ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate,
+    ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription, ObjectDeselect,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial,
+    ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck,
     ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy, ParcelDwellRequest,
     ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
@@ -2414,6 +2417,19 @@ impl State {
         map_blocks.request(data);
     }
 
+    /// `HandleMapNameRequest` (`LLClientView.cs` 10700-10707) into
+    /// `OnMapNameRequestHandler` (`MapSearchModule.cs` 96-163). The queue and
+    /// the grid call belong to the region's world map, so nothing is sent
+    /// here: the name worker answers on its own pass. The name field's raw
+    /// bytes ride the request; the region-name substitution for an empty
+    /// field is the world map's, which holds the region's name.
+    fn request_map_name(&mut self, request: &MapNameRequest) {
+        let Some(map_blocks) = self.map_blocks.as_mut() else {
+            return;
+        };
+        map_blocks.request_name(&request.name_data.name, request.agent_data.flags);
+    }
+
     /// `LLClientView.HandleUUIDNameRequest`: ignored while the avatar is on
     /// its way to another region, otherwise one lookup per block.
     fn request_names(&mut self, packet: &IncomingPacket) -> Result<(), CircuitError> {
@@ -3021,6 +3037,10 @@ impl State {
         } else if packet.id == MapBlockRequest::ID {
             if let Ok(request) = packet.decode::<MapBlockRequest>() {
                 self.request_map_blocks(&request);
+            }
+        } else if packet.id == MapNameRequest::ID {
+            if let Ok(request) = packet.decode::<MapNameRequest>() {
+                self.request_map_name(&request);
             }
         } else if packet.id == UUIDNameRequest::ID {
             self.request_names(packet)?;
@@ -4442,7 +4462,12 @@ impl State {
 
     /// The world-map replies the region's worker finished. `SendMapBlock` only
     /// queues on the Land category (`LLClientView.cs` 2209 and 2238), so each
-    /// reply joins `pending_land` behind the arrival's own land packets.
+    /// reply joins `pending_land` behind the arrival's own land packets. A
+    /// name search's alert follows the blocks the way the handler sent it
+    /// (MapSearchModule.cs 111-112 and 151, 156-160): `SendAlertMessage` and
+    /// `SendAgentAlertMessage` both write on the Task category
+    /// (`LLClientView.cs` 3186-3192 and 3232-3243), so each joins
+    /// `pending_task`.
     async fn drain_map_blocks(&mut self) -> Result<(), CircuitError> {
         let Some(map_blocks) = self.map_blocks.as_mut() else {
             return Ok(());
@@ -4450,6 +4475,18 @@ impl State {
         for replies in map_blocks.drain() {
             for message in replies.messages {
                 self.pending_land.push_back(encode_payload(&message)?);
+            }
+            for alert in replies.alerts {
+                // The same builders the other alert senders use, so the text
+                // field's byte rule — the recording at
+                // `fixtures/alert-bytes/str2bytes.txt` — is written once.
+                let payload = match alert {
+                    MapSearchAlert::ShortName => encode_payload(&alert_message(SHORT_NAME_ALERT))?,
+                    MapSearchAlert::NoMatches => {
+                        encode_payload(&agent_alert(replies.agent, NO_MATCHES_ALERT, true))?
+                    }
+                };
+                self.pending_task.push_back(payload);
             }
         }
         Ok(())
@@ -5463,14 +5500,21 @@ impl CircuitServer {
         }
     }
 
-    /// Answer `MapBlockRequest` on every later serve, from `source`. Call it on
-    /// the tokio runtime: it starts the region's map-block worker, which is the
-    /// one thread `MapBlocksProcess` runs on. A world map already installed is
-    /// left as it was; the map this call starts is then discarded, and its
-    /// worker ends with the discard, so a repeated call leaves no worker
-    /// running.
-    pub fn enable_world_map(&self, source: Arc<dyn crate::world_map::MapBlockSource>, scope: Uuid) {
-        self.install_world_map(WorldMap::start(source, scope));
+    /// Answer `MapBlockRequest` and `MapNameRequest` on every later serve, from
+    /// `source` and `names`. Call it on the tokio runtime: it starts the
+    /// region's map-block worker, which is the one thread `MapBlocksProcess`
+    /// runs on, and the name worker `MapSearchModule`'s handler waits on here.
+    /// A world map already installed is left as it was; the map this call
+    /// starts is then discarded, and its workers end with the discard, so a
+    /// repeated call leaves no worker running.
+    pub fn enable_world_map(
+        &self,
+        source: Arc<dyn crate::world_map::MapBlockSource>,
+        names: Arc<dyn crate::world_map::MapNameSource>,
+        scope: Uuid,
+        region_name: String,
+    ) {
+        self.install_world_map(WorldMap::start(source, names, scope, region_name));
     }
 
     /// Seat server-initiated teleports on every later serve (Q482c): `hub` is

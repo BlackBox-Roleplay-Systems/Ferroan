@@ -1,0 +1,2696 @@
+{
+  "module": "Source/OpenSim.Region.CoreModules/World/WorldMap/MapSearchModule.cs",
+  "handler": "OnMapNameRequestHandler 96-163, AddFinalBlock 194-209, MapBlockFromGridRegion 165-192",
+  "decoder": "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs HandleMapNameRequest 10700-10707",
+  "connector": "Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs GetRegionsByName 373-419",
+  "catcher": "Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs GetRegionsByName 371-412",
+  "grid_region": "Source/OpenSim.Services.Interfaces/IGridService.cs",
+  "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+  "agent": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+  "land_category": 1,
+  "task_category": 4,
+  "cases": [
+    {
+      "id": "short-a",
+      "note": "One character: the closing block and the alert, and no grid call.",
+      "name": "a",
+      "name_hex": "61",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 62,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc000000000100000000026100ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 59,
+          "hex": "400000000200ffff00862f55736520612073656172636820737472696e672077697468206174206c65617374203320636861726163746572730000"
+        }
+      ]
+    },
+    {
+      "id": "short-ab-flags2",
+      "note": "Two characters with the flags the empty search alerts on: still the short path, which never reads them.",
+      "name": "ab",
+      "name_hex": "6162",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 63,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000010000000003616200ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 59,
+          "hex": "400000000200ffff00862f55736520612073656172636820737472696e672077697468206174206c65617374203320636861726163746572730000"
+        }
+      ]
+    },
+    {
+      "id": "short-hash",
+      "note": "Three characters ending in #: the endsWith# arm of 104 makes it short.",
+      "name": "ab#",
+      "name_hex": "616223",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 64,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc0000000001000000000461622300ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 59,
+          "hex": "400000000200ffff00862f55736520612073656172636820737472696e672077697468206174206c65617374203320636861726163746572730000"
+        }
+      ]
+    },
+    {
+      "id": "short-hash1",
+      "note": "Two characters ending in #: short by length alone.",
+      "name": "a#",
+      "name_hex": "6123",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 63,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc00000000010000000003612300ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 59,
+          "hex": "400000000200ffff00862f55736520612073656172636820737472696e672077697468206174206c65617374203320636861726163746572730000"
+        }
+      ]
+    },
+    {
+      "id": "short-astral",
+      "note": "One astral character is two UTF-16 code units, so Length \u003C 3 holds: a byte count would read four and send this to the grid.",
+      "name": "\uD83E\uDD8A",
+      "name_hex": "f09fa68a",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 65,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc00000000010000000005f09fa68a00ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 59,
+          "hex": "400000000200ffff00862f55736520612073656172636820737472696e672077697468206174206c65617374203320636861726163746572730000"
+        }
+      ]
+    },
+    {
+      "id": "one-flags0",
+      "note": "One match: its block, then the closing block. The reply carries the flags the viewer sent, unmasked \u2014 unlike the block path, this handler never applies WorldMapModule\u0027s 0xffff.",
+      "name": "Home",
+      "name_hex": "486f6d65",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Home",
+          "name_hex": "486f6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 98,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc00000000021000200005486f6d65000d000000000000111111112222333344445555555555550000000005486f6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "one-flags2",
+      "note": "One match, the flags the empty search alerts on: no alert here, because the search found something.",
+      "name": "Home",
+      "name_hex": "486f6d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Home",
+          "name_hex": "486f6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 98,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200005486f6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000005486f6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "dot-flags2",
+      "note": "The name carries a \u0027.\u0027, the flags are 2 and one region came back (140-141): the block\u0027s name is the searched text, not the region\u0027s.",
+      "name": "Ho.me",
+      "name_hex": "486f2e6d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho.me",
+          "name_hex": "486f2e6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200006486f2e6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006486f2e6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "dot-flags0",
+      "note": "The same name with flags 0: the override needs flags == 2, so the block carries the region\u0027s own name.",
+      "name": "Ho.me",
+      "name_hex": "486f2e6d65",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho.me",
+          "name_hex": "486f2e6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 99,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc00000000021000200005486f6d65000d000000000000111111112222333344445555555555550000000006486f2e6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "dot-two-flags2",
+      "note": "The same name with two matches: the override needs a count of one, so both blocks carry their regions\u0027 names.",
+      "name": "Ho.me",
+      "name_hex": "486f2e6d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Wide",
+          "loc_x": 0,
+          "loc_y": 0,
+          "size_x": 512,
+          "size_y": 256,
+          "access": 2,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho.me",
+          "name_hex": "486f2e6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 144,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000031000200005486f6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000005576964650002000000000000000000000000000000000000000000000000000006486f2e6d6500ff0000000000000000000000000000000000000000000003000100010002000100000000"
+        }
+      ]
+    },
+    {
+      "id": "bang-flags2",
+      "note": "The \u0027!\u0027 of the IndexOfAny set (118): the searched text replaces the region\u0027s name.",
+      "name": "Ho!me",
+      "name_hex": "486f216d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho!me",
+          "name_hex": "486f216d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200006486f216d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006486f216d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "plus-flags2",
+      "note": "The \u0027\u002B\u0027 of the set: the searched text replaces the region\u0027s name.",
+      "name": "Ho\u002Bme",
+      "name_hex": "486f2b6d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho\u002Bme",
+          "name_hex": "486f2b6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200006486f2b6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006486f2b6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "pipe-flags2",
+      "note": "The \u0027|\u0027 of the set: the searched text replaces the region\u0027s name.",
+      "name": "Ho|me",
+      "name_hex": "486f7c6d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho|me",
+          "name_hex": "486f7c6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200006486f7c6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006486f7c6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "colon-flags2",
+      "note": "The \u0027:\u0027 of the set: the searched text replaces the region\u0027s name.",
+      "name": "Ho:me",
+      "name_hex": "486f3a6d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho:me",
+          "name_hex": "486f3a6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200006486f3a6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006486f3a6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "percent-flags2",
+      "note": "The \u0027%\u0027 of the set: the searched text replaces the region\u0027s name.",
+      "name": "Ho%me",
+      "name_hex": "486f256d65",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho%me",
+          "name_hex": "486f256d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200006486f256d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006486f256d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "raw-flags",
+      "note": "The flags past the mask the block path applies: the reply carries 0x10002 whole, the image switch sees a flag that is neither 0 nor 2 and answers the zero id, and the original-name override does not fire because the flags are not 2.",
+      "name": "Ho.me",
+      "name_hex": "486f2e6d65",
+      "flags": 65538,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Ho.me",
+          "name_hex": "486f2e6d65",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 99,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000100021000200005486f6d65000d000000000000000000000000000000000000000000000000000006486f2e6d6500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "astral-two",
+      "note": "Two astral characters are four UTF-16 units, so this name is long: the grid is asked for it as it was searched, where a character count would stop it at the short path.",
+      "name": "\uD83E\uDD8A\uD83E\uDD8A",
+      "name_hex": "f09fa68af09fa68a",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "\uD83E\uDD8A\uD83E\uDD8A",
+          "name_hex": "f09fa68af09fa68a",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 102,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc00000000021000200005486f6d65000d000000000000111111112222333344445555555555550000000009f09fa68af09fa68a00ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "hash4-flags2",
+      "note": "Exactly four UTF-16 code units ending in #: the endsWith# arm of 104 shortens only under four, so the strict comparison sends this to the grid, where a \u0060\u003C= 4\u0060 or \u0060\u003C 5\u0060 reading would shorten it, and \u0027#\u0027 is not in the IndexOfAny set, so the block keeps the region\u0027s name.",
+      "name": "abc#",
+      "name_hex": "61626323",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc#",
+          "name_hex": "61626323",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 98,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200005486f6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee00000000056162632300ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "hash5-flags2",
+      "note": "Five characters ending in #: the same arm shortens only under four, so this reaches the grid too, and \u0027#\u0027 is not in the IndexOfAny set, so the block keeps the region\u0027s name.",
+      "name": "abcd#",
+      "name_hex": "6162636423",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abcd#",
+          "name_hex": "6162636423",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 99,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200005486f6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000006616263642300ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "utf8-search",
+      "note": "A non-ASCII search: the closing block\u0027s name field is the pin\u0027s osUTF8Getbytes write of it.",
+      "name": "\u00C9tage",
+      "name_hex": "c38974616765",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "\u00C9tage",
+          "name_hex": "c38974616765",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 100,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc02000000021000200005486f6d65000d000000000000aaaaaaaabbbbccccddddeeeeeeeeeeee0000000007c3897461676500ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "twenty-matches",
+      "note": "Twenty matches, the cap the module asks the grid for (122): twenty blocks and the closing one, inside one datagram at these name lengths.",
+      "name": "Twenty",
+      "name_hex": "5477656e7479",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 0",
+          "loc_x": 0,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 1",
+          "loc_x": 256,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 2",
+          "loc_x": 512,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 3",
+          "loc_x": 768,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 4",
+          "loc_x": 1024,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 5",
+          "loc_x": 1280,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 6",
+          "loc_x": 1536,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 7",
+          "loc_x": 1792,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 8",
+          "loc_x": 2048,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 9",
+          "loc_x": 2304,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 10",
+          "loc_x": 2560,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 11",
+          "loc_x": 2816,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 12",
+          "loc_x": 3072,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 13",
+          "loc_x": 3328,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 14",
+          "loc_x": 3584,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 15",
+          "loc_x": 3840,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 16",
+          "loc_x": 4096,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 17",
+          "loc_x": 4352,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 18",
+          "loc_x": 4608,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Region 19",
+          "loc_x": 4864,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Twenty",
+          "name_hex": "5477656e7479",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 817,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc00000000150000000009526567696f6e2030000d000000000000000000000000000000000000000000000100000009526567696f6e2031000d000000000000000000000000000000000000000000000200000009526567696f6e2032000d000000000000000000000000000000000000000000000300000009526567696f6e2033000d000000000000000000000000000000000000000000000400000009526567696f6e2034000d000000000000000000000000000000000000000000000500000009526567696f6e2035000d000000000000000000000000000000000000000000000600000009526567696f6e2036000d000000000000000000000000000000000000000000000700000009526567696f6e2037000d000000000000000000000000000000000000000000000800000009526567696f6e2038000d000000000000000000000000000000000000000000000900000009526567696f6e2039000d000000000000000000000000000000000000000000000a0000000a526567696f6e203130000d000000000000000000000000000000000000000000000b0000000a526567696f6e203131000d000000000000000000000000000000000000000000000c0000000a526567696f6e203132000d000000000000000000000000000000000000000000000d0000000a526567696f6e203133000d000000000000000000000000000000000000000000000e0000000a526567696f6e203134000d000000000000000000000000000000000000000000000f0000000a526567696f6e203135000d00000000000000000000000000000000000000000000100000000a526567696f6e203136000d00000000000000000000000000000000000000000000110000000a526567696f6e203137000d00000000000000000000000000000000000000000000120000000a526567696f6e203138000d00000000000000000000000000000000000000000000130000000a526567696f6e203139000d0000000000000000000000000000000000000000000000000000075477656e747900ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "twenty-long",
+      "note": "Twenty matches with 200-character region names: the same SendMapBlock splitting the block path records, now reached through the handler.",
+      "name": "Twenty",
+      "name_hex": "5477656e7479",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "00-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 0,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "01-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 256,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "02-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 512,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "03-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 768,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "04-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 1024,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "05-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 1280,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "06-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 1536,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "07-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 1792,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "08-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 2048,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "09-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 2304,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "10-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 2560,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "11-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 2816,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "12-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 3072,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "13-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 3328,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "14-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 3584,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "15-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 3840,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "16-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 4096,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "17-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 4352,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "18-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 4608,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "19-nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+          "loc_x": 4864,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Twenty",
+          "name_hex": "5477656e7479",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 948,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc000000000400000000c930302d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000001000000c930312d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000002000000c930322d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000003000000c930332d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 1,
+          "length": 719,
+          "hex": "400000000200ffff0199cccccccccccccccccccccccccccccccc000000000304000000c930342d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000005000000c930352d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000006000000c930362d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 1,
+          "length": 719,
+          "hex": "400000000300ffff0199cccccccccccccccccccccccccccccccc000000000307000000c930372d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000008000000c930382d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000009000000c930392d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 1,
+          "length": 719,
+          "hex": "400000000400ffff0199cccccccccccccccccccccccccccccccc00000000030a000000c931302d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d000000000000000000000000000000000000000000000b000000c931312d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d000000000000000000000000000000000000000000000c000000c931322d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 1,
+          "length": 719,
+          "hex": "400000000500ffff0199cccccccccccccccccccccccccccccccc00000000030d000000c931332d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d000000000000000000000000000000000000000000000e000000c931342d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d000000000000000000000000000000000000000000000f000000c931352d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 1,
+          "length": 719,
+          "hex": "400000000600ffff0199cccccccccccccccccccccccccccccccc000000000310000000c931362d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000011000000c931372d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000012000000c931382d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 1,
+          "length": 296,
+          "hex": "400000000700ffff0199cccccccccccccccccccccccccccccccc000000000213000000c931392d6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e000d0000000000000000000000000000000000000000000000000000075477656e747900ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "over-cap",
+      "note": "A grid that answers 25 rows to a request for 20: the handler builds a block for every row it is given \u2014 the cap is what it asks for, not what it filters \u2014 and the call records the 20.",
+      "name": "Over",
+      "name_hex": "4f766572",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 0",
+          "loc_x": 0,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 1",
+          "loc_x": 256,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 2",
+          "loc_x": 512,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 3",
+          "loc_x": 768,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 4",
+          "loc_x": 1024,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 5",
+          "loc_x": 1280,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 6",
+          "loc_x": 1536,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 7",
+          "loc_x": 1792,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 8",
+          "loc_x": 2048,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 9",
+          "loc_x": 2304,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 10",
+          "loc_x": 2560,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 11",
+          "loc_x": 2816,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 12",
+          "loc_x": 3072,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 13",
+          "loc_x": 3328,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 14",
+          "loc_x": 3584,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 15",
+          "loc_x": 3840,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 16",
+          "loc_x": 4096,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 17",
+          "loc_x": 4352,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 18",
+          "loc_x": 4608,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 19",
+          "loc_x": 4864,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 20",
+          "loc_x": 5120,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 21",
+          "loc_x": 5376,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 22",
+          "loc_x": 5632,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 23",
+          "loc_x": 5888,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Extra 24",
+          "loc_x": 6144,
+          "loc_y": 0,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Over",
+          "name_hex": "4f766572",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 980,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc000000001a000000000845787472612030000d00000000000000000000000000000000000000000000010000000845787472612031000d00000000000000000000000000000000000000000000020000000845787472612032000d00000000000000000000000000000000000000000000030000000845787472612033000d00000000000000000000000000000000000000000000040000000845787472612034000d00000000000000000000000000000000000000000000050000000845787472612035000d00000000000000000000000000000000000000000000060000000845787472612036000d00000000000000000000000000000000000000000000070000000845787472612037000d00000000000000000000000000000000000000000000080000000845787472612038000d00000000000000000000000000000000000000000000090000000845787472612039000d000000000000000000000000000000000000000000000a000000094578747261203130000d000000000000000000000000000000000000000000000b000000094578747261203131000d000000000000000000000000000000000000000000000c000000094578747261203132000d000000000000000000000000000000000000000000000d000000094578747261203133000d000000000000000000000000000000000000000000000e000000094578747261203134000d000000000000000000000000000000000000000000000f000000094578747261203135000d0000000000000000000000000000000000000000000010000000094578747261203136000d0000000000000000000000000000000000000000000011000000094578747261203137000d0000000000000000000000000000000000000000000012000000094578747261203138000d0000000000000000000000000000000000000000000013000000094578747261203139000d0000000000000000000000000000000000000000000014000000094578747261203230000d0000000000000000000000000000000000000000000015000000094578747261203231000d0000000000000000000000000000000000000000000016000000094578747261203232000d0000000000000000000000000000000000000000000017000000094578747261203233000d0000000000000000000000000000000000000000000018000000094578747261203234000d0000000000000000000000000000000000000000000000000000054f76657200ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "big-sizes",
+      "note": "One match above 256 in both sizes: the Size block turns on for the whole batch, the closing block\u0027s zeros included.",
+      "name": "Big",
+      "name_hex": "426967",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Tall",
+          "loc_x": 256,
+          "loc_y": 512,
+          "size_x": 512,
+          "size_y": 512,
+          "access": 21,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "Big",
+          "name_hex": "426967",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 105,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc0000000002010002000554616c6c001500000000000000000000000000000000000000000000000000000442696700ff00000000000000000000000000000000000000000000020002000200000000"
+        }
+      ]
+    },
+    {
+      "id": "empty-flags0",
+      "note": "The grid answers nothing with flags 0: the closing block alone, and no alert \u2014 the empty-search alert is the flags == 2 arm (156-160).",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 0,
+      "active": true,
+      "grid": "rows",
+      "rows": [],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc",
+          "name_hex": "616263",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 64,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc0000000001000000000461626300ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "empty-flags2",
+      "note": "The grid answers nothing with flags 2: the closing block and the modal agent alert.",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 2,
+      "active": true,
+      "grid": "rows",
+      "rows": [],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc",
+          "name_hex": "616263",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 64,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc0200000001000000000461626300ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 61,
+          "hex": "400000000200ffff0087cccccccccccccccccccccccccccccccc01214e6f20726567696f6e7320666f756e6420776974682074686174206e616d652e00"
+        }
+      ]
+    },
+    {
+      "id": "empty-flags3",
+      "note": "The grid answers nothing with flags 3: no alert, the test being equality with 2 and not a bit test.",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 3,
+      "active": true,
+      "grid": "rows",
+      "rows": [],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc",
+          "name_hex": "616263",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 64,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc0300000001000000000461626300ff0000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "null-flags2",
+      "note": "The grid service answers null: 130\u0027s null test skips the loop and 158\u0027s null test alerts, so the closing block and the modal alert.",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 2,
+      "active": true,
+      "grid": "null",
+      "rows": [],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc",
+          "name_hex": "616263",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": [
+        {
+          "category": 1,
+          "length": 64,
+          "hex": "400000000100ffff0199cccccccccccccccccccccccccccccccc0200000001000000000461626300ff0000000000000000000000000000000000000000000000"
+        },
+        {
+          "category": 4,
+          "length": 61,
+          "hex": "400000000200ffff0087cccccccccccccccccccccccccccccccc01214e6f20726567696f6e7320666f756e6420776974682074686174206e616d652e00"
+        }
+      ]
+    },
+    {
+      "id": "throws-flags2",
+      "note": "The grid service throws: the handler\u0027s catch (162) swallows it and nothing is sent. A real region\u0027s connector answers an empty list instead (412-417), which is the empty case above; this records the handler\u0027s own guard.",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 2,
+      "active": true,
+      "grid": "throws",
+      "rows": [],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc",
+          "name_hex": "616263",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": []
+    },
+    {
+      "id": "inactive",
+      "note": "The client went inactive while the grid call ran: 124-125 returns before the blocks, so the call is recorded and nothing is sent.",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 2,
+      "active": false,
+      "grid": "rows",
+      "rows": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "calls": [
+        {
+          "scope": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+          "name": "abc",
+          "name_hex": "616263",
+          "max": 20
+        }
+      ],
+      "unexpected": [],
+      "datagrams": []
+    },
+    {
+      "id": "no-grid",
+      "note": "The module has no grid service (98-99): it returns before anything, with no call and nothing sent.",
+      "name": "abc",
+      "name_hex": "616263",
+      "flags": 2,
+      "active": true,
+      "grid": "absent",
+      "rows": [],
+      "calls": [],
+      "unexpected": [],
+      "datagrams": []
+    }
+  ],
+  "decode": [
+    {
+      "id": "decode-nul-terminated",
+      "note": "The field a viewer writes: the terminator goes and the name is the text.",
+      "field_hex": "486f6d6500",
+      "flags": 7,
+      "captured_name": "Home",
+      "captured_name_hex": "486f6d65",
+      "captured_flags": 7
+    },
+    {
+      "id": "decode-unterminated",
+      "note": "A field without its terminator still loses its last byte \u2014 10704 counts bytes, not NULs \u2014 so the name is one character short.",
+      "field_hex": "486f6d65",
+      "flags": 7,
+      "captured_name": "Hom",
+      "captured_name_hex": "486f6d",
+      "captured_flags": 7
+    },
+    {
+      "id": "decode-nul-only",
+      "note": "A field of one NUL byte decodes to the empty string, which the handler\u0027s own length test then treats as a short name.",
+      "field_hex": "00",
+      "flags": 7,
+      "captured_name": "",
+      "captured_name_hex": "",
+      "captured_flags": 7
+    },
+    {
+      "id": "decode-invalid-utf8",
+      "note": "Invalid bytes become the replacement character, as Encoding.UTF8.GetString does with replacement on.",
+      "field_hex": "ff4100",
+      "flags": 7,
+      "captured_name": "\uFFFDA",
+      "captured_name_hex": "efbfbd41",
+      "captured_flags": 7
+    }
+  ],
+  "envelopes": [
+    {
+      "id": "one-region",
+      "note": "One region: region0 and nothing else.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Home",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Home\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "no-region",
+      "note": "No region: result is the string \u0022null\u0022, which is not a map, so the connector reads no row.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Nothing",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Nothing\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cresult\u003Enull\u003C/result\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 75,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726573756c743e6e756c6c3c2f726573756c743e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "result"
+      ],
+      "reply_values": [
+        "null"
+      ],
+      "regions": [],
+      "thrown": null
+    },
+    {
+      "id": "three-regions",
+      "note": "Three regions, in the order the service listed them.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Region",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Region\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003Cregion1 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E0\u003C/locX\u003E\u003ClocY\u003E0\u003C/locY\u003E\u003CsizeX\u003E512\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EWide\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E00000000-0000-0000-0000-000000000000\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003E00000000-0000-0000-0000-000000000000\u003C/parcelMapTexture\u003E\u003Caccess\u003E2\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region1\u003E\u003Cregion2 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E256\u003C/locX\u003E\u003ClocY\u003E512\u003C/locY\u003E\u003CsizeX\u003E512\u003C/sizeX\u003E\u003CsizeY\u003E512\u003C/sizeY\u003E\u003CregionName\u003ETall\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E00000000-0000-0000-0000-000000000000\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003E00000000-0000-0000-0000-000000000000\u003C/parcelMapTexture\u003E\u003Caccess\u003E21\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region2\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 1815,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c726567696f6e3120747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e303c2f6c6f63583e3c6c6f63593e303c2f6c6f63593e3c73697a65583e3531323c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e576964653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f70617263656c4d6170546578747572653e3c6163636573733e323c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e313e3c726567696f6e3220747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e3235363c2f6c6f63583e3c6c6f63593e3531323c2f6c6f63593e3c73697a65583e3531323c2f73697a65583e3c73697a65593e3531323c2f73697a65593e3c726567696f6e4e616d653e54616c6c3c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f70617263656c4d6170546578747572653e3c6163636573733e32313c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e323e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0",
+        "region1",
+        "region2"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        },
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "0",
+          "locY": "0",
+          "sizeX": "512",
+          "sizeY": "256",
+          "regionName": "Wide",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+          "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+          "access": "2",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        },
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "256",
+          "locY": "512",
+          "sizeX": "512",
+          "sizeY": "512",
+          "regionName": "Tall",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+          "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+          "access": "21",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Wide",
+          "loc_x": 0,
+          "loc_y": 0,
+          "size_x": 512,
+          "size_y": 256,
+          "access": 2,
+          "maturity": 0,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        },
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Tall",
+          "loc_x": 256,
+          "loc_y": 512,
+          "size_x": 512,
+          "size_y": 512,
+          "access": 21,
+          "maturity": 1,
+          "terrain_image": "00000000-0000-0000-0000-000000000000",
+          "parcel_image": "00000000-0000-0000-0000-000000000000",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "dot",
+      "note": "The \u0027.\u0027 the handler\u0027s IndexOfAny set carries: the form encoder keeps it.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Ho.me",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Ho.me\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "bang",
+      "note": "The \u0027!\u0027 of the set.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Ho!me",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Ho!me\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "plus",
+      "note": "The \u0027\u002B\u0027 of the set: percent-encoded, or the form would read a space.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Ho\u002Bme",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Ho%2bme\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "pipe",
+      "note": "The \u0027|\u0027 of the set.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Ho|me",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Ho%7cme\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "colon",
+      "note": "The \u0027:\u0027 of the set.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Ho:me",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Ho%3ame\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "percent",
+      "note": "The \u0027%\u0027 of the set: percent-encoded, or the form would read an escape.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Ho%me",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Ho%25me\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "space",
+      "note": "A space: the form writes it the way HttpUtility.UrlEncode does.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Big Region",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Big\u002BRegion\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "utf8",
+      "note": "A non-ASCII search: the form writes its UTF-8 bytes percent-encoded.",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "\u00C9tage",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=%c3%89tage\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E13\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 644,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e31333c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "13",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [
+        {
+          "region_id": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "region_name": "Home",
+          "loc_x": 4096,
+          "loc_y": 8192,
+          "size_x": 256,
+          "size_y": 256,
+          "access": 13,
+          "maturity": 0,
+          "terrain_image": "11111111-2222-3333-4444-555555555555",
+          "parcel_image": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "region_flags": null
+        }
+      ],
+      "thrown": null
+    },
+    {
+      "id": "refused-row",
+      "note": "An access the dictionary constructor refuses: the connector\u0027s catch answers no regions at all (412-417).",
+      "request": {
+        "SCOPEID": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+        "NAME": "Home",
+        "MAX": "20",
+        "METHOD": "get_regions_by_name"
+      },
+      "query": "SCOPEID=eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee\u0026NAME=Home\u0026MAX=20\u0026METHOD=get_regions_by_name",
+      "xml": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CServerResponse\u003E\u003Cregion0 type=\u0022List\u0022\u003E\u003Cuuid\u003Edddddddd-dddd-dddd-dddd-dddddddddddd\u003C/uuid\u003E\u003ClocX\u003E4096\u003C/locX\u003E\u003ClocY\u003E8192\u003C/locY\u003E\u003CsizeX\u003E256\u003C/sizeX\u003E\u003CsizeY\u003E256\u003C/sizeY\u003E\u003CregionName\u003EHome\u003C/regionName\u003E\u003CserverIP\u003E127.0.0.1\u003C/serverIP\u003E\u003CserverHttpPort\u003E9001\u003C/serverHttpPort\u003E\u003CserverURI\u003Ehttp://127.0.0.1:9001/\u003C/serverURI\u003E\u003CserverPort\u003E9000\u003C/serverPort\u003E\u003CregionMapTexture\u003E11111111-2222-3333-4444-555555555555\u003C/regionMapTexture\u003E\u003CparcelMapTexture\u003Eaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\u003C/parcelMapTexture\u003E\u003Caccess\u003E999\u003C/access\u003E\u003CregionSecret\u003E\u003C/regionSecret\u003E\u003Cowner_uuid\u003E00000000-0000-0000-0000-000000000000\u003C/owner_uuid\u003E\u003CToken\u003E\u003C/Token\u003E\u003C/region0\u003E\u003C/ServerResponse\u003E",
+      "xml_length": 645,
+      "xml_hex": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c726567696f6e3020747970653d224c697374223e3c757569643e64646464646464642d646464642d646464642d646464642d6464646464646464646464643c2f757569643e3c6c6f63583e343039363c2f6c6f63583e3c6c6f63593e383139323c2f6c6f63593e3c73697a65583e3235363c2f73697a65583e3c73697a65593e3235363c2f73697a65593e3c726567696f6e4e616d653e486f6d653c2f726567696f6e4e616d653e3c73657276657249503e3132372e302e302e313c2f73657276657249503e3c73657276657248747470506f72743e393030313c2f73657276657248747470506f72743e3c7365727665725552493e687474703a2f2f3132372e302e302e313a393030312f3c2f7365727665725552493e3c736572766572506f72743e393030303c2f736572766572506f72743e3c726567696f6e4d6170546578747572653e31313131313131312d323232322d333333332d343434342d3535353535353535353535353c2f726567696f6e4d6170546578747572653e3c70617263656c4d6170546578747572653e61616161616161612d626262622d636363632d646464642d6565656565656565656565653c2f70617263656c4d6170546578747572653e3c6163636573733e3939393c2f6163636573733e3c726567696f6e5365637265743e3c2f726567696f6e5365637265743e3c6f776e65725f757569643e30303030303030302d303030302d303030302d303030302d3030303030303030303030303c2f6f776e65725f757569643e3c546f6b656e3e3c2f546f6b656e3e3c2f726567696f6e303e3c2f536572766572526573706f6e73653e",
+      "reply_keys": [
+        "region0"
+      ],
+      "reply_values": [
+        {
+          "uuid": "dddddddd-dddd-dddd-dddd-dddddddddddd",
+          "locX": "4096",
+          "locY": "8192",
+          "sizeX": "256",
+          "sizeY": "256",
+          "regionName": "Home",
+          "serverIP": "127.0.0.1",
+          "serverHttpPort": "9001",
+          "serverURI": "http://127.0.0.1:9001/",
+          "serverPort": "9000",
+          "regionMapTexture": "11111111-2222-3333-4444-555555555555",
+          "parcelMapTexture": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          "access": "999",
+          "regionSecret": "",
+          "owner_uuid": "00000000-0000-0000-0000-000000000000",
+          "Token": ""
+        }
+      ],
+      "regions": [],
+      "thrown": "OverflowException"
+    },
+    {
+      "id": "empty-reply",
+      "note": "An empty reply is not parsed at all, which is the connector\u0027s own length guard (400).",
+      "xml": "",
+      "reply_keys": [],
+      "reply_values": []
+    }
+  ]
+}
