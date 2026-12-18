@@ -139,5 +139,47 @@ mod tests {
         assert!(setup.contains("jolt=\"$(pin OpenSim-Tranquillity-jolt)\""));
         assert!(setup.contains("\"$(repository OpenSim-Tranquillity-jolt)\""));
         assert!(setup.contains("remote.jolt.promisor true"));
+        // Q800: the reference fetch survives transient network failures.
+        // One failed fetch fails the job and drops the whole merge-queue
+        // batch, so every network operation runs through the retry helper:
+        // up to four attempts, waiting 15, 30 and 60 seconds between them,
+        // one printed line per retry, and the step bounds a stalled
+        // transfer with Git's low-speed settings instead of hanging for
+        // the five-minute default.
+        assert!(setup.contains("retry() {"));
+        assert!(setup.contains("local backoffs=(15 30 60)"));
+        assert!(setup.contains("::warning::$label failed on attempt $attempt of 4"));
+        assert!(setup.contains("::error::$label failed after $attempt attempts"));
+        assert!(setup.contains("export GIT_HTTP_LOW_SPEED_LIMIT=1000"));
+        assert!(setup.contains("export GIT_HTTP_LOW_SPEED_TIME=60"));
+        // The clone attempt removes what a failed attempt left behind
+        // before cloning again: `git clone` refuses a non-empty
+        // destination.
+        assert!(setup.contains("rm -rf \"$dest\"\n          git clone --filter=blob:none"));
+        // The blobless clone, the jolt fetch and the checkout back to the
+        // main revision are each retried at their one call site.
+        assert!(
+            setup.contains("retry \"blobless clone of $url\" clone_blobless \"$url\" \"$dest\"")
+        );
+        assert!(setup.contains(
+            "retry \"jolt fetch of $rev\" git -C \"$dest\" fetch --no-tags --filter=blob:none jolt"
+        ));
+        assert!(setup.contains(
+            "retry \"checkout back of $main\" git -C \"$dest\" checkout --detach \"$main\""
+        ));
+        // Both checkouts of the pinned revision (clone_at and
+        // add_revision) and both version.json blob fetches are retried.
+        assert_eq!(
+            setup
+                .matches("retry \"checkout of $rev\" git -C \"$dest\" checkout --detach \"$rev\"")
+                .count(),
+            2
+        );
+        assert_eq!(
+            setup
+                .matches("retry \"version.json blobs of $rev\" fetch_version_blobs \"$dest\"")
+                .count(),
+            2
+        );
     }
 }
