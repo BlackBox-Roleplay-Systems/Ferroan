@@ -2311,4 +2311,40 @@ mod tests {
 
         std::fs::remove_dir_all(&directory).unwrap_or_else(|e| panic!("{e}"));
     }
+
+    /// The estate store absent: the wiring leaves the context without a pool
+    /// when the configured store would not open (docs/found/Q689.md), and the
+    /// flow answers the pin's null-reference text at its first store touch —
+    /// a state a live pin never reaches, its store built at startup, so the
+    /// text is the one `auth.json` records for the same fault.
+    #[tokio::test]
+    async fn the_create_without_an_estate_store_answers_the_null_reference() {
+        let context = CreateContext::new(
+            SceneRegistry::new(vec![]),
+            None,
+            String::new(),
+            PathBuf::from("regions"),
+            None,
+            None,
+            None,
+            None,
+        );
+        let members = vec![
+            ("region_name".to_owned(), Value::String("NewRegion".to_owned())),
+            ("listen_ip".to_owned(), Value::String("127.0.0.5".to_owned())),
+            (
+                "external_address".to_owned(),
+                Value::String("new.example.test".to_owned()),
+            ),
+            ("estate_name".to_owned(), Value::String("TestEstate".to_owned())),
+            ("region_x".to_owned(), Value::Integer(1000)),
+            ("region_y".to_owned(), Value::Integer(1000)),
+            ("listen_port".to_owned(), Value::Integer(9002)),
+        ];
+        let mut data = Vec::new();
+        let error = admin_create_region(&context, &members, &mut data)
+            .await
+            .expect_err("the null store must refuse");
+        assert_eq!(error, NULL_REFERENCE);
+    }
 }
