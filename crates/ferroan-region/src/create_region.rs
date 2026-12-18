@@ -35,7 +35,7 @@
 //! `RemoteAdminPlugin.cs` 696–939 at Pin10 `7dbaf74dd6`, with the estate flow
 //! behind it (`EstateDataService` through the pin's `EstateStore` code) and the
 //! region file writer it calls (`RegionInfo.SaveRegionToFile` 885–906 and
-//! `WriteNiniConfig` 811–882).
+//! `WriteNiniConfig` 811–883).
 //!
 //! The flow runs in the pin's order and answers the pin's messages, every one
 //! of them from `fixtures/remote-admin/create-region.json`, which
@@ -81,7 +81,8 @@ const LOG: &str = "ferroan::remote-admin";
 /// .NET's null-reference text, which the pin's flow answers when it touches a
 /// null it did not expect: a null `EstateDataService` at `GetEstates` (835), a
 /// null `CurrentOrFirstScene` at `.UserAccountService` (847, 860), a null name
-/// at the connector's `.ToString()` (856–857), and the null directory
+/// at the connector's `.ToString()` (`UserAccountServicesConnector.cs` 98; the
+/// nil member reads are at 856–857), and the null directory that
 /// `Path.GetDirectoryName` answers for a rooted path at `StartsWith` (803–804).
 /// `auth.json` records the same text for the nil first parameter, and Q688
 /// already answers it there.
@@ -172,7 +173,7 @@ impl SceneRegistry {
         regions.first().cloned()
     }
 
-    /// `TryGetScene(string)` (750): the name dictionary, whose comparer is the
+    /// `TryGetScene(string)` (751): the name dictionary, whose comparer is the
     /// default and so ordinal (DoubleDictionaryThreadAbortSafe.cs).
     pub fn find_by_name(&self, name: &str) -> Option<KnownRegion> {
         let regions = self
@@ -182,7 +183,7 @@ impl SceneRegistry {
         regions.iter().find(|region| region.name == name).cloned()
     }
 
-    /// `TryGetScene(UUID)` (727): the id dictionary.
+    /// `TryGetScene(UUID)` (728): the id dictionary.
     pub fn find_by_id(&self, id: Uuid) -> Option<KnownRegion> {
         let regions = self
             .regions
@@ -228,10 +229,10 @@ pub struct CreateContext {
     /// or one that would not open (docs/found/Q689.md).
     pub estate: Option<Pool>,
     /// The account service the estate owner lookup posts to
-    /// (`currentOrFirst.UserAccountService`, 846). An empty URI is a miss,
+    /// (`currentOrFirst.UserAccountService`, 847, 860). An empty URI is a miss,
     /// which the flow reads as "not found".
     pub accounts_uri: String,
-    /// `regionConfigPath` (788–797): the config directory's `Regions`, or the
+    /// `regionConfigPath` (785–795): the config directory's `Regions`, or the
     /// `Startup.regionload_regionsdir` override, the same value the region's
     /// own files load from.
     pub regions_dir: PathBuf,
@@ -305,7 +306,7 @@ pub(crate) async fn admin_create_region(
         Some(text) => nini_get_bool(text)?,
     };
 
-    // 709–714: the string parameters first, then the integers, in that order —
+    // 709–715: the string parameters first, then the integers, in that order —
     // a case missing both answers the string message (the recording's
     // "string before integer" ordering case).
     let checked = check_strings(
@@ -380,7 +381,7 @@ pub(crate) async fn admin_create_region(
     }
 
     // 764–776: the endpoint. The pin then tests the endpoint for a collision
-    // (771–776), and that test is dead: `TryGetScene(IPEndPoint)` compares with
+    // (769–776), and that test is dead: `TryGetScene(IPEndPoint)` compares with
     // `InternalEndPoint.Equals(ipEndPoint.Address)`, which binds
     // `Equals(object)` and is always false, so a duplicate endpoint creates a
     // second region — the recording's "the duplicate endpoint does not collide"
@@ -424,7 +425,7 @@ pub(crate) async fn admin_create_region(
             }
             // `Path.Combine(dir, null)` is the recorded ArgumentNullException.
             Some(Value::Nil) => return Err("Value cannot be null. (Parameter 'path2')".to_owned()),
-            // 786–795: the named file, inside the regions directory by the
+            // 799–808: the named file, inside the regions directory by the
             // pin's string-prefix test.
             Some(Value::String(file)) => resolve_region_file(&ctx.regions_dir, file)?,
             Some(other) => return Err(cast_string(other)),
@@ -988,7 +989,7 @@ fn parse_ipv4_legacy(text: &str) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(value))
 }
 
-/// `Path.GetFullPath` (791, 793): the absolute path with `.` dropped and `..`
+/// `Path.GetFullPath` (803, 804): the absolute path with `.` dropped and `..`
 /// resolved lexically, clamped at the root — the probes confirmed `/..` is `/`
 /// and a relative path resolves against the working directory. The Windows
 /// drive and UNC prefix survives the walk: a first port here rebuilt the path
@@ -1040,7 +1041,7 @@ fn get_full_path(path: &Path) -> PathBuf {
     out
 }
 
-/// The `region_file` branch (786–795): combine with the regions directory,
+/// The `region_file` branch (799–808): combine with the regions directory,
 /// take the normalized path's directory, and compare it against the normalized
 /// regions directory with `String.StartsWith` — a string prefix, which is why
 /// the sibling directory the recording captures (`Regions` beside `Regions-evill`)
