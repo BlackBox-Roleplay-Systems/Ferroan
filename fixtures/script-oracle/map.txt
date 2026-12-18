@@ -1,0 +1,68 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section dest-touch
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment false
+client yes
+script 89048ce0e56e490763d3d72ac1d2f6c7f7ba21f29631db7a280f2ca81e8ccd55
+detect 0 key 00000000-0000-0000-0000-000036700003
+sends 1
+tp to-agent 00000000-0000-0000-0000-000036700003
+tp object-name 4d61705072696d
+tp sim-name 4d617053696d
+tp position 1.5 2.25 3.5
+tp options 0
+wake 1000
+run-state Sleeping
+queue 0
+section dest-attachment
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment true
+client yes
+script 4e9fe2f97b49353261dbb479f9efb1a1d7e96e4afd7389136e2b8edfc318610b
+sends 1
+tp to-agent 00000000-0000-0000-0000-000000002222
+tp object-name 4d61705072696d
+tp sim-name 4d617053696d
+tp position 1.5 2.25 3.5
+tp options 0
+wake 1000
+run-state Sleeping
+queue 0
+section dest-no-target
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment false
+client no
+script 4e9fe2f97b49353261dbb479f9efb1a1d7e96e4afd7389136e2b8edfc318610b
+sends 0
+wake 1000
+run-state Sleeping
+queue 0
+section beacon-list
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment false
+client no
+script 6dd115a1b7eac418232f9ba97b571b8fb05f2112863db30cb735783259d252e1
+sends 0
+wake 1000
+run-state Sleeping
+queue 0
+section beacon-agent-present
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment false
+client no
+script 0901eb5df5462c5d19655d1315176f996596c10ffd7c9fc388da9dce06d706f9
+sends 0
+wake none
+run-state Waiting
+queue 0
+section beacon-agent-child
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment false
+client no
+script 0901eb5df5462c5d19655d1315176f996596c10ffd7c9fc388da9dce06d706f9
+sends 0
+wake none
+run-state Waiting
+queue 0
+section beacon-agent-bad-key
+scene prim 00000000-0000-0000-0000-000000001111 owner 00000000-0000-0000-0000-000000002222 name 4d61705072696d at 12.5 40 23 attachment false
+client no
+script 0f6fc4539afe16b541e8594a13b81153130a24bf73e9886bb55540b8a9af5622
+sends 0
+wake none
+run-state Waiting
+queue 0
