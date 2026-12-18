@@ -218,14 +218,19 @@ pub fn parse_landmark_text(data: &[u8]) -> LandmarkText {
 }
 
 /// .NET's `float.Parse(token, CultureInfo.InvariantCulture)`, the three
-/// numbers a `local_pos` line carries. `NumberStyles.Float` allows leading and
-/// trailing white, an optional sign, the digits, one decimal point, an
-/// optional exponent, `NaN` and `Infinity`, and refuses a thousands
-/// separator, a group separator, an underscore, a hex prefix and an empty
-/// token — measured, not recalled (docs/found/Q448.md). The token arrives
-/// already split on single spaces from a trimmed line, so the white it could
-/// carry is only what a doubled space leaves, and that shape never reaches
-/// four parts.
+/// numbers a `local_pos` line carries — the culture the pin names at 5931-5933
+/// and the `NumberStyles.Number` that overload uses. Measured at .NET SDK
+/// 10.0.114 carrying runtime 10.0.15, that style allows leading and trailing
+/// white, an optional sign, the digits, one decimal point, an optional
+/// exponent, `NaN` and `Infinity` case-insensitively, **and a group
+/// separator**: `"1,500"` parses to 1500 and so does the malformed `"1,5"`, to
+/// 15. It refuses `INF`, `0x10`, `1_000`, the empty token, `"."` and `"1.2.3"`.
+/// This port takes every one of those refusals and **not** the separator: a
+/// comma malforms the walk and the answer is the empty text the pin's own
+/// `catch` posts (5948). `docs/found/Q448.md` carries the whole measured table
+/// and the decision. The token arrives already split on single spaces from a
+/// trimmed line, so the white it could carry is only what a doubled space
+/// leaves, and that shape never reaches four parts.
 #[must_use]
 pub fn dotnet_single_parse(token: &str) -> Option<f32> {
     let trimmed = token.trim();
@@ -361,7 +366,8 @@ pub fn landmark_answer_text(parsed: &LandmarkText, here: [f32; 3]) -> Option<Str
 /// .NET's `float.ToString()` under the invariant culture, the spelling
 /// `Vector3.ToString()` puts in the `dataserver` answer.
 ///
-/// Two rules, both measured over .NET 10.0.114 (docs/found/Q448.md): the
+/// Two rules, both measured at .NET SDK 10.0.114 carrying runtime 10.0.15
+/// (docs/found/Q448.md): the
 /// digits are the shortest decimal that reads back as the same single — which
 /// is what Rust's own float formatting already produces — and the shape is
 /// scientific exactly when the decimal exponent is below -4 or above 8, the
@@ -664,7 +670,8 @@ mod tests {
         assert_eq!(dotnet_ulong_parse("18446744073709551615"), Some(u64::MAX));
     }
 
-    /// The answer's spelling, measured over .NET 10.0.114: the shortest
+    /// The answer's spelling, measured at .NET SDK 10.0.114 carrying runtime
+    /// 10.0.15: the shortest
     /// digits, scientific below -4 and above 8, the exponent signed and two
     /// digits wide, and a point only when the mantissa has more than one
     /// digit. Every line below is a `value -> printed` pair the probe printed.
