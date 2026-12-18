@@ -5578,8 +5578,7 @@ mod tests {
             vec!["127.0.0.1".to_owned()],
             "the reader trims the split part"
         );
-        let admin =
-            crate::remote_admin::RemoteAdmin::new(&loaded, None).expect("the listener builds");
+        let admin = crate::remote_admin::RemoteAdmin::new(&loaded).expect("the listener builds");
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind an ephemeral port");
@@ -5611,13 +5610,18 @@ mod tests {
             !text.contains("not authorized"),
             "the trimmed entry admits the caller: {text}"
         );
+        // Since Q691 `admin_broadcast` carries the pin's body, so the passing
+        // checks and the body answer the pin's passing reply: `accepted` and
+        // `success` true (445–446), the walk of a listener with no region
+        // adding nothing. The `not implemented` message the stub answered
+        // before this row is gone with the stub.
         assert!(
-            !text.contains("accepted"),
-            "the passing checks leave no accepted member: {text}"
+            text.contains("<name>accepted</name><value><boolean>1</boolean>"),
+            "the checks passed and the body set the flag: {text}"
         );
         assert!(
-            text.contains("method admin_broadcast is not implemented in this build"),
-            "the dispatch reached the body stub: {text}"
+            text.contains("<name>success</name><value><boolean>1</boolean>"),
+            "the body ran to its answer: {text}"
         );
     }
 }

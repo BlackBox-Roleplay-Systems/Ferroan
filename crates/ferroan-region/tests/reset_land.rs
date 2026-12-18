@@ -23,7 +23,7 @@
 use std::sync::{Arc, Mutex};
 
 use ferroan_region::config::RemoteAdminSettings;
-use ferroan_region::remote_admin::{RemoteAdmin, Reply};
+use ferroan_region::remote_admin::{AdminRegion, RemoteAdmin, Reply};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::parcels::{ParcelBand, ParcelMap, ResetLand, test_parcel_bands};
 use serde_json::Value;
@@ -176,12 +176,18 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
             TerrainFrame::start_region(None, Some(mirror_world(world)))
                 .unwrap_or_else(|error| panic!("{label}: {error}")),
         );
-        let admin = RemoteAdmin::new(&settings("s3cret-pass"), Some(Arc::clone(&frame)))
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let admin = RemoteAdmin::new(&settings("s3cret-pass"))
+            .unwrap_or_else(|error| panic!("{label}: {error}"))
+            .with_region(AdminRegion {
+                id: uuid::Uuid::nil(),
+                name: String::new(),
+                frame: Some(Arc::clone(&frame)),
+            });
         // The pin's logger, captured: this thread's default, set before the
-        // request runs. `handle` is synchronous, so the body's lines land on
-        // it; a global install would be process-wide state shared with every
-        // other test in this binary.
+        // request runs. `handle` is async but its reset path awaits nothing
+        // that yields, so the body's lines land on this thread's default; a
+        // global install would be process-wide state shared with every other
+        // test in this binary.
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
@@ -190,7 +196,7 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
         let _guard = tracing::subscriber::set_default(subscriber);
         let request = case["request"].as_str().expect("a request");
         let caller = "127.0.0.1".parse().expect("the recorded caller");
-        let reply = admin.handle(request.as_bytes(), caller, false);
+        let reply = admin.handle(request.as_bytes(), caller, false).await;
         let Reply::Xml { body, cors: true } = reply else {
             panic!(
                 "{label}: the pin's answer is the XML reply a found method carries, with the CORS header 1260 adds"
@@ -352,11 +358,11 @@ async fn a_region_without_a_frame_answers_the_reply_and_writes_nothing() {
             .expect("the region holds a map")
             .parcels()
             .to_vec();
-        let admin = RemoteAdmin::new(&settings("s3cret-pass"), None)
+        let admin = RemoteAdmin::new(&settings("s3cret-pass"))
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         let request = case["request"].as_str().expect("a request");
         let caller = "127.0.0.1".parse().expect("the recorded caller");
-        let reply = admin.handle(request.as_bytes(), caller, false);
+        let reply = admin.handle(request.as_bytes(), caller, false).await;
         let Reply::Xml { body, cors: true } = reply else {
             panic!("{label}: the frame-less body answers the same XML reply");
         };
