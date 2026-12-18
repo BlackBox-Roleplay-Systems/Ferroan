@@ -274,6 +274,27 @@ pub(crate) fn sanitized_object_text(data: &[u8]) -> String {
     crate::xml::sanitize_object_xml(&bytes_to_string(data))
 }
 
+/// Whether `CoalescedSceneObjectsSerializer.TryFromXml`'s own reader throws on
+/// this text, which is the only way it logs: its catch (173–178) writes a pair
+/// under `[COALESCED SCENE OBJECTS SERIALIZER]` before `ModifySerializedObject`
+/// falls through to `FromOriginalXmlFormat` and that method's catch (63–72)
+/// writes its own pair under `[SERIALIZER]`.
+///
+/// The reader throws where the text has no readable root start element, or
+/// carries a NUL while it is still inside one — the same two questions
+/// [`read_object_asset`] asks before it chooses a format. It does **not** throw
+/// for a well-formed root whose body a reader cannot finish: `TryFromXml`
+/// answers false at the root-name check (133–140) without reading the body, so
+/// a caller logging the pair has to ask this rather than infer it from a failed
+/// read. A `CoalescedObject` root whose body `LoadXml` rejects (143–147) is the
+/// one shape this does not answer, and no fixture carries one.
+///
+/// The OAR load logs neither pair, so this is the IAR load's question alone.
+pub(crate) fn coalesced_reader_threw(data: &[u8]) -> bool {
+    let xml = sanitized_object_text(data);
+    nul_before_root_end(&xml) || root_end(xml.as_bytes()).is_none()
+}
+
 /// `ModifySerializedObject` up to the modifier: the sanitizer, the two NUL
 /// checks, the root's end, the tail classification and the chosen format's
 /// reader.

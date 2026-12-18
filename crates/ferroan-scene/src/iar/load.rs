@@ -74,7 +74,9 @@ use super::{
     LoadedNode, MAX_CONTROL_BYTES, MAX_ITEM_BYTES, MAX_LINK_BYTES, MAX_LOAD_FOLDERS,
     MAX_LOAD_ITEMS, MAX_OBJECT_BYTES, NodeKind, Notice, OBJECT_EXTENSION, ascii_decode, iar_caps,
 };
-use crate::oar::assets::{ObjectRead, read_object_asset, write_object_asset};
+use crate::oar::assets::{
+    ObjectRead, coalesced_reader_threw, read_object_asset, write_object_asset,
+};
 
 /// `GZipStream`'s refusal of input whose magic is not a gzip header. Input
 /// shorter than two bytes reads as the end of the stream in the pin, so it
@@ -800,9 +802,22 @@ fn rewrite_iar_object(
             return None;
         }
         ObjectRead::Unreadable => {
-            // `FromOriginalXmlFormat(string)`'s catch (63–72) logs its two
-            // lines and answers null, and `ModifySerializedObject` then logs
-            // the abort at 410. The order is the pin's.
+            // `TryFromXml` runs first and logs a pair of its own when its
+            // reader throws (`CoalescedSceneObjectsSerializer.cs` 173–178),
+            // before `FromOriginalXmlFormat(string)`'s catch (63–72) logs
+            // this pair and answers null, and `ModifySerializedObject` then
+            // logs the abort at 410. The order is the pin's, and the first
+            // pair is conditional on the text failing before either reader
+            // chooses a format.
+            if coalesced_reader_threw(data) {
+                notices.push(Notice::error(
+                    "[COALESCED SCENE OBJECTS SERIALIZER]: Deserialization of xml failed ",
+                ));
+                notices.push(Notice::error(log_failed_xml(
+                    "[COALESCED SCENE OBJECTS SERIALIZER]:",
+                    &crate::oar::assets::sanitized_object_text(data),
+                )));
+            }
             notices.push(Notice::error(
                 "[SERIALIZER]: Deserialization of xml failed ",
             ));

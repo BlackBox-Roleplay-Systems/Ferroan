@@ -852,15 +852,23 @@ fn object_rows(data: &[u8]) -> Value {
             json!({
                 "uuid": part.uuid.to_string(),
                 "owner_id": part.owner_id.to_string(),
-                "creator_id": part.creator_id,
-                "creator_data": part.xml_creator_data,
+                // The port's model carries a part's or an item's creator as one
+                // identification string, `"id"` or `"id;home;name"`
+                // (`xml_read.rs` 729-743), and the writer emits its first half
+                // as the document's `<CreatorID>` (`xml.rs` 378-383). The row
+                // reports the element the pin's reader sees, so it reports that
+                // half and not the model's whole string: the two agree exactly
+                // when the document carried no `<CreatorData>`, and only the
+                // element is what the rewrite's guard tests.
+                "creator_id": crate::xml::part_creator(&part.creator_id).0.to_string(),
+                "creator_data": part.xml_creator_data.clone().unwrap_or_default(),
                 "group_id": part.group_id.to_string(),
                 "last_owner_id": part.last_owner_id.to_string(),
                 "items": part.items.iter().map(|item| json!({
                     "asset_id": item.asset_id.to_string(),
                     "owner_id": item.owner_id.to_string(),
-                    "creator_id": item.creator_id,
-                    "creator_data": item.xml_creator_data,
+                    "creator_id": crate::xml::item_creator(&item.creator_id).0.to_string(),
+                    "creator_data": item.xml_creator_data.clone().unwrap_or_default(),
                     "group_id": item.group_id.to_string(),
                 })).collect::<Vec<_>>(),
             })
