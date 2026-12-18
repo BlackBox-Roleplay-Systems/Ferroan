@@ -1290,3 +1290,69 @@ fn a_drive_with_no_item_id_is_refused_and_the_same_call_with_one_answers_the_hit
         "the same call on a drive that carries the item must answer the hit: {answer:?}"
     );
 }
+
+// ── the frame thread's ceiling on the fetched text ──────────────────────────
+
+/// A landmark text padded to exactly `LANDMARK_TEXT_BYTES`, so the second case
+/// below walks a body at the ceiling and not one under it. The padding is lines
+/// the walk reads as neither `local_pos` nor `region_handle`, and the last of
+/// them is spaces up to the byte.
+fn edits_at_the_ceiling() -> Vec<u8> {
+    let ceiling = crate::inventory_edits::LANDMARK_TEXT_BYTES;
+    let mut body = Vec::with_capacity(ceiling);
+    body.extend_from_slice(LANDMARK_TEXT.as_bytes());
+    while body.len() + b"pad\n".len() <= ceiling {
+        body.extend_from_slice(b"pad\n");
+    }
+    body.extend(std::iter::repeat_n(b' ', ceiling - body.len()));
+    assert_eq!(body.len(), ceiling, "the padding did not land on the byte");
+    body
+}
+
+/// The frame thread's own ceiling, and the second bound this row carries. The
+/// asset body is already bounded before the region's worker reads it —
+/// `asset.remote-body`, 16 MiB, `remote_asset.rs`'s `read_limited` — and this is
+/// a bound on a different quantity: the pin runs `llRequestInventoryData`'s walk
+/// inside the queued body on the process thread pool (`LSLSystemAPI.cs`
+/// 5913-5950) and caps nothing, while Ferroan runs [`parse_landmark_text`] and
+/// the lossy copy before it on the frame thread, which does no I/O and answers
+/// every script (D39). A body past the ceiling is not walked and posts the empty
+/// text the pin's null-asset branch posts (5917), so the script's observables do
+/// not move under the refusal and the readout is the only place the two are told
+/// apart. The body at the ceiling is walked and still answers the fold, which is
+/// what separates a ceiling from a parse that always refuses.
+#[test]
+fn a_landmark_body_past_the_ceiling_answers_the_empty_text_and_reports() {
+    let _limits = crate::parcels::limits_lock();
+    let before = crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse");
+
+    let (heard, ..) = ask_and_answer(crate::inventory_edits::LandmarkFetch::Data(vec![
+        b'x';
+        crate::inventory_edits::LANDMARK_TEXT_BYTES
+            + 1
+    ]));
+    assert_eq!(
+        heard,
+        vec!["0:asked []".to_owned()],
+        "a body one byte past the ceiling must post the empty text"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse"),
+        before + 1,
+        "the refusal did not report the ceiling"
+    );
+
+    let (heard, ..) = ask_and_answer(crate::inventory_edits::LandmarkFetch::Data(
+        edits_at_the_ceiling(),
+    ));
+    assert_eq!(
+        heard,
+        vec![format!("0:asked [{LANDMARK_ANSWER}]")],
+        "a body at the ceiling is walked and not refused"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(REGION_LANDMARK_TEXT_BYTES, "refuse"),
+        before + 1,
+        "a body at the ceiling must not report"
+    );
+}
