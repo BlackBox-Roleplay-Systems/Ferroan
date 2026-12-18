@@ -1020,11 +1020,11 @@ fn st_source(script_key: &str) -> String {
 /// two flags are not asserted at all**, because neither is a promise about the
 /// start. The engine's windows are timed, "so one drive is at most about 20 ms
 /// of script time and a long start goes back to the run queue rather than
-/// holding the script thread" (`executor.cpp` 10847-10849, the quanta at
-/// 10852), and a drive whose window ran out on a stalled host answers
+/// holding the script thread" (`executor.cpp` 11096-11098, the quanta at
+/// 11101), and a drive whose window ran out on a stalled host answers
 /// `Started { ran_state_entry: false, finished: false }` with the script
 /// thread's own scheduler loop driving it on (`region_start.rs` 251-253). The
-/// outcome's `says` are "this drive's `llSay` messages" (`executor.rs` 514)
+/// outcome's `says` are "this drive's `llSay` messages" (`executor.rs` 520)
 /// while the sink "was handed the same says, and is handed every later drive's"
 /// (`region_start.rs` 247-248), so the sink carries the set the pin's harness
 /// recorded and the drain waits `STATUS_WAIT` — 60 s per line — for each of
@@ -1226,6 +1226,11 @@ fn ran_name(event: RanEvent) -> &'static str {
         RanEvent::LandCollision => "LAND_COLLISION",
         RanEvent::LandCollisionEnd => "LAND_COLLISION_END",
         RanEvent::Dataserver => "DATASERVER",
+        // Q475's, which arrived on the merge this row's replay landed on: the
+        // row's own scripts never post a control event, and the arm is here for
+        // the same reason the rest are, so a variant the engine grows cannot
+        // reach a trace comparison unnamed.
+        RanEvent::Control => "CONTROL",
         RanEvent::Email => "EMAIL",
         RanEvent::OnRez => "ON_REZ",
         RanEvent::LinkMessage => "LINK_MESSAGE",
