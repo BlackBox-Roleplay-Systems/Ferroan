@@ -2972,6 +2972,100 @@ mod tests {
         serving.abort();
     }
 
+    /// `GetRegionByName` behind `Scene.RequestTeleportLocation`'s name
+    /// overload (`Scene.cs` 5402-5419 at Pin10), driven through the production
+    /// [`GridNameSource`] and not the client alone: the handle is packed from
+    /// the reply's world location the way `GridRegion.RegionHandle` derives it
+    /// (`Util.UIntsToLong`, IGridService.cs 496-499), a reply the grid answers
+    /// at world location (0, 0) packs to **zero** and is refused the same way
+    /// the null region is — the pin's own zero-handle test at 5411, which a
+    /// null-only test would not reach — a negative wire cell wraps through the
+    /// `(uint)` cast rather than panicking or saturating, and a `result` that
+    /// is not a map is no region.
+    #[tokio::test]
+    async fn grid_name_source_packs_the_handle_and_refuses_zero_and_a_miss() {
+        use std::sync::{Arc, Mutex};
+        let uuid = Field::Str("dddddddd-dddd-4000-8000-000000000001".to_owned());
+        let region_at = |x: &str, y: &str| {
+            let mut region = FieldMap::new();
+            region.insert("uuid".to_owned(), uuid.clone());
+            region.insert("locX".to_owned(), Field::Str(x.to_owned()));
+            region.insert("locY".to_owned(), Field::Str(y.to_owned()));
+            let mut ok = FieldMap::new();
+            ok.insert("result".to_owned(), Field::Map(region));
+            ferroan_http::build_xml_response(&ok).unwrap()
+        };
+        let bodies = Arc::new(Mutex::new(vec![
+            region_at("256", "512"),
+            region_at("0", "0"),
+            region_at("-1", "512"),
+            {
+                let mut missing = FieldMap::new();
+                missing.insert("result".to_owned(), Field::Str("null".to_owned()));
+                ferroan_http::build_xml_response(&missing).unwrap()
+            },
+        ]));
+        let queued = Arc::clone(&bodies);
+        let seen = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&seen);
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            *recorded.lock().unwrap() = format!("{} {body}", uri.path());
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let source = GridNameSource {
+            grid: GridClient {
+                endpoint: format!("{base}/grid"),
+            },
+        };
+        let scope = Uuid::from_u128(9);
+
+        assert_eq!(
+            source
+                .region_handle_by_name(scope, "Neighbour Region")
+                .await,
+            TeleportNameOutcome::Found((256u64 << 32) | 512),
+            "the handle is the reply's world location, packed"
+        );
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("/grid "), "{request}");
+        assert!(request.contains(&format!("SCOPEID={scope}")), "{request}");
+        // The form's own encoding of the space, which is what the grid store
+        // reads back as a LIKE pattern (`GridServerPostHandler.cs`).
+        assert!(request.contains("NAME=Neighbour+Region"), "{request}");
+        assert!(request.contains("METHOD=get_region_by_name"), "{request}");
+        let scope_at = request.find("SCOPEID=").unwrap();
+        let name_at = request.find("NAME=").unwrap();
+        let method_at = request.find("METHOD=").unwrap();
+        assert!(scope_at < name_at && name_at < method_at);
+
+        assert_eq!(
+            source.region_handle_by_name(scope, "At The Origin").await,
+            TeleportNameOutcome::NotFound,
+            "a region the grid answers at (0, 0) packs to the zero handle"
+        );
+        assert_eq!(
+            source.region_handle_by_name(scope, "Wrapped").await,
+            TeleportNameOutcome::Found(((u32::MAX as u64) << 32) | 512),
+            "a negative cell wraps through the cast the pin's does"
+        );
+        assert_eq!(
+            source.region_handle_by_name(scope, "NoSuchRegion").await,
+            TeleportNameOutcome::NotFound,
+            "a `result` that is not a map is no region"
+        );
+        serving.abort();
+    }
+
     /// A `MakeWriter` collecting everything the subscriber formats, as
     /// `terrain_save`'s capture does, so the failed home read's line is an
     /// observed fact rather than a timing claim.
