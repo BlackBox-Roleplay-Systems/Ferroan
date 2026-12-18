@@ -152,9 +152,9 @@ pub(crate) use ossl_aes::{
 // The eleven draw bodies, re-exported for the generated dispatch as every
 // binding row's body is.
 pub(crate) use ossl_draw::{
-    os_draw_ellipse, os_draw_filled_ellipse, os_draw_filled_polygon,
-    os_draw_filled_rectangle, os_draw_image, os_draw_line, os_draw_line_to,
-    os_draw_polygon, os_draw_rectangle, os_draw_text, os_move_pen,
+    os_draw_ellipse, os_draw_filled_ellipse, os_draw_filled_polygon, os_draw_filled_rectangle,
+    os_draw_image, os_draw_line, os_draw_line_to, os_draw_polygon, os_draw_rectangle, os_draw_text,
+    os_move_pen,
 };
 // The three pen-colour bodies, re-exported for the generated dispatch as
 // every binding row's body is.
