@@ -541,6 +541,12 @@ const IWS_ROOT_CARD: u128 = 0x5580_0121;
 const IWS_A_ONE: u128 = 0x5580_0122;
 const IWS_A_TWO: u128 = 0x5580_0123;
 
+/// The timeout test's own item ids: the notecard whose name answers the
+/// pattern and the two whose names time out on it.
+const IWS_TIMEOUT_KEEP: u128 = 0x5580_0141;
+const IWS_TIMEOUT_EVIL_A: u128 = 0x5580_0142;
+const IWS_TIMEOUT_EVIL_B: u128 = 0x5580_0143;
+
 /// The search section: the LSL order across three prims, the two selections, the
 /// forward `iwSearchInventory` is, the type filter, a link past the count, the
 /// five match types, a pattern that matches nothing and the three refused types.
@@ -944,6 +950,108 @@ fn the_refusal_pauses_with_the_chat_throttle_and_the_silent_one_does_not() {
             "the silent refusal of type 5 carries a pause or a shout with ChatThrottle {chat_throttle:?}"
         );
     }
+}
+
+/// The regex timeout, which drops the timed-out name and lets the script go on
+/// — the frame-side half of a shape no recording can carry.
+///
+/// `iwMatchString` catches `RegexMatchTimeoutException` around a single match,
+/// shouts `ScriptRegex.TimedOutMessage` through `ShoutError` (15649-15653 over
+/// `ScriptRegex.cs` 21-23: a 250 ms match deadline and the text `regex timed
+/// out`, under the `Script error: ` prefix at 658-663) and answers 0, so the
+/// candidate goes and the search runs on. The pin raises the shout once per
+/// candidate and the bridge carries one shout per answer — the divergence
+/// `docs/found/Q558.md` records — and this test holds both halves: two names
+/// time out and exactly one shout rides the answer, while the name that answers
+/// is kept. The pattern is the catastrophic-backtracking one Q347's own timeout
+/// tests use — `(a+)+b` on a run of `a` with no `b`, in
+/// `the_timeout_shouts_and_answers_zero` and
+/// `the_timeout_empties_the_list_and_shouts` of
+/// `crates/ferroan-scripting/src/functions/regex.rs` — whose walk cannot finish
+/// inside the deadline on any host; the recording cannot carry the shape, so
+/// the test drives both families over the frame's own request channel — the
+/// route the bridge's calls take — and asserts the whole `ValueDelayed` against
+/// the pin's text.
+#[test]
+fn a_timed_out_name_is_dropped_and_rides_one_shout() {
+    // The evil subject and pattern: `(a+)+b` wrapped `^(a+)+b$` (15665) on a
+    // run of `a` with no `b` backtracks past every deadline.
+    let evil = "a".repeat(40);
+    let shout = "Script error: regex timed out".to_owned();
+
+    // One group for both families: the root carries the evil name, which the
+    // link searches read, and holds the two evil notecards beside one that
+    // answers, which the item searches read; the child carries the name that
+    // answers the link search.
+    let root_uuid = Uuid::from_u128(IWS_ROOT_UUID);
+    let mut root = iws_part(root_uuid, IWS_LINK_ROOT, &evil, IWS_ROOT_DESC);
+    root.items.push(iws_row(IWS_TIMEOUT_KEEP, IWS_NOTECARD, "ab"));
+    root.items.push(iws_row(IWS_TIMEOUT_EVIL_A, IWS_NOTECARD, &evil));
+    root.items.push(iws_row(IWS_TIMEOUT_EVIL_B, IWS_NOTECARD, &evil));
+    let child_a = iws_part(
+        Uuid::from_u128(IWS_CHILD_A_UUID),
+        IWS_LINK_A,
+        "ab",
+        IWS_CHILD_A_DESC,
+    );
+    let frame = iws_frame(vec![root, child_a]);
+
+    // The item family: `iwSearchLinkInventory` over the root's own notecards.
+    // The two evil names time out and are dropped, the answering one is kept,
+    // and the one shout rides the answer — a handler that kept a timed-out
+    // candidate answers `[a…a,ab]`, one that swallowed the shout answers a
+    // plain `Value`, and one that carried a shout per candidate cannot, the
+    // answer holding one.
+    let answer = iws_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SEARCH_LINK_INVENTORY,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(root_uuid),
+            item: None,
+            args: SceneArgs {
+                ints: vec![IWS_LINK_ROOT, IWS_NOTECARD, 2],
+                texts: vec![b"(a+)+b".to_vec()],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::List(vec![ListValue::Text(b"ab".to_vec())]),
+            sleep_ms: 0,
+            shout: Some(shout.clone()),
+        },
+        "the item search did not drop the timed-out names and ride one shout"
+    );
+
+    // The link family: `iwSearchLinksByName` over the group, where the
+    // timed-out candidate is a part's own name. The root's name goes, the
+    // child's is kept at its link number, and the one shout rides.
+    let answer = iws_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SEARCH_LINKS_BY_NAME,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(root_uuid),
+            item: None,
+            args: SceneArgs {
+                ints: vec![2, 1],
+                texts: vec![b"(a+)+b".to_vec()],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::List(vec![ListValue::Int(IWS_LINK_A)]),
+            sleep_ms: 0,
+            shout: Some(shout),
+        },
+        "the link search did not drop the timed-out name and ride one shout"
+    );
 }
 
 /// The pattern that does not parse, which leaves the search entirely — the
