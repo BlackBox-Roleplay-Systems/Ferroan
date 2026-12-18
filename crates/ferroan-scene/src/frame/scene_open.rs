@@ -395,6 +395,8 @@ impl TerrainFrame {
             wall_override: Arc::clone(&wall_override),
             #[cfg(test)]
             attached_seam: Arc::clone(&attached_seam),
+            #[cfg(test)]
+            sale_seam: None,
             wind,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.

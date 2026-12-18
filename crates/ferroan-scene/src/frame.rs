@@ -3270,6 +3270,54 @@ struct AttachedSoundSeamRecord {
     flags: u8,
 }
 
+/// One entry in the land-sale seam's ordered record (Q713's first-pass
+/// review, check 4): a [`Scene::buy_sell_object`] call with the arguments
+/// its caller passed, or one parcel send the frame made to one agent, in
+/// the frame's own arrival order.
+///
+/// The rig records the pin's side of the same three things on one shared
+/// step index — the `BuyObject` call `SellLandObjects` makes at
+/// `LandObject.cs` 1898, and the overlay chunks and property sends the
+/// transfer handler makes at `LandManagementModule.cs` 1818 and 1819 — so
+/// one record says which came first (`fixtures/land-buy/README.md`'s
+/// `objectSales[].step` against `sent[].step`). This is the frame side of
+/// that one channel: the sale test reads the record to compare what the
+/// frame passed and in what order against the call the pin's rig recorded,
+/// instead of comparing the recording with itself. The recorded call also
+/// carries a price, 1898's literal 0; `buy_sell_object` takes none, because
+/// no branch of the pin's `BuyObject` reads the parameter — the Original
+/// branch writes `rootpart.SalePrice = 10` at 147 and the Copy branch reads
+/// the part's own `SalePrice` at 176 — and `docs/found/Q713.md` records the
+/// field as the one the recording carries that the frame has no argument
+/// for.
+///
+/// Test-only, as [`AttachedSoundSeamRecord`] is: the production build
+/// carries no field and no write, and nothing bounds the record from
+/// outside — its bound is the test's own post count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(test)]
+enum SaleSeamRecord {
+    /// One call into [`Scene::buy_sell_object`] — `BuySellModule.BuyObject`
+    /// (107) — with the four arguments its caller passed. The pin's call
+    /// names the client, the category, the object and the sale type; the
+    /// root is the frame's own local id for the object.
+    BuyObject {
+        agent: Uuid,
+        category: Uuid,
+        root: u32,
+        sale_type: u8,
+    },
+    /// One `ParcelOverlay` chunk [`Scene::send_parcel_overlay`] sent to one
+    /// agent — the overlay 1818 makes, recorded by the rig as a
+    /// `parcelOverlay` send.
+    ParcelOverlay { agent: Uuid },
+    /// One parcel element [`Scene::emit_parcel`] sent to one agent — the
+    /// `ParcelProperties` walk 1819 makes, recorded by the rig as a
+    /// `landProperties` send, and every other parcel send the frame performs
+    /// while the seam is installed.
+    ParcelElement { agent: Uuid },
+}
+
 /// The presences, the attached viewers and the board their blocks read.
 struct Scene {
     presences: HashMap<Uuid, Avatar>,
@@ -3881,6 +3929,19 @@ struct Scene {
     /// the sink from outside — its bound is the test's own post count.
     #[cfg(test)]
     attached_seam: Arc<Mutex<Vec<AttachedSoundSeamRecord>>>,
+    /// The land-sale seam's record sink (Q713's first-pass review, check 4):
+    /// the ordered [`SaleSeamRecord`]s the three test-only writes push —
+    /// [`Self::buy_sell_object`]'s entry, the overlay chunks
+    /// [`Self::send_parcel_overlay`] sends and the parcel elements
+    /// [`Self::emit_parcel`] sends — so the sale's arguments and the sends'
+    /// positions ride one channel a test can read, the frame side of the one
+    /// the rig records the pin's on. A test installs it through the record
+    /// sink it holds; `None` carries nothing, and the production build
+    /// carries neither the field nor a write. As with `attached_seam`,
+    /// nothing bounds the record from outside — its bound is the test's own
+    /// post count.
+    #[cfg(test)]
+    sale_seam: Option<Arc<Mutex<Vec<SaleSeamRecord>>>>,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
@@ -15351,6 +15412,12 @@ impl Scene {
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
+        #[cfg(test)]
+        if let Some(seam) = &self.sale_seam {
+            seam.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(SaleSeamRecord::ParcelElement { agent });
+        }
         if let Some(send) = &self.parcel_out {
             send(agent, element);
         }
@@ -15510,15 +15577,16 @@ impl Scene {
         }
         // 767-768 first: `SellLandObjects` runs inside `UpdateLandSold`, which
         // 1817 calls before the wrapper's two sends, so the object move precedes
-        // both of them. The recording pins that interleaving: the oracle stamps
-        // each `BuyObject` with the send-log step the two sends carry, so
-        // `p538-sell-buyer-present` records the sale at step 0 against its five
-        // sends at 1-5, and the sale test compares the recorded order. What is
-        // still not compared is this code's own order — the move reaches the
-        // viewer's terse queue through `offer_properties`/`offer_edit` while the
-        // two sends reach the hook a frame test installs, and the harness runs no
-        // circuit, so flipping the two halves here would leave every test green.
-        // docs/found/Q713.md records the gap and why it stays.
+        // both of them. Both sides of that interleaving are compared. The
+        // recording pins the pin's: the oracle stamps each `BuyObject` with the
+        // send-log step the two sends carry, so `p538-sell-buyer-present`
+        // records the sale at step 0 against its five sends at 1-5. The
+        // land-sale seam pins this code's: it records the sale's
+        // `buy_sell_object` call and the overlay and walk sends on one ordered
+        // channel, so a port that ran the move after them reddens the sale
+        // test's order assertion on the frame's own record, not only on the
+        // rig's step index. docs/found/Q713.md records how and what the seam
+        // still does not carry.
         if let Some(previous) = previous
             && crate::parcels::buy::sell_objects_with_land(&previous, &outcome.after_transfer)
         {
@@ -16441,6 +16509,12 @@ impl Scene {
             .overlay(agent, |group| groups.contains_key(&group))
             .collect();
         for chunk in chunks {
+            #[cfg(test)]
+            if let Some(seam) = &self.sale_seam {
+                seam.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(SaleSeamRecord::ParcelOverlay { agent });
+            }
             self.send(
                 &agent,
                 AvatarPacket::ParcelOverlay {
@@ -17262,6 +17336,22 @@ impl Scene {
         children: &[ObjectPart],
         sale_type: u8,
     ) {
+        // The land-sale seam records the call at its entry, before any
+        // guard, the way the rig's `BuySellRecorder` records the call
+        // `SellLandObjects` makes at 1898 whatever the module answers: the
+        // record is of what the caller passed, not of what came of it
+        // (Q713's first-pass review, check 4).
+        #[cfg(test)]
+        if let Some(seam) = &self.sale_seam {
+            seam.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(SaleSeamRecord::BuyObject {
+                    agent,
+                    category,
+                    root,
+                    sale_type,
+                });
+        }
         // `BuyObject`'s group guard (115–116): a group in transit buys
         // nothing, silently. The null and deleted groups are the missing
         // part above — a deleted group's parts are gone from the scene,
@@ -28045,6 +28135,7 @@ mod tests {
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
+            sale_seam: None,
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -49507,6 +49598,7 @@ mod tests {
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
             attached_seam: Arc::new(Mutex::new(Vec::new())),
+            sale_seam: None,
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -50327,6 +50419,30 @@ mod tests {
             record.lock().unwrap().push((agent, element.to_vec()));
         }));
         sent
+    }
+
+    type SaleSeamRecords = Arc<std::sync::Mutex<Vec<SaleSeamRecord>>>;
+
+    /// Installs the land-sale seam (Q713's first-pass review, check 4) and
+    /// returns the record handle: the frame's own ordered capture of every
+    /// `buy_sell_object` call and every parcel send, the frame side of the
+    /// one channel the rig records the pin's `BuyObject` call and its sends
+    /// on. Install it immediately before the post under test, so the record
+    /// holds only that post's entries, and read it after — the sale's
+    /// arguments and its place among the sends are then the frame's own
+    /// facts, compared against the recording rather than read off it.
+    fn record_sale_seam(scene: &mut Scene) -> SaleSeamRecords {
+        let records = Arc::new(std::sync::Mutex::new(Vec::new()));
+        scene.sale_seam = Some(Arc::clone(&records));
+        records
+    }
+
+    /// A seam record's entries, read out after the post has run.
+    fn sale_seam_records(records: &SaleSeamRecords) -> Vec<SaleSeamRecord> {
+        records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// The packet's arguments echoing the stored parcel for every field the
@@ -54276,12 +54392,35 @@ mod tests {
         );
     }
 
+    /// What one run of [`sale_box_owner`] left behind, for the two sale tests
+    /// to read (Q713's first-pass review, check 4).
+    struct SaleRun {
+        /// The parcel's owner before the buy — the `previousOwner` 764 hands
+        /// `SellLandObjects` and 1897 asks `CanSellObject` about.
+        previous: Uuid,
+        /// The agent that bought the parcel.
+        buyer: Uuid,
+        /// The box's own root — this frame's local id for it, which the rig's
+        /// recording does not share and no comparison can span.
+        box_root: u32,
+        /// The box's owner after the buy.
+        box_owner: Uuid,
+        /// The parcel's stored owner after the transfer: the fact the record's
+        /// `after.ownerId` answers for the pin, and the new owner 1887
+        /// resolves the presence of and 1898 hands the box over.
+        parcel_owner: Uuid,
+        /// The land-sale seam's ordered record of the buy: the sale's call
+        /// with the arguments `sell_parcel_objects` passed, and every overlay
+        /// chunk and parcel element the frame sent, in the frame's own order.
+        seam: Vec<SaleSeamRecord>,
+    }
+
     /// One buy on a parcel that does (`with_object_bit`) or does not carry the
-    /// `SellParcelObjects` bit, returning the parcel's previous owner, the
-    /// buyer and the box's owner afterwards. The box sits on the bought parcel
-    /// and belongs to its previous owner, as the fixture's `p538-sell-buyer-present`
-    /// seeds it.
-    async fn sale_box_owner(with_object_bit: bool, buyer_arrives: bool) -> (Uuid, Uuid, Uuid) {
+    /// `SellParcelObjects` bit. The box sits on the bought parcel and belongs
+    /// to its previous owner, as the fixture's `p538-sell-buyer-present` seeds
+    /// it. The land-sale seam is installed immediately before the post, so its
+    /// record holds only the buy's own entries.
+    async fn sale_box_owner(with_object_bit: bool, buyer_arrives: bool) -> SaleRun {
         let parcels = if with_object_bit {
             for_sale_with_object_bit(500).await
         } else {
@@ -54316,6 +54455,7 @@ mod tests {
             arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
         }
 
+        let seam = record_sale_seam(&mut scene);
         apply(
             Inbound::ParcelBuy {
                 args: buy_args(buyer, local_id, 500),
@@ -54324,7 +54464,20 @@ mod tests {
         );
 
         let stored = scene.objects.view(root).expect("the box the sale carries");
-        (previous, buyer, stored.part.owner_id)
+        let parcel_owner = scene
+            .parcels
+            .as_ref()
+            .and_then(|map| map.by_local_id(local_id))
+            .map(|parcel| parcel.owner)
+            .expect("the bought parcel stays stored");
+        SaleRun {
+            previous,
+            buyer,
+            box_root: root,
+            box_owner: stored.part.owner_id,
+            parcel_owner,
+            seam: sale_seam_records(&seam),
+        }
     }
 
     /// `LandObject.SellLandObjects` (1872-1901) on the production wire: the move
@@ -54344,36 +54497,78 @@ mod tests {
     /// rules out at the gate — reddens here rather than passing on the move
     /// alone.
     ///
-    /// The order the three run in is compared too, not read off the C#: the rig
-    /// stamps every call it records with one shared step index, so the sale's step
-    /// sits below every send's and 1817 ahead of 1818 and 1819 is witnessed.
+    /// Every field of the recorded call that the frame has an argument for is
+    /// compared against what the frame passed, captured at the call's own entry
+    /// on the land-sale seam (Q713's first-pass review, check 4): the client is
+    /// the parcel's stored new owner on the frame's side and the record resolves
+    /// the pin's client to the pin's new owner, the category and the sale type
+    /// are the frame's arguments against the rig's recorded values, and the root
+    /// is this frame's own box. The two rigs name their agents and objects
+    /// differently, so each field compares as the shape of the fact on each
+    /// side. The recorded call's price has no counterpart: no branch of the
+    /// pin's `BuyObject` reads the parameter — 147 writes `SalePrice = 10` and
+    /// 176 reads the part's own — so the port passes none, and
+    /// `docs/found/Q713.md` records the field.
     ///
-    /// `BuyObject`'s two offers (151, 154) are not asserted: they queue entity
-    /// updates on the viewer's feed, which the circuit drains and this harness
-    /// does not run, so `take_avatar_packets` cannot see them and an emptiness
-    /// test there would pass on the buy's own overlay and properties. The walk
+    /// The order the three run in is compared on both sides, not read off the
+    /// C# alone: the rig stamps every call it records with one shared step
+    /// index, so the sale's recorded step sits below every send's and 1817
+    /// ahead of 1818 and 1819 is witnessed there; and the seam records the
+    /// sale's call and the overlay and walk sends on one ordered channel, so
+    /// the frame's own order is witnessed here — a port that ran the move
+    /// after them reddens on the frame's record, not only on the rig's.
+    ///
+    /// `BuyObject`'s two offers (151, 154) are still not observed: they queue
+    /// entity updates on the viewer's feed, which the circuit drains and this
+    /// harness does not run. The order no longer needs them — the seam captures
+    /// the sale's own call, and the offers ride inside it — and the ownership
+    /// change they carry is witnessed by the box's new owner above. The walk
     /// they belong to is the money module's object-buy path's, moved verbatim.
     #[tokio::test]
     async fn the_sale_carries_the_previous_owner_box_to_the_buyer() {
-        let (previous, buyer, moved) = sale_box_owner(true, true).await;
-        let (_, _, kept) = sale_box_owner(false, true).await;
+        let run = sale_box_owner(true, true).await;
+        let control = sale_box_owner(false, true).await;
         assert_eq!(
-            moved, buyer,
+            run.box_owner, run.buyer,
             "1898 handed the box to the buyer, who is the parcel's new owner"
         );
         assert_eq!(
-            kept, previous,
+            control.box_owner, control.previous,
             "the same buy with the bit clear (762-763) moves nothing"
         );
-        assert_ne!(moved, kept, "the bit is what carried the box");
+        assert_ne!(
+            run.box_owner, control.box_owner,
+            "the bit is what carried the box"
+        );
 
-        // What the pin called `BuyObject` with, and what it logged when it did
-        // not. The local ids differ — this frame's box is 71301 and the rig's
-        // is 720001 — so the comparison is on the call's own shape: one sale,
-        // the zero category 1898 passes, sale type Original as the recorded
-        // byte 1, price 0, and the buyer as the client. The two refusal texts
-        // are compared whole, because `sell_parcel_objects` writes them and a
-        // reworded log is a different readout.
+        // What the frame itself called, captured at the call's own arguments on
+        // the land-sale seam: one sale, and the arguments `sell_parcel_objects`
+        // passed to it. The local ids differ — this frame's box is 71301 and
+        // the rig's is 720001 — so the call's fields compare as the shape of
+        // the fact on each side, and the root compares against this frame's own
+        // box.
+        let calls: Vec<SaleSeamRecord> = run
+            .seam
+            .iter()
+            .copied()
+            .filter(|record| matches!(record, SaleSeamRecord::BuyObject { .. }))
+            .collect();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the frame made the one sale the rig recorded, and nothing else: {:?}",
+            run.seam
+        );
+        let SaleSeamRecord::BuyObject {
+            agent,
+            category,
+            root,
+            sale_type,
+        } = calls[0]
+        else {
+            unreachable!("the filter keeps only BuyObject records");
+        };
+
         let observed = recorded_observed("p538-sell-buyer-present");
         let sales = observed["objectSales"]
             .as_array()
@@ -54381,20 +54576,85 @@ mod tests {
         let logs = recorded_logs(&observed);
         assert_eq!(sales.len(), 1, "the rig's one admitted sale");
         let sale = &sales[0];
+
+        // The client, field by field: the frame passed the parcel's stored new
+        // owner, and the record resolves the pin's client to the pin's new
+        // owner. The frame's buyer is this rig's own id and the pin's is the
+        // recorded uuid, so the field compares as the shape of the fact on each
+        // side, the way the root does.
         assert_eq!(
-            sale["category"],
-            serde_json::json!("00000000-0000-0000-0000-000000000000"),
+            agent, run.parcel_owner,
+            "1887 resolves the new owner's presence and 1898 hands it over"
+        );
+        let client = sale["client"].as_str().expect("the client");
+        let viewer = observed["viewers"]
+            .as_array()
+            .expect("the viewers")
+            .iter()
+            .find(|viewer| viewer["tag"] == serde_json::json!(client))
+            .unwrap_or_else(|| panic!("the record holds no viewer tagged {client}"));
+        assert_eq!(
+            viewer["agent"], observed["after"]["ownerId"],
+            "the pin's side of the same fact: its client is its new owner"
+        );
+        // The category and the sale type: the arguments the frame passed,
+        // against the values the rig recorded the pin passing.
+        assert_eq!(
+            category.to_string(),
+            sale["category"].as_str().expect("the recorded category"),
             "1898 passes UUID.Zero as the category"
         );
-        assert_eq!(sale["saleType"], serde_json::json!(1), "SaleType.Original");
-        assert_eq!(sale["salePrice"], serde_json::json!(0), "1898 passes 0");
-        // The interleaving 1817-1819 fixes, and two lists that cannot be put in
-        // order against each other never did: the sale runs inside
-        // `UpdateLandSold`, which the transfer handler calls before the overlay
-        // at 1818 and the walk at 1819, so the rig's shared step index puts it
-        // below every send. A move that ran last — the order this code was in
-        // before the sale moved ahead of the two sends — records a step above
-        // all of them and reddens here, which the two lists on their own cannot.
+        assert_eq!(
+            i64::from(sale_type),
+            sale["saleType"].as_i64().expect("the recorded sale type"),
+            "SaleType.Original as the recorded byte"
+        );
+        // The root: the call names this frame's own box, the parcel's one
+        // sellable object.
+        assert_eq!(root, run.box_root, "the call names the parcel's own box");
+        // The recorded call also carries a price, 1898's literal 0. The frame
+        // has no price argument to pass: no branch of the pin's `BuyObject`
+        // reads the parameter — the Original branch writes `rootpart.SalePrice
+        // = 10` at 147 and the Copy branch reads the part's own `SalePrice` at
+        // 176 — so `buy_sell_object` takes none, and this is the one recorded
+        // field the frame cannot compare. docs/found/Q713.md records it.
+
+        // The frame's own order, on the seam's one channel: the sale's call sits
+        // below every overlay chunk and parcel element the buy sent — 1817 ahead
+        // of 1818 and 1819, witnessed by the frame itself and not only by the
+        // rig's step index, so moving the sale after the overlay and the walk
+        // reddens here.
+        let buy_index = run
+            .seam
+            .iter()
+            .position(|record| matches!(record, SaleSeamRecord::BuyObject { .. }))
+            .expect("the call above was found in this record");
+        let send_indexes: Vec<usize> = run
+            .seam
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                matches!(
+                    record,
+                    SaleSeamRecord::ParcelOverlay { .. } | SaleSeamRecord::ParcelElement { .. }
+                )
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert!(
+            !send_indexes.is_empty(),
+            "a buy that sends nothing cannot put the sale's place against anything"
+        );
+        assert!(
+            send_indexes.iter().all(|index| *index > buy_index),
+            "1817 runs the sale before the overlay at 1818 and the walk at 1819: \
+             sale at {buy_index}, sends at {send_indexes:?}"
+        );
+        // The rig's side of the same fact: the sale's recorded step sits below
+        // every send's, because the sale runs inside `UpdateLandSold`, which the
+        // transfer handler calls before the overlay at 1818 and the walk at
+        // 1819. A move that ran last — the order this code was in before the
+        // sale moved ahead of the two sends — records a step above all of them.
         let sale_step = sale["step"].as_i64().expect("the recorded sale's step");
         let send_steps: Vec<i64> = observed["sent"]
             .as_array()
@@ -54410,20 +54670,6 @@ mod tests {
             send_steps.iter().all(|step| *step > sale_step),
             "1817 runs the sale before the overlay at 1818 and the walk at 1819, \
              so its step is the lowest: sale {sale_step}, sends {send_steps:?}"
-        );
-        // The rig records the client by viewer tag, so "1898 hands over the
-        // new owner's presence" is read through the record: the viewer the sale
-        // names is the one whose agent is the stored parcel's new owner.
-        let client = sale["client"].as_str().expect("the client");
-        let viewer = observed["viewers"]
-            .as_array()
-            .expect("the viewers")
-            .iter()
-            .find(|viewer| viewer["tag"] == serde_json::json!(client))
-            .unwrap_or_else(|| panic!("the record holds no viewer tagged {client}"));
-        assert_eq!(
-            viewer["agent"], observed["after"]["ownerId"],
-            "1887 resolves the new owner's presence and 1898 hands it over"
         );
         assert!(logs.is_empty(), "the admitted case logs nothing: {logs:?}");
         for (case, want) in [
@@ -54469,7 +54715,7 @@ mod tests {
         // every other test in the binary, and the current-thread runtime polls
         // the buy here, so the arm's own line reaches the capture.
         let _guard = tracing::subscriber::set_default(subscriber);
-        let (previous, buyer, kept) = sale_box_owner(true, false).await;
+        let run = sale_box_owner(true, false).await;
         let out = String::from_utf8(
             lines
                 .lock()
@@ -54478,11 +54724,11 @@ mod tests {
         )
         .expect("the subscriber formats UTF-8");
         assert_ne!(
-            buyer, previous,
+            run.buyer, run.previous,
             "the two owners differ, so keeping the previous one is not a tautology"
         );
         assert_eq!(
-            kept, previous,
+            run.box_owner, run.previous,
             "1887-1891: the buyer holds no presence, so nothing moves"
         );
         assert!(
