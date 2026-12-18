@@ -2,7 +2,7 @@
 
 Ferroan is a Cargo workspace. Crates move from Planned to Implemented when their code lands.
 
-This file keeps one line per crate. Each crate's README holds its detail: what it ports, from which C# files, its limits, its fixtures and what is still missing. Update the crate's README with each change, and its line here only when a crate is added, removed or changes purpose.
+This file keeps one line per crate. Each crate's README holds its detail: what it ports, from which C# files, its limits, its fixtures and what is still missing. Update the crate's README with each change, and its line in the Implemented table through its own file under `docs/architecture/entries/implemented/` when a crate is added, removed or changes purpose: the rows here are generated, and `cargo xtask fold-entries` writes them back from those files.
 
 ## Implemented
 
