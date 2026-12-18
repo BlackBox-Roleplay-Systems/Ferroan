@@ -629,10 +629,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // docs/found/Q688.md records.
     let remote_admin_policy =
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
+    // scene through `m_application.SceneManager`; a Ferroan region process
+    // hosts one, so the identity and the frame behind it are attached here.
+    let admin_region = || ferroan_region::remote_admin::AdminRegion {
+        id: config.id,
+        name: config.name.clone(),
+        frame: terrain.clone(),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound.
-        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Shared => Some(Arc::new(
+            RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region()),
+        )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
                 "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
@@ -645,7 +655,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                Arc::new(RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region())),
                 *address,
                 *port,
                 config.http_bind.ip(),
@@ -711,6 +721,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Arc::clone(&estate_access_context),
     ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
+    // ExperienceModule's ten read caps (Q643). They read the experience
+    // connector and the groups client, neither of which is the scene, and their
+    // names are disjoint from every name above, so the compose order between
+    // them does not matter; they sit before the media capability so the scene
+    // reader stays last.
+    let experience_caps = Arc::new(ferroan_region::experience_caps::ExperienceCaps::new(
+        config.experience.clone(),
+        config.groups.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -722,14 +741,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
-                            parcel_props_caps.service(),
-                            parcel_caps.service(),
+                            ferroan_region::viewer_bakes::compose(
+                                parcel_props_caps.service(),
+                                parcel_caps.service(),
+                            ),
+                            region_info_caps.service(),
                         ),
-                        region_info_caps.service(),
+                        estate_access_caps.service(),
                     ),
-                    estate_access_caps.service(),
+                    inventory_caps,
                 ),
-                inventory_caps,
+                experience_caps.service(),
             ),
             media.service(),
         )),
@@ -1418,6 +1440,29 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // scenario drives it for the Ferroan side. It registers beside the
     // monitor's, unconditionally, with the scene the region loaded.
     ferroan_region::teleport_console::register_teleport_commands(&log_guard, terrain.as_ref());
+    // Q727: the estate console's five commands, which
+    // `EstateManagementCommands.Initialise` (`EstateManagementCommands.cs`
+    // 51-84 at Pin10 `7dbaf74dd6`) registers on the scene the estate module was
+    // added to. A region that loaded no scene has no estate module and so
+    // registers none of them, which is what leaves the words answering
+    // `Invalid command`. The writes join the queue the four packet paths use, so
+    // no two of them interleave a read-modify-write of the one
+    // `Scene.RegionInfo.RegionSettings`.
+    if let Some(frame) = terrain.as_ref() {
+        let console = ferroan_region::estate_console::EstateConsole::new(
+            region_info_jobs.clone(),
+            Arc::clone(frame),
+            // The pin reads the estate owner's name through the scene's
+            // `IUserManagement` (`EstateManagementModule.cs` 52 and 120), and
+            // Ferroan ports no user-management module, so the seam is installed
+            // empty and `estate show` answers the text
+            // `UserManagementModule.GetUserName` gives for an id it holds no
+            // user for (`UserManagementModule.cs` 403). [docs/found/Q727.md]
+            // records that as the row's open question.
+            None,
+        );
+        ferroan_region::estate_console::register_estate_console_commands(&log_guard, console);
+    }
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
@@ -4416,6 +4461,18 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // above there is no session for the circuit to stamp (Q621).
                 ferroan_scene::AvatarPacket::RegionHandshake(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionHandshake(packet));
+                }
+                // The frame already built both parcel media packets from the
+                // parcel's stored fields (Q661). Neither carries an
+                // `AgentData`, so as with `RegionInfo` above there is no
+                // session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ParcelMediaUpdate(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelMediaUpdate(packet));
+                }
+                ferroan_scene::AvatarPacket::ParcelMediaCommandMessage(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelMediaCommandMessage(
+                        packet,
+                    ));
                 }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
