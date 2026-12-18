@@ -805,6 +805,11 @@ pub const SCRIPT_LANE_JOIN: &str = "script.lane-join";
 pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_REFUSAL_REASON_BYTES: &str = "script.refusal-reason-bytes";
+/// The frame's cast-refusal log throttle state (`script.cast-refused-logs`,
+/// Q471): one entry per script session whose `llCastRay` was refused, the
+/// pin's `CountRefusedCastRay` counters. The map clears at this bound rather
+/// than grow with retired sessions, and every clear is reported here.
+pub const SCRIPT_CAST_REFUSED_LOGS: &str = "script.cast-refused-logs";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_CONFORMANCE_NAME: &str = "script.conformance-name";
 pub const SCRIPT_CONFORMANCE_RUN_MILLISECONDS: &str = "script.conformance-run-milliseconds";
