@@ -1139,9 +1139,17 @@ pub fn list_persistent_bots(bots: &[ActiveBot]) -> Vec<String> {
             Some(moment) => moment.format("%Y-%m-%d %H:%M").to_string(),
             None => "never".to_owned(),
         };
+        // The uuids go in as strings: `{:<38}` pads through the type's `Display`,
+        // which `str` honours by calling `Formatter::pad` but `Uuid`'s does not —
+        // it writes its 36 hex characters raw and drops the width. C# composite
+        // formatting pads the interpolated `UUID.ToString()` (1863–1865), so the
+        // pin's row carries the padding and the port must too.
         lines.push(format!(
             "{:<38} {:<25} {:<38} {:<20} {expires}",
-            bot.bot_id, name, bot.owner_id, position
+            bot.bot_id.to_string(),
+            name,
+            bot.owner_id.to_string(),
+            position
         ));
     }
     lines
@@ -1623,9 +1631,11 @@ mod tests {
         assert!(follow_settings(&floaty).allow_running);
     }
 
-    /// Q633: the two console commands render the pin's lines. The count header,
-    /// the 140-dash rule, the row's id, name, `F0` position and expiry, and — the
-    /// part the row names — the owner filter on the clear.
+    /// Q633: the two console commands render the pin's lines, in full: the count
+    /// header, the column header and every row variant asserted against the pin's
+    /// own format expressions run on .NET — the literals in the test are those
+    /// outputs, not hand-padded — the 140-dash rule, and the owner filter on the
+    /// clear.
     #[test]
     fn the_console_commands_render_the_pins_lines() {
         assert_eq!(
@@ -1657,26 +1667,22 @@ mod tests {
         let lines = list_persistent_bots(std::slice::from_ref(&bot));
         assert_eq!(lines.len(), 4, "header, columns, rule, one row");
         assert_eq!(lines[0], "Active persistent bots: 1");
-        for column in ["Bot ID", "Name", "Owner", "Position", "Expires"] {
-            assert!(
-                lines[1].contains(column),
-                "the column header lost {column:?}"
-            );
-        }
+        // The header and row literals are the pin's own format expressions
+        // (1852-1853, 1863-1865) run on .NET 10.0.114 with these values, so the
+        // padding is .NET's and a width, column-order or separator drift fails
+        // here in full instead of passing a substring check.
+        assert_eq!(
+            lines[1],
+            "Bot ID                                 Name                      Owner                                  Position             Expires",
+            "the pin's 1852 column header, field for field"
+        );
         assert_eq!(lines[2].len(), 140, "the rule is 140 dashes");
         assert!(lines[2].chars().all(|ch| ch == '-'));
-        let row = &lines[3];
-        assert!(row.contains(&bot_id.to_string()), "the row lost the bot id");
-        assert!(row.contains("Bot Resident"), "the row lost the name");
-        assert!(
-            row.contains(&owner_id.to_string()),
-            "the row lost the owner"
+        assert_eq!(
+            lines[3],
+            "00000632-0000-4000-8000-000000b00001   Bot Resident              00000632-0000-4000-8000-000000c00001   <128,256,300>        2026-03-04 05:06",
+            "the pin's 1863-1865 row, at its widths, order and fields"
         );
-        assert!(
-            row.contains("<128,256,300>"),
-            "the row lost the F0 position"
-        );
-        assert!(row.contains("2026-03-04 05:06"), "the row lost the expiry");
 
         // An expiry of null reads `never` (1858–1860).
         let no_expiry = ActiveBot {
@@ -1684,7 +1690,11 @@ mod tests {
             ..bot
         };
         let lines = list_persistent_bots(&[no_expiry]);
-        assert!(lines[3].ends_with("never"), "a null expiry reads never");
+        assert_eq!(
+            lines[3],
+            "00000632-0000-4000-8000-000000b00001   Bot Resident              00000632-0000-4000-8000-000000c00001   <128,256,300>        never",
+            "a null expiry reads never, at the pin's row shape"
+        );
 
         // The `F0` position rounds ties to even, as .NET 10's `F0` does — the
         // pin runs on net10.0 and this was measured on 10.0.114, where
@@ -1703,10 +1713,10 @@ mod tests {
             expires_at: Some(moment),
         };
         let lines = list_persistent_bots(&[tie]);
-        assert!(
-            lines[3].contains("<128,2,0>"),
-            "the F0 tie rounds to even, as .NET 10 and Rust both do: {}",
-            lines[3]
+        assert_eq!(
+            lines[3],
+            "00000632-0000-4000-8000-000000b00001   Bot Resident              00000632-0000-4000-8000-000000c00001   <128,2,0>            2026-03-04 05:06",
+            "the F0 tie rounds to even, as .NET 10 and Rust both do"
         );
 
         // The clear, with and without the owner filter (1877–1886).
