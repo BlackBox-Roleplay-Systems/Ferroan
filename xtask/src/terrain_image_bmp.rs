@@ -35,10 +35,13 @@
 //! body back to the recorded channel (`load BMP ferroan-save`, `decode BMP
 //! ferroan-save`) is the pin-side anchor both share.
 //!
-//! The tests below hold the generator to the committed body and the body to
-//! the layout the fixture README claims and the recording's eight recorded
-//! grayscale cells carry, so a drifted pair fails `cargo test --workspace`,
-//! and `cargo xtask check`, rather than surfacing only at the oracle.
+//! The tests below hold the generator to the committed body, the body to the
+//! layout the fixture README claims and the recording's eight recorded
+//! grayscale cells carry, and the recorded edge to the production
+//! `terrain.image-edge` range that keeps a tampered recording from authorizing
+//! an allocation the checked arithmetic would still carry, so a drifted pair
+//! fails `cargo test --workspace`, and `cargo xtask check`, rather than
+//! surfacing only at the oracle.
 //! Regenerating the body after an intentional change is `--write`'s job; the
 //! fixture README carries the recipe, and the recording's `bmp-ferroan-save`
 //! line plus `cargo xtask terrain-image verify` are what make an
@@ -71,6 +74,19 @@ const INFO_HEADER: usize = 40;
 /// (`GenericSystemDrawing.cs` 273), the ceiling the clamp at 295–298 works
 /// against.
 const PALETTE: i32 = 256;
+
+/// The edge bound the generator's input obeys. `terrain.image-edge`
+/// (`docs/limits/terrain.image-edge.md`) refuses an edge outside 16..=4096
+/// before the cell buffer is allocated — 4096 is `Constants.MaximumRegionSize`,
+/// the side `terrain.edge` gives the heightmap, and 16 is
+/// `Constants.TerrainPatchSize`, below which the pin's taint array sizes to
+/// zero words — and the generator allocates its body from the recorded edge
+/// the same way, so it refuses the same range first: the recorded edge is a
+/// handful of characters in the recording, the body it authorizes is
+/// `width * height * 3 + 54` bytes, and the checked conversions in
+/// `build_body` catch an overflow there, not a magnitude.
+const EDGE_FLOOR: usize = 16;
+const EDGE_CEILING: usize = 4096;
 
 /// `cargo xtask terrain-image write-bmp [--write]`.
 ///
@@ -143,7 +159,9 @@ fn build_body() -> Result<Vec<u8>, String> {
     // The row stride rounds each row's `width * 3` BGR bytes up to the four
     // bytes a BMP row carries; at the recording's 16 the stride is the
     // pixels' own 48 and no row carries padding. The sizes are checked
-    // multiplications, so a tampered recording refuses instead of allocating.
+    // multiplications, and `recorded_edge` has refused an edge outside the
+    // production range before this point, so a tampered recording refuses
+    // before any of these numbers can authorize an allocation.
     let stride = width
         .checked_mul(3)
         .and_then(|bytes| bytes.checked_add(3))
@@ -214,7 +232,10 @@ fn build_body() -> Result<Vec<u8>, String> {
 /// The channel size the recording's `grayscale bitmap` line answers, the
 /// `16x16` of `grayscale bitmap 16x16 colortype 6 …`: the bitmap every
 /// grayscale save encodes, and the ladder map's own size, the oracle building
-/// both from the one 16x16 channel.
+/// both from the one 16x16 channel. The edge is refused outside the
+/// production `terrain.image-edge` range before `build_body` allocates from
+/// it, so a tampered recording cannot authorize a body the arithmetic would
+/// still carry.
 fn recorded_edge(cases: &str) -> Result<(usize, usize), String> {
     let line = cases
         .lines()
@@ -233,8 +254,18 @@ fn recorded_edge(cases: &str) -> Result<(usize, usize), String> {
     let height: usize = height
         .parse()
         .map_err(|error| format!("the recorded height {height:?}: {error}"))?;
-    if width == 0 || height == 0 {
-        return Err(format!("the recording records a {width}x{height} channel"));
+    // The production bound, refused here before `build_body` allocates from
+    // the numbers: the checked multiplications below stop an overflow, not a
+    // large-but-representable edge, and `10000x10000` is eleven characters
+    // of recording that would otherwise authorize a 300 MB body and the loop
+    // over it — with `--write`, written to the fixture path. A zero edge is
+    // inside this refusal, not a case of its own.
+    if !(EDGE_FLOOR..=EDGE_CEILING).contains(&width)
+        || !(EDGE_FLOOR..=EDGE_CEILING).contains(&height)
+    {
+        return Err(format!(
+            "the recording records a {width}x{height} channel; `terrain.image-edge` bounds each side at {EDGE_FLOOR} to {EDGE_CEILING} pixels and the generator allocates its body from the edge"
+        ));
     }
     Ok((width, height))
 }
@@ -458,5 +489,34 @@ mod tests {
                 "cell {entry} is not the colour the pin's builder wrote at its file position"
             );
         }
+    }
+
+    /// The recorded edge is refused outside the production `terrain.image-edge`
+    /// range before `build_body` allocates from it: the recording carries a
+    /// handful of characters, the body it would authorize is
+    /// `width * height * 3 + 54` bytes, and the checked conversions catch an
+    /// overflow, not a magnitude. Both ends of the bound refuse with the id
+    /// named, a zero edge is inside the floor's refusal, and the bound's own
+    /// ends answer — the recording's 16 and the ceiling's 4096.
+    #[test]
+    fn the_recorded_edge_is_bounded_before_any_allocation() {
+        let over = recorded_edge("grayscale bitmap 4097x16 colortype 6\n")
+            .expect_err("the ceiling refuses");
+        assert!(
+            over.contains("terrain.image-edge"),
+            "the ceiling's refusal names the bound: {over}"
+        );
+        let under =
+            recorded_edge("grayscale bitmap 15x15 colortype 6\n").expect_err("the floor refuses");
+        assert!(
+            under.contains("terrain.image-edge"),
+            "the floor's refusal names the bound: {under}"
+        );
+        let zero = recorded_edge("grayscale bitmap 0x0 colortype 6\n")
+            .expect_err("the floor refuses a zero edge too");
+        assert!(zero.contains("terrain.image-edge"), "{zero}");
+        let (width, height) = recorded_edge("grayscale bitmap 16x4096 colortype 6\n")
+            .expect("the bound's own ends answer");
+        assert_eq!((width, height), (16, 4096));
     }
 }
