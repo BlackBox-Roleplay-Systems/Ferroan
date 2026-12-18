@@ -6422,6 +6422,400 @@ fn the_access_list_reply_bytes_match_the_pinned_packets() {
     }
 }
 
+/// Q661: both parcel media packets are the pinned sender's, byte for byte.
+///
+/// `fixtures/parcel-media/observations.json` records what
+/// `LLClientView.SendParcelMediaUpdate` (`LLClientView.cs` 13081-13097) and
+/// `SendParcelMediaCommand` (13071-13079) put on the wire at Pin10
+/// `7dbaf74dd6`, captured from the pin's own `LLClientView` over a real
+/// `LLUDPClient` and decoded back through its own `Packet.BuildPacket` before
+/// it was recorded, so the fixture cannot drift from the sender.
+/// `tools/parcel-media-oracle` writes it.
+///
+/// Every case is compared twice: the whole datagram against the capture, and
+/// each field against the pin's own decode of it. The field half is what names
+/// the row's eight and three — a builder that swapped the width and the height,
+/// dropped the description, wrote the loop as a bit or cut the text at the
+/// wrong bound would still have to differ in one of them. The command half
+/// also ties every `ferroan_scene::parcel_media::command` constant to the
+/// pin's own recorded enum name and value: the recording carries the pin's
+/// `commandName` beside `command`, so this is the one place the constants'
+/// name→value mapping meets the pin rather than the literals written beside
+/// them in the scene's own test.
+#[test]
+fn the_parcel_media_packets_match_the_pinned_sender() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-media/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    // The text fields go through `Util.StringToBytes256`, which is the
+    // package's own `Utils.StringToBytes(str, 255)`; the recording names the
+    // assembly version it ran, and a different one would answer differently.
+    assert_eq!(
+        fixture["openmetaverse"].as_str().expect("the assembly"),
+        "1.2.0.0",
+        "the recording ran the package the pin references"
+    );
+
+    let cases = fixture["cases"].as_array().expect("the cases");
+    assert_eq!(cases.len(), 25, "the recorded cases");
+    let mut updates = 0_usize;
+    let mut commands = 0_usize;
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let kind = case["kind"].as_str().expect("the kind");
+        let sequence = case["sequence"].as_u64().expect("the sequence") as u32;
+        let want = case["datagram"].as_str().expect("the datagram");
+        // Both packets are `Unencoded` in the template (8978 and 8991) and the
+        // pin's packet classes set `Header.Reliable`, so the capture is
+        // reliable and plain — which is what `encode_payload` gives.
+        assert!(
+            case["reliable"].as_bool().expect("the reliable flag"),
+            "{id}: the pin sent it reliable"
+        );
+        assert!(
+            !case["zerocoded"].as_bool().expect("the zerocoded flag"),
+            "{id}: the pin did not zero-code it"
+        );
+        assert_eq!(
+            &want[0..2],
+            "40",
+            "{id}: the capture's flag byte is RELIABLE"
+        );
+
+        let bytes = match kind {
+            "update" => {
+                updates += 1;
+                let input = &case["input"];
+                let args = ferroan_scene::parcel_media::ParcelMediaUpdateArgs {
+                    media_url: hex_text(input["url"].as_str().expect("the url")),
+                    media_id: Uuid::parse_str(input["texture"].as_str().expect("the texture"))
+                        .unwrap_or_else(|error| panic!("{id}: the texture parses: {error}")),
+                    media_auto_scale: input["autoScale"].as_u64().expect("the autoscale") as u8,
+                    media_type: hex_text(input["type"].as_str().expect("the type")),
+                    media_desc: hex_text(input["desc"].as_str().expect("the desc")),
+                    media_width: input["width"].as_i64().expect("the width") as i32,
+                    media_height: input["height"].as_i64().expect("the height") as i32,
+                    media_loop: input["loop"].as_u64().expect("the loop") != 0,
+                };
+                let packet = ferroan_scene::parcel_media::parcel_media_update(&args);
+                let recorded = &case["decoded"];
+                assert_eq!(
+                    packet.data_block.media_url,
+                    hex_bytes(recorded["mediaURL"].as_str().expect("the recorded url")),
+                    "{id}: the MediaURL the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block.media_id,
+                    Uuid::parse_str(recorded["mediaID"].as_str().expect("the recorded id"))
+                        .unwrap_or_else(|error| panic!("{id}: the recorded id parses: {error}")),
+                    "{id}: the MediaID the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block.media_auto_scale,
+                    recorded["mediaAutoScale"]
+                        .as_u64()
+                        .expect("the recorded scale") as u8,
+                    "{id}: the MediaAutoScale the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_type,
+                    hex_bytes(recorded["mediaType"].as_str().expect("the recorded type")),
+                    "{id}: the MediaType the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_desc,
+                    hex_bytes(recorded["mediaDesc"].as_str().expect("the recorded desc")),
+                    "{id}: the MediaDesc the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_width,
+                    recorded["mediaWidth"].as_i64().expect("the recorded width") as i32,
+                    "{id}: the MediaWidth the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_height,
+                    recorded["mediaHeight"]
+                        .as_i64()
+                        .expect("the recorded height") as i32,
+                    "{id}: the MediaHeight the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.data_block_extended.media_loop,
+                    recorded["mediaLoop"].as_u64().expect("the recorded loop") as u8,
+                    "{id}: the MediaLoop the pin's decoder read"
+                );
+                wire(&packet, sequence, &[])
+            }
+            "command" => {
+                commands += 1;
+                let input = &case["input"];
+                let packet = ferroan_scene::parcel_media::parcel_media_command(
+                    input["flags"].as_u64().expect("the flags") as u32,
+                    input["command"].as_u64().expect("the command") as u32,
+                    input["time"].as_f64().expect("the time") as f32,
+                );
+                let recorded = &case["decoded"];
+                // The recording carries the pin's own enum member name beside
+                // its value — `Program.cs` 419-420 write `command` as the
+                // compiled `ParcelMediaCommandEnum` cast to `int` and
+                // `commandName` as `spec.Command.ToString()` — so the
+                // constant is tied to the pin's value here, and a
+                // mis-transcribed constant (`SIZE` carrying `TYPE`'s 10)
+                // reddens the named cases below instead of waiting for Q491
+                // to send the wrong command.
+                let name = input["commandName"].as_str().expect("the command name");
+                let constant = match name {
+                    "Stop" => ferroan_scene::parcel_media::command::STOP,
+                    "Pause" => ferroan_scene::parcel_media::command::PAUSE,
+                    "Play" => ferroan_scene::parcel_media::command::PLAY,
+                    "Loop" => ferroan_scene::parcel_media::command::LOOP,
+                    "Texture" => ferroan_scene::parcel_media::command::TEXTURE,
+                    "Url" => ferroan_scene::parcel_media::command::URL,
+                    "Time" => ferroan_scene::parcel_media::command::TIME,
+                    "Agent" => ferroan_scene::parcel_media::command::AGENT,
+                    "Unload" => ferroan_scene::parcel_media::command::UNLOAD,
+                    "AutoAlign" => ferroan_scene::parcel_media::command::AUTO_ALIGN,
+                    "Type" => ferroan_scene::parcel_media::command::TYPE,
+                    "Size" => ferroan_scene::parcel_media::command::SIZE,
+                    "Desc" => ferroan_scene::parcel_media::command::DESC,
+                    other => panic!("unknown command name: {other}"),
+                };
+                assert_eq!(
+                    constant,
+                    input["command"].as_u64().expect("the command") as u32,
+                    "{id}: command::{name} is not the value the recording carries"
+                );
+                assert_eq!(
+                    constant,
+                    recorded["command"].as_u64().expect("the recorded command") as u32,
+                    "{id}: the pin's decoder read {name} back as the constant's value"
+                );
+                assert_eq!(
+                    packet.command_block.flags,
+                    recorded["flags"].as_u64().expect("the recorded flags") as u32,
+                    "{id}: the Flags the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.command_block.command,
+                    recorded["command"].as_u64().expect("the recorded command") as u32,
+                    "{id}: the Command the pin's decoder read"
+                );
+                assert_eq!(
+                    packet.command_block.time,
+                    recorded["time"].as_f64().expect("the recorded time") as f32,
+                    "{id}: the Time the pin's decoder read"
+                );
+                wire(&packet, sequence, &[])
+            }
+            other => panic!("unknown kind: {other}"),
+        };
+        // The fixture records upper-case hex, the way the pin's
+        // `Convert.ToHexString` writes it.
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(hex, want, "{id}: the datagram is the pinned sender's");
+        // The header the pin's own decoder read back: RELIABLE, the recorded
+        // sequence and no extra header — `packet::HEADER_SIZE`'s six bytes —
+        // then the message id.
+        assert_eq!(&hex[0..2], "40", "{id}: the flag byte");
+        assert_eq!(
+            &hex[2..10],
+            format!("{sequence:08x}").to_uppercase(),
+            "{id}: the sequence"
+        );
+        assert_eq!(&hex[10..12], "00", "{id}: no extra header");
+        let number = if kind == "update" { "01A4" } else { "01A3" };
+        assert_eq!(
+            &hex[12..20],
+            format!("FFFF{number}"),
+            "{id}: the message id, 420 or 419"
+        );
+    }
+    assert_eq!(
+        (updates, commands),
+        (9, 16),
+        "the nine update and sixteen command cases"
+    );
+}
+
+/// The recorded input text: upper-case hex of its UTF-8 bytes, as the oracle
+/// writes it. A NUL survives the round trip, which is what the `nul-in-text`
+/// case needs.
+fn hex_text(hex: &str) -> String {
+    String::from_utf8(hex_bytes(hex))
+        .unwrap_or_else(|error| panic!("the recorded text is UTF-8: {error}"))
+}
+
+/// Q661's two circuit arms carry the packets the way the pin's `OutPacket` on
+/// the `Task` category writes them: the feed's `AvatarPacket::ParcelMediaUpdate`
+/// and `AvatarPacket::ParcelMediaCommandMessage` are taken by
+/// `take_avatar_packets` — the `else` branch of the throttle split, the land
+/// route belonging to `ParcelDwellReply` alone — and `drain_task` →
+/// `send_payload` frames each datagram as the pinned sender recorded it in
+/// `fixtures/parcel-media`: flag `0x40`, no extra header, the message id 420 or
+/// 419 and the payload the pin's own decoder read. Only the sequence is
+/// replaced: the recording frames every case with the harness client's
+/// sequence 1, while the circuit stamps its own monotonic counter, as the
+/// pin's `CurrentSequence` stamps each datagram it writes.
+///
+/// This is the circuit-side counterpart of
+/// `the_parcel_media_packets_match_the_pinned_sender`, which frames the raw
+/// message through the test helper's own `wire` — reliable and plain hardcoded
+/// — so it proves neither the arms' `encode_payload` choice nor the outbox's
+/// routing. Mutating either arm reddens this: zero coding or dropping the
+/// reliable flag moves the flag byte or the body off the capture, and routing
+/// either packet to the land bucket empties `pending_task` before a datagram
+/// leaves. (Neither message carries an `AgentData` or a session field as
+/// `RegionInfo` and `EstateOwnerMessage` do, so there is no session here for a
+/// mutation to stamp; a field added later and stamped would move the payload
+/// off the capture like any other change.)
+#[tokio::test]
+async fn the_parcel_media_packets_leave_on_the_task_outbox_as_the_pinned_sender_frames_them() {
+    let expect = identity(Uuid::from_u128(1));
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-media/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    let cases = fixture["cases"].as_array().expect("the cases");
+    assert_eq!(cases.len(), 25, "the recorded cases");
+
+    // Every recorded packet, built from its recorded input the way the frame
+    // builds it, pushed into the feed in the recording's order.
+    let source = Arc::new(BlockFeed::default());
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let input = &case["input"];
+        let packet = match case["kind"].as_str().expect("the kind") {
+            "update" => {
+                let args = ferroan_scene::parcel_media::ParcelMediaUpdateArgs {
+                    media_url: hex_text(input["url"].as_str().expect("the url")),
+                    media_id: Uuid::parse_str(input["texture"].as_str().expect("the texture"))
+                        .unwrap_or_else(|error| panic!("{id}: the texture parses: {error}")),
+                    media_auto_scale: input["autoScale"].as_u64().expect("the autoscale") as u8,
+                    media_type: hex_text(input["type"].as_str().expect("the type")),
+                    media_desc: hex_text(input["desc"].as_str().expect("the desc")),
+                    media_width: input["width"].as_i64().expect("the width") as i32,
+                    media_height: input["height"].as_i64().expect("the height") as i32,
+                    media_loop: input["loop"].as_u64().expect("the loop") != 0,
+                };
+                crate::AvatarPacket::ParcelMediaUpdate(Box::new(
+                    ferroan_scene::parcel_media::parcel_media_update(&args),
+                ))
+            }
+            "command" => crate::AvatarPacket::ParcelMediaCommandMessage(Box::new(
+                ferroan_scene::parcel_media::parcel_media_command(
+                    input["flags"].as_u64().expect("the flags") as u32,
+                    input["command"].as_u64().expect("the command") as u32,
+                    input["time"].as_f64().expect("the time") as f32,
+                ),
+            )),
+            other => panic!("unknown kind: {other}"),
+        };
+        source.packets.lock().unwrap().push(packet);
+    }
+
+    let shared: Arc<dyn crate::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    complete(&mut state, &io, &expect, 1).await;
+    release_throttled(&mut state, &io).await;
+
+    // The take `maintain` runs, called here to observe the split before any
+    // bucket drains: both packets queue on the task outbox, the category the
+    // pin writes them to (`LLClientView.cs` 13078 and 13096), and neither
+    // takes the land route `ParcelDwellReply` alone has.
+    state.take_avatar_packets().unwrap();
+    assert_eq!(
+        state.pending_task.len(),
+        25,
+        "both arms queue on the task outbox"
+    );
+    assert!(
+        state.pending_land.is_empty(),
+        "no parcel media packet routes to the land bucket"
+    );
+
+    // The task bucket drips them out; 25 datagrams over the 185-byte burst
+    // take a dozen or so ticks of the helper's 200 ms steps.
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let parcel: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes).is_ok_and(|packet| {
+                packet.id == ferroan_protocol::msgs::ParcelMediaUpdate::ID
+                    || packet.id == ferroan_protocol::msgs::ParcelMediaCommandMessage::ID
+            })
+        })
+        .collect();
+    assert_eq!(
+        parcel.len(),
+        25,
+        "one datagram per pushed packet, and no other sender wrote either id"
+    );
+    let mut last_sequence: u32 = 0;
+    for (case, bytes) in cases.iter().zip(parcel.into_iter()) {
+        let id = case["id"].as_str().expect("the case name");
+        let packet = parse_packet(bytes).expect("the datagram parses");
+        assert!(
+            packet.reliable(),
+            "{id}: the circuit sent it reliable, as the pin's packet class sets"
+        );
+        assert_eq!(
+            packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+            0,
+            "{id}: plain, as the template's `Unencoded` marking says"
+        );
+        assert_eq!(
+            packet.id,
+            if case["kind"].as_str().expect("the kind") == "update" {
+                ferroan_protocol::msgs::ParcelMediaUpdate::ID
+            } else {
+                ferroan_protocol::msgs::ParcelMediaCommandMessage::ID
+            },
+            "{id}: the message id the arm encoded"
+        );
+        assert!(
+            packet.sequence > last_sequence,
+            "{id}: the circuit's own sequence, in send order"
+        );
+        last_sequence = packet.sequence;
+        // The whole datagram is the pinned sender's, with the circuit's own
+        // sequence in the recording's place: the oracle framed every case with
+        // the harness client's sequence 1.
+        let mut want = hex_bytes(case["datagram"].as_str().expect("the datagram"));
+        want[1..5].copy_from_slice(&bytes[1..5]);
+        assert_eq!(
+            bytes.as_slice(),
+            want.as_slice(),
+            "{id}: the datagram is the pinned sender's"
+        );
+    }
+}
+
 /// Q651's reply is the one avatar packet whose size depends on stored state:
 /// a bucket past `udp.datagram` refuses with the readout and the circuit
 /// stays up while a bucket that still fits leaves as the framed 216. The
