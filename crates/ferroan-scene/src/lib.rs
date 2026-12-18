@@ -144,6 +144,7 @@ pub mod parcels;
 mod particles;
 mod payloads;
 mod persist;
+mod persist_mysql;
 mod prim_appearance;
 mod prim_flags;
 pub mod prim_update;
