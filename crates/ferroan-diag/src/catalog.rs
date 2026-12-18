@@ -314,7 +314,7 @@ pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
 /// (965-968), and `tags`/`custom_data` are `GetString` behind an `IsDBNull` test
 /// (953-954) — and the table declares none of them a length SQLite enforces
 /// (188-215). 64 KiB is far past the widest cell the pin's own writers produce
-/// (36 characters for a `UUID.ToString()`, the round-trip timestamp's 30, NULL
+/// (36 characters for a `UUID.ToString()`, the round-trip timestamp's 28, NULL
 /// for `custom_data` on every insert at 357, and a JSON array of tag strings for
 /// `tags` at 313-316) and is the same number `extra.bytes` puts on a stored
 /// per-object payload. Each of the three reads fetches every such cell through

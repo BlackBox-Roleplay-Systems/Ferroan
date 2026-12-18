@@ -160,7 +160,7 @@ pub const NAME_BYTES: u64 = 255;
 /// length SQLite enforces (188–215), so a file seeded elsewhere with a wide cell
 /// would materialise it in full. 64 KiB is far past the widest cell the pin's own
 /// writers produce — 36 characters for a `UUID.ToString()`, the round-trip
-/// timestamp's 30, and `NULL` for `custom_data` on every insert (357) with `tags`
+/// timestamp's 28, and `NULL` for `custom_data` on every insert (357) with `tags`
 /// a JSON array of the bot's tag strings (313–316) — and is the same 64 KiB
 /// `extra.bytes` puts on a stored per-object payload. Charged per cell, under the
 /// route of the read that fetched it.
@@ -2025,7 +2025,7 @@ fn bounded_time(row: &sqlx::sqlite::SqliteRow, column: &str, route: &str) -> Opt
 }
 
 /// `expires_at`, where SQL NULL and a cell past the bound must stay apart. NULL
-/// is the pin's "no expiry" (`IsDBNull`, 957 and 1318) and answers `Some(None)`;
+/// is the pin's "no expiry" (`IsDBNull`, 967 and 1318) and answers `Some(None)`;
 /// a wide cell refuses the row rather than reading as no expiry, which would
 /// make the row immortal to the cleanup's expiry test (792–797).
 fn bounded_expiry(row: &sqlx::sqlite::SqliteRow, route: &str) -> Option<Option<DateTime<Utc>>> {
