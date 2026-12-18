@@ -27,6 +27,29 @@ equivalents) compute both from `DateTime.Now`, seven days out when `Flags` is
 2 and 365 days otherwise. A comparison pins the Rust clock to `clock` and then
 compares every other byte exactly, so a wrong duration rule still fails.
 
+`trust.json` is the same shape and the same revision, and records the five
+caller-state observations `service.json` carries none of
+(`ProfilesOracle.dll trust generate <pin> <port> <path>`, one loopback
+`BaseHttpServer`, three phases):
+
+| step | what it measures |
+| --- | --- |
+| `empty handler table` | the pin's `POST /` before any connector touches the server, so its JSON-RPC handler table is empty |
+| `disabled section` | the same body after the connector a section that is not enabled builds, whose constructor returns at `UserProfilesConnector.cs` 71-75 |
+| `forged shard marker, no shard header` | a body carrying `__opensim_llhttprequest: true` with no `X-SecondLife-Shard` header |
+| `forged untrusted address` | a body carrying `__opensim_remote_address: "10.1.2.3"` from the loopback the trust list answers |
+| `forged loopback address and false marker` | a body carrying both keys, posted **with** the shard header |
+
+The first two are byte-identical, which is the measurement behind
+`a_disabled_section_registers_nothing`: `POST /` is the server's route
+(`BaseHttpServer.cs` 639-667) and not the connector's, so a disabled section
+leaves the server answering 200 with `-32600` "No handler defined for
+picks_update" and not a 404. The last three are the replacement measurement:
+each body's forged value and the dispatch's own value have opposite answers, so
+the recorded reply says which one the gate read. No step of this file carries a
+wall-clock stamp, so `cargo xtask profiles trust-verify` compares the replies as
+recorded and masks nothing.
+
 `service-mysql.json` and `service-postgres.json` do not exist yet. The
 `service-mysql` and `service-postgres` modes of the oracle write them, and the
 per-backend differences they would record are listed in
@@ -279,6 +302,10 @@ other fifty-two steps and the eighteen handlers themselves are replayed by
 `cargo xtask profiles service-verify` re-records this file from the pin and
 compares the two with the wall-clock stamps normalised — the six stamped steps'
 `clock` and `expiration` fields are what make that byte compare possible.
+`trust.json` is read by the two tests at the top of
+`crates/ferroan-services/tests/profiles_service.rs` — the disabled section
+against its recorded reply, and the three forged bodies from both peers — and
+`cargo xtask profiles trust-verify` re-records it from the pin.
 `conv.json` is read by `convert.rs`'s tests, and `members.json` and
 `scalars.json` by the wire layer's member and scalar tests, each through
 `include_str!`, so a missing file fails the build rather than skipping the
