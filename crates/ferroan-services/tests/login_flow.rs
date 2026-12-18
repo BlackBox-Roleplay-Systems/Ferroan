@@ -25,6 +25,16 @@
 //! The god-kill is the one send the recording captures from the wire, so
 //! `god-kill-request.xml` is the pin's own body and is compared member by
 //! member, tag included.
+//!
+//! The launch's own wire is compared end to end in
+//! `the_launch_wire_matches_the_recording`: `fixtures/login/flow/launch.json`
+//! scripts the answers the pin's real `SimulationServiceConnector` saw from
+//! its recording sink, and the test replays the same script on a local
+//! listener the production `reqwest::Client` sends through, comparing every
+//! captured request — method, target, content type, the gzip and keep-alive
+//! headers, the body's length as sent and the folded body — against the
+//! exchanges the oracle recorded, beside the call sequence and the failure
+//! reply's members.
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -36,7 +46,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
-use ferroan_services::avatar::AvatarAppearance;
+use ferroan_llsd::Llsd;
+use ferroan_services::avatar::{AvatarAppearance, AvatarData};
 use ferroan_services::inventory::FolderBase;
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
@@ -158,6 +169,9 @@ struct Store {
     login_agent: bool,
     inventory_configured: bool,
     skeleton: Option<Vec<FolderBase>>,
+    /// The avatar stub's stored rows: `None` when the case installed no
+    /// avatar service — every case but the launch recording's two.
+    avatar: Option<Vec<(String, String)>>,
 }
 
 /// The grid stub's answers, as the recording carries them: the regions the
@@ -182,6 +196,7 @@ impl Store {
         let grid_user = &stubs["grid_user"];
         let region = &stubs["region"];
         let inventory = &stubs["inventory"];
+        let avatar = &stubs["avatar"];
         // The account's name is the request's: the stub echoes the first and
         // last the admission passed at 442-448, and the pin's `account.Name`
         // (the two missing-home warnings at 570-589 and the destination
@@ -266,6 +281,16 @@ impl Store {
                 ),
                 _ => Some(Vec::new()),
             },
+            avatar: avatar["installed"].as_bool().unwrap_or(false).then(|| {
+                avatar["rows"]
+                    .as_array()
+                    .map(|rows| {
+                        rows.iter()
+                            .map(|row| (text_of(row, "key"), text_of(row, "value")))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }),
         }
     }
 
@@ -488,16 +513,30 @@ impl LoginStores for Store {
 
     fn avatar_appearance(
         &self,
-        _principal: Uuid,
+        principal: Uuid,
     ) -> LoginFuture<'_, Result<Option<AvatarAppearance>, Failure>> {
-        // No recorded case installs an avatar service, so the pin's null
-        // guard at 633 skips the fetch everywhere and no case carries an
-        // `IAvatarService.GetAppearance` line. The harness answers the
-        // guard's shape — no call, and the pin's null fetch, which
-        // `MakeAgent` (1072–1073) turns into the default appearance. The
-        // launch recording's cases will carry their stored rows through
-        // `stubs.avatar` once the oracle's avatar stub lands.
-        Box::pin(std::future::ready(Ok(None)))
+        // 633–636: the guard's shape. A case that installed no avatar
+        // service makes no call and answers the pin's null fetch, which
+        // `MakeAgent` (1072–1073) turns into the default appearance; an
+        // installed stub records its line — rendered the way the oracle's
+        // `IAvatarService` stub renders it — and answers what the pin's
+        // conversion answers over the stored rows: the same rows the
+        // recording's `rows` entry carries, through the port the avatar
+        // service itself answers with.
+        let Some(fields) = self.avatar.clone() else {
+            return Box::pin(std::future::ready(Ok(None)));
+        };
+        self.note(format!("IAvatarService.GetAppearance({principal})"));
+        let data = AvatarData {
+            avatar_type: 0,
+            fields,
+        };
+        match data.to_appearance() {
+            Ok(appearance) => Box::pin(std::future::ready(Ok(appearance))),
+            // The recorded rows convert; an error here is a bug in the
+            // harness or the port, not a case's answer.
+            Err(error) => panic!("the recorded avatar rows do not convert: {error:?}"),
+        }
     }
 
     fn store_user_account(
@@ -858,7 +897,7 @@ async fn service_for(
     case: &serde_json::Value,
     store: Arc<Store>,
     sender: Arc<Sender>,
-    launch: Arc<LaunchRecorder>,
+    launch: Arc<dyn LaunchSender>,
 ) -> LLLoginService {
     let mut config = Config::parse(&text_of(case, "config"))
         .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
@@ -1930,6 +1969,364 @@ async fn the_godlike_launch_matches_the_recording() {
         TELEPORT_VIA_LOGIN | TELEPORT_VIA_HOME | TELEPORT_GODLIKE,
         "{id}: the level-200 join is ViaLogin | ViaHome | Godlike"
     );
+}
+
+/// One scripted answer the recording's sink serves for a launch wire case
+/// (`WireAnswer` in `FlowOracle.cs`): the status, the content type and the
+/// body the pin's connector saw, in the case's order.
+struct ScriptedAnswer {
+    status: u16,
+    content_type: String,
+    body: Vec<u8>,
+}
+
+/// One request the launch listener captured, in the shape the recording's
+/// `wire` section carries: the method and target the request named — the
+/// target reconstructed from the Host header the way the listener's request
+/// URL carried it — the content type, the gzip marker, the keep-alive
+/// header, the connection token, the body's length as sent, and the body
+/// parsed and folded.
+#[derive(Debug, Clone)]
+struct CapturedRequest {
+    method: String,
+    target: String,
+    content_type: String,
+    gzip: bool,
+    keep_alive: String,
+    connection: String,
+    compressed_bytes: usize,
+    body: serde_json::Value,
+}
+
+/// The recording's sink on a local port: the scripted answers served in
+/// order, a 500 past the script the way the oracle's `ScriptResponder`
+/// answers, and every request captured whole — the head parsed, the body
+/// read to its Content-Length, gunzipped when the marker says so. One
+/// request per connection: the answers close, and the flow sends one at a
+/// time.
+async fn launch_sink(
+    script: Vec<ScriptedAnswer>,
+) -> (
+    u16,
+    tokio::task::JoinHandle<()>,
+    Arc<Mutex<Vec<CapturedRequest>>>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the loopback listener");
+    let port = listener
+        .local_addr()
+        .expect("the listener's address")
+        .port();
+    let answers = Arc::new(Mutex::new(script));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let logged = Arc::clone(&captured);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let Some((method, path, headers, raw)) = read_one_request(&mut socket).await else {
+                continue;
+            };
+            let header = |name: &str| {
+                headers
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.as_str())
+                    .unwrap_or_default()
+            };
+            let gzip = header("x-content-encoding").eq_ignore_ascii_case("gzip");
+            let plain = if gzip {
+                let mut plain = Vec::new();
+                std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&raw[..]), &mut plain)
+                    .expect("the gzip request body decodes");
+                plain
+            } else {
+                raw.clone()
+            };
+            let parsed = serde_json::from_slice::<serde_json::Value>(&plain)
+                .unwrap_or(serde_json::Value::Null);
+            let host = header("host");
+            let target = if host.is_empty() {
+                path.clone()
+            } else {
+                format!("http://{host}{path}")
+            };
+            let compressed_bytes = raw.len();
+            logged
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(CapturedRequest {
+                    method,
+                    target,
+                    content_type: header("content-type").to_string(),
+                    gzip,
+                    keep_alive: header("keep-alive").to_string(),
+                    connection: header("connection").to_string(),
+                    compressed_bytes,
+                    body: fold_member("", &parsed),
+                });
+            let answer = {
+                let mut answers = answers.lock().unwrap_or_else(|error| error.into_inner());
+                if answers.is_empty() {
+                    None
+                } else {
+                    Some(answers.remove(0))
+                }
+            }
+            .unwrap_or(ScriptedAnswer {
+                status: 500,
+                content_type: "text/plain".to_string(),
+                body: Vec::new(),
+            });
+            let reason = match answer.status {
+                200 => "OK",
+                500 => "Internal Server Error",
+                _ => "Status",
+            };
+            let mut response = format!(
+                "HTTP/1.1 {} {reason}\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n",
+                answer.status,
+                answer.body.len(),
+                answer.content_type,
+            )
+            .into_bytes();
+            response.extend_from_slice(&answer.body);
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &response).await;
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
+        }
+    });
+    (port, handle, captured)
+}
+
+/// One request off one connection: the request line's method and target,
+/// the headers with their names lowercased, and the body its
+/// Content-Length named, read whole — the answers close the connection
+/// after one request.
+async fn read_one_request(
+    socket: &mut tokio::net::TcpStream,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    let mut head = Vec::new();
+    let mut body = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = head.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at + 4;
+        }
+        if head.len() > 65536 {
+            return None;
+        }
+        match tokio::io::AsyncReadExt::read(socket, &mut buffer).await {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => head.extend_from_slice(&buffer[..n]),
+        }
+    };
+    let (head, rest) = head.split_at(head_end);
+    body.extend_from_slice(rest);
+    let text = String::from_utf8_lossy(head).into_owned();
+    let mut lines = text.lines();
+    let mut request = lines.next()?.split(' ');
+    let method = request.next()?.to_string();
+    let path = request.next()?.to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+    }
+    let content_length: usize = headers
+        .iter()
+        .find(|(key, _)| key == "content-length")
+        .map(|(_, value)| value.parse().unwrap_or(0))
+        .unwrap_or(0);
+    while body.len() < content_length {
+        match tokio::io::AsyncReadExt::read(socket, &mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => body.extend_from_slice(&buffer[..n]),
+        }
+    }
+    Some((method, path, headers, body))
+}
+
+/// The fixture's fold (`FlowOracle.cs`'s `FoldToken`): the three members
+/// nothing outside fixes answer as their markers when they are string
+/// members — the random circuit code (990), the random caps path
+/// (`CapsUtil.cs` 53–57) and the random session (367) — at any depth,
+/// arrays inheriting the member name. The secure session (487–489's token
+/// parse) is the case's own and is compared as it came.
+fn fold_member(member: &str, value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), fold_member(key, item)))
+                .collect(),
+        ),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|item| fold_member(member, item)).collect())
+        }
+        serde_json::Value::String(text) => match member {
+            "circuit_code" => serde_json::Value::String("<uint32>".to_string()),
+            "caps_path" | "session_id" => serde_json::Value::String("<uuid>".to_string()),
+            _ => serde_json::Value::String(text.clone()),
+        },
+        other => other.clone(),
+    }
+}
+
+/// The case with the recording's masked port in the live listener's place:
+/// every URL the fixture carries masks the sink's port, and the region rows
+/// and the wire section both hold the mask.
+fn unmask_port(case: &serde_json::Value, port: u16) -> serde_json::Value {
+    let text = serde_json::to_string(case).expect("the case re-serializes");
+    let text = text.replace("<port>", &port.to_string());
+    serde_json::from_str(&text).expect("the unmasked case parses")
+}
+
+/// The launch wire end to end (`fixtures/login/flow/launch.json`): the
+/// recording's script replayed on a local listener the production
+/// `reqwest::Client` sends through as the launch seam, with every captured
+/// request compared against the exchanges the oracle recorded from the pin's
+/// connector — method, target, content type, the gzip marker, the
+/// keep-alive header, the connection token, the folded body, and for the
+/// sends whose body holds no random member — the access questions — the
+/// body's length as sent, which with an equal folded body means the packed
+/// JSON is byte for byte the pin's. The two lengths the create posts carry
+/// are not comparable: the gzip stream's length belongs to the compressor,
+/// not the message, and the raw length carries the random circuit code's
+/// digit count (990's draw varies in length on both sides), which the fold
+/// replaces in the value but not in the bytes. The folded bodies carry the
+/// create posts' comparison instead. The call sequence and the failure
+/// reply's members are compared beside them.
+#[tokio::test]
+async fn the_launch_wire_matches_the_recording() {
+    let cases = cases("launch.json");
+    assert_eq!(cases.len(), 2, "the launch recording carries two cases");
+    for case in &cases {
+        let id = text_of(case, "id");
+        let script: Vec<ScriptedAnswer> = case["stubs"]["sim"]["script"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|answer| ScriptedAnswer {
+                status: answer["status"].as_u64().unwrap_or(200) as u16,
+                content_type: text_of(answer, "content_type"),
+                body: text_of(answer, "body").into_bytes(),
+            })
+            .collect();
+        let (port, handle, captured) = launch_sink(script).await;
+        let case = unmask_port(case, port);
+        let store = Arc::new(Store::from_case(&case));
+        let sender = Sender::new(Outcome::Delivered);
+        let launch: Arc<dyn LaunchSender> = Arc::new(reqwest::Client::new());
+        let service = service_for(&case, store.clone(), sender, launch).await;
+
+        let admission = service.admit(&request_of(&case)).await;
+        handle.abort();
+
+        // The failure reply: the general constructor (649) with the launch
+        // failure path's reason, compared member for member against the
+        // three the recording read off the object the pin answered.
+        let Admission::Refused(reply) = &admission else {
+            panic!("{id}: the scripted launch fails and the admission refuses");
+        };
+        let members = &case["reply_members"];
+        let rendered = reply.to_osd_map();
+        for (member, field) in [("reason", "key"), ("message", "value"), ("login", "login")] {
+            let Llsd::String(text) = rendered.get(member) else {
+                panic!("{id}: the reply's {member} member is not a string");
+            };
+            assert_eq!(
+                text.as_str(),
+                text_of(members, field),
+                "{id}: the reply's {member} member is not what the pin answered"
+            );
+        }
+
+        // The whole call sequence: the store renders the same signature
+        // lines the recording carries — the avatar fetch's and the fallback
+        // walk's included — in its order.
+        let recorded: Vec<String> = case["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|call| call.as_str().expect("a call is a string").to_string())
+            .collect();
+        let expected: Vec<String> = recorded.iter().map(|call| comparable(call)).collect();
+        assert_eq!(
+            store.log(),
+            expected,
+            "{id}: the admission did not make the calls the pin made, in its order"
+        );
+
+        // The wire: every request the listener captured, against the
+        // exchanges the oracle recorded, in order.
+        let wire = case["wire"].as_array().cloned().unwrap_or_default();
+        let captured = captured
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(
+            captured.len(),
+            wire.len(),
+            "{id}: the launch made {} sends, the recording carries {}",
+            captured.len(),
+            wire.len()
+        );
+        for (send, entry) in captured.iter().zip(&wire) {
+            assert_eq!(
+                send.method,
+                text_of(entry, "method"),
+                "{id}: the method differs"
+            );
+            assert_eq!(
+                send.target,
+                text_of(entry, "target"),
+                "{id}: the target differs"
+            );
+            assert_eq!(
+                send.content_type,
+                text_of(entry, "content_type"),
+                "{id}: the content type differs"
+            );
+            assert_eq!(
+                send.gzip,
+                entry["gzip"].as_bool().unwrap_or(false),
+                "{id}: the gzip marker differs"
+            );
+            assert_eq!(
+                send.keep_alive,
+                text_of(entry, "keep_alive"),
+                "{id}: the keep-alive header differs"
+            );
+            assert_eq!(
+                send.connection,
+                text_of(entry, "connection"),
+                "{id}: the connection token differs"
+            );
+            // The raw length is comparable only where the recording carries
+            // it: the access questions' bodies hold no random member and
+            // their count is the pin's own, byte for byte; the create posts'
+            // counts carry the random members' digits and the recording
+            // answers them null, and their folded bodies carry the
+            // comparison instead.
+            if let Some(pinned) = entry["compressed_bytes"].as_u64() {
+                assert_eq!(
+                    send.compressed_bytes,
+                    pinned as usize,
+                    "{id}: the send's length is not the pin's"
+                );
+            }
+            assert_eq!(
+                send.body, entry["body"],
+                "{id}: the {} send's body is not the pin's",
+                send.method
+            );
+        }
+    }
 }
 
 /// The three components of a recorded vector, as the decision block carries
