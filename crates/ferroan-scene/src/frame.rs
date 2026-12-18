@@ -73034,6 +73034,92 @@ mod tests {
         assert_eq!(extra, 0, "an id no part holds offers nothing");
     }
 
+    /// The two stores meet. The attached branch's direct writes (128–133) sit
+    /// on the stored part's overlay, while `LoopSound` and `StopSound` commit
+    /// through the script-field path — and that commit folds the overlay into
+    /// the part it poses. The pin has one field and one answer: a commit must
+    /// consume the overlay entries for the fields it rewrites, the way a link
+    /// commit bakes them into the live part and drops them (Q71, Q710), or a
+    /// stale entry keeps shadowing the committed word on every later read.
+    /// This is the witness the collision review asked for: an attached send,
+    /// then a loop and a stop on the same stored part, each read back through
+    /// the part and the offered update. (Q613)
+    #[test]
+    fn an_attached_write_back_does_not_shadow_a_later_loop_or_stop() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0012u64, true, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // The attached branch: the packet goes out and the two writes sit on
+        // the part. The send schedules nothing; the flush below empties what
+        // the arrival flow may have left so the drains stay exact.
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                triggered: false,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+        feed.begin_update_pass();
+        while feed.take_update().is_some() {}
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(part.sound_flags, 0, "130 ran");
+        assert_eq!(part.sound_radius, 100.0, "128–129 wrote back");
+
+        // The loop after it: 338–340's word replaces the overlay's 0, and the
+        // offered update and the part both carry it.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "344–345 offer the loop's one update");
+        assert_eq!(updates[0].1, Uuid::from_u128(0x51b), "338: the sound");
+        assert_eq!(updates[0].2, 1.0, "339: the gain as given");
+        assert_eq!(
+            updates[0].3,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "329–336: the word the overlay's 0 must not shadow"
+        );
+        assert_eq!(updates[0].4, 100.0, "341–342: the radius stands");
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "the part reads the committed word, not the stale 0"
+        );
+
+        // The stop after it: 269's word lands the same way, and 266–273 do
+        // not write the radius.
+        frame.stop_sound(prim).unwrap();
+        wait_frames(&frame, 3);
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "271–272: one full update for the stop");
+        assert_eq!(updates[0].1, Uuid::nil(), "268: the zero sound");
+        assert_eq!(updates[0].2, 0.0, "270: the zero gain");
+        assert_eq!(updates[0].3, crate::sound::FLAG_STOP, "269: 32 alone");
+        assert_eq!(updates[0].4, 100.0, "266–273: the radius is not written");
+        let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
+        assert_eq!(
+            part.sound_flags,
+            crate::sound::FLAG_STOP,
+            "the stop's word is the part's answer"
+        );
+    }
+
     /// `SoundModule.SetSoundQueueing` (`SoundModule.cs` 456–460): the lookup,
     /// then the part's flag — and nothing else. The row's own words: queue
     /// writes the part flag. The write is observable through the next

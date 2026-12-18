@@ -5365,6 +5365,21 @@ impl StoredScene {
         } else {
             return ScriptWriteEffect::none();
         }
+        // A `Sound` edit rewrites the fields it carries, so the part it
+        // commits becomes the single store for them: the direct-write overlay
+        // entries those fields held were consumed by the fold above and drop
+        // here, the way a link commit bakes them into the live part and drops
+        // the entries (Q71, Q710). Left standing, a stale entry shadows the
+        // committed word on every later read — a `PlayAttachedSound` 130
+        // write-back would answer 0 after a `LoopSound` or `StopSound`
+        // replaced it. The queue flag rides no `Sound` edit and its entry
+        // stands. (Q613)
+        if let ScriptFieldEdit::Sound { radius, .. } = edit {
+            runtime.sound_flags.remove(&local_id);
+            if radius.is_some() {
+                runtime.sound_radius.remove(&local_id);
+            }
+        }
         self.stamp_changed(&mut runtime, root, window);
         ScriptWriteEffect {
             crc_delta: vec![(local_id, steps)],
@@ -7871,7 +7886,8 @@ impl StoredScene {
     /// The part with the admitted-part overlays applied: the name, the
     /// description and the sale, and a `SoundRadius` a trigger wrote back. A
     /// link commit bakes the overlays into the live part and drops the entries
-    /// (Q71, Q710).
+    /// (Q71, Q710), and a `Sound` script edit consumes the flags and radius
+    /// entries it rewrites, so neither store shadows the other (Q613).
     pub(crate) fn with_edits(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
         let text = runtime.text.get(&part.local_id);
