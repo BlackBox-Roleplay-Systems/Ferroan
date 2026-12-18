@@ -91,14 +91,14 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_CHECK_ODE,
-    SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS,
-    SCENE_DETECTED_ROT, SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE,
-    SCENE_DETECTED_TOUCH_NORMAL, SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST,
-    SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL, SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME,
-    SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE,
-    SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE, SCENE_GET_ENV,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_AGENT_SAVE_APPEARANCE, SCENE_AGENT_SAVE_APPEARANCE_HUDS, SCENE_BREAK_ALL_LINKS,
+    SCENE_BREAK_LINK, SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
+    SCENE_CREATE_LINK, SCENE_DETECTED_GRAB, SCENE_DETECTED_POS, SCENE_DETECTED_ROT,
+    SCENE_DETECTED_TOUCH_BINORMAL, SCENE_DETECTED_TOUCH_FACE, SCENE_DETECTED_TOUCH_NORMAL,
+    SCENE_DETECTED_TOUCH_POS, SCENE_DETECTED_TOUCH_ST, SCENE_DETECTED_TOUCH_UV, SCENE_DETECTED_VEL,
+    SCENE_GET_ALPHA, SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_COLOUR, SCENE_GET_DATE,
+    SCENE_GET_ENV, SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
     SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_INVENTORY_ACQUIRE_TIME, SCENE_GET_INVENTORY_CREATOR, SCENE_GET_INVENTORY_DESC,
@@ -818,6 +818,14 @@ const AUDIBLE_FULLY: u8 = 1;
 /// `llStartAnimation` and `llStopAnimation` gate on (`LSLSystemAPI.cs`
 /// 4756 and 4772).
 const PERM_TRIGGER_ANIMATION: i32 = 16;
+/// `SlConst.PERMISSION_CHANGE_LINKS` (`SlConst.cs` 212 at Pin10, `0x80` as
+/// `LSL_Constants.cs` 83): the bit Q507's three link calls gate on
+/// (`LSLSystemAPI.cs` 6806, 6888 and 6970), read off the script's own item's
+/// grant. The pin gates it behind the `[YEngine] AutomaticLinkPermission`
+/// config (6795), whose default is false (`PhloxEngine.cs` 299) so the gate
+/// runs as written; Ferroan carries no such config and the gate always runs —
+/// docs/found/Q507.md records the divergence.
+const PERM_CHANGE_LINKS: i32 = 128;
 /// `SlConst.PERMISSION_OVERRIDE_ANIMATIONS` (`SlConst.cs` 215 at Pin10): the
 /// bit the three override calls gate on (`LSLSystemAPI.cs` 4790, 4816 and
 /// 4857). The pin's second leg — the experience permission
@@ -18498,6 +18506,9 @@ impl Scene {
             SCENE_WHISPER => self.scene_chat(call, ferroan_scripting::CHAT_WHISPER),
             SCENE_SHOUT => self.scene_chat(call, ferroan_scripting::CHAT_SHOUT),
             SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
+            SCENE_CREATE_LINK => self.scene_create_link(call),
+            SCENE_BREAK_LINK => self.scene_break_link(call),
+            SCENE_BREAK_ALL_LINKS => self.scene_break_all_links(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -19031,6 +19042,30 @@ impl Scene {
     /// the first to post one, and a later write adds its flag beside this.
     const CHANGED_SCALE: i32 = 8;
 
+    /// The pin's `Changed.LINK` flag (`SceneObjectPart.cs` 47-65's enum, the
+    /// value at 55): Q507's three link calls fire it inside their bodies and
+    /// inside every `DelinkFromGroup` they run with `sendEvents`
+    /// (`SceneObjectGroup.cs` 4644).
+    const CHANGED_LINK: i32 = 32;
+
+    /// The pin's `Changed.POSITION` flag (`SceneObjectPart.cs` 47-65's enum,
+    /// the value at 64): Q507's merge rides it — the `OffsetPosition` property
+    /// setter fires it on every absorbed part (`SceneObjectPart.cs` 969), the
+    /// absorbed root at `SceneObjectGroup.cs` 4392 and each non-root through
+    /// `LinkNonRootPart` at 4842 — so a link's posts carry it per absorbed part
+    /// before the body's own LINK event. A delink fires none.
+    const CHANGED_POSITION: i32 = 32_768;
+
+    /// The frame's mask value for one of the link plans' fire kinds
+    /// ([`link::LslFire`]), which carries the pin's name for the event and not
+    /// its number.
+    const fn lsl_fire_mask(fire: link::LslFire) -> i32 {
+        match fire {
+            link::LslFire::Link => Self::CHANGED_LINK,
+            link::LslFire::Position => Self::CHANGED_POSITION,
+        }
+    }
+
     /// Posts one part's `changed` mask to every LSL script of the part
     /// (Q507's channel): the pin fires `TriggerScriptChangedEvent` from the
     /// part's setters (`SceneObjectPart.cs` 4751-4756), and Phlox's lane
@@ -19436,6 +19471,384 @@ impl Scene {
             }
         }
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── Q507's link and unlink calls ────────────────────────────────────────
+    //
+    // The pin's bodies are `llCreateLink` (`LSLSystemAPI.cs` 6797-6837),
+    // `CreateLinkCore` (6847-6878), `llBreakLink` (6880-6896),
+    // `BreakLinkCore` (6899-6955), `llBreakAllLinks` (6957-6982) and
+    // `BreakAllLinksCore` (6985-6999) at Pin10 `7dbaf74dd6`. All three reach
+    // `LinkToGroup` and `DelinkFromGroup` directly rather than through the
+    // viewer path's gates, so the plans in [`crate::link`] they run —
+    // `plan_create_link`, `plan_lsl_break_part`, `plan_lsl_break_root` and
+    // `plan_lsl_break_all` — carry none of the viewer path's extras, and the
+    // `Changed.LINK` events the pin fires inside those bodies ride
+    // [`Self::post_part_changed`] over Q432d's channel, in the pin's own post
+    // order. The `[YEngine] AutomaticLinkPermission` config the pin reads
+    // beside the mask gate (6795) has no Ferroan counterpart, and its default
+    // (false, `PhloxEngine.cs` 299) runs the gate as written;
+    // docs/found/Q507.md records the divergence.
+
+    /// The pin's `World.Permissions.CanEditObject` (`Scene.Permissions.cs`
+    /// 462-474): every registered `OnEditObjectByIDs` handler answers the
+    /// edit, so the harness scene — which registers no permissions module —
+    /// answers true everywhere, and production's module reads the by-id
+    /// modify mask. Ferroan reads the mode the scene holds:
+    /// [`PermissionMode::NoModule`] answers true as the module-less harness
+    /// does, and the wired [`ActionPermissions`] runs the other modes, for
+    /// the script's owner on the addressed part's group — the agent both of
+    /// the pin's call sites pass is the group's owner.
+    fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: self.permission_mode,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::EditById, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `llCreateLink`'s failure shout (`LSLSystemAPI.cs` 6836): the core's
+    /// failure text under `"llCreateLink: "` through the plain `ShoutError`
+    /// (658-663), which does not pause.
+    fn shout_create_link_failure(failure: &str) -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&format!("llCreateLink: {failure}"))),
+        }
+    }
+
+    /// One LSL unlink operation's commit (Q507): the plan's groups in order —
+    /// each delinked part's new group starting without the broken group's
+    /// inventory metadata and the remainder with it, as the C# group objects
+    /// are left — then the rezzed-tick carry the pin's `DelinkFromGroup` runs
+    /// (`linkPart.Rezzed = RootPart.Rezzed`, `SceneObjectGroup.cs` 4632; a
+    /// stored group's root carries no session stamp, so its delink keeps
+    /// falling back to the region start like a restored group's, Q707),
+    /// captured off the old root before the commits retire the entries. The
+    /// remainder is the old root's own group and keeps its own stamp. Then
+    /// the plan's LINK events in the pin's post order, then the schedules'
+    /// offers. An empty plan — the pin's silent returns — commits and answers
+    /// nothing, as the null host does.
+    fn run_lsl_delink(&self, old_root: u32, plan: link::LslDelinkPlan) -> SceneAnswer {
+        if plan.groups.is_empty() {
+            return SceneAnswer::Value(SceneValue::Void);
+        }
+        let carried = self.objects.rezzed_ticks(old_root);
+        for group in &plan.groups {
+            let meta = if group.carries_meta {
+                self.objects.group_meta(group.parts[0].local_id)
+            } else {
+                (Uuid::nil(), None)
+            };
+            self.commit_parts(&group.parts, &group.schedules, meta);
+        }
+        if let Some(ticks) = carried {
+            for group in &plan.groups {
+                if group.carries_meta {
+                    continue;
+                }
+                for part in &group.parts {
+                    self.objects.carry_rezzed(part.local_id, ticks);
+                }
+            }
+        }
+        for posted in &plan.changed {
+            self.post_part_changed(posted.part, Self::lsl_fire_mask(posted.fire));
+        }
+        for group in &plan.groups {
+            self.offer_scheduled(&group.parts, &group.schedules);
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llCreateLink` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6797-6837 over `CreateLinkCore`'s 6847-6878. The null host, an
+    /// attached group and a null item answer the pin's silent returns; the
+    /// mask gate shouts Halcyon's text and sleeps the second the call's own
+    /// `ScriptSleep(1000)` sets — which replaces the chat throttle's pause
+    /// the shout rides; the granter gate shouts YEngine's text with no sleep;
+    /// the region's edit permission on both objects refuses silently. The
+    /// core resolves the target, checks the two roots' modify bits and the
+    /// shared owner, links the groups through [`link::plan_create_link`],
+    /// fires the LINK event on the surviving group's parts, schedules the
+    /// group-level full update and sleeps the second — whatever the merge
+    /// did, the capacity refusal included, as the plan carries it.
+    fn scene_create_link(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        // `m_host.ParentGroup.IsAttachment` (6799-6800).
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        // `GetInventorySelf()`'s null item (6802-6804): a rezzed drive's
+        // call names no item, and the pin's null item runs nothing.
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        // The mask gate (6806-6812).
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: Some(script_error_shout(
+                    "Script trying to link but PERMISSION_CHANGE_LINKS permission not set!",
+                )),
+            };
+        }
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        // The granter gate (6815-6819): YEngine's text, and the plain
+        // `ShoutError` behind it does not pause.
+        let owner = parts[0].owner_id;
+        if granter != owner {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llCreateLink: PERMISSION_CHANGE_LINKS not set by script owner",
+                )),
+            };
+        }
+        // The region's edit permission on the script's own object (6825-
+        // 6826): a refusal fails silently, no error and no sleep.
+        if !self.lsl_can_edit(owner, local_id) {
+            return gone;
+        }
+        let Some(target_text) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its target is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llCreateLink arrived without its target".into());
+        };
+        let Some(&parent) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llCreateLink arrived without its parent".into());
+        };
+        let target_text = String::from_utf8_lossy(target_text);
+        // The target's edit permission (6827-6833), when the target parses
+        // and is not the zero key: a target that is here and not attached
+        // needs the permission for the script's owner too, and a refusal
+        // fails silently. A target that is not here or is attached is left
+        // to the core's error.
+        let target = try_parse_uuid(&target_text).filter(|target| *target != Uuid::nil());
+        if let Some(target) = target
+            && let Some(target_local) = self.objects.local_id_of_uuid(target)
+            && !self.objects.is_attachment(target_local)
+            && !self.lsl_can_edit(owner, target_local)
+        {
+            return gone;
+        }
+        // `CreateLinkCore` (6847-6878): the target's own resolution.
+        const NO_TARGET: &str =
+            "the target is not a prim in this region, or is attached to an avatar";
+        const NOT_BOTH_MODIFIABLE: &str =
+            "this object and the target must both be modifiable and have the same owner";
+        let Some(target) = target else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        let Some(target_local) = self.objects.local_id_of_uuid(target) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        let Some(target_root) = self.objects.root_local(target_local) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        if self.objects.is_attachment(target_local) {
+            return Self::shout_create_link_failure(NO_TARGET);
+        }
+        let Some(target_parts) = self.live_group_parts(target_root) else {
+            return Self::shout_create_link_failure(NO_TARGET);
+        };
+        // The owner and modify gates (6856-6860): the modify bit reads off
+        // each root's `OwnerMask`, as the pin reads it.
+        if owner != target_parts[0].owner_id
+            || parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
+            || target_parts[0].owner_mask & ferroan_types::PERM_MODIFY == 0
+        {
+            return Self::shout_create_link_failure(NOT_BOTH_MODIFIABLE);
+        }
+        // The same linkset links nothing (6865): no event, no schedule and
+        // no sleep — the call answers as the null host does.
+        if root == target_root {
+            return gone;
+        }
+        // `parent != 0` picks the surviving group (6862-6863): the script's
+        // own for any nonzero number, the target's for zero.
+        let (mine, theirs, surviving_root) = if parent != 0 {
+            (parts, target_parts, root)
+        } else {
+            (target_parts, parts, target_root)
+        };
+        let plan = link::plan_create_link(
+            mine,
+            theirs,
+            self.objects.linkset_capacity(),
+            !self.viewers.is_empty(),
+        );
+        // The surviving C# group object keeps its inventory metadata; the
+        // commit runs, the LINK event rides the surviving group's parts in
+        // the pin's post order, and the group-level full update's offers
+        // follow.
+        let meta = self.objects.group_meta(surviving_root);
+        self.commit_parts(&plan.group.parts, &plan.group.schedules, meta);
+        for posted in &plan.changed {
+            self.post_part_changed(posted.part, Self::lsl_fire_mask(posted.fire));
+        }
+        self.offer_scheduled(&plan.group.parts, &plan.group.schedules);
+        // `ScriptSleep(1000)` (6876): the call's own second.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 1000,
+            shout: None,
+        }
+    }
+
+    /// `llBreakLink` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6880-6896 over `BreakLinkCore`'s 6899-6955. The null host, an
+    /// attached group, a null item and the mask gate answer as
+    /// [`Self::scene_create_link`]'s do — the mask gate's text is this call's
+    /// own, and the second it sleeps is the call's `ScriptSleep(1000)`. The
+    /// core has no granter gate and no edit check: `LINK_ROOT` delinks every
+    /// child and re-links the rest under the first of them, and any other
+    /// number delinks the one part it names — `LINK_THIS` the script's own
+    /// prim, a positive number the group's own link-number resolution, the
+    /// three set shapes, the invalid numbers and the root nothing.
+    fn scene_break_link(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((_granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 1000,
+                shout: Some(script_error_shout(
+                    "llBreakLink: PERMISSION_CHANGE_LINKS not set",
+                )),
+            };
+        }
+        let Some(&linknum) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llBreakLink arrived without its link number".into());
+        };
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        let clients = !self.viewers.is_empty();
+        if linknum == LINK_ROOT {
+            // `BreakLinkCore`'s root path (6904-6928): the children delink in
+            // link order, the broken group fires on the root that remains,
+            // and more than one child re-links under the first.
+            let plan = link::plan_lsl_break_root(parts, self.objects.linkset_capacity(), clients);
+            return self.run_lsl_delink(root, plan);
+        }
+        // The link constants and the invalid numbers (6931-6948): LINK_THIS
+        // is the script's own prim; the three set shapes name no single prim;
+        // anything below LINK_THIS is invalid.
+        let child = if linknum < LINK_THIS
+            || matches!(linknum, LINK_SET | LINK_ALL_OTHERS | LINK_ALL_CHILDREN)
+        {
+            None
+        } else if linknum == LINK_THIS {
+            Some(local_id)
+        } else {
+            // `parentGroup.GetLinkNumPart(linknum)` (6946), the resolution
+            // [`Self::get_link_parts`]'s numeric branch carries.
+            self.get_link_parts(local_id, linknum)
+                .into_iter()
+                .next()
+                .map(|part| part.local_id)
+        };
+        let Some(child) = child else {
+            return gone;
+        };
+        // The root cannot break this way (6950-6951).
+        if child == root {
+            return gone;
+        }
+        let plan = link::plan_lsl_break_part(parts, child, clients);
+        self.run_lsl_delink(root, plan)
+    }
+
+    /// `llBreakAllLinks` (Q507): the pin's body at `LSLSystemAPI.cs`
+    /// 6957-6982 over `BreakAllLinksCore`'s 6985-6999. The null host, an
+    /// attached group and a null item answer as the two calls above do; the
+    /// mask gate's shout carries only the chat throttle's pause —
+    /// `ScriptShoutError`'s `ChatSleep`, the 15 ms Q375's miss shouts run
+    /// under — because `BreakAllLinksCore` runs no `ScriptSleep` of its own;
+    /// the granter gate shouts YEngine's text with no sleep. A group of two
+    /// or more delinks every child through [`link::plan_lsl_break_all`]; a
+    /// solo runs nothing.
+    fn scene_break_all_links(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        if self.objects.is_attachment(local_id) {
+            return gone;
+        }
+        let Some(item_id) = call.item else {
+            return gone;
+        };
+        let Some((granter, mask)) = self.objects.part_item_grant(local_id, item_id) else {
+            return gone;
+        };
+        if mask & PERM_CHANGE_LINKS == 0 {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
+                shout: Some(script_error_shout(
+                    "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set",
+                )),
+            };
+        }
+        let Some(root) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root) else {
+            return gone;
+        };
+        if granter != parts[0].owner_id {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: 0,
+                shout: Some(script_error_shout(
+                    "llBreakAllLinks: PERMISSION_CHANGE_LINKS not set by script owner",
+                )),
+            };
+        }
+        let plan = link::plan_lsl_break_all(parts, !self.viewers.is_empty());
+        self.run_lsl_delink(root, plan)
     }
 
     /// `llLookAt` (Q467): the pin's body at `LSLSystemAPI.cs` 11266-11300 at
@@ -28595,6 +29008,7 @@ mod tests {
     mod iw_inventory_replay;
     mod keyframed_replay;
     mod link_replay;
+    mod link_unlink_replay;
     mod lookat_replay;
     mod make_notecard_replay;
     mod notecard_oracle_replay;
