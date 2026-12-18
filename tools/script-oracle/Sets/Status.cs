@@ -61,11 +61,13 @@
 //   name and the answer to three fixed probes - a prim named box, the same name in
 //   another case, and a differently named prim - read through the pin's own
 //   CollisionFilteredOut (2823-2845), which compares names case-insensitively. An
-//   unparseable id leaves the name-only branch, and both arguments empty with
-//   FALSE is the disable-all the engine's own drop answers. Both parities of the
-//   two id branches are carried: an id alone under FALSE stores 2 and a name and
-//   an id under FALSE store 3, and without those two cases the section answers no
-//   probe against the predicate's two reject-by-id arms.
+//   unparseable id leaves the name-only branch, and so does the zero key: it
+//   parses where that text does not, and the pin's `objectID == UUID.Zero` test
+//   (11343) collapses it to the empty string as a refusal does. Both arguments
+//   empty with FALSE is the disable-all the engine's own drop answers. Both
+//   parities of the two id branches are carried: an id alone under FALSE stores 2
+//   and a name and an id under FALSE store 3, and without those two cases the
+//   section answers no probe against the predicate's two reject-by-id arms.
 // - passcollide: the collision door itself. Each case is a linkset whose child is
 //   driven against script-less scene prims through the part's own
 //   PhysicsCollision (SceneObjectPart.cs 2982-3129) with one CollisionEventUpdate,
@@ -537,6 +539,19 @@ internal static partial class Program
         {
             $"llCollisionFilter(\"Box\", \"{StUuid(0x61)}\", FALSE);",
             StSay("flt-drop-both"),
+        }),
+        // The zero key, which is the pin's nil branch and not the unparseable id's
+        // above: `UUID.TryParse` succeeds on it and `objectID == UUID.Zero`
+        // (11343) stores the empty string exactly as a refusal does, so the pin
+        // answers type 11 here as it answers for `flt-bad-id`. The two inputs take
+        // different routes on this side - one fails the grammar's parse and one
+        // parses to the nil UUID and is then filtered - and a port that dropped
+        // the filter would store the 36-character zero text and answer 13, which
+        // no earlier case in the section reaches.
+        new("flt-nil-id", 0x5a, PrimName, false, false, new[]
+        {
+            "llCollisionFilter(\"Box\", \"00000000-0000-0000-0000-000000000000\", TRUE);",
+            StSay("flt-nil-id"),
         }),
     };
 
