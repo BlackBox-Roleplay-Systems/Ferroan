@@ -83,7 +83,7 @@ fn facts_of(frame: &TerrainFrame, prim: u128, item: u128) -> ferroan_scripting::
 /// opened with no map and therefore at the world location a default region
 /// carries (`simulator_data.rs` 304).
 fn email_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
-    TerrainFrame::with_object_settings(
+    let frame = TerrainFrame::with_object_settings(
         None,
         None,
         Arc::new(vec![ObjectGroup {
@@ -98,7 +98,35 @@ fn email_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
         PF_REGION.to_owned(),
         default_jolt_config().unwrap(),
     )
-    .unwrap()
+    .unwrap();
+    // The region's name and world location are installed through the frame's own
+    // request channel, the way a region installs them after its settings load and
+    // before its scripts start (`set_region_info_model` and `set_simulator_geo`,
+    // frame.rs 5194-5220). Without them the region text would be the defaults the
+    // frame happens to carry — an empty name and `(0, 0)` — and the assertion
+    // would still pass with `sim_name` dropped from the format or the location
+    // hard-coded, which is the text `EmailModule.cs` 338-339 exists to reproduce.
+    // The `region_name` argument above is not this field: it goes to `m_scene.Name`
+    // for the wind module's logs (frame/scene_open.rs 82-84).
+    let model = crate::region_info::RegionInfoModel {
+        sim_name: PF_REGION.to_owned(),
+        ..Default::default()
+    };
+    frame
+        .set_region_info_model(model)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let geo = crate::simulator_data::SimulatorGeo {
+        world_loc: (256_000, 128_000),
+        ..Default::default()
+    };
+    frame
+        .set_simulator_geo(geo)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    frame
 }
 
 /// The solo prim: every field answers its own derivation, and the position text
@@ -118,16 +146,10 @@ fn the_frame_answers_every_fact_for_a_part_it_holds() {
     // truncating toward zero (`EmailModule.cs` 352).
     assert_eq!(facts.position, "(10, 20, 30)");
     // `RegionInfo.RegionName + " (" + WorldLocX + ", " + WorldLocY + ")"`
-    // (338-339). A frame opened with no map and no `Regions.ini` section carries
-    // neither: `region_info.rs` 584 leaves `sim_name` empty and
-    // `simulator_data.rs` 304 leaves the world location at `(0, 0)`, and the
-    // `region_name` argument goes to `m_scene.Name` for the wind module's logs
-    // and not to this field (`frame/scene_open.rs` 82-84). What this holds, then,
-    // is the format and the default location; the name field's own plumbing is
-    // `llGetRegionName`'s and Q459's `region-identity` recording, and a body that
-    // dropped the name here would answer the same text, which is recorded rather
-    // than papered over.
-    assert_eq!(facts.region, " (0, 0)");
+    // (338-339): the name and the location the frame was given above, neither of
+    // which a default frame carries, so dropping the name from the format or
+    // hard-coding the location fails here.
+    assert_eq!(facts.region, "Q370 Region (256000, 128000)");
     // `IsLocal`'s set, which for a region holding one part is that part
     // (316-327).
     assert_eq!(facts.local, vec![Uuid::from_u128(PF_ROOT)]);
