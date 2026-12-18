@@ -22498,12 +22498,14 @@ impl Scene {
     /// (5226-5227), before the host's group is read at all.
     ///
     /// The record's half is the canonical UUID text `ConvertDetectParams`
-    /// stores from `DetectParams.Group` (`PhloxEngine.cs` 2487), read through
-    /// [`DetectVars::group_text`]; the host's is `m_host.GroupID` (5228), the
-    /// frame's own, from the part the calling session belongs to. Both parses
-    /// are the pin's `UUID.TryParse` (`crate::omv_uuid_parsed`), and the
-    /// empty-key test at 5226 is answered by that parse as well: a key that is
-    /// empty does not parse, and both answer 0.
+    /// stores from `DetectParams.Group` (`PhloxEngine.cs` 2487), read off the
+    /// one [`DetectVars::get`] result the pin's body reads both fields of; the
+    /// host's is `m_host.GroupID` (5228), the frame's own, from the part the
+    /// calling session belongs to. Both parses are the pin's `UUID.TryParse`
+    /// (`crate::omv_uuid_parsed`), and the empty-key test at 5226 is answered
+    /// by that parse as well: a key that is empty does not parse, and both
+    /// answer 0. The empty group an invalid record holds is answered by the
+    /// same `get` test above it, as the pin's 5226 answers its null key.
     ///
     /// The body's last three branches — the host's own zero group (5235), the
     /// detected part's `GroupID` (5237-5239) and the detected presence's

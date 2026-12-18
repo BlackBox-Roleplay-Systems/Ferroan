@@ -44,10 +44,12 @@
 // because the pin's `RunningEvent == null` reads as `InvalidDetect()` and
 // not as an error.
 //
-// The rule this row's own: the record half is `DetectVars::group_text`'s in
-// crates/ferroan-scripting/src/detect.rs, and the host's group is the frame's
-// (`scene_detected_group` in crates/ferroan-scene/src/frame.rs), the pin's
-// `m_host.GroupID`. The two halves are compared there and nowhere else.
+// The rule this row's own, and it is the frame's alone: `scene_detected_group`
+// in crates/ferroan-scene/src/frame.rs reads the record's group text off the
+// one `DetectVars::get` result the pin's body reads both fields of, and the
+// host's group is the frame's own, the pin's `m_host.GroupID`. `src/detect.rs`
+// carries the record and the index rule and no group getter, because the
+// comparison is the handler's and not the record's.
 //
 // A fragment of the shim's one translation unit, not a standalone source:
 // the generated ferroan_bindings.inc includes it at the register_pure and

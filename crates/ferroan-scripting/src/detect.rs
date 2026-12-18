@@ -449,22 +449,6 @@ impl DetectVars {
         self.get(n).map_or(0, |record| record.kind)
     }
 
-    /// The record's group as the pin stores it, or the empty string out of
-    /// range — the text `llDetectedGroup` reads, and not a key this file
-    /// formats.
-    ///
-    /// `ConvertDetectParams` stores `parms[i].Group.ToString()`
-    /// (`PhloxEngine.cs` 2487), so a record the pin's post path built always
-    /// carries a canonical UUID text, and an out-of-range read answers
-    /// `InvalidDetect()`, whose `Group` (`DetectVariables.cs` 47) is the null
-    /// a `string` field with no initializer holds. `string.IsNullOrEmpty`
-    /// reads that null as the empty string (`LSLSystemAPI.cs` 5226), which is
-    /// what this answers, so the two agree on the text and the caller applies
-    /// the pin's own parse tests to it.
-    pub fn group_text(&self, n: i32) -> &str {
-        self.get(n).map_or("", |record| record.group.as_str())
-    }
-
     /// `llDetectedLinkNumber` (`LSLSystemAPI.cs` 5247): the record's link
     /// number, or 0 out of range.
     pub fn link_number(&self, n: i32) -> i32 {
