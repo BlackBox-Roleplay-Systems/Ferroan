@@ -1680,7 +1680,7 @@ pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
 /// the script stop. The world is [`NoWorld`]: the estate, parcel and god
 /// tokens need Phase 5 data, and a call allowed only for one of them is
 /// refused with the pin's text, as the gate's own row records.
-fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+pub(crate) fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
     let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
     let Some(gate) = gate else {
         return Ok(());

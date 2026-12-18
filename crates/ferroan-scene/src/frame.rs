@@ -110,11 +110,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_NUMBER_OF_NOTECARD_LINES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
     SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
     SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK, SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
-    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_REGION_STATS,
+    SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT,
+    SCENE_GET_SCALE, SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME,
+    SCENE_GET_SIMULATOR_VERSION, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
+    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
+    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
@@ -17963,6 +17964,23 @@ impl Scene {
             SCENE_GET_REGION_FLAGS => self.scene_get_region_flags(call),
             SCENE_GET_REGION_AGENT_COUNT => self.scene_get_region_agent_count(call),
             SCENE_GET_SIM_STATS => self.scene_get_sim_stats(call),
+            // Q545's two gated scene reads. Neither marker carries a `gate=`
+            // key, so the generated arm runs the master-switch test first;
+            // [`Self::scene_gated`] then runs the pin's own level —
+            // `OsslCheck(Moderate, "osGetRegionStats")` at
+            // `LSLSystemAPI.cs` 11798 and `OsslCheck(High,
+            // "osGetSimulatorVersion")` at 11808, Pin10 — in the D229
+            // stance, as Q546's grid URIs run theirs.
+            SCENE_GET_REGION_STATS => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetRegionStats", || {
+                    self.scene_get_region_stats(call)
+                })
+            }
+            SCENE_GET_SIMULATOR_VERSION => {
+                self.scene_gated(ThreatLevel::High, "osGetSimulatorVersion", || {
+                    self.scene_get_simulator_version()
+                })
+            }
             SCENE_START_ANIMATION => self.scene_start_animation(call),
             SCENE_STOP_ANIMATION => self.scene_stop_animation(call),
             SCENE_GET_ANIMATION => self.scene_get_animation(call),
@@ -21896,6 +21914,41 @@ impl Scene {
             }
         };
         SceneAnswer::Value(SceneValue::Float(answer))
+    }
+
+    /// `osGetRegionStats` (Q545): `World.StatsReporter?.LastReportedSimStats`
+    /// (`LSLSystemAPI.cs` 11796-11803 at Pin10 `7dbaf74dd6`), every float of
+    /// the array the region's stats reporter published at its last beat, in
+    /// the array's own order, as an `LSLList`. The untouched array answers
+    /// its forty-one zeros: the pin's field starts at `ViewerArraySize`
+    /// zeros (`SimStatsReporter.cs` 123) and a scene that never beats keeps
+    /// them, and Ferroan's `None` is that same untouched state — the array
+    /// [`Self::scene_get_sim_stats`] answers its zero from — so the list is
+    /// the zeros the pin's untouched array holds, element for element.
+    fn scene_get_region_stats(&self, _call: &SceneCall) -> SceneAnswer {
+        let values = crate::sim_stats::lock(&self.script_clock.stats)
+            .last_reported()
+            .unwrap_or([0.0; ferroan_scripting::VIEWER_STAT_IDS.len()]);
+        SceneAnswer::Value(SceneValue::List(
+            values
+                .iter()
+                .map(|value| ListValue::Float(*value))
+                .collect(),
+        ))
+    }
+
+    /// `osGetSimulatorVersion` (Q545): `World.GetSimulatorVersion()`
+    /// (`LSLSystemAPI.cs` 11806-11810 at Pin10), the region's version string
+    /// — `Scene.cs` 1394-1397's `m_simulatorVersion`, which the pin fills
+    /// with the server name plus its CLR runtime text (964) and the harness
+    /// leaves at the `Scene.cs` 328 initial. Ferroan's single source is the
+    /// installed geometry's `version`: the bare `Ferroan <version>` Q460's
+    /// `llGetEnv` row settled (docs/found/Q460.md), the region's own config
+    /// text when it installed one and the crate version's when it installed
+    /// nothing, so the recording holds the text under the `<version>` token
+    /// the pin's suffix varies.
+    fn scene_get_simulator_version(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(self.sim_geo.version.clone().into_bytes()))
     }
 
     /// `SceneGraph.GetRootAgentCount` (`SceneGraph.cs` 862-866 at Pin10
@@ -27707,6 +27760,7 @@ mod tests {
     mod script_accounting_replay;
     mod script_rez_queue;
     mod simulator_data_replay;
+    mod simulator_replay;
     mod speed_replay;
     mod stored_arrival;
     mod text_replay;

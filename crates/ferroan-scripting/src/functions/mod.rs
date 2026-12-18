@@ -110,6 +110,11 @@ mod ossl_draw;
 // Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
 // pure path's first float and vector arguments.
 mod ossl_pen_color;
+// The three pure bodies of P4.G22.2 (Q545): the two simulator-memory
+// getters over the process's own working set and the console command behind
+// its Severe gate line. The stats and version bodies of the same row are
+// scene bindings and live in the frame's handler, not here.
+mod ossl_simulator;
 // The six deprecated host calls of Q492 (P4.G10.6): the four particle bursts
 // and the prim URL pair, all six stubs at the pin.
 mod prim_url;
@@ -157,6 +162,11 @@ pub(crate) use ossl_draw::{
 // every binding row's body is.
 pub(crate) use ossl_pen_color::{
     os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
+};
+// The three Q545 bodies, re-exported for the generated dispatch as every
+// binding row's body is.
+pub(crate) use ossl_simulator::{
+    os_console_command, os_get_simulator_memory, os_get_simulator_memory_kb,
 };
 // The six Q492 bodies, re-exported for the generated dispatch as every
 // binding row's body is.
