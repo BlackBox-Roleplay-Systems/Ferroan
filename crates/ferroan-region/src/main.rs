@@ -445,7 +445,15 @@ async fn build_create_context(config: &RegionConfig) -> CreateContext {
     let estate = match (config.estate_store.as_deref(), config.estate_kind) {
         (Some(connection), Some(kind)) => {
             match ferroan_scene::open_create_pool(connection, kind).await {
-                Ok(pool) => pool,
+                Ok(Some(pool)) => Some(pool),
+                Ok(None) => {
+                    tracing::warn!(
+                        "ferroan-region: the configured estate store is a SQLite file \
+                         that is not on disk ({connection}); admin_create_region will \
+                         refuse until the file exists"
+                    );
+                    None
+                }
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: the estate store was not opened for remote-admin \
@@ -8444,6 +8452,66 @@ mod tests {
             estate.closer().close().await;
         }
         dir.finish(outcome);
+    }
+
+    /// The third way the context ends without an estate pool — the one this
+    /// round's self-review found silent: a configured SQLite store whose file
+    /// is not on disk. The other two ways, unconfigured and a driver failure,
+    /// warn at wiring; this one answered every create with the pin's
+    /// null-service text and no server-side line at all, while the found
+    /// notes say the three ways each leave "a warning for the failures". The
+    /// warn and the context's `None` are both asserted, so the arm cannot go
+    /// back to silence unnoticed.
+    #[tokio::test]
+    async fn the_missing_estate_file_warns_at_wiring() {
+        let lines = CapturedLines::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
+            .finish();
+        // This thread's default, set before the wiring runs; the
+        // current-thread runtime polls `build_create_context` here, so the
+        // warn is dispatched into this capture.
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-missing-store");
+        let store = dir.path().join("EstateStore.db");
+        assert!(!store.exists(), "the folder must not hold the store file");
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI=http://127.0.0.1:8099\n\
+             [EstateDataStore]\nStorageProvider=SQLite\n\
+             ConnectionString=\"Data Source={};Version=3;\"\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             region_limit=2\ncreate_region_enable_voice=true\n\
+             create_region_public=false\nregion_file_template={{4}}missing.ini\n",
+            store.display()
+        ))
+        .expect("the server config");
+        let regions = ferroan_config::Config::parse(
+            "[Wiring Region]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b02\n\
+             Location=1201,1202\nInternalAddress=127.0.0.9\nInternalPort=9200\n\
+             ExternalHostName=wiring.example.test\n\
+             ScopeID=3f9c2a17-5d6e-4b08-9c1f-0a2b3c4d5e6f\n",
+        )
+        .expect("the region config");
+        let config = RegionConfig::from_configs(&server, &regions).expect("the region config");
+        let context = build_create_context(&config).await;
+        assert!(
+            context.estate.is_none(),
+            "a missing SQLite file must leave the context without a pool"
+        );
+        // The warn already fired inside `build_create_context`; the bounded
+        // wait returns on its first pass and would only expire if the arm
+        // went back to silence.
+        wait_for_log_line(
+            &lines,
+            "the configured estate store is a SQLite file that is not on disk",
+        )
+        .await;
     }
 
     /// The stored `AllowDamage` reaches the scene through the startup path the
