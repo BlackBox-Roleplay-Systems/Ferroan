@@ -7837,6 +7837,26 @@ impl TerrainFrame {
         }
         Ok(())
     }
+
+    /// Stops the frame's worker without dropping the frame: the run loop
+    /// answers this request by returning, every later request is refused
+    /// with [`TerrainError::Stopped`], and requests already queued when it
+    /// arrives are dropped without an answer, whose waits answer that error
+    /// too. The frame does not restart, and a second call is harmless.
+    ///
+    /// Production shuts a frame down by dropping it — [`Drop`] sends this
+    /// request and then joins the thread, which finds it finished — and a
+    /// region process holds its frame for the life of the listener that
+    /// reads it, so no production state stops a frame under a caller. The
+    /// method exists for the tests that drive a stopped frame's refusal
+    /// arms: the region's admin bodies answer "the region's scene is not
+    /// running" through the pin's catch shape when a door refuses (Q691's
+    /// review round), and no reachable production state answers that throw.
+    /// [`Self::start_without_map`] is the constructor the same tests build
+    /// the frames with.
+    pub fn stop(&self) {
+        let _ = self.tx.send(Request::Stop);
+    }
 }
 
 impl Drop for TerrainFrame {

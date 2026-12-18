@@ -1446,3 +1446,102 @@ fn look(agent: Uuid) -> Arc<AvatarLook> {
         hover: 0.0,
     })
 }
+
+// ------------------------------------------------- the stopped-frame arm
+
+/// The alert's frame-failure arm carries the `accepted` member through the
+/// throw, and the reply is the pin's catch shape around it.
+///
+/// The expectation's sources: the member shape is the pin's — the catch at
+/// `RemoteAdminPlugin.cs` 232–239 leaves the members the body set standing
+/// and writes `success` false and `error` over them, the shape
+/// `messages.json`'s "no region parameter at all" case records from the pin
+/// (`accepted` false there because `CheckRegionParams` set it at 2470, true
+/// here because the alert body sets it at 411 before the door) — and the
+/// error text is Ferroan's own, which the pin has no state to answer: its
+/// manager holds the scene or the lookup misses. docs/found/Q691.md records
+/// both beside the hook this test needs.
+///
+/// The hook: `TerrainFrame::stop` stops the worker without dropping the
+/// frame, the state no production read reaches because the listener holds
+/// the frame's arc for its life. The request is then either refused at the
+/// send or queued and dropped unanswered, and both of the body's arms
+/// answer the one throw, so the reply is the same whatever interleaving the
+/// worker's exit picks.
+#[tokio::test]
+async fn the_alert_to_a_stopped_frame_rides_the_catch_shape() {
+    let frame = TerrainFrame::start_without_map().expect("a frame");
+    frame.stop();
+    let admin = RemoteAdmin::new(&settings(REPLAY_PASSWORD, &[]))
+        .expect("a listener")
+        .with_region(AdminRegion {
+            id: Uuid::parse_str("00000691-0000-4000-8000-000000000001").expect("the recorded id"),
+            name: "Ferroan Messages".to_owned(),
+            frame: Some(Arc::new(frame)),
+        });
+    // The request the recording's alert cases send, with the host's own
+    // root as the agent: the parse at 413 accepts the text, so the door is
+    // reached with `accepted` true already in the members.
+    let request = "<methodCall><methodName>admin_alert_user</methodName><params><param><value><struct><member><name>password</name><value><string>s3cret-pass</string></value></member><member><name>agent_id</name><value><string>00000691-0000-4000-8000-0000000000a1</string></value></member><member><name>message</name><value><string>hello</string></value></member></struct></value></param></params></methodCall>";
+    let Reply::Xml { body, .. } = admin
+        .handle(
+            request.as_bytes(),
+            "127.0.0.1".parse().expect("a caller"),
+            false,
+        )
+        .await
+    else {
+        panic!("the stopped frame still answers the dispatch");
+    };
+    assert_eq!(
+        member_values(&body),
+        vec![
+            ("accepted".to_owned(), "boolean".to_owned(), "1".to_owned()),
+            (
+                "error".to_owned(),
+                "string".to_owned(),
+                "the region's scene is not running".to_owned()
+            ),
+            ("success".to_owned(), "boolean".to_owned(), "0".to_owned()),
+        ],
+        "the throw carries the accepted true the body set at 411, and the catch writes its own two members over it"
+    );
+}
+
+/// Every `member` in a reply, as its name, the XML-RPC type its value
+/// carries and the value's text, in the order the reply wrote them — the
+/// reading for a reply whose text is Ferroan's own and so has no recorded
+/// bytes to compare against.
+fn member_values(reply: &[u8]) -> Vec<(String, String, String)> {
+    let document = ferroan_llsd::xml::parse_document(reply).expect("the reply parses");
+    assert_eq!(
+        document.name, "methodResponse",
+        "the reply is a methodResponse"
+    );
+    let mut found = Vec::new();
+    collect_values(&document, &mut found);
+    found
+}
+
+fn collect_values(element: &ferroan_llsd::xml::Element, found: &mut Vec<(String, String, String)>) {
+    if element.name == "member" {
+        let name = element
+            .child("name")
+            .map(|child| child.text())
+            .unwrap_or_default();
+        let (kind, value) = element
+            .child("value")
+            .and_then(|value| {
+                value
+                    .elements()
+                    .next()
+                    .map(|child| (child.name.clone(), child.text()))
+            })
+            .unwrap_or_default();
+        found.push((name, kind, value));
+        return;
+    }
+    for child in element.elements() {
+        collect_values(child, found);
+    }
+}
