@@ -629,6 +629,17 @@ pub(super) struct Scene {
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     pub(super) wind: crate::wind::WindModule,
+    /// The cast-refusal log's throttle state, by the session that made the
+    /// call (Q471): the pin's `CountRefusedCastRay` counters
+    /// (`LSLSystemAPI.cs` 17743-17764 at Pin10), which bound the log a
+    /// script casting in a loop can force to one line per script per
+    /// `CastRayRefusedLineIntervalMs`. Shared with [`TerrainFrame`] for the
+    /// tests' read side, as `wall_override` is, and bounded by
+    /// [`CAST_REFUSED_LOGS`] (`script.cast-refused-logs`): the pin's counters
+    /// die with their script's API object and the frame's map has no such
+    /// owner, so a past-the-bound session clears the state rather than let
+    /// retired sessions accumulate.
+    pub(super) cast_refused_logs: Arc<Mutex<HashMap<SessionId, CastRefusedLog>>>,
 }
 
 /// One agent's deferred appearance broadcast and row write
