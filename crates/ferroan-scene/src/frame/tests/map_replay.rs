@@ -67,6 +67,10 @@ const MAP_SETTLE: Duration = Duration::from_millis(500);
 const MAP_ITEM: u128 = 0x367_0020;
 const MAP_GONE_PART: u128 = 0x367_0098;
 
+/// The frozen clock's first reading the detect pair drives at, as the pose
+/// replay's base reading is its own; the pair's sleeps are armed off it.
+const MAP_DETECT_BASE_MS: u64 = 5_000;
+
 /// The ini every section runs on: the shipped stance, as the other scene
 /// replays use it. No section of this row reads a configuration line.
 const MAP_INI: &str = "[Startup]\nphysics = Jolt\n";
@@ -1225,22 +1229,142 @@ fn a_detect_free_call_on_a_plain_part_sends_nothing() {
     );
 }
 
-/// A detect record whose key no `UUID.TryParse` takes: the pin's `TryParse`
-/// leaves the target at zero (17517's gate) and the send is skipped with the
-/// 1 s still due — the replay posts the record through the public seam, as the
-/// touch section's run does, and the door takes nothing.
+/// The detect pair on one frame: the parseable key's request goes to the
+/// seated detect target — the recording's own key — and the unparseable key's
+/// post on the same frame adds nothing, the parse failure keeping the zero
+/// target the way the pin's `TryParse` leaves it (17517's gate) while the
+/// attachment fallback belongs to the empty record's `else` alone (17505-
+/// 17515). Seating the owner beside the target is what gives the emptiness
+/// its teeth: the earlier shape seated no presence at all, so the handler's
+/// presence gate turned away any target and the test passed for a parse
+/// failure answering the owner. The second post's processing is witnessed by
+/// the session's own state — the unconditional 1 s (17537) arms a sleep after
+/// the first post's, and the wake reading moves past it.
+///
+/// Two sequencings keep the pair honest. The clock is frozen before the first
+/// post and moved by hand after it: the thread's own passes drive a runnable
+/// session whenever one appears, so a post made under the live clock sleeps
+/// at the live reading and the pair's arithmetic would race the loop; under
+/// the freeze every reading — this test's drains and the thread's own passes
+/// alike — is the frozen value, and the sleeps arm at the readings exactly.
+/// And the unparseable post lands after the first handler has finished and
+/// the session settled, not while it sleeps: a post made during the park is
+/// delivered by the drive that resumes the handler, and that drive publishes
+/// nothing — Q494's recorded gap (3), one publication per drive — so the
+/// resumed delivery reads the parked event's array and, measured in
+/// docs/found/Q367.md F14, sends a second request the pin's per-event
+/// `RunningEvent` does not. The pair's rule — the parse failure's own answer —
+/// is exercised in the window where the two agree.
 #[test]
-fn the_unparseable_detect_key_sends_nothing() {
+fn the_unparseable_detect_key_sends_nothing_beside_a_parsed_one() {
     let recording = map_recording();
     let section = map_section(&recording, "dest-touch");
+    let detect_key = section
+        .detect_key
+        .as_deref()
+        .expect("the touch section records the detect key");
+    let target = Uuid::parse_str(detect_key)
+        .unwrap_or_else(|error| panic!("the detect key is not a uuid: {error}"));
     let door = Arc::new(SpyDoor::default());
     let frame = map_frame(section, Some(Arc::clone(&door) as Arc<dyn DialogDoor>));
+    map_seat(&frame, target);
+    map_seat(&frame, section.owner);
     let (_outcome, notes) = map_start(&frame, section);
     map_assert_alive("the unparseable detect", &notes);
     let thread = map_thread(&frame);
+    let item = Uuid::from_u128(MAP_ITEM);
+
+    // The freeze, before any post: from here every reading is the frozen one.
+    let report = thread
+        .set_region_clock(Some(MAP_DETECT_BASE_MS))
+        .unwrap_or_else(|error| panic!("the freeze failed: {error}"));
+    assert!(
+        !report.capped,
+        "the detect pair: the freezing drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+
+    // The parseable post — the pair's anchor: the detect branch's target is
+    // seated, and the send goes to it.
     thread
         .post_object(
-            Uuid::from_u128(MAP_ITEM),
+            item,
+            ObjectPost {
+                event: ObjectEvent::TouchStart,
+                grab_update: false,
+                pos: [0.0; 3],
+                detect: DetectVars::one(DetectRecord {
+                    key: detect_key.to_owned(),
+                    ..Default::default()
+                }),
+            },
+        )
+        .unwrap_or_else(|error| panic!("the parsed post was refused: {error}"));
+    let report = thread
+        .set_region_clock(Some(MAP_DETECT_BASE_MS))
+        .unwrap_or_else(|error| panic!("the parsed pump failed: {error}"));
+    assert!(
+        !report.capped,
+        "the parsed detect: the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    let sent = door.taken();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the parsed detect key sent {} requests",
+        sent.len()
+    );
+    assert_eq!(
+        sent[0].avatar, target,
+        "the parsed detect key's request did not go to the detect target"
+    );
+    let state = thread
+        .session_state(item)
+        .unwrap_or_else(|error| panic!("the parsed read-back failed: {error}"))
+        .expect("the session is held");
+    assert_eq!(
+        state.runstate.name(),
+        "Sleeping",
+        "the parsed post did not leave the script asleep"
+    );
+    assert_eq!(
+        state.wake,
+        Some(MAP_DETECT_BASE_MS + 1000),
+        "the parsed post's 1 s is not parked at the frozen reading plus the second"
+    );
+
+    // The first sleep ends and the handler finishes: the session settles, so
+    // the second post below is delivered by a drive of its own and not by the
+    // resume drive (the doc comment's gap-(3) sequencing).
+    let report = thread
+        .set_region_clock(Some(MAP_DETECT_BASE_MS + 1500))
+        .unwrap_or_else(|error| panic!("the resume pump failed: {error}"));
+    assert!(
+        !report.capped,
+        "the detect pair: the resume drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+    let state = thread
+        .session_state(item)
+        .unwrap_or_else(|error| panic!("the resume read-back failed: {error}"))
+        .expect("the session is held");
+    assert_eq!(
+        state.runstate.name(),
+        "Waiting",
+        "the first handler did not finish and settle before the second post"
+    );
+    assert_eq!(
+        state.wake, None,
+        "the first handler's sleep still holds the session: {:?}",
+        state.wake
+    );
+
+    // The unparseable post on the same frame, delivered by a drive whose head
+    // publishes its own record.
+    thread
+        .post_object(
+            item,
             ObjectPost {
                 event: ObjectEvent::TouchStart,
                 grab_update: false,
@@ -1251,19 +1375,38 @@ fn the_unparseable_detect_key_sends_nothing() {
                 }),
             },
         )
-        .unwrap_or_else(|error| panic!("the touch post was refused: {error}"));
-    // The pump the touch test runs, so the emptiness below is the handler's
-    // answer and not a post the drain never ran.
+        .unwrap_or_else(|error| panic!("the unparseable post was refused: {error}"));
     let report = thread
-        .set_region_clock(None)
+        .set_region_clock(Some(MAP_DETECT_BASE_MS + 1500))
         .unwrap_or_else(|error| panic!("the unparseable pump failed: {error}"));
     assert!(
         !report.capped,
         "the unparseable detect: the drain hit a cap after {} passes and {} drives",
         report.passes, report.drives
     );
-    assert!(
-        door.taken().is_empty(),
-        "the unparseable detect key sent a request"
+    let sent = door.taken();
+    assert_eq!(
+        sent.len(),
+        1,
+        "the pair sent {} requests: the unparseable detect key's post added one",
+        sent.len()
+    );
+    assert_eq!(
+        sent[0].avatar, target,
+        "the pair's request is not the detect target's"
+    );
+    let state = thread
+        .session_state(item)
+        .unwrap_or_else(|error| panic!("the unparseable read-back failed: {error}"))
+        .expect("the session is held");
+    assert_eq!(
+        state.runstate.name(),
+        "Sleeping",
+        "the unparseable post did not leave the script asleep"
+    );
+    assert_eq!(
+        state.wake,
+        Some(MAP_DETECT_BASE_MS + 1500 + 1000),
+        "the unparseable post's own 1 s was not armed at the second reading: the post either never ran or never called"
     );
 }
