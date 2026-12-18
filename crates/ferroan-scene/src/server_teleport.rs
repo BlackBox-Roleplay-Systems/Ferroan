@@ -38,7 +38,11 @@ use uuid::Uuid;
 /// `CompareRegionHandles` decides which), and `Home` resolves the agent's
 /// stored home first (`EntityTransferModule.TeleportHome` 1679-1757) and then
 /// rides the `Region` path with `SetLastToTarget | ViaHome`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// The variant is `Clone` and not `Copy` since Q511: `RegionName` carries the
+/// destination's name, and a name is heap text. The other three stay cheap to
+/// move whatever the derive says.
+#[derive(Clone, Debug, PartialEq)]
 pub enum ServerTeleport {
     /// `World.RequestTeleportLocation` with this region's own handle: the
     /// `llTeleportAgent` empty-landmark leg and the in-region `osTeleportAgent`
@@ -60,6 +64,31 @@ pub enum ServerTeleport {
     /// `SetLastToTarget | ViaLandmark`).
     Region {
         handle: u64,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
+    },
+    /// `World.RequestTeleportLocation` with a destination the caller names by
+    /// region name rather than by handle (Q511): the `osTeleportAgent` and
+    /// `osTeleportOwner` region-name forms hand a foreign name to
+    /// `Scene.RequestTeleportLocation`, which resolves it through
+    /// `GridService.GetRegionByName(RegionInfo.ScopeID, regionName)` and
+    /// answers `SendTeleportFailed("The region '<name>' could not be found.")`
+    /// on a zero handle (`Scene.cs` 5402-5417 at Pin10 `7dbaf74dd6`). The
+    /// lookup leaves the loop the way the home read does: the pin reaches it
+    /// from `Util.FireAndForget`'s thread, not the script's, so the circuit
+    /// runs it off its own loop and pushes the answer back on the seat, and
+    /// the frame never blocks on it (D6).
+    RegionName {
+        /// The destination's name, the script's own text. It crossed the
+        /// bridge in a scene text slot, bounded by `script.chunk-bytes`
+        /// (docs/LIMITS.md) before it reached here; the pin caps no name
+        /// either, and the grid store reads it as a LIKE pattern.
+        name: Box<str>,
+        /// `RegionInfo.ScopeID`, the scope the pin's lookup passes
+        /// (`Scene.cs` 5407). The frame holds it as its simulator geometry
+        /// carries it, so the region's source needs no second reading.
+        scope: Uuid,
         position: [f32; 3],
         look_at: [f32; 3],
         flags: u32,

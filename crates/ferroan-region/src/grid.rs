@@ -74,7 +74,10 @@ use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::time::Duration;
 
-use ferroan_client::{HomeInfo, HomeOutcome, HomeSource, MapBlockRow, REGION_SIZE};
+use ferroan_client::{
+    HomeInfo, HomeOutcome, HomeSource, MapBlockRow, REGION_SIZE, TeleportNameOutcome,
+    TeleportNameSource,
+};
 use ferroan_diag::{
     Action, GRID_NAME_SEARCH_ROWS, Hit, Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT, hit,
 };
@@ -897,6 +900,76 @@ impl HomeSource for GridHomeSource {
                 position: info.position,
                 look_at: info.look_at,
             })
+        })
+    }
+}
+
+/// The region's [`TeleportNameSource`] (Q511): [`GridClient::region_by_name`], the
+/// read `Scene.RequestTeleportLocation`'s name overload makes before it
+/// reaches the module (`Scene.cs` 5402-5410 at Pin10 `7dbaf74dd6`, through
+/// `GridServicesConnector.GetRegionByName` 293-327), with the handle
+/// `GridRegion.RegionHandle` derives from the answer. Unlike
+/// [`LaneSimulatorGrid`], which blocks the lane worker's thread on the region
+/// runtime's handle, nothing blocks here: the circuit runs this future on its
+/// own task and the seat carries the answer back, so the client's own transport
+/// deadline is the only bound on it.
+pub struct GridNameSource {
+    grid: GridClient,
+}
+
+impl GridNameSource {
+    pub fn new(config: &RegionConfig) -> Self {
+        Self {
+            grid: GridClient::new(config),
+        }
+    }
+}
+
+impl TeleportNameSource for GridNameSource {
+    fn region_handle_by_name<'a>(
+        &'a self,
+        scope: Uuid,
+        name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = TeleportNameOutcome> + Send + 'a>> {
+        Box::pin(async move {
+            let region = match self.grid.region_by_name(scope, name).await {
+                Ok(region) => region,
+                // The connector's exception (GridServicesConnector.cs
+                // 320-323, which logs and answers null) reaches the pin's
+                // fire-and-forget thread with no catch around
+                // `RequestTeleportLocation`, so no `TeleportFailed` goes out
+                // and the circuit drops the command the same way. The failure
+                // is logged at `warn` naming the scope and the name, the way
+                // the lane simulator's own catch and `GridHomeSource`'s do.
+                Err(error) => {
+                    tracing::warn!(
+                        scope = %scope,
+                        name,
+                        "grid region-by-name read failed: {error}"
+                    );
+                    return TeleportNameOutcome::Failed;
+                }
+            };
+            // `region is not null` (5408-5410): the handle the module
+            // compares, packed from the reply's world location the way
+            // `GridRegion.RegionHandle` derives it —
+            // `Util.UIntsToLong(RegionLocX, RegionLocY)` (IGridService.cs
+            // 496-499) — and the `(uint)` cast a negative wire cell wraps
+            // through, the packing `region_handle_by_uuid` already reads.
+            let Some(region) = region else {
+                // `region is null` (5411-5417): the grid knows no region under
+                // the name, which is the zero handle the caller refuses.
+                return TeleportNameOutcome::NotFound;
+            };
+            let handle = (((region.loc_x as u32) as u64) << 32) | ((region.loc_y as u32) as u64);
+            if handle == 0 {
+                // The pin's own test is the zero handle, not the null region
+                // (5411): a region the grid answers at world location (0, 0)
+                // packs to zero and is refused the same way, so this mirrors
+                // it rather than trusting the null test alone.
+                return TeleportNameOutcome::NotFound;
+            }
+            TeleportNameOutcome::Found(handle)
         })
     }
 }

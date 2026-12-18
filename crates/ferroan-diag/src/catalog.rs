@@ -79,6 +79,15 @@ pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
 /// `client.group-updates` shape. The pin runs `TeleportHome` synchronously
 /// and has no matching cap.
 pub const CLIENT_SERVER_TELEPORT_HOME_READS: &str = "client.server-teleport-home-reads";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// already runs its sixteen region-by-name reads in flight (Q511). The same
+/// argument as the home reads one step further along the pin's path:
+/// `Scene.RequestTeleportLocation`'s name overload runs
+/// `GridService.GetRegionByName` synchronously (`Scene.cs` 5402-5409 at Pin10
+/// `7dbaf74dd6`), and the `os*` region-name bodies reach it from
+/// `Util.FireAndForget`'s thread, so Ferroan's circuit runs it off its own
+/// loop and the seat queue's bound does not bound it either.
+pub const CLIENT_SERVER_TELEPORT_NAME_READS: &str = "client.server-teleport-name-reads";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";
