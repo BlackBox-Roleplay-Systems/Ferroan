@@ -590,8 +590,12 @@ fn run_under(
 ///   and `codec-binding.txt`'s `sleepcase 1 length-1000 50 Sleeping` records
 ///   through this very binding.
 /// - 0 ms with the switch off and no length sleep armed: no `ScriptSleep` runs at
-///   all, which is what `stringcodec.txt` records for its nineteen cases that
-///   write no sleep.
+///   all, which is what `stringcodec.txt` records for 34 of its 44 cases. Of the ten
+///   that record a pause, five shout with no length sleep and record 15, four arm a
+///   length sleep and record 50, 800, 3200 and 13100 — the three arms of
+///   `HalcyonStringCodec.cs` 99-101, `(length / 100) * 5` from 1000 units, `* 10` from
+///   8000 and `* 20` from 16000 — and case 27 does both and records the pause in place
+///   of the sleep.
 ///
 /// The shout itself is unchanged by the switch, so each drive also asserts the
 /// DEBUG_CHANNEL line the pin recorded for it.
