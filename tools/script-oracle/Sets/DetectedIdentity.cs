@@ -102,6 +102,17 @@ internal static partial class Program
     private static readonly UUID IdentityOtherGroup = new("00000000-0000-0000-0000-000000009992");
     private static readonly UUID IdentityRezzer = new("00000000-0000-0000-0000-000000009993");
     private static readonly UUID IdentityOtherRezzer = new("00000000-0000-0000-0000-000000009994");
+
+    // The first collider's child part's own rezzer, which is not its linkset's.
+    // The pin's `SceneObjectGroup.RezzerID` setter writes the root part only
+    // (`SceneObjectGroup.cs` 2055-2059, `set { m_rootPart.RezzerID = value; }`),
+    // so a child's own `RezzerID` can differ from the one its group answers, and
+    // the body reads the group's (`LSLSystemAPI.cs` 5271-5274, through
+    // `ParentGroup.RezzerID`). The recording carries the linkset's; a handler
+    // answering the part the record's key found would answer this one instead,
+    // which is what tells the two readings apart.
+    private static readonly UUID IdentityColliderChildRezzer =
+        new("00000000-0000-0000-0000-000000009997");
     private static readonly Vector3 IdentityColliderAt = new(20f, 40f, 23f);
     private static readonly Vector3 IdentityOtherAt = new(30f, 40f, 23f);
 
@@ -319,8 +330,8 @@ internal static partial class Program
         // and rezzed by another, in the host's own group.
         SceneObjectGroup first = IdentityLinkset(
             h, IdentityColliderRoot, IdentityColliderChild, IdentityColliderName,
-            IdentityColliderChildName, IdentityColliderOwner, IdentityRezzer, IdentityGroup,
-            IdentityColliderAt);
+            IdentityColliderChildName, IdentityColliderOwner, IdentityRezzer,
+            IdentityColliderChildRezzer, IdentityGroup, IdentityColliderAt);
         // The second: a single part, another owner, another rezzer and another
         // group, which is what answers 0 where the first answers 1.
         SceneObjectPart other = IdentitySingle(
@@ -345,10 +356,13 @@ internal static partial class Program
         return IdentityBody(h, tap, "collision", part, args);
     }
 
-    /// A two-part linkset the scene holds, with a rezzer and a group of its own.
+    /// A two-part linkset the scene holds, with a group of its own, the root's
+    /// rezzer and the child's own — the two are not the same, which is what
+    /// tells the pin's `ParentGroup.RezzerID` read from the part's own. Both are
+    /// set after the link, because linking can carry the root's across.
     private static SceneObjectGroup IdentityLinkset(
         SchedulerHarness h, UUID rootUuid, UUID childUuid, string rootName, string childName,
-        UUID owner, UUID rezzer, UUID group, Vector3 at)
+        UUID owner, UUID rezzer, UUID childRezzer, UUID group, Vector3 at)
     {
         var root = new SceneObjectPart(owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
         {
@@ -373,7 +387,11 @@ internal static partial class Program
         root.GroupID = group;
         root.RezzerID = rezzer;
         child.GroupID = group;
-        child.RezzerID = rezzer;
+        child.RezzerID = childRezzer;
+        Require(child.RezzerID != groupObject.RezzerID,
+            "the child's own rezzer is its linkset's, so the recording cannot tell the two reads apart");
+        Require(groupObject.RezzerID == rezzer,
+            "the linkset does not answer the root's rezzer");
         return groupObject;
     }
 

@@ -76,6 +76,14 @@ const IDENTITY_COLLIDER_OWNER: &str = "00000000-0000-0000-0000-000000009995";
 const IDENTITY_OTHER_OWNER: &str = "00000000-0000-0000-0000-000000009996";
 const IDENTITY_NIL: &str = "00000000-0000-0000-0000-000000000000";
 
+/// The first collider's child part's own rezzer, which is not its linkset's.
+/// The recording carries the linkset's, because the pin's body reads
+/// `ParentGroup.RezzerID`; this is the value the set's own scene gives the
+/// child, so a handler answering the part the record's key found answers this
+/// and not the linkset's, and the two readings cannot both match. It is not a
+/// line of the file, because no recorded field carries a part's own rezzer.
+const IDENTITY_COLLIDER_CHILD_REZZER: &str = "00000000-0000-0000-0000-000000009997";
+
 /// The replay's own part and item uuids, which are not the recording's: the
 /// replay builds its own scene and the recording's prim uuid is the harness's.
 const IDENTITY_ROOT_UUID: u128 = 0x493_0001;
@@ -120,8 +128,9 @@ struct IdentityCollider {
 }
 
 /// One recorded section: its says in order, its records in order, the prim it
-/// ran on with the group `llDetectedGroup` compares against, and the colliders
-/// the scene's half of the row reads.
+/// ran on with the group `llDetectedGroup` compares against, the colliders
+/// the scene's half of the row reads, and the two counts the harness reports
+/// beside them — the events it ran and the detect array each posted.
 #[derive(Debug)]
 struct IdentitySection {
     name: String,
@@ -131,6 +140,14 @@ struct IdentitySection {
     says: Vec<Vec<u8>>,
     records: Vec<IdentityRecord>,
     queue: Option<usize>,
+    /// The harness's own trace of the events it ran, in order, each marked
+    /// `ran` or `dropped`: the section's first is the region start's and the
+    /// second the event the post delivers.
+    events: Vec<String>,
+    /// The detect array each event posted, by event name: `None` for the
+    /// region start's own, which carries none, and the record count for the
+    /// section's event, which is the number the replay posts and compares.
+    detects: Vec<(String, Option<usize>)>,
 }
 
 /// The parsed recording: its sections, every one of its header lines asserted
@@ -162,6 +179,12 @@ fn identity_recording() -> IdentityRecording {
     let mut toucher = String::new();
     let mut sections: Vec<IdentitySection> = Vec::new();
     let mut current: Option<IdentitySection> = None;
+    // Lines whose head this parser has no arm for. The recording's twelve kinds
+    // are all of them, and a kind added to the set without an arm here would be
+    // read by nothing: the says the comparison turns on come from the file, so
+    // a dropped kind would shrink both sides and the comparison would still
+    // pass. The count is asserted at the end.
+    let mut unhandled = 0usize;
 
     for line in text.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -190,6 +213,8 @@ fn identity_recording() -> IdentityRecording {
                     says: Vec::new(),
                     records: Vec::new(),
                     queue: None,
+                    events: Vec::new(),
+                    detects: Vec::new(),
                 });
             }
             "prim" => {
@@ -261,16 +286,38 @@ fn identity_recording() -> IdentityRecording {
                 let section = current.as_mut().expect("a record line outside a section");
                 section.records.push(identity_record(&words, line));
             }
-            "detect" | "event" | "queue" => {
+            "event" => {
+                assert_eq!(words.len(), 3, "an event line has extra words: {line}");
+                assert!(
+                    words[2] == "ran" || words[2] == "dropped",
+                    "the harness ran an event to neither a run nor a drop: {line}"
+                );
                 let section = current.as_mut().expect("an event line outside a section");
-                if head == "queue" {
-                    assert_eq!(words.len(), 2, "a queue line has extra words: {line}");
-                    section.queue = Some(words[1].parse().expect("a queue count is an integer"));
-                }
+                section.events.push(words[1].to_owned());
             }
-            _ => {}
+            "detect" => {
+                assert_eq!(words.len(), 3, "a detect line has extra words: {line}");
+                let count = if words[2] == "null" {
+                    None
+                } else {
+                    Some(words[2].parse().expect("a detect count is an integer"))
+                };
+                let section = current.as_mut().expect("a detect line outside a section");
+                section.detects.push((words[1].to_owned(), count));
+            }
+            "queue" => {
+                assert_eq!(words.len(), 2, "a queue line has extra words: {line}");
+                let section = current.as_mut().expect("a queue line outside a section");
+                section.queue = Some(words[1].parse().expect("a queue count is an integer"));
+            }
+            _ => unhandled += 1,
         }
     }
+
+    assert_eq!(
+        unhandled, 0,
+        "the recording carries a line kind this replay has no arm for"
+    );
 
     assert_eq!(
         pin, IDENTITY_PIN,
@@ -387,7 +434,7 @@ fn identity_word<'a>(words: &[&'a str], key: &str) -> &'a str {
 fn identity_hex(text: &str, line: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     assert!(
-        bytes.len() % 2 == 0,
+        bytes.len().is_multiple_of(2),
         "the recorded hex has an odd length in {line}"
     );
     let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -489,9 +536,17 @@ fn identity_touch_frame() -> TerrainFrame {
 
 /// A frame holding the replay's collision section: the host part in the
 /// recording's group, the collider's two-part linkset in the same group with
-/// the first rezzer, and the second collider on its own with the other group
-/// and the other rezzer. The three are what `llDetectedRezzer`'s and
-/// `llDetectedGroup`'s scene halves answer from.
+/// the first rezzer on its root and the child's own on the child, and the
+/// second collider on its own with the other group and the other rezzer. The
+/// three are what `llDetectedRezzer`'s and `llDetectedGroup`'s scene halves
+/// answer from, and the child's own rezzer differing from its linkset's is what
+/// tells the pin's `ParentGroup.RezzerID` read from the part the key found:
+/// `parts_of` hands back the part and its group's first part, which is the
+/// root, so answering the first answers the linkset's.
+///
+/// A part's own link number is not an input to any of the eight: the recorded
+/// link number is the post's, and the frame's parts carry the numbers the
+/// replay's scene gives them.
 fn identity_collision_frame() -> TerrainFrame {
     let group = Uuid::parse_str(IDENTITY_GROUP).expect("the recording's group is a uuid");
     let other_group = Uuid::parse_str(IDENTITY_OTHER_GROUP).expect("the other group is a uuid");
@@ -499,6 +554,8 @@ fn identity_collision_frame() -> TerrainFrame {
     let other = Uuid::parse_str(IDENTITY_OTHER_ROOT).expect("the other root is a uuid");
     let rezzer = Uuid::parse_str(IDENTITY_REZZER).expect("the rezzer is a uuid");
     let other_rezzer = Uuid::parse_str(IDENTITY_OTHER_REZZER).expect("the other rezzer is a uuid");
+    let child_rezzer =
+        Uuid::parse_str(IDENTITY_COLLIDER_CHILD_REZZER).expect("the child's own rezzer is a uuid");
     let collider_owner = Uuid::parse_str(IDENTITY_COLLIDER_OWNER).expect("the owner is a uuid");
     let other_owner = Uuid::parse_str(IDENTITY_OTHER_OWNER).expect("the other owner is a uuid");
     let collider_root =
@@ -522,7 +579,7 @@ fn identity_collision_frame() -> TerrainFrame {
             rez_parameter: None,
             parts: vec![
                 identity_part(collider_root, collider_owner, group, rezzer, 1, None),
-                identity_part(collider, collider_owner, group, rezzer, 2, None),
+                identity_part(collider, collider_owner, group, child_rezzer, 2, None),
             ],
         },
         ObjectGroup {
@@ -763,6 +820,55 @@ fn the_detected_identity_recording_carries_the_rows_two_sections() {
     assert_eq!(touch.host, IDENTITY_HOST_TOUCH);
     assert_eq!(collide.host, IDENTITY_HOST_COLLIDE);
 
+    // ── The two counts the harness reports beside the says ─────────────────
+    // Each section ran its region start and then the event the post delivers,
+    // and each event posted the detect array its says were read from: `null`
+    // for the start, which carries none, and the record count for the event,
+    // which is the number of records the replay posts. The replay compares its
+    // own publication against the second of these and not against a constant,
+    // so a post carrying another number of records fails there by name and a
+    // recording that named another event fails here.
+    assert_eq!(
+        touch.events,
+        vec!["STATE_ENTRY", "TOUCH_START"],
+        "the touch section ran another trace"
+    );
+    assert_eq!(
+        collide.events,
+        vec!["STATE_ENTRY", "COLLISION_START"],
+        "the collision section ran another trace"
+    );
+    assert_eq!(
+        touch.detects.len(),
+        2,
+        "the touch section posted another number of arrays"
+    );
+    assert_eq!(
+        collide.detects.len(),
+        2,
+        "the collision section posted another number of arrays"
+    );
+    assert_eq!(
+        touch.detects[0],
+        ("STATE_ENTRY".to_owned(), None),
+        "the touch's region start posted a detect array"
+    );
+    assert_eq!(
+        touch.detects[1],
+        ("TOUCH_START".to_owned(), Some(touch.records.len())),
+        "the touch's detect count is not its record count"
+    );
+    assert_eq!(
+        collide.detects[0],
+        ("STATE_ENTRY".to_owned(), None),
+        "the collision's region start posted a detect array"
+    );
+    assert_eq!(
+        collide.detects[1],
+        ("COLLISION_START".to_owned(), Some(collide.records.len())),
+        "the collision's detect count is not its record count"
+    );
+
     // ── The records the two sections posted ─────────────────────────────────
     // The touch's record is the avatar's: its key and owner are the toucher's
     // agent id, its group the harness client's active group, its name the two
@@ -836,6 +942,9 @@ fn the_detected_identity_recording_carries_the_rows_two_sections() {
     );
     assert_ne!(IDENTITY_REZZER, IDENTITY_OTHER_REZZER);
     assert_ne!(IDENTITY_GROUP, IDENTITY_OTHER_GROUP);
+    // The child's own rezzer is not its linkset's, which is what the replay's
+    // scene splits and what tells the linkset's read from the found part's.
+    assert_ne!(IDENTITY_REZZER, IDENTITY_COLLIDER_CHILD_REZZER);
     // The collider lines and the record lines are written from two different
     // places — the post's own arguments and the scene's lookup beside them, and
     // the record the engine built from them — so the two agreeing is the engine's
@@ -1038,12 +1147,18 @@ fn the_touch_section_matches_the_pin() {
     identity_pump(&thread, IDENTITY_ITEM, 1_000, "touch");
 
     // The publication is the record that was posted, which is what ties the
-    // two halves of the row together.
+    // two halves of the row together, and its length is the count the pin's own
+    // `detect TOUCH_START` line reports rather than a number written here: the
+    // recording test has already tied that count to the section's records, and
+    // the event the post names is the one the recording's second `event` line
+    // names (`ObjectEvent::TouchStart` for `TOUCH_START`).
     let published = identity_published(&thread, IDENTITY_ITEM);
     assert_eq!(
         published.len(),
-        1,
-        "the touch published another number of records"
+        section.detects[1]
+            .1
+            .expect("the touch's recorded detect count is null"),
+        "the touch published another number of records than the pin posted"
     );
     assert_eq!(
         published.key(0),
@@ -1094,11 +1209,16 @@ fn the_collision_section_matches_the_pin() {
     );
     identity_pump(&thread, IDENTITY_COLLIDE_ITEM, 1_000, "collision");
 
+    // The posted count against the pin's own `detect COLLISION_START` line, as
+    // the touch section does, and the event the post names is the one the
+    // recording's second `event` line names.
     let published = identity_published(&thread, IDENTITY_COLLIDE_ITEM);
     assert_eq!(
         published.len(),
-        2,
-        "the collision published another number of records"
+        section.detects[1]
+            .1
+            .expect("the collision's recorded detect count is null"),
+        "the collision published another number of records than the pin posted"
     );
     assert_eq!(
         published.link_number(1),
