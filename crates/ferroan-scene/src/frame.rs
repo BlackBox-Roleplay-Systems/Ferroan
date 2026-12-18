@@ -11265,16 +11265,20 @@ impl Scene {
         self.login_groups(agent).contains_key(&parcel.group)
     }
 
-    /// `SoundModule.Enabled`'s gate, the one check at the top of every sound
-    /// door here: `RegionLoaded` 89–98 returns before the module registers
-    /// when `Initialise` 75–78 found the `[Sounds] Module` key set to another
-    /// assembly's name, so scripts hold a null `ISoundModule` and answer its
-    /// null checks, and the `OnNewClient` subscription never runs, so a
-    /// viewer's `SoundTrigger` reaches nobody. A disabled module is not a
-    /// quieter one: every door does nothing, while `MaxDistance` still
-    /// installs — the pin reads both keys before the gate runs, and the
+    /// `SoundModule.Enabled`'s gate, the one check at the top of every
+    /// module's door here: `RegionLoaded` 89–98 returns before the module
+    /// registers when `Initialise` 75–78 found the `[Sounds] Module` key set
+    /// to another assembly's name, so scripts hold a null `ISoundModule` and
+    /// answer its null checks, and the `OnNewClient` subscription never runs,
+    /// so a viewer's `SoundTrigger` reaches nobody. A disabled module is not a
+    /// quieter one: every door behind it does nothing, while `MaxDistance`
+    /// still installs — the pin reads both keys before the gate runs, and the
     /// fixture's `other_module` shape records the pair (docs/found/Q610.md
-    /// F2). (Q613)
+    /// F2). The one door that carries no gate is [`Scene::adjust_sound_gain`]:
+    /// at the pin `llAdjustSoundVolume` reaches the part's `AdjustSoundGain`
+    /// without the module (`LSL_Api.cs` 7379–7383, against `llLoopSound`'s
+    /// `m_SoundModule is null` return at 3055–3056), so the gain change sends
+    /// behind a closed gate too. (Q613)
     fn sound_gate_open(&self) -> bool {
         self.sound_enabled
     }
@@ -11693,10 +11697,17 @@ impl Scene {
     /// The method writes no field on the part: `SoundGain` stays at whatever
     /// `LoopSound` or a restore left there, and only the packet carries the new
     /// volume.
+    ///
+    /// This door carries **no** `[Sounds] Module` gate, and the pin's order is
+    /// why: `llAdjustSoundVolume` (`LSL_Api.cs` 7379–7383) calls
+    /// `m_host.AdjustSoundGain(volume)` directly, with no `m_SoundModule is
+    /// null` check the way `llLoopSound` opens with one (3052–3056), and every
+    /// caller at the pin — `LSL_Api` 7381 and 7388, `OSSL_Api` 5106, the
+    /// Phlox engine's 9842, 12883 and 21430 — reaches the part method the same
+    /// way. `AdjustSoundGain` itself (`SceneObjectPart.cs` 2209–2220) names no
+    /// module, so a disabled `[Sounds] Module` silences the module's doors and
+    /// leaves this one sending. (Q613)
     fn adjust_sound_gain(&self, request: &crate::sound::GainChange) {
-        if !self.sound_gate_open() {
-            return;
-        }
         let crate::sound::GainChange { object_id, volume } = *request;
         // The pin's method holds the part its caller resolved, so there is no
         // lookup here to fail; the frame's door resolves the id and an unknown
@@ -73210,12 +73221,15 @@ mod tests {
 
     /// The `[Sounds] Module` gate at the frame's side (Q613): `sound_enabled`
     /// false — the region's answer to the fixture's `other_module` shape — and
-    /// every sound door does nothing: no packet, no update and no write.
-    /// `MaxDistance` still installs (the pin reads both keys before the gate
-    /// runs, and `RegionLoaded` 89–98's unregistered module), so the open-gate
-    /// control proves the doors were silenced and not disarmed.
+    /// every module's door does nothing: no packet, no update and no write.
+    /// The gain change is the pin's one exception and rides past: `llAdjustSoundVolume`
+    /// (`LSL_Api.cs` 7379–7383) calls the part's `AdjustSoundGain` with no
+    /// `m_SoundModule is null` check, so its packet is the closed gate's only
+    /// delivery. `MaxDistance` still installs (the pin reads both keys before
+    /// the gate runs, and `RegionLoaded` 89–98's unregistered module), so the
+    /// open-gate control proves the doors were silenced and not disarmed.
     #[test]
-    fn a_closed_sound_gate_silences_every_door() {
+    fn a_closed_sound_gate_silences_the_module_doors_but_not_the_gain_change() {
         let (frame, prim, _owner) = sound_frame(42.5, 0x102_0000_0013u64, true, 0.0);
         frame
             .set_sound(42.5, 0x102_0000_0013u64, false)
@@ -73229,7 +73243,8 @@ mod tests {
 
         // Every door, once each: both trigger doors, the loop, both attached
         // and triggered `SendSound` branches, the gain change, the preload,
-        // the stop and the queue write.
+        // the stop and the queue write — the seven module doors behind the
+        // gate and the gain change the pin leaves ungated.
         frame
             .trigger_sound(crate::sound::TriggerSound {
                 sound_id: Uuid::from_u128(0x520),
@@ -73295,17 +73310,31 @@ mod tests {
         frame.set_sound_queueing(prim, false).unwrap();
         wait_frames(&frame, 4);
 
-        assert_eq!(
-            sound_packet_count(&feed),
-            0,
-            "every door sent nothing (the arrival's own packets are not sounds)"
-        );
+        // One drain folds all four sound kinds: the module doors sent nothing
+        // (the arrival's own packets are not sounds), and the pin's one
+        // ungated door delivered its gain change — 2218's packet, the part's
+        // uuid and the clamped volume.
+        let mut gains = Vec::new();
+        let mut silenced = 0;
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::AttachedSoundGainChange(change) => gains.push(change),
+                AvatarPacket::TriggeredSound(_)
+                | AvatarPacket::AttachedSound(_)
+                | AvatarPacket::PreloadSound(_) => silenced += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(silenced, 0, "every module door sent nothing");
+        assert_eq!(gains.len(), 1, "the gain change rides past the gate");
+        assert_eq!(gains[0].object_id, prim, "2218: the part's own uuid");
+        assert_eq!(gains[0].gain, 0.5, "2211–2214: 0.5 clamps to 0.5");
         feed.begin_update_pass();
         let mut updates = 0;
         while feed.take_update().is_some() {
             updates += 1;
         }
-        assert_eq!(updates, 0, "every door scheduled nothing");
+        assert_eq!(updates, 0, "no door scheduled anything");
         // And no write: the queue flag the frame started set is still set —
         // the door's `false` did not land — and the radius was not written
         // back.

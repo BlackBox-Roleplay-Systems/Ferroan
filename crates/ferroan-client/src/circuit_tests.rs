@@ -12267,8 +12267,10 @@ fn a_recorded_attached_sound_payload_decodes_to_its_fields() {
 /// sender's 192 over the raw body; the `zero-ids` case's 47-zero run encodes
 /// to two bytes, the coding clearly helps and stays, and the decode back
 /// proves the block survives it. `fixtures/oracle/packet/PreloadSound.bin` —
-/// the pin's real send path on a payload whose three leading zeros each cost
-/// more coded than raw — is the cleared side: flag 64 and the raw body.
+/// the generated capture of the pinned libopenmetaverse template, whose
+/// generator applies the same not-longer rule on a payload whose three
+/// leading zeros each cost more coded than raw — is the cleared side: flag 64
+/// and the raw body.
 #[tokio::test]
 async fn the_preload_datagram_leaves_through_the_pins_zerocode_rule() {
     use ferroan_protocol::msgs::PreloadSound;
@@ -12380,9 +12382,11 @@ async fn the_preload_datagram_leaves_through_the_pins_zerocode_rule() {
     assert_eq!(seen, 2, "every recorded case was read");
 }
 
-/// `fixtures/oracle/packet/PreloadSound.bin` — the pin's real send path,
-/// `LLUDPServer.SendPacketData`'s zerocode rule included — replayed through
-/// the circuit: the capture parses, decodes to one block, the ids it carries
+/// `fixtures/oracle/packet/PreloadSound.bin` — the capture `cargo xtask
+/// oracle generate` writes from the pinned libopenmetaverse template, the
+/// template's zerocoded request under the same not-longer rule
+/// `LLUDPServer.SendPacketData` 774–792 states — replayed through the
+/// circuit: the capture parses, decodes to one block, the ids it carries
 /// rebuild the same packet, and the datagram leaves with the capture's flag
 /// byte and body, the four sequence bytes the circuit assigns excepted.
 #[tokio::test]
@@ -12394,7 +12398,10 @@ async fn the_preload_capture_round_trips_through_the_circuit() {
     let pinned = std::fs::read(&path).expect("the capture");
     let packet = parse_packet(&pinned).expect("the capture parses");
     assert_eq!(packet.id, PreloadSound::ID, "the capture is a preload");
-    assert_eq!(pinned[0], 64, "the send path cleared the zerocode bit");
+    assert_eq!(
+        pinned[0], 64,
+        "the capture carries the cleared zerocode bit"
+    );
     let decoded = packet
         .decode::<PreloadSound>()
         .expect("the capture decodes");
