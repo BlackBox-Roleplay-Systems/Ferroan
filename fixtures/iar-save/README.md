@@ -16,7 +16,7 @@ What the thirty-two cover:
 | `single-item` | a path that resolves to an item writes one member and no folder at all, and the `Found item` line names the path |
 | `star-contents` | a trailing `*` saves the folder's contents and not the folder, so no `Loot/` directory member appears |
 | `root-slash` | `/` saves the root's contents and not the root folder, the intuitive reading the comment at `InventoryArchiveWriteRequest.cs` 393–395 gives |
-| `escaped-names` | a folder named `A/B & C` and an item named `Sword & Shield`: the member names carry `&#47;` and `&amp;`, the item body escapes `&`, and the warning line quotes the escaped folder path with no `__` in it to cut at, so the whole path is what it names |
+| `escaped-names` | a folder named `A/B & C` and an item named `Sword & Shield`: the member names carry `&#47;` and `&amp;`, the item body escapes `&`, and the warning line quotes the cut path: `SaveInvFolder` 298 extends the path with the folder's own member name before it hands the items at 314 that path, so the line names the escaped folder and nothing after the `__` |
 | `same-name-folders` | two folders named `Loot` under one parent and a third nested in the second, which is what the id suffix on the member name is for |
 | `deep-tree` | four levels, so the walk's path per level is recorded past one |
 | `empty-inventory` | a root with no children writes the control file and nothing else, and the gatherer's summary reads `0 possible assets` with no second line and no closing line either, because an empty gather returns before the fetch loop |
