@@ -104,6 +104,17 @@ const MAX_CANVAS_SAMPLES: u64 = 4096 * 4096;
 const RESULTS: &str = "results.tsv";
 const SUMMARY: &str = "summary.txt";
 
+// The oracle's canvas bound is hand-written parsing of a header it reads before
+// a decoder allocates, and a bound nothing exercises is a bound nobody has seen
+// refuse. These are the committed cases it is witnessed with: the oracle's
+// `refusals` step runs them through the same `RequireDeclaredCanvas` the decode
+// path calls, and both modes require its report to match `expected.txt` byte for
+// byte, so a probe that stopped refusing, one that started refusing everything,
+// and one that refused a case for the wrong reason each fail the run.
+const PROBE_CASES: &str = "probe-cases";
+const PROBE_EXPECTED: &str = "expected.txt";
+const PROBE_REPORT: &str = "refusals.txt";
+
 /// Append one formatted line to a recording. `write!` onto a `String` cannot
 /// fail, and this keeps every call site from carrying a conversion its error
 /// type does not have.
@@ -153,9 +164,17 @@ fn inner(writing: bool) -> Result<(), String> {
     }
     let project = root.join(PROJECT);
 
-    // One build, then the two oracle steps: the presets it encodes and decodes,
-    // and the cold decode of the pin's own stock textures.
+    // One build, then the three oracle steps: the canvas bound's own witness over
+    // the committed cases, the presets it encodes and decodes, and the cold
+    // decode of the pin's own stock textures.
     dotnet(&root, &project, &artifacts, "build", &[])?;
+
+    // The bound's witness comes first, ahead of the measurement it guards: a
+    // probe that stopped refusing an over-ceiling declaration would let the run
+    // allocate what the ceiling exists to stop, and this is where that is caught
+    // rather than at the point some stream happens to declare a large canvas.
+    let cases = probe_refusals(&root, &project, &artifacts, &work)?;
+    println!("sculpt-j2k: the canvas probe answered {cases} committed cases as recorded");
     dotnet(
         &root,
         &project,
@@ -343,6 +362,68 @@ fn dotnet(
         return Err(format!("dotnet {action} {shown} exited with {status}"));
     }
     Ok(())
+}
+
+/// Run the oracle's canvas probe over the committed cases and require its report
+/// to match the expectation committed beside them, returning how many cases the
+/// report holds.
+///
+/// The cases are inputs and not recordings: they exist so the bound they
+/// exercise has a witness in the tree, and the recording is [`PROBE_EXPECTED`],
+/// which the report is held to. Only a `.j2k` or a `.jp2` file is a case, so the
+/// expectation sitting beside them is not read as one.
+fn probe_refusals(
+    root: &Path,
+    project: &Path,
+    artifacts: &Path,
+    work: &Path,
+) -> Result<usize, String> {
+    let dir = root.join("fixtures").join(FIXTURES).join(PROBE_CASES);
+    let entries =
+        fs::read_dir(&dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+    let mut cases: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let path = entry
+            .map_err(|error| format!("could not list {}: {error}", dir.display()))?
+            .path();
+        if path
+            .extension()
+            .is_some_and(|ext| ext == "j2k" || ext == "jp2")
+        {
+            cases.push(path);
+        }
+    }
+    // The oracle reports in the order it is given, so both sides agree on it.
+    cases.sort();
+    if cases.is_empty() {
+        return Err(format!(
+            "{} holds no case, so the canvas bound has no witness",
+            dir.display()
+        ));
+    }
+
+    let report_dir = work.join("probe");
+    fs::create_dir_all(&report_dir)
+        .map_err(|error| format!("could not create {}: {error}", report_dir.display()))?;
+    let mut args = vec!["refusals".to_owned(), report_dir.display().to_string()];
+    for path in &cases {
+        args.push(path.display().to_string());
+    }
+    dotnet(root, project, artifacts, "run", &args)?;
+
+    let fresh = fs::read_to_string(report_dir.join(PROBE_REPORT))
+        .map_err(|error| format!("could not read {PROBE_REPORT}: {error}"))?;
+    let expected_path = dir.join(PROBE_EXPECTED);
+    let expected = fs::read_to_string(&expected_path)
+        .map_err(|error| format!("could not read {}: {error}", expected_path.display()))?;
+    if fresh != expected {
+        return Err(format!(
+            "the canvas probe's report differs from {}: {}",
+            expected_path.display(),
+            first_difference(&expected, &fresh)
+        ));
+    }
+    Ok(cases.len())
 }
 
 /// The pin's stock texture directory: sorted, bounded, and every file's length
@@ -1299,5 +1380,96 @@ mod tests {
         assert_eq!(same.negative, 0);
         assert_eq!(same.positive, 0);
         assert_eq!(same.negative + same.positive, same.diffs);
+    }
+
+    /// One synthetic stock row, carrying the counts the summary's totals sum.
+    fn summary_row(name: &str, diffs: usize, negative: usize, positive: usize) -> Row {
+        Row {
+            set: "stock",
+            name: name.to_owned(),
+            bytes: 16,
+            sha256: String::new(),
+            lossless: false,
+            width: 2,
+            height: 2,
+            components: 3,
+            samples: 100,
+            strict: "ok".to_owned(),
+            parse_warnings: "none".to_owned(),
+            decode_warnings: "none".to_owned(),
+            reach_complete: true,
+            cs_plane_sha256: String::new(),
+            pj_plane_sha256: String::new(),
+            all_match: diffs == 0,
+            diffs,
+            max_abs_delta: i64::from(diffs != 0),
+            negative,
+            positive,
+            histogram: if diffs == 0 {
+                "-".to_owned()
+            } else {
+                format!("-{negative}x{negative} +{positive}x{positive}")
+            },
+            first_diff: "-".to_owned(),
+            verdict: pixel_verdict(diffs).to_owned(),
+        }
+    }
+
+    /// The headline recording's own lines, on synthetic rows: the signed totals
+    /// are the sums of the numbers `measure` carried out and not of a re-read of
+    /// the histogram strings, and the verdict says `blocked` while any stream
+    /// diverges and `exact` only when none does. The fixture witnesses both at
+    /// the real measurement, but `verify` needs the .NET SDK and the pin and is
+    /// not part of `cargo xtask check`, so without this a flipped verdict, or a
+    /// total summed from a field that is not the counts, would leave every gate
+    /// green and the recording would say `verdict pass` to a row that blocks.
+    #[test]
+    fn the_summary_totals_and_verdict_come_from_the_rows() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-sculpt-j2k-summary");
+        let project = dir.path().join(PROJECT);
+        std::fs::create_dir_all(project.parent().unwrap())
+            .expect("the test's own temporary directory");
+        std::fs::write(
+            &project,
+            "<Project Include=\"CoreJ2K.Skia\" Version=\"2.4.2.112\" />\n\
+             <Project Include=\"SkiaSharp\" Version=\"4.157.0\" />\n",
+        )
+        .expect("the test's own temporary directory");
+
+        // One stream that matches and one that diverges on three samples, two
+        // below CoreJ2K and one above.
+        let rows = vec![
+            summary_row("matches", 0, 0, 0),
+            summary_row("diverges", 3, 2, 1),
+        ];
+        let summary = summary_text("test-revision", dir.path(), "", "PATTERN", &rows)
+            .expect("the summary builds from synthetic rows");
+        assert!(
+            summary.contains(
+                "totals over the 0 presets and 2 stock files, 3 of 200 RGB samples differ, \
+                 maximum 1, 2 at -1 and 1 at +1\n"
+            ),
+            "the totals are not the sums of the rows' counts:\n{summary}"
+        );
+        assert!(summary.contains("divergent_streams 1 of 2\n"), "{summary}");
+        assert!(summary.contains("verdict blocked\n"), "{summary}");
+        assert!(
+            !summary.contains("verdict pass"),
+            "the recording still grades a pass:\n{summary}"
+        );
+
+        // Two matching streams are the only thing that earns `exact`.
+        let exact = vec![summary_row("one", 0, 0, 0), summary_row("two", 0, 0, 0)];
+        let summary = summary_text("test-revision", dir.path(), "", "PATTERN", &exact)
+            .expect("the summary builds from synthetic rows");
+        assert!(
+            summary.contains(
+                "totals over the 0 presets and 2 stock files, 0 of 200 RGB samples differ, \
+                 maximum 0, 0 at -1 and 0 at +1\n"
+            ),
+            "{summary}"
+        );
+        assert!(summary.contains("divergent_streams 0 of 2\n"), "{summary}");
+        assert!(summary.contains("verdict exact\n"), "{summary}");
     }
 }
