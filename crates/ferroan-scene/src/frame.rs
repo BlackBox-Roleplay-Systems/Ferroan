@@ -1469,6 +1469,34 @@ pub(crate) enum Request {
         pose: Presence,
         reply: oneshot::Sender<Option<Presence>>,
     },
+    /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400): the
+    /// root-presence count `XmlRpcGetAgentCount` reports.
+    AdminAgentCount {
+        reply: oneshot::Sender<i32>,
+    },
+    /// `XmlRpcAlertUserMethod`'s lookup and send (Q691,
+    /// `RemoteAdminPlugin.cs` 401–432): the answer is whether the root-presence
+    /// lookup found the agent, the packet itself being the pin's
+    /// `SendAlertMessage` to that presence's client.
+    AdminAlertUser {
+        agent: Uuid,
+        message: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// `DialogModule.SendGeneralAlert`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
+    /// presence's client. The answer counts the presences walked.
+    AdminBroadcast {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 458–481): the `AgentAlertMessage` to every root
+    /// presence's client. The answer counts the presences walked.
+    AdminDialog {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
     /// Rewind the region-start stamp so the autoreturn sweep sees a region
     /// that started `seconds` ago (Q707). Test-only: a box the region
     /// admitted at startup carries no `Rezzed` entry, and the sweep measures
@@ -4416,6 +4444,59 @@ impl TerrainFrame {
     ) -> Result<Pending<Result<(), ServerTeleportRefusal>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ServerTeleport { agent, spec, reply })?;
+        Ok(answer)
+    }
+
+    /// `XmlRpcAlertUserMethod`'s lookup and send (Q691,
+    /// `RemoteAdminPlugin.cs` 401–432), the request-shaped form of the region's
+    /// admin door. The answer is whether the root-presence lookup found the
+    /// agent — the pin's `success` true/false — and the `AlertMessage` the pin
+    /// sends to that presence's client goes to the presence's viewer feed. A
+    /// stopped frame refuses the question.
+    pub fn admin_alert_user(
+        &self,
+        agent: Uuid,
+        message: String,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminAlertUser {
+            agent,
+            message,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `DialogModule.SendGeneralAlert`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 434–456): the `AlertMessage` to every root
+    /// presence's viewer feed. The answer counts the presences walked; the
+    /// pin's reply does not carry a count, the frame's own tests read this
+    /// one, and the region's body drops it as the pin drops any count —
+    /// nothing logs it. A stopped frame refuses the question.
+    pub fn admin_broadcast(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminBroadcast { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk (Q691,
+    /// `RemoteAdminPlugin.cs` 458–481): the `AgentAlertMessage` to every root
+    /// presence's viewer feed. The answer counts the presences walked, as
+    /// [`Self::admin_broadcast`]'s does. A stopped frame refuses the question.
+    pub fn admin_dialog(&self, message: String) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminDialog { message, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
+    /// count `XmlRpcGetAgentCount` reports: the root-presence count
+    /// [`Scene::root_agent_count`] reads, which is
+    /// `SceneGraph.m_numRootAgents`'s counterpart. A stopped frame refuses the
+    /// question.
+    pub fn admin_agent_count(&self) -> Result<Pending<i32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AdminAgentCount { reply })?;
         Ok(answer)
     }
 
@@ -7852,6 +7933,26 @@ impl TerrainFrame {
         }
         Ok(())
     }
+
+    /// Stops the frame's worker without dropping the frame: the run loop
+    /// answers this request by returning, every later request is refused
+    /// with [`TerrainError::Stopped`], and requests already queued when it
+    /// arrives are dropped without an answer, whose waits answer that error
+    /// too. The frame does not restart, and a second call is harmless.
+    ///
+    /// Production shuts a frame down by dropping it — [`Drop`] sends this
+    /// request and then joins the thread, which finds it finished — and a
+    /// region process holds its frame for the life of the listener that
+    /// reads it, so no production state stops a frame under a caller. The
+    /// method exists for the tests that drive a stopped frame's refusal
+    /// arms: the region's admin bodies answer "the region's scene is not
+    /// running" through the pin's catch shape when a door refuses (Q691's
+    /// review round), and no reachable production state answers that throw.
+    /// [`Self::start_without_map`] is the constructor the same tests build
+    /// the frames with.
+    pub fn stop(&self) {
+        let _ = self.tx.send(Request::Stop);
+    }
 }
 
 impl Drop for TerrainFrame {
@@ -8245,6 +8346,22 @@ fn answer(
             } else {
                 let _ = reply.send(None);
             }
+        }
+        Request::AdminAgentCount { reply } => {
+            let _ = reply.send(scene.root_agent_count());
+        }
+        Request::AdminAlertUser {
+            agent,
+            message,
+            reply,
+        } => {
+            let _ = reply.send(scene.admin_alert_user(agent, &message));
+        }
+        Request::AdminBroadcast { message, reply } => {
+            let _ = reply.send(scene.admin_broadcast(&message));
+        }
+        Request::AdminDialog { message, reply } => {
+            let _ = reply.send(scene.admin_dialog(&message));
         }
         #[cfg(test)]
         Request::AgeRegionStart { seconds, reply } => {
@@ -15071,6 +15188,98 @@ impl Scene {
             sent = sent.saturating_add(1);
         }
         sent
+    }
+
+    /// `XmlRpcAlertUserMethod`'s send (`RemoteAdminPlugin.cs` 401–432, Q691):
+    /// the `SendAlertMessage` (`LLClientView.cs` 3186–3192) one root presence's
+    /// controlling client gets, answered with whether the lookup found the
+    /// presence at all.
+    ///
+    /// The lookup is `SceneManager.TryGetRootScenePresence`
+    /// (`SceneManager.cs` 469–481), which reaches
+    /// `SceneGraph.TryGetSceneRootPresence` (`SceneGraph.cs` 1091–1102): the
+    /// presence map's hit and the `!IsChildAgent` flag. The pin walks every
+    /// scene the manager holds; a Ferroan region process hosts one, so the walk
+    /// is this map and the flag is the frame's root test — the same
+    /// [`Self::is_root`] reads, the one [`Self::root_agent_count`] counts with.
+    /// The pin's `IsDeleted` skip has no counterpart here: a departed presence
+    /// leaves the map with its circuit, so the map is the pin's live list.
+    ///
+    /// The send is the packet the region's viewer glue encodes as the
+    /// `AlertMessage` (134) the pin's `SendAlertMessage` writes: the text as
+    /// `Util.StringToBytes256` cuts it, and an empty `AlertInfo`. An NPC root
+    /// answers found like the pin does — its `NPCAvatar.SendAlertMessage`
+    /// (`NPCAvatar.cs` 920–922) is empty — and [`Self::send`] drops the packet
+    /// when the presence holds no viewer feed, which is the NPC's state here.
+    /// A viewer whose circuit has gone drops it the same way, as the pin's
+    /// `OutPacket` to a closed client does.
+    fn admin_alert_user(&self, agent: Uuid, message: &str) -> bool {
+        if !self.is_root(&agent) {
+            return false;
+        }
+        self.send(&agent, AvatarPacket::Alert(message.to_owned()));
+        true
+    }
+
+    /// `DialogModule.SendGeneralAlert`'s walk (`DialogModule.cs` 112–118), which
+    /// `XmlRpcAlertMethod` (`RemoteAdminPlugin.cs` 434–456) runs through
+    /// `SceneManager.ForEachScene`: the `AlertMessage` to every root presence's
+    /// controlling client.
+    ///
+    /// The walk is `Scene.ForEachRootClient` (`Scene.cs` 5944–5950) into
+    /// `SceneGraph.ForEachRootScenePresence` (`SceneGraph.cs` 1449–1466): every
+    /// presence that is not a child and not deleted, exceptions inside the
+    /// action logged and the walk continuing. The pin's per-presence catch has
+    /// no Ferroan counterpart — [`Self::send`] cannot throw, and a packet to a
+    /// viewer that is gone is dropped, which is the pin's `OutPacket` to a
+    /// closed client. An NPC root is walked like the pin walks it
+    /// (`Scene.cs` 5784–5789's own comment: avatars may be an NPC), and its
+    /// `NPCAvatar.SendAlertMessage` is empty where [`Self::send`] has no feed to
+    /// write to.
+    ///
+    /// The answer counts the presences the walk reached, which is not the pin's
+    /// reply — 444–445 answer `success` true before the walk runs and never
+    /// count — and the frame's own tests read it; the region's body drops it,
+    /// as the pin's reply drops any count, and nothing logs it.
+    fn admin_broadcast(&self, message: &str) -> usize {
+        let mut walked = 0_usize;
+        for (agent, avatar) in &self.presences {
+            if avatar.body.is_child() {
+                continue;
+            }
+            self.send(agent, AvatarPacket::Alert(message.to_owned()));
+            walked = walked.saturating_add(1);
+        }
+        walked
+    }
+
+    /// `DialogModule.SendNotificationToUsersInRegion`'s walk
+    /// (`DialogModule.cs` 189–195), which `XmlRpcDialogMethod`
+    /// (`RemoteAdminPlugin.cs` 458–481) runs through
+    /// `SceneManager.ForEachScene`: the `SendAgentAlertMessage`
+    /// (`LLClientView.cs` 3232–3244) to every root presence's controlling
+    /// client, non-modal.
+    ///
+    /// The walk is [`Self::admin_broadcast`]'s, and so are its notes: the two
+    /// methods differ only in the client call, the notification carrying the
+    /// method's own "/" rule and the receiving viewer's agent id, which the
+    /// region's viewer glue stamps when it encodes the `AgentAlertMessage`
+    /// (135). The `fromAvatarID` and `fromAvatarName` the method is handed are
+    /// not read by the pinned body — the packet carries neither — so the walk
+    /// takes the message alone.
+    ///
+    /// The answer counts the presences the walk reached, as
+    /// [`Self::admin_broadcast`]'s does.
+    fn admin_dialog(&self, message: &str) -> usize {
+        let mut walked = 0_usize;
+        for (agent, avatar) in &self.presences {
+            if avatar.body.is_child() {
+                continue;
+            }
+            self.send(agent, AvatarPacket::AgentAlert(message.to_owned()));
+            walked = walked.saturating_add(1);
+        }
+        walked
     }
 
     /// `SaveAppearance`'s hand-off: one job carrying the look's current visual
@@ -37342,6 +37551,278 @@ mod tests {
             None,
         ));
         arrive.blocking_wait().unwrap();
+    }
+
+    // ── The Q691 remote-admin doors ───────────────────────────────────────
+    //
+    // The three message methods and the count (`RemoteAdminPlugin.cs` 401,
+    // 434, 458, 2377 at Pin10 `7dbaf74dd6`) read the presences the same way
+    // the pin reads them: `TryGetRootScenePresence` for the one,
+    // `ForEachRootScenePresence` for the walks and `GetRootAgentCount` for the
+    // number. The delivery itself is the pin's client call — `SendAlertMessage`
+    // and `SendAgentAlertMessage` — which here is the `AvatarPacket` the
+    // region's viewer glue encodes, so these tests read the feeds and the
+    // wire-level rules stay the ferroan-client builders' and captures'.
+
+    /// Seat a child presence through the door the view-child path uses, so the
+    /// flag and the missing actor are the seated state and not a reflection.
+    fn seat_child(answer_scene: &mut Scene, agent: Uuid, owner: Uuid) {
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent,
+                pose: pose_at([130.0, 130.0, 25.0]),
+                owner,
+                reply,
+            },
+            answer_scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        stored.blocking_wait().unwrap();
+    }
+
+    /// Q691: `admin_broadcast` is `DialogModule.SendGeneralAlert`'s walk
+    /// (`DialogModule.cs` 112–118): the `AlertMessage` to every root
+    /// presence's client, the child's skipped (`SceneGraph.cs` 1449–1466), and
+    /// the answer counting the presences walked.
+    #[test]
+    fn admin_broadcast_reaches_the_roots_and_misses_the_child() {
+        let mut scene = bare_scene();
+        let root_a = Uuid::from_u128(6911);
+        let root_b = Uuid::from_u128(6912);
+        let child = Uuid::from_u128(6913);
+        seat_viewer_root(&mut scene, root_a, [128.0, 128.0, 25.0]);
+        seat_viewer_root(&mut scene, root_b, [130.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root_a);
+        let feed_a = open_stored_viewer(&mut scene, root_a);
+        let feed_b = open_stored_viewer(&mut scene, root_b);
+        let feed_child = open_stored_viewer(&mut scene, child);
+
+        let walked = scene.admin_broadcast("the region word");
+        assert_eq!(walked, 2, "the two roots are walked, the child is not");
+        assert_eq!(alert_texts(&feed_a), vec!["the region word".to_owned()]);
+        assert_eq!(alert_texts(&feed_b), vec!["the region word".to_owned()]);
+        assert!(
+            feed_child.take_avatar_packets(usize::MAX).is_empty(),
+            "the child's feed carries nothing at all"
+        );
+    }
+
+    /// Q691: `admin_dialog` is `SendNotificationToUsersInRegion`'s walk
+    /// (`DialogModule.cs` 189–195): the same recipients and the same count,
+    /// carrying the `AgentAlert` the glue encodes as the non-modal
+    /// `AgentAlertMessage` (135).
+    #[test]
+    fn admin_dialog_reaches_the_roots_and_misses_the_child() {
+        let mut scene = bare_scene();
+        let root_a = Uuid::from_u128(6921);
+        let root_b = Uuid::from_u128(6922);
+        let child = Uuid::from_u128(6923);
+        seat_viewer_root(&mut scene, root_a, [128.0, 128.0, 25.0]);
+        seat_viewer_root(&mut scene, root_b, [130.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root_a);
+        let feed_a = open_stored_viewer(&mut scene, root_a);
+        let feed_b = open_stored_viewer(&mut scene, root_b);
+        let feed_child = open_stored_viewer(&mut scene, child);
+
+        let walked = scene.admin_dialog("a notification");
+        assert_eq!(walked, 2);
+        assert_eq!(
+            agent_alert_texts(&feed_a),
+            vec!["a notification".to_owned()]
+        );
+        assert_eq!(
+            agent_alert_texts(&feed_b),
+            vec!["a notification".to_owned()]
+        );
+        assert!(feed_child.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q691: `admin_alert_user` is `XmlRpcAlertUserMethod`'s lookup
+    /// (`RemoteAdminPlugin.cs` 422, `SceneGraph.cs` 1091–1102): the answer is
+    /// the root-presence lookup's, and the packet goes to that presence's
+    /// client only. A child, a stranger and a departed presence all answer
+    /// false with nothing sent — the pin's "User not found or not online".
+    #[test]
+    fn admin_alert_user_answers_the_root_lookup_and_sends_to_that_viewer() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(6931);
+        let child = Uuid::from_u128(6932);
+        let stranger = Uuid::from_u128(6933);
+        seat_viewer_root(&mut scene, root, [128.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root);
+        let feed = open_stored_viewer(&mut scene, root);
+        let child_feed = open_stored_viewer(&mut scene, child);
+
+        assert!(scene.admin_alert_user(root, "for you"));
+
+        assert!(
+            !scene.admin_alert_user(child, "never lands"),
+            "a child presence is not found"
+        );
+        assert!(
+            !scene.admin_alert_user(stranger, "nobody"),
+            "an unknown agent is not found"
+        );
+        assert!(child_feed.take_avatar_packets(usize::MAX).is_empty());
+        // Drained once, after all three calls: a miss that wrote a packet
+        // would show here, and the feed carries the found root's alone.
+        assert_eq!(
+            alert_texts(&feed),
+            vec!["for you".to_owned()],
+            "the two misses wrote nothing to the root's feed either"
+        );
+    }
+
+    /// Q691: `GetRootAgentCount` (`Scene.cs` 5703–5705) counts the root
+    /// presences, NPCs among them (`RecalculateStats`, `SceneGraph.cs`
+    /// 831–853) and children out. An NPC root holds no viewer, so its walked
+    /// send is the pin's empty `NPCAvatar.SendAlertMessage`
+    /// (`NPCAvatar.cs` 920–922): counted, never written.
+    #[test]
+    fn admin_count_and_walks_include_the_npc_and_miss_the_child() {
+        let mut scene = bare_scene();
+        let root = Uuid::from_u128(6941);
+        let child = Uuid::from_u128(6942);
+        let npc = Uuid::from_u128(6943);
+        seat_viewer_root(&mut scene, root, [128.0, 128.0, 25.0]);
+        seat_child(&mut scene, child, root);
+        // The whole create (Q628), not `AddNpc`'s partial seat: the pin's
+        // `CreateNPC` runs `CompleteMovement`, and a root NPC is counted in
+        // `m_numRootAgents` like any other root (`SceneGraph.cs` 831–853).
+        let (reply, seated) = pending();
+        assert!(answer(
+            Request::CreateNpc {
+                input: npc_input(Some(npc), "Probe", "Npc", [130.0, 130.0, 25.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        assert_eq!(
+            seated.blocking_wait().unwrap(),
+            Some(npc),
+            "the module is enabled in the bare scene"
+        );
+        let feed = open_stored_viewer(&mut scene, root);
+        let child_feed = open_stored_viewer(&mut scene, child);
+
+        assert_eq!(scene.root_agent_count(), 2, "the root and the NPC");
+        assert_eq!(
+            scene.admin_broadcast("to the roots"),
+            2,
+            "the NPC is walked; its send finds no feed"
+        );
+        // Found like the pin finds it — the NPC presence answers the lookup —
+        // and its send writes nowhere, `NPCAvatar.SendAlertMessage` being
+        // empty. Drained once after both calls, so a packet written to the
+        // root's feed by either would show.
+        assert!(scene.admin_alert_user(npc, "an NPC's alert"));
+        assert_eq!(alert_texts(&feed), vec!["to the roots".to_owned()]);
+        assert!(child_feed.take_avatar_packets(usize::MAX).is_empty());
+    }
+
+    /// Q691 through the frame's own thread and the public doors: the region
+    /// reaches these four the way it reaches every other frame request, and
+    /// the answers come back over the wire the region's HTTP server carries.
+    #[tokio::test]
+    async fn the_admin_doors_answer_over_the_frame_thread() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let root = Uuid::from_u128(6951);
+        let child = Uuid::from_u128(6952);
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&root.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(root, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(root, pose_at([128.0, 128.0, 25.0]), [0.0; 3])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .seat_view_child(child, pose_at([130.0, 130.0, 25.0]), root)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // Drain the seating traffic first: the arrival's own packets are not
+        // the admin methods', and the order assertion below reads only what
+        // they wrote.
+        feed.take_avatar_packets(usize::MAX);
+
+        assert_eq!(
+            frame.admin_agent_count().unwrap().wait().await.unwrap(),
+            1,
+            "the root counts and the child does not"
+        );
+        assert!(
+            frame
+                .admin_alert_user(root, "one".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+        );
+        assert!(
+            !frame
+                .admin_alert_user(child, "none".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            frame
+                .admin_broadcast("two".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            frame
+                .admin_dialog("three".to_owned())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            1
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let texts: Vec<_> = packets
+            .iter()
+            .map(|packet| match packet {
+                AvatarPacket::Alert(text) => format!("alert:{text}"),
+                AvatarPacket::AgentAlert(text) => format!("agent:{text}"),
+                _ => "other".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "alert:one".to_owned(),
+                "alert:two".to_owned(),
+                "agent:three".to_owned()
+            ],
+            "the three sends arrive in the order the region made them"
+        );
     }
 
     /// Q628: `CreateNPC` with a caller-chosen agent id (`NPCModule.cs`
