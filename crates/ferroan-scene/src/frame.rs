@@ -54281,7 +54281,7 @@ mod tests {
     /// buyer and the box's owner afterwards. The box sits on the bought parcel
     /// and belongs to its previous owner, as the fixture's `p538-sell-buyer-present`
     /// seeds it.
-    async fn sale_box_owner(with_object_bit: bool) -> (Uuid, Uuid, Uuid) {
+    async fn sale_box_owner(with_object_bit: bool, buyer_arrives: bool) -> (Uuid, Uuid, Uuid) {
         let parcels = if with_object_bit {
             for_sale_with_object_bit(500).await
         } else {
@@ -54311,8 +54311,10 @@ mod tests {
         scene.objects.insert_runtime(part, update, flags, false);
 
         let buyer = Uuid::from_u128(71302);
-        let (_feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
-        arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+        if buyer_arrives {
+            let (_feed, _) = open_viewer_flags(&mut scene, buyer, true, 1 << 7);
+            arrive_in(&mut scene, buyer, [128.0, 128.0, 25.0]);
+        }
 
         apply(
             Inbound::ParcelBuy {
@@ -54353,8 +54355,8 @@ mod tests {
     /// they belong to is the money module's object-buy path's, moved verbatim.
     #[tokio::test]
     async fn the_sale_carries_the_previous_owner_box_to_the_buyer() {
-        let (previous, buyer, moved) = sale_box_owner(true).await;
-        let (_, _, kept) = sale_box_owner(false).await;
+        let (previous, buyer, moved) = sale_box_owner(true, true).await;
+        let (_, _, kept) = sale_box_owner(false, true).await;
         assert_eq!(
             moved, buyer,
             "1898 handed the box to the buyer, who is the parcel's new owner"
@@ -54437,6 +54439,56 @@ mod tests {
             let recorded = recorded_observed(case);
             assert_eq!(recorded_logs(&recorded), vec![want], "{case}");
         }
+    }
+
+    /// `SellLandObjects`' 1887-1891 return on the production wire, and the log
+    /// that names it: the same buy
+    /// `the_sale_carries_the_previous_owner_box_to_the_buyer` runs — the
+    /// `SellParcelObjects` bit set, the box on the parcel, its previous owner
+    /// out of the scene — with the buyer *not* arrived, so
+    /// `TryGetScenePresence(LandData.OwnerID, out sp)` finds nothing. That is
+    /// the control the move test cannot give on its own, because it only ever
+    /// runs the branch that moves: a dropped presence check reddens here on the
+    /// owner, and a dropped or reworded log reddens here on the line, which
+    /// comparing the fixture's recorded text to the constant cannot do, the
+    /// constant being still there either way.
+    ///
+    /// The other refusal, `NoBuySellModule` at 1880-1885, has no frame
+    /// counterpart to drive: `sell_parcel_objects` answers `buy_sell_module:
+    /// true` because Ferroan holds `BuyObject` in the frame rather than as a
+    /// registrable plugin, so the oracle records that branch and no frame test
+    /// can reach it.
+    #[tokio::test]
+    async fn the_sale_moves_nothing_and_logs_its_refusal_when_the_buyer_is_absent() {
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        // This thread's default, as `the_closed_give_queue_logs_the_drop_it_performs`
+        // installs it: a global install would be process-wide state shared with
+        // every other test in the binary, and the current-thread runtime polls
+        // the buy here, so the arm's own line reaches the capture.
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let (previous, buyer, kept) = sale_box_owner(true, false).await;
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert_ne!(
+            buyer, previous,
+            "the two owners differ, so keeping the previous one is not a tautology"
+        );
+        assert_eq!(
+            kept, previous,
+            "1887-1891: the buyer holds no presence, so nothing moves"
+        );
+        assert!(
+            out.contains(crate::parcels::buy::SELL_BUYER_ABSENT),
+            "the frame logs the pin's own refusal text; what it emitted was: {out}"
+        );
     }
 
     /// The production wiring Q659's row left open: the shipped money module is
