@@ -431,6 +431,13 @@ pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// a full queue still answers the query key and still leaves the script's
 /// second, and the event never comes.
 pub const REGION_LANDMARK_FETCH_JOBS: &str = "region.landmark-fetch-jobs";
+/// The landmark asset's bytes one fetched text may run to before the frame
+/// parses it (Q448). `asset.remote-body` (16 MiB) bounds the body before the
+/// region's worker reads it; this is the frame thread's own ceiling, because the
+/// pin runs its walk inside the queued body and Ferroan runs the walk and the
+/// lossy copy on the frame thread. A body past it is answered the empty text the
+/// pin's null-asset branch posts, and reports here.
+pub const REGION_LANDMARK_TEXT_BYTES: &str = "region.landmark-text-bytes";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";

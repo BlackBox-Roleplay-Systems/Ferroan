@@ -444,6 +444,22 @@ pub fn dotnet_single(value: f32) -> String {
 /// (`LSLSystemAPI.cs` 5912).
 pub const LANDMARK_JOBS: usize = 16;
 
+/// The most bytes one fetched landmark asset may run to before the frame walks
+/// it. The asset body is bounded before the region's worker reads it —
+/// `asset.remote-body`, 16 MiB, `crates/ferroan-region/src/remote_asset.rs`'s
+/// `read_limited` — and this is a bound on a different quantity: the work the
+/// **frame thread** takes on. The pin runs its walk inside the queued body
+/// (`LSLSystemAPI.cs` 5913-5950) on the process thread pool and caps nothing;
+/// Ferroan's frame thread does no I/O and answers every script (D39), so
+/// [`parse_landmark_text`] and the `String::from_utf8_lossy` copy before it run
+/// there. A body past the ceiling is not walked: `TerrainFrame::landmark_fetched`
+/// refuses it under `region.landmark-text-bytes` and posts the empty text, which
+/// is the answer the pin's null-asset branch posts (5917) and the one its `catch`
+/// posts for a token .NET's parser would have refused (5948), so the script's
+/// observables do not move under the refusal. The ceiling is 400 times the
+/// longest text a viewer writes — the pin's walk reads four lines.
+pub const LANDMARK_TEXT_BYTES: usize = 64 * 1024;
+
 /// One admitted `llRequestInventoryData` fetch. The job rides back with the
 /// answer, so the frame never re-resolves what the call resolved — the rule
 /// `NotecardJob`'s doc states and the notecard drive follows.

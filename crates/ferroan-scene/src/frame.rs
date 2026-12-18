@@ -79,10 +79,11 @@ use ferroan_diag::{
     Action, DYNAMIC_UPDATERS, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE,
     REGION_APPEARANCE_SAVES, REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS,
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_LANDMARK_FETCH_JOBS,
-    REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS, REGION_REMOTE_LOAD_JOBS,
-    REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    REGION_LANDMARK_TEXT_BYTES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
+    REGION_REMOTE_LOAD_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit,
+    refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -23539,9 +23540,11 @@ impl Scene {
     /// The landmark fetch's answer — the frame's half of the pin's queued
     /// thread-pool body (`LSLSystemAPI.cs` 5913-5950 at Pin10). A null asset
     /// posts the empty text (5916-5917), a position token .NET's parser would
-    /// have refused posts it too (5948, the `catch` around the walk), and a
-    /// readable one folds the landmark region's corner less this region's and
-    /// posts the position's spelling (5941-5946). All three ride
+    /// have refused posts it too (5948, the `catch` around the walk), a body
+    /// past [`crate::inventory_edits::LANDMARK_TEXT_BYTES`] posts it without
+    /// being walked and reports `region.landmark-text-bytes`, and a readable one
+    /// folds the landmark region's corner less this region's and posts the
+    /// position's spelling (5941-5946). All four ride
     /// `PostDataserverEvent` (19538-19546) into `PostDataserverToPrim`, the
     /// fan-out the notecard answers already run, so every script of the asker's
     /// prim hears the answer and the asker's own copy is the unmarked one.
@@ -23555,6 +23558,26 @@ impl Scene {
             // `World.AssetService.Get` answered null: the empty text, with no
             // throw and no shout.
             LandmarkFetch::Missing => String::new(),
+            // The frame thread's own ceiling on the fetched text
+            // (`region.landmark-text-bytes`). The pin walks the body inside its
+            // queued thread-pool body (5913-5950) and caps nothing; the walk and
+            // the lossy copy below run here, on the thread that does no I/O and
+            // answers every script (D39). The asset body is already bounded at
+            // `asset.remote-body` (16 MiB) before the region's worker reads it,
+            // so this bounds the work and not the memory. A body past the ceiling
+            // is not walked, and posts the empty text the null-asset branch posts.
+            LandmarkFetch::Data(data)
+                if data.len() > crate::inventory_edits::LANDMARK_TEXT_BYTES =>
+            {
+                refuse(
+                    REGION_LANDMARK_TEXT_BYTES,
+                    Kind::Hard,
+                    u64::try_from(crate::inventory_edits::LANDMARK_TEXT_BYTES).unwrap_or(u64::MAX),
+                    u64::try_from(data.len()).unwrap_or(u64::MAX),
+                    "landmark-text",
+                );
+                String::new()
+            }
             LandmarkFetch::Data(data) => {
                 // `Vector3(World.RegionInfo.WorldLocX, World.RegionInfo.WorldLocY, 0)`
                 // (5911), in world metres, which `sim_geo.world_loc` carries.
