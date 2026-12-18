@@ -1760,6 +1760,18 @@ pub(crate) enum Request {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
     },
+    /// One estate access delta's frame half (Q617): the alert the pin sends
+    /// at once and the `setaccess` manager list reply, queued on the
+    /// requesting viewer's feed in that order, and the parcel map's estate
+    /// row mirror carrying the changed list. The region decides — the gates,
+    /// the owner drop and the manager list are `StaffGate`'s
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and this
+    /// carries the decision to the viewer and the mirror.
+    EstateAccessDelta {
+        agent: Uuid,
+        send: crate::estate::EstateDeltaSend,
+        reply: oneshot::Sender<()>,
+    },
     /// What `estate show` (245-263) reads off the live `Scene.RegionInfo`: the
     /// region name, the two map-tile coordinates the four setters' filter
     /// compares against, and the estate settings' three printed fields.
@@ -5228,6 +5240,27 @@ impl TerrainFrame {
             invoice,
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// One estate access delta's frame half (Q617): the alert and the
+    /// `setaccess` manager list reply queued on the requesting viewer's
+    /// feed, in the pin's order, and the parcel map's estate row mirror
+    /// carrying the changed list. The region has already decided — the
+    /// gates, the owner drop and the manager list are the pin's
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and the
+    /// reply answers once the frame thread has queued both. The pin's
+    /// `remote_client.IsActive` skip (911–912) has no Ferroan arm: the
+    /// circuit posts while its viewer is seated, and [`TerrainFrame::send`]
+    /// drops a packet for a viewer that has gone, as the pin's
+    /// `OutPacket` to a closed client does nothing observable.
+    pub fn estate_access_delta(
+        &self,
+        agent: Uuid,
+        send: crate::estate::EstateDeltaSend,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateAccessDelta { agent, send, reply })?;
         Ok(answer)
     }
 
@@ -8885,6 +8918,32 @@ fn answer(
                 scene.permission_mode = mode;
             }
             let _ = reply.send(scene.permission_mode);
+        }
+        Request::EstateAccessDelta { agent, send, reply } => {
+            // The alert fires at once (`SendAlertMessage`, 1208, 1219), then
+            // the list reply the pin's idle flush sends (886–889): the same
+            // order on the viewer's feed. The mirror takes the changed list,
+            // so the parcel edits' `IsEstateManagerOrOwner` read sees the
+            // new manager; the pin's single live `EstateSettings` needs no
+            // mirror because every read goes through the one object.
+            if let Some(text) = send.alert {
+                scene.send(&agent, AvatarPacket::Alert(text));
+            }
+            if let Some(list) = send.managers {
+                if let Some(parcels) = &scene.parcels {
+                    parcels.set_managers(list.managers.clone());
+                }
+                for packet in crate::estate::estate_list_packets(
+                    agent,
+                    list.invoice,
+                    scene.region_info.estate.estate_id,
+                    crate::estate::ESTATE_CODE_MANAGERS,
+                    &list.managers,
+                ) {
+                    scene.send(&agent, AvatarPacket::EstateAccessList(Box::new(packet)));
+                }
+            }
+            let _ = reply.send(());
         }
         Request::EstateConsole { reply } => {
             // 248-249 read `Scene.RegionInfo` and its `EstateSettings`, and the
@@ -49173,6 +49232,10 @@ mod tests {
                 | AvatarPacket::PayPriceReply(_)
                 | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
+                // The estate list reply (Q617) falls on the manager's own
+                // delta request, never on an arrival, like the Q616a region
+                // info packet.
+                | AvatarPacket::EstateAccessList(_)
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
@@ -49655,6 +49718,150 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Q617's estate access delta through the frame thread: the alert goes
+    /// out at once, the `setaccess` list reply follows it on the same feed —
+    /// the pin's order, the alert at 1208/1219 and the reply the idle flush
+    /// sends at 886–889 — the packet carries the installed estate id and the
+    /// changed list, and the parcel map's mirror takes the list so a later
+    /// parcel edit's `IsEstateManagerOrOwner` read sees the new manager. The
+    /// refusal answers its alert and no list, and the silent drop answers
+    /// nothing at all.
+    #[test]
+    fn the_estate_access_delta_queues_the_alert_then_the_list_and_moves_the_mirror() {
+        let frame = TerrainFrame::start_region(
+            None,
+            Some(crate::parcels::test_parcel_cover(Uuid::from_u128(1), 0)),
+        )
+        .unwrap();
+        let agent = Uuid::from_u128(7);
+        let (_, feed, _) = attach(&frame, agent);
+        feed.take_avatar_packets(usize::MAX);
+        let model = crate::region_info::RegionInfoModel {
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let invoice = Uuid::from_u128(77);
+        let manager = Uuid::from_u128(2);
+        let added = Uuid::from_u128(10);
+        let send = crate::estate::EstateDeltaSend {
+            alert: Some("Estate Managers list is full".to_owned()),
+            managers: Some(crate::estate::EstateManagersReply {
+                invoice,
+                managers: vec![manager, added],
+            }),
+        };
+        frame
+            .estate_access_delta(agent, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let alerts: Vec<&str> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts, vec!["Estate Managers list is full"]);
+        let lists: Vec<&ferroan_protocol::msgs::EstateOwnerMessage> = queued
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::EstateAccessList(packet) => Some(&**packet),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists.len(), 1, "one setaccess packet for the changed list");
+        // The alert precedes the list, as the pin's two sends do.
+        let alert_at = queued
+            .iter()
+            .position(|packet| matches!(packet, AvatarPacket::Alert(_)))
+            .expect("the alert");
+        let list_at = queued
+            .iter()
+            .position(|packet| matches!(packet, AvatarPacket::EstateAccessList(_)))
+            .expect("the list");
+        assert!(alert_at < list_at);
+        let packet = &lists[0];
+        assert_eq!(packet.agent_data.agent_id, agent, "the requester's own id");
+        assert_eq!(
+            packet.agent_data.session_id,
+            Uuid::nil(),
+            "the circuit stamps it"
+        );
+        assert_eq!(packet.method_data.method.as_slice(), b"setaccess\0");
+        assert_eq!(packet.method_data.invoice, invoice);
+        let texts: Vec<&[u8]> = packet
+            .param_list
+            .iter()
+            .map(|block| block.parameter.as_slice())
+            .collect();
+        assert_eq!(texts[0], b"120\0", "the installed estate id");
+        assert_eq!(texts[1], b"8\0", "the managers code");
+        assert_eq!(texts[5], b"2\0", "the count block the code's bit selects");
+        assert_eq!(texts[6], &manager.as_bytes()[..]);
+        assert_eq!(texts[7], &added.as_bytes()[..]);
+        // The mirror took the committed list: the parcel edits' estate-staff
+        // read sees the new manager and not a stranger.
+        let map = frame.parcels().expect("the parcel map");
+        assert!(map.is_estate_staff(added));
+        assert!(map.is_estate_staff(manager));
+        assert!(!map.is_estate_staff(Uuid::from_u128(3)));
+
+        // The refusal: its alert and no list. The frame's own periodic sends
+        // (the stats report, the coarse minimap) share the feed, so the
+        // answer is read by variant, the way `packet_kinds` reads it.
+        let send = crate::estate::EstateDeltaSend {
+            alert: Some("Method EstateAccess Failed, you don't have permissions".to_owned()),
+            managers: None,
+        };
+        frame
+            .estate_access_delta(agent, send)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        let answers: Vec<&AvatarPacket> = queued
+            .iter()
+            .filter(|packet| {
+                matches!(
+                    packet,
+                    AvatarPacket::Alert(_) | AvatarPacket::EstateAccessList(_)
+                )
+            })
+            .collect();
+        assert_eq!(answers.len(), 1, "the refusal answers its alert alone");
+        assert!(matches!(answers[0], AvatarPacket::Alert(text)
+            if text == "Method EstateAccess Failed, you don't have permissions"));
+        // The mirror is untouched by a refusal.
+        assert!(frame.parcels().expect("the map").is_estate_staff(added));
+
+        // The silent drop: nothing on the feed.
+        frame
+            .estate_access_delta(agent, crate::estate::EstateDeltaSend::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = feed.take_avatar_packets(usize::MAX);
+        assert!(
+            queued.iter().all(|packet| !matches!(
+                packet,
+                AvatarPacket::Alert(_) | AvatarPacket::EstateAccessList(_)
+            )),
+            "the silent drop answers nothing"
+        );
     }
 
     /// Q616's write through the real feed: `WriteRegionInfo` moves the
