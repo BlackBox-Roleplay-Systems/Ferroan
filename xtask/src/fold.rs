@@ -343,7 +343,13 @@ fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String
         "." => root.join(doc.root),
         folder => root.join(doc.root).join(folder),
     };
-    let entries = entry_files(&dir)?;
+    let siblings: Vec<&str> = doc
+        .regions
+        .iter()
+        .map(|region| region.folder)
+        .filter(|folder| *folder != ".")
+        .collect();
+    let entries = entry_files(&dir, &siblings)?;
     if entries.is_empty() {
         return Err(format!(
             "{} holds no entry files, so the `{}` region has nothing to fold",
@@ -355,6 +361,17 @@ fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String
     let mut texts = Vec::with_capacity(entries.len());
     for path in &entries {
         let text = read(path)?.trim_end().to_owned();
+        // A table row is one line, so a `Lines` entry that spans lines
+        // would fold into a broken table and the document would still be
+        // "up to date" with it. Refuse instead of writing it.
+        if region.join == Join::Lines && text.contains('\n') {
+            return Err(format!(
+                "{} holds `{}`, whose text spans more than one line, and the `{}` region joins its entries one per line",
+                dir.display(),
+                file_name(path),
+                region.name
+            ));
+        }
         // An entry file's links resolve from the entry folder, where the
         // Markdown check reads them; the document's links resolve from
         // the document's own folder. The fold writes the document's
@@ -382,10 +399,14 @@ fn region_text(root: &Path, doc: &Doc, region: &Region) -> Result<String, String
     Ok(format!("{before}{body}{}", region.after))
 }
 
-/// A region folder's `.md` entry files, sorted by name. A file that is
-/// not Markdown is an error: a leftover of a rename or a stray artifact
-/// would otherwise drop out of the fold without a word.
-fn entry_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+/// A region folder's entry files, sorted by name. Anything the folder
+/// holds that is not a `NNN-slug.md` file is an error: a leftover of a
+/// rename, a stray artifact or a nested folder would otherwise drop out
+/// of the fold without a word, and a name without the three-digit prefix
+/// would sort among its siblings with no meaning. `siblings` names the
+/// folders of the document's other regions, which a document whose root
+/// is itself a region's folder holds beside this one.
+fn entry_files(dir: &Path, siblings: &[&str]) -> Result<Vec<PathBuf>, String> {
     let read =
         fs::read_dir(dir).map_err(|error| format!("could not read {}: {error}", dir.display()))?;
     let mut files = Vec::new();
@@ -393,10 +414,27 @@ fn entry_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
         let entry = entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
         let path = entry.path();
         if !path.is_file() {
-            continue;
+            let name = file_name(&path);
+            if siblings.contains(&name.as_str()) {
+                continue;
+            }
+            return Err(format!(
+                "{} holds `{}`, which is not a file and not another region's folder, so the fold would skip it",
+                dir.display(),
+                name
+            ));
         }
         match path.extension().and_then(|ext| ext.to_str()) {
-            Some("md") => files.push(path),
+            Some("md") => {
+                if !entry_name_is_ordered(&file_name(&path)) {
+                    return Err(format!(
+                        "{} holds `{}`, which is not named `NNN-slug.md`; the three-digit prefix is what puts it in order",
+                        dir.display(),
+                        file_name(&path)
+                    ));
+                }
+                files.push(path)
+            }
             Some(other) => {
                 return Err(format!(
                     "{} holds `{other}`, which is not a Markdown entry file",
@@ -420,6 +458,25 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_default()
+}
+
+/// An entry file name: three digits, a hyphen, a slug of lower-case
+/// letters, digits and hyphens, and the `.md` extension. The prefix is
+/// what puts an entry in order, so a name without one is refused rather
+/// than sorted among its siblings with no meaning.
+fn entry_name_is_ordered(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".md") else {
+        return false;
+    };
+    let bytes = stem.as_bytes();
+    if bytes.len() < 5 || bytes[3] != b'-' || !bytes[..3].iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    let slug = &stem[4..];
+    !slug.is_empty()
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// Rewrite the target of every inline link `[text](target)` in `text` so
@@ -751,6 +808,69 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_name_without_its_prefix_is_refused() {
+        assert!(entry_name_is_ordered("001-ferroan-types.md"));
+        assert!(entry_name_is_ordered("083-save-appearance.md"));
+        assert!(entry_name_is_ordered("001-a.md"));
+        assert!(!entry_name_is_ordered("ferroan-types.md"));
+        assert!(!entry_name_is_ordered("01-ferroan-types.md"));
+        assert!(!entry_name_is_ordered("0001-ferroan-types.md"));
+        assert!(!entry_name_is_ordered("001-ferroan_types.md"));
+        assert!(!entry_name_is_ordered("001-Ferroan.md"));
+        assert!(!entry_name_is_ordered("001-.md"));
+        assert!(!entry_name_is_ordered("001-ferroan-types.txt"));
+        // The real tree's names all pass, which the verbatim test above
+        // reads through `entry_files` and would have failed on.
+        let root = crate::repo_root();
+        for doc in DOCS {
+            for region in doc.regions {
+                let dir = match region.folder {
+                    "." => root.join(doc.root),
+                    folder => root.join(doc.root).join(folder),
+                };
+                let siblings: Vec<&str> = doc
+                    .regions
+                    .iter()
+                    .map(|region| region.folder)
+                    .filter(|folder| *folder != ".")
+                    .collect();
+                for path in entry_files(&dir, &siblings).expect("entry files") {
+                    assert!(
+                        entry_name_is_ordered(&file_name(&path)),
+                        "{}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_multiline_entry_in_a_lines_region_is_refused() {
+        let sample = Sample::new();
+        marked_document(&sample);
+        sample.write("entries/rows/001-a.md", "| a | 0 |\n| b | 1 |\n");
+        sample.write("entries/notes/001-n.md", "Note.");
+        sample.write("entries/001-set-x.md", "`x`");
+        let err = fold(sample.root(), &sample.doc()).expect_err("two rows in one entry");
+        assert!(err.contains("spans more than one line"), "{err}");
+        assert!(err.contains("001-a.md"), "{err}");
+    }
+
+    #[test]
+    fn no_two_regions_of_a_document_share_a_name() {
+        // `markers` finds a region's pair by name, so a repeated name
+        // would fold the wrong text into the wrong place.
+        for doc in DOCS {
+            let mut names: Vec<&str> = doc.regions.iter().map(|region| region.name).collect();
+            let count = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), count, "{} repeats a region name", doc.path);
+        }
+    }
+
+    #[test]
     fn the_count_is_spelled_the_way_the_readme_spells_it() {
         assert_eq!(words(83), "eighty-three");
         assert_eq!(words(0), "zero");
@@ -781,7 +901,13 @@ mod tests {
                     "." => root.join(doc.root),
                     folder => root.join(doc.root).join(folder),
                 };
-                for path in entry_files(&dir).expect("entry files") {
+                let siblings: Vec<&str> = doc
+                    .regions
+                    .iter()
+                    .map(|region| region.folder)
+                    .filter(|folder| *folder != ".")
+                    .collect();
+                for path in entry_files(&dir, &siblings).expect("entry files") {
                     let entry = fs::read_to_string(&path).expect("read");
                     let entry = rebase(entry.trim_end(), &dir, &doc_dir);
                     assert!(

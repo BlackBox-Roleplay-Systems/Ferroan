@@ -1503,6 +1503,17 @@ mod tests {
         assert!(live.contains("cargo xtask ci scope"));
         assert!(live.contains("cargo xtask ci gate"));
         assert!(ci.contains("cargo xtask ci scope"));
+        // The fold's staleness check runs only when the diff touches one of
+        // the three documents `fold-entries` writes, so an item pull request
+        // that adds entry files only is not failed by a section its own diff
+        // did not touch (D-Q797). Losing the step, or its guard, drops the
+        // count and fails here instead of silently checking nothing.
+        assert!(ci.contains("cargo xtask fold-entries --check"));
+        assert_eq!(
+            ci.matches("if: steps.scope.outputs.folded == 'true'")
+                .count(),
+            1
+        );
         assert!(!live.contains("tools/ci"));
         assert!(!ci.contains("tools/ci"));
         // Standalone Ferrobot does not publish the region. The job builds it.
