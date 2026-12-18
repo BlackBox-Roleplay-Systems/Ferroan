@@ -135,8 +135,8 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::events::{
-    DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, LinkMessagePost, ListenPost, ObjectEvent,
-    ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, LinkMessagePost, ListenPost,
+    ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
     POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
     POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
     SessionPost,
@@ -168,7 +168,10 @@ use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 use crate::throttles::EngineThrottles;
 use crate::tokenize::tokenize;
-use crate::xstate::{DOCUMENT_BYTES, DocumentError, Plan, plan_document, refuse_document_bytes};
+use crate::xstate::{
+    DOCUMENT_BYTES, DocumentError, EnvelopeRefusal, PHLOX_ENVELOPE_MAX_BYTES, Plan,
+    phlox_envelope_head, plan_document, refuse_document_bytes, refuse_phlox_envelope,
+};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -873,6 +876,28 @@ enum Command {
         item: Uuid,
         post: LinkMessagePost,
     },
+
+    /// Post one `changed` event to the held region-start session `item`
+    /// (Q507's channel): the frame posts a part's changed mask when a write
+    /// fires the pin's `TriggerScriptChangedEvent`. Like `PostRemoteData`
+    /// this carries no reply and is never blocked on: the frame posts it
+    /// while the script thread may sit inside a scene call whose answer the
+    /// frame owes. An item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    PostChanged {
+        item: Uuid,
+        change: i32,
+    },
+    /// Post one `control` event to the held region-start session `item`
+    /// (Q475's channel): the viewer's control input, for the scripts holding
+    /// the controls. The never-wait shape of `PostChanged`, and the one post
+    /// the command loop may drop on the queue's own state: a control whose
+    /// change word is zero while a control already waits (Halcyon's
+    /// client-spam rule, `PhloxExecutionScheduler.cs` 1860-1865).
+    PostControl {
+        item: Uuid,
+        post: ControlPost,
+    },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
     SessionState {
@@ -1131,6 +1156,11 @@ pub enum ScheduleError {
     /// and the report named the part, the item and the reason once under
     /// [`crate::routing::YENGINE_ONLY_ROUTE`] (D125).
     Refused(Refusal),
+    /// A Phlox carried-state envelope: the script is not started, and the
+    /// report named the item and the engine once under
+    /// [`crate::xstate::PHLOX_ENVELOPE_ROUTE`] (P4.15). The script is
+    /// neither reset nor started empty.
+    PhloxEnvelope(EnvelopeRefusal),
 }
 
 impl fmt::Display for ScheduleError {
@@ -1158,6 +1188,7 @@ impl fmt::Display for ScheduleError {
             Self::Resume => f.write_str("quanta resume did not finish"),
             Self::Engine(message) => f.write_str(message),
             Self::Refused(refusal) => f.write_str(&refusal.message),
+            Self::PhloxEnvelope(refusal) => f.write_str(&refusal.message),
         }
     }
 }
@@ -2162,6 +2193,25 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // 410-423), so an answer still queued at a reset leaves with the
             // clear and reports `FERROAN_RAN_DATASERVER` (16).
             SessionPost::Dataserver(_) => RanEvent::Dataserver,
+            // The changed kind is Q432d's, for Q507's channel, and arrived
+            // after this match was written. The frame posts a part's changed
+            // mask to every LSL script of the part through the same
+            // posted-event path as every other kind, as the pin's
+            // `DrainPrimLane` posts to every `LSLText` item, and `Reset`
+            // signals each queued `PostedEvent` and clears it whatever its
+            // kind (RuntimeState.cs 410-423), so a mask still queued at a
+            // reset leaves with the clear and reports `FERROAN_RAN_CHANGED`
+            // (3).
+            SessionPost::Changed(_) => RanEvent::Changed,
+            // The control kind is Q432d's, for Q475's channel, and arrived
+            // after this match was written. The pin posts the viewer's control
+            // input to the scripts holding the controls permission
+            // (`SendControlsToScripts`, `ScenePresence.cs` 6679-6740) through
+            // the same posted-event path, and `Reset` signals each queued
+            // `PostedEvent` and clears it whatever its kind (RuntimeState.cs
+            // 410-423), so an input still queued at a reset leaves with the
+            // clear and reports `FERROAN_RAN_CONTROL` (20).
+            SessionPost::Control(_) => RanEvent::Control,
             // The email kind is Q273a's and arrived after this match was
             // written. The pin posts the mail one `llGetNextEmail` took off
             // the prim's queue to every script of that prim through the same
@@ -4624,13 +4674,17 @@ impl ScriptThread {
     /// One fresh region start of a loaded prim's LSL item that carries an
     /// imported state document (Q247), and waits for its record.
     ///
-    /// `document` is the `<Variables>` state document the pin's reader would
-    /// be handed; the start reads it the way `processXstate` reads it
+    /// `document` is the state document the pin's reader would be handed;
+    /// the start reads it the way `processXstate` reads it
     /// ([`crate::plan_document`]) and applies what it placed through the
     /// engine's state import. A document the read refuses does not refuse
-    /// the start: the failure rides the [`DocumentStart`], and the script
-    /// runs the fresh default start the pin answers a failed read with
-    /// (`XMRInstCtor.cs` 376-440).
+    /// the start, with the one exception of P4.15: the failure rides the
+    /// [`DocumentStart`], and the script runs the fresh default start the
+    /// pin answers a failed read with (`XMRInstCtor.cs` 376-440) — but a
+    /// Phlox carried-state envelope refuses the start itself, at every
+    /// length the pin's own reader would keep, answering
+    /// [`ScheduleError::PhloxEnvelope`] with the script neither reset nor
+    /// started empty.
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_document(
         &self,
@@ -4672,7 +4726,11 @@ impl ScriptThread {
     /// start goes. A document too large for its bound is not an admission
     /// refusal either: its bytes are never copied — the worker takes the
     /// observed length, answers the reader's own bound refusal, and the
-    /// start runs fresh with the failure recorded.
+    /// start runs fresh with the failure recorded. The one exception is a
+    /// Phlox envelope the pin's own reader would still keep (up to
+    /// [`PHLOX_ENVELOPE_MAX_BYTES`]): the head gate classifies it from its
+    /// opening tag at admission, the oversized bytes are still never
+    /// copied, and the start answers the envelope refusal (P4.15).
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_document_async(
         &self,
@@ -4702,10 +4760,18 @@ impl ScriptThread {
         // The over-bound document is never copied: the bound's purpose is
         // keeping the oversized bytes out of the queue, so the worker takes
         // the observed length and answers the reader's own bound refusal —
-        // the start still runs fresh, as every document failure does.
+        // the start still runs fresh, as every document failure does. The
+        // exception is the Phlox envelope the pin's own reader would still
+        // keep (up to its cap, `PhloxEngine.cs` 1726-1731): the head gate
+        // classifies it from the opening tag alone, and the worker's Phlox
+        // arm refuses the start with it (P4.15).
         let doc_len = u64::try_from(document.len()).unwrap_or(u64::MAX);
         let body = if doc_len > DOCUMENT_BYTES {
-            DocumentBody::Oversize(doc_len)
+            if doc_len <= PHLOX_ENVELOPE_MAX_BYTES && phlox_envelope_head(document) {
+                DocumentBody::OversizeEnvelope
+            } else {
+                DocumentBody::Oversize(doc_len)
+            }
         } else {
             DocumentBody::Within(document.to_vec())
         };
@@ -5127,6 +5193,48 @@ impl ScriptThread {
             ));
         }
         self.submit(Command::PostLinkMessage { item, post })
+    }
+
+    /// Post one `changed` event to the held region-start session `item`
+    /// (Q507's channel): the frame posts a part's changed mask to every LSL
+    /// script of the part when a write fires the pin's
+    /// `TriggerScriptChangedEvent` (`SceneObjectPart.cs` 4751-4756), as the
+    /// pin's `DrainPrimLane` posts to every `LSLText` item.
+    ///
+    /// The never-wait shape of [`ScriptThread::post_remote_data`], for the
+    /// same reason: the frame posts while the script thread may sit inside a
+    /// scene call the frame owes, so a wait for admission would deadlock the
+    /// call in flight; a full queue is [`ScheduleError::Backlog`] the caller
+    /// can log, and an item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false.
+    ///
+    /// A script whose state has no `changed()` handler drops the event at
+    /// delivery, as the pin's `FindEventHandler` does. The frame does not
+    /// track the per-script changed subscriptions the pin's part-level
+    /// aggregate gate reads (`SceneObjectPart.cs` 4755's
+    /// `ScriptEvents & scriptEvents.changed`), so a part whose scripts
+    /// subscribe to none still gets the posts and the deliveries drop them —
+    /// the settled queue reads the same, and only a transient one differs.
+    pub fn post_changed(&self, item: Uuid, change: i32) -> Result<(), ScheduleError> {
+        self.submit(Command::PostChanged { item, change })
+    }
+
+    /// Post one `control` event to the held region-start session `item`
+    /// (Q475's channel): the viewer's control input — the agent's key and
+    /// the held and edge flag words — for the scripts holding the controls,
+    /// as the pin's `SendControlsToScripts` posts them per registered script
+    /// (`ScenePresence.cs` 6679-6740).
+    ///
+    /// The never-wait shape of [`ScriptThread::post_remote_data`], and an
+    /// item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false. A control whose change word is zero
+    /// — the viewer repeating held keys, nothing new — is dropped on the
+    /// command loop while a control already waits, as the pin's admission
+    /// drops it (`IsNullChangeControl` + `ControlQueued`,
+    /// `PhloxExecutionScheduler.cs` 1860-1865 and 2000-2008); the pin posts
+    /// the same zero-change control when no control waits, and so does this.
+    pub fn post_control(&self, item: Uuid, post: ControlPost) -> Result<(), ScheduleError> {
+        self.submit(Command::PostControl { item, post })
     }
 
     /// Save every held script's thread, the region stop's save half.
@@ -5611,20 +5719,28 @@ fn owned_source(source: &[u8]) -> Vec<u8> {
     source.to_vec()
 }
 
-/// What the document read of a region start answered (Q247).
 /// The state document a [`Command::RegionStartDocument`] carries: the bytes
-/// inside [`DOCUMENT_BYTES`], or the observed length of a document past the
-/// bound, which the admission wrapper never copies. The worker answers the
-/// marker with the reader's own bound refusal, so the record is the one a
-/// planned read of the same document would carry and the start still runs
-/// fresh — a document failure never refuses the start, and the bound's
+/// inside [`DOCUMENT_BYTES`], the observed length of a document past the
+/// bound, which the admission wrapper never copies, or the admission head
+/// gate's answer for an oversize Phlox envelope within the pin's read cap
+/// (P4.15), whose bytes are never copied either. The worker answers the
+/// markers with the reader's own refusals — the bound refusal for the
+/// oversize length, the envelope refusal for the classified head — so the
+/// record is the one a planned read of the same document would carry, and
+/// the oversize document failure still never refuses the start; the bound's
 /// purpose is keeping the oversized bytes out of the queue in the first
 /// place.
 enum DocumentBody {
     Within(Vec<u8>),
     Oversize(u64),
+    /// An oversize document whose head declared the Phlox engine within the
+    /// pin's read cap: the read answers [`DocumentError::PhloxEnvelope`],
+    /// the worker's Phlox arm refuses the start, and the bytes stay out of
+    /// the queue.
+    OversizeEnvelope,
 }
 
+/// What the document read of a region start answered (Q247).
 enum DocumentRead {
     /// The document read to a plan against the script's own tables: the
     /// globals the blob places, the state the import names and whether the
@@ -6274,379 +6390,409 @@ fn script_main(
                             // the observed length — the admission wrapper never
                             // copied it — and answers the reader's own bound
                             // refusal, the same record a planned read would
-                            // carry.
+                            // carry; the oversize Phlox envelope rode as the
+                            // admission head gate's answer and answers the
+                            // envelope refusal, with no byte-bound readout
+                            // behind it (P4.15).
                             let read = match document {
                                 DocumentBody::Within(doc) => read_start_document(&source, &doc),
                                 DocumentBody::Oversize(len) => {
                                     DocumentRead::Refused(refuse_document_bytes(len))
                                 }
+                                DocumentBody::OversizeEnvelope => {
+                                    DocumentRead::Refused(DocumentError::PhloxEnvelope)
+                                }
                             };
-                            // The fresh default start every document failure
-                            // falls back to: the pin deletes the state file and
-                            // re-runs the default state
-                            // (`XMRInstCtor.cs` 376-440), so a refused document
-                            // starts as if there were none, and the refusal
-                            // rides the record. The URL rides a clone: the
-                            // planned open takes the original.
-                            let url_fresh = url.clone();
-                            let fresh = |failure: Option<DocumentError>| {
-                                // The remote-load command carries no rez load
-                                // facts, and a refused document's fresh start
-                                // re-runs the pin's default state with no
-                                // on_rez post: the same false and 0 pair the
-                                // synchronous wrappers pass.
-                                executor::region_open(
-                                    &source, change, false, 0, run, clock, facts, url_fresh,
-                                )
-                                .map(|(session, start, drive)| {
-                                    (
-                                        session,
-                                        DocumentStart {
-                                            start,
-                                            plan: None,
-                                            failure,
-                                            current_state: 0,
-                                        },
-                                        drive,
+                            // P4.15: the Phlox carried-state envelope refuses the
+                            // start itself, in bound or past the byte bound
+                            // within the pin's read cap. The read answered
+                            // [`DocumentError::PhloxEnvelope`]: the state is a
+                            // Phlox protobuf envelope
+                            // (`PhloxEngine.cs` 1665-1689, 1702-1715), and Ferroan ports
+                            // neither Phlox's engine nor its state format. The
+                            // report names the item and the engine under
+                            // [`crate::xstate::PHLOX_ENVELOPE_ROUTE`], the mark
+                            // published above is retired as a faulted start's
+                            // is (Q510), and no engine runs: the script is
+                            // neither reset nor started empty, and nothing is
+                            // held. Every other document failure below still
+                            // falls back to the fresh default start.
+                            if let DocumentRead::Refused(DocumentError::PhloxEnvelope) = &read {
+                                runtime.forget(SessionId::Item(item));
+                                Err(ScheduleError::PhloxEnvelope(refuse_phlox_envelope(item)))
+                            } else {
+                                // The fresh default start every document failure
+                                // falls back to: the pin deletes the state file and
+                                // re-runs the default state
+                                // (`XMRInstCtor.cs` 376-440), so a refused document
+                                // starts as if there were none, and the refusal
+                                // rides the record. The URL rides a clone: the
+                                // planned open takes the original.
+                                let url_fresh = url.clone();
+                                let fresh = |failure: Option<DocumentError>| {
+                                    // The remote-load command carries no rez load
+                                    // facts, and a refused document's fresh start
+                                    // re-runs the pin's default state with no
+                                    // on_rez post: the same false and 0 pair the
+                                    // synchronous wrappers pass.
+                                    executor::region_open(
+                                        &source, change, false, 0, run, clock, facts, url_fresh,
                                     )
-                                })
-                            };
-                            // The document open's wall clock, which folds into
-                            // the session's decaying execution time when the
-                            // drive ran and completed (Q772), over the same
-                            // span the region start's fold measures: after
-                            // the state import returns, the pin still posts
-                            // the start events when `m_Running`
-                            // (`XMRInstCtor.cs` 393-422 — the return at 626
-                            // is inside `LoadScriptState`), and those events
-                            // are the slices the open runs before it returns,
-                            // each charged at its slice end
-                            // (`PhloxExecutionScheduler.cs` 1467-1471).
-                            let drive_started = Instant::now();
-                            let opened = {
-                                let _context = drive_context(
-                                    scene_bridge.as_ref(),
-                                    Some(owner),
-                                    SessionId::Item(item),
-                                    Some(item),
-                                );
-                                match read {
-                                    DocumentRead::Planned(plan) => {
-                                        match executor::region_open_document(
-                                            &source,
-                                            &plan.blob,
-                                            plan.state_index,
-                                            plan.running,
-                                            change,
-                                            run,
-                                            clock,
-                                            facts,
-                                            url,
-                                        ) {
-                                            Ok((session, restore)) => Ok((
+                                    .map(
+                                        |(session, start, drive)| {
+                                            (
                                                 session,
                                                 DocumentStart {
-                                                    start: restore.start,
-                                                    plan: Some(plan),
-                                                    failure: None,
-                                                    current_state: restore.current_state,
+                                                    start,
+                                                    plan: None,
+                                                    failure,
+                                                    current_state: 0,
                                                 },
-                                                restore.drive,
-                                            )),
-                                            Err(fault) => {
-                                                // The bound crossings fall back
-                                                // to the fresh default start, as
-                                                // every document failure does;
-                                                // the refuse readout already
-                                                // fired in the wrapper. Any
-                                                // other fault is the start's
-                                                // answer.
-                                                let failure = match &fault.error {
-                                                    ExecError::SnapshotParse => {
-                                                        Some(DocumentError::Bound {
-                                                            id: SCRIPT_SNAPSHOT_PARSE_BYTES,
-                                                        })
+                                                drive,
+                                            )
+                                        },
+                                    )
+                                };
+                                // The document open's wall clock, which folds into
+                                // the session's decaying execution time when the
+                                // drive ran and completed (Q772), over the same
+                                // span the region start's fold measures: after
+                                // the state import returns, the pin still posts
+                                // the start events when `m_Running`
+                                // (`XMRInstCtor.cs` 393-422 — the return at 626
+                                // is inside `LoadScriptState`), and those events
+                                // are the slices the open runs before it returns,
+                                // each charged at its slice end
+                                // (`PhloxExecutionScheduler.cs` 1467-1471).
+                                let drive_started = Instant::now();
+                                let opened = {
+                                    let _context = drive_context(
+                                        scene_bridge.as_ref(),
+                                        Some(owner),
+                                        SessionId::Item(item),
+                                        Some(item),
+                                    );
+                                    match read {
+                                        DocumentRead::Planned(plan) => {
+                                            match executor::region_open_document(
+                                                &source,
+                                                &plan.blob,
+                                                plan.state_index,
+                                                plan.running,
+                                                change,
+                                                run,
+                                                clock,
+                                                facts,
+                                                url,
+                                            ) {
+                                                Ok((session, restore)) => Ok((
+                                                    session,
+                                                    DocumentStart {
+                                                        start: restore.start,
+                                                        plan: Some(plan),
+                                                        failure: None,
+                                                        current_state: restore.current_state,
+                                                    },
+                                                    restore.drive,
+                                                )),
+                                                Err(fault) => {
+                                                    // The bound crossings fall back
+                                                    // to the fresh default start, as
+                                                    // every document failure does;
+                                                    // the refuse readout already
+                                                    // fired in the wrapper. Any
+                                                    // other fault is the start's
+                                                    // answer.
+                                                    let failure = match &fault.error {
+                                                        ExecError::SnapshotParse => {
+                                                            Some(DocumentError::Bound {
+                                                                id: SCRIPT_SNAPSHOT_PARSE_BYTES,
+                                                            })
+                                                        }
+                                                        ExecError::SnapshotDepth => {
+                                                            Some(DocumentError::Bound {
+                                                                id: SCRIPT_SNAPSHOT_DEPTH,
+                                                            })
+                                                        }
+                                                        _ => None,
+                                                    };
+                                                    match failure {
+                                                        Some(failure) => fresh(Some(failure)),
+                                                        None => Err(fault),
                                                     }
-                                                    ExecError::SnapshotDepth => {
-                                                        Some(DocumentError::Bound {
-                                                            id: SCRIPT_SNAPSHOT_DEPTH,
-                                                        })
-                                                    }
-                                                    _ => None,
-                                                };
-                                                match failure {
-                                                    Some(failure) => fresh(Some(failure)),
-                                                    None => Err(fault),
                                                 }
                                             }
                                         }
+                                        DocumentRead::Refused(failure) => fresh(Some(failure)),
+                                        DocumentRead::Unreadable => fresh(None),
                                     }
-                                    DocumentRead::Refused(failure) => fresh(Some(failure)),
-                                    DocumentRead::Unreadable => fresh(None),
+                                };
+                                // The guard matches the pause below: the fresh
+                                // fallback runs on `run` alone and a planned
+                                // document on `run && plan.running` — a parcel
+                                // pause and a cleared Running flag run nothing,
+                                // and the ordinary arm folds nothing for them
+                                // either; a faulted drive is the pin's terminated
+                                // slice, which the guard at 1467 skips. The fold
+                                // lands on the mark published above the open, so
+                                // the session is there to take it.
+                                let folds = match &opened {
+                                    Ok((_, state, _)) => match &state.plan {
+                                        Some(plan) => run && plan.running,
+                                        None => run,
+                                    },
+                                    Err(_) => false,
+                                };
+                                if folds {
+                                    runtime.note_drive(
+                                        SessionId::Item(item),
+                                        drive_started.elapsed().as_secs_f64() * 1000.0,
+                                    );
                                 }
-                            };
-                            // The guard matches the pause below: the fresh
-                            // fallback runs on `run` alone and a planned
-                            // document on `run && plan.running` — a parcel
-                            // pause and a cleared Running flag run nothing,
-                            // and the ordinary arm folds nothing for them
-                            // either; a faulted drive is the pin's terminated
-                            // slice, which the guard at 1467 skips. The fold
-                            // lands on the mark published above the open, so
-                            // the session is there to take it.
-                            let folds = match &opened {
-                                Ok((_, state, _)) => match &state.plan {
-                                    Some(plan) => run && plan.running,
-                                    None => run,
-                                },
-                                Err(_) => false,
-                            };
-                            if folds {
-                                runtime.note_drive(
-                                    SessionId::Item(item),
-                                    drive_started.elapsed().as_secs_f64() * 1000.0,
-                                );
-                            }
-                            match opened {
-                                Ok((mut session, mut state, drive)) => {
-                                    let held_id = next_held;
-                                    next_held = next_held.wrapping_add(1);
-                                    // A running document holds its session
-                                    // unpaused; a stopped one holds it paused,
-                                    // as the pin's `m_Running = false` leaves
-                                    // the script (XMRInstCtor.cs 394: the post
-                                    // block the run loop reads is gated on it),
-                                    // and a parcel pause holds it paused as the
-                                    // run flag does. A refused document holds
-                                    // the fresh start, which the run flag alone
-                                    // pauses.
-                                    let paused = match &state.plan {
-                                        Some(plan) => !(run && plan.running),
-                                        None => !run,
-                                    };
-                                    state.start.paused = paused;
-                                    hand_says(&mut sink, &state.start);
-                                    hand_ran(&mut sink, &state.start);
-                                    let mut lane_fault: Option<String> = None;
-                                    if state.start.lane_parked {
-                                        // The first drive stopped in a lane
-                                        // host call (P4.21): hand the request
-                                        // it packed to the lane before the
-                                        // session is kept, as the region
-                                        // start's does. A call the lane cannot
-                                        // take faults the session, as a
-                                        // faulted drive leaves nothing held.
-                                        match hand_parked_call(&mut lane, &mut session, item) {
-                                            Ok(LanePark::Handed) => {}
-                                            Ok(LanePark::Inline(Ok(outcome))) => {
-                                                // `LaneMode::Never` ran the
-                                                // body inline: store the
-                                                // answer so the next drive
-                                                // resumes the handler.
-                                                let event = outcome
-                                                    .event
-                                                    .as_ref()
-                                                    .map(|e| (e.key.as_slice(), e.data.as_slice()));
-                                                match executor::lane_answer(
-                                                    &mut session,
-                                                    outcome.value.kind(),
-                                                    outcome.value.bytes(),
-                                                    event,
-                                                ) {
-                                                    Ok(()) => state.start.lane_parked = false,
-                                                    Err(error) => {
-                                                        lane_fault = Some(error.to_string())
+                                match opened {
+                                    Ok((mut session, mut state, drive)) => {
+                                        let held_id = next_held;
+                                        next_held = next_held.wrapping_add(1);
+                                        // A running document holds its session
+                                        // unpaused; a stopped one holds it paused,
+                                        // as the pin's `m_Running = false` leaves
+                                        // the script (XMRInstCtor.cs 394: the post
+                                        // block the run loop reads is gated on it),
+                                        // and a parcel pause holds it paused as the
+                                        // run flag does. A refused document holds
+                                        // the fresh start, which the run flag alone
+                                        // pauses.
+                                        let paused = match &state.plan {
+                                            Some(plan) => !(run && plan.running),
+                                            None => !run,
+                                        };
+                                        state.start.paused = paused;
+                                        hand_says(&mut sink, &state.start);
+                                        hand_ran(&mut sink, &state.start);
+                                        let mut lane_fault: Option<String> = None;
+                                        if state.start.lane_parked {
+                                            // The first drive stopped in a lane
+                                            // host call (P4.21): hand the request
+                                            // it packed to the lane before the
+                                            // session is kept, as the region
+                                            // start's does. A call the lane cannot
+                                            // take faults the session, as a
+                                            // faulted drive leaves nothing held.
+                                            match hand_parked_call(&mut lane, &mut session, item) {
+                                                Ok(LanePark::Handed) => {}
+                                                Ok(LanePark::Inline(Ok(outcome))) => {
+                                                    // `LaneMode::Never` ran the
+                                                    // body inline: store the
+                                                    // answer so the next drive
+                                                    // resumes the handler.
+                                                    let event = outcome.event.as_ref().map(|e| {
+                                                        (e.key.as_slice(), e.data.as_slice())
+                                                    });
+                                                    match executor::lane_answer(
+                                                        &mut session,
+                                                        outcome.value.kind(),
+                                                        outcome.value.bytes(),
+                                                        event,
+                                                    ) {
+                                                        Ok(()) => state.start.lane_parked = false,
+                                                        Err(error) => {
+                                                            lane_fault = Some(error.to_string())
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
-                                                lane_fault = Some(fault.message);
+                                                Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
+                                                    lane_fault = Some(fault.message);
+                                                }
                                             }
                                         }
-                                    }
-                                    if let Some(message) = lane_fault {
-                                        // The start faulted before the session
-                                        // was kept: retire the mark published
-                                        // above (Q510).
-                                        runtime.forget(SessionId::Item(item));
-                                        sink(RegionNote::Fault(message.clone()));
-                                        Err(ScheduleError::Engine(message))
-                                    } else {
-                                        // A fresh session's posted queue is
-                                        // empty: nothing waits to deliver, and
-                                        // its timer state is the default, as
-                                        // the region start's is.
-                                        let mut posted = PostedQueue::new();
-                                        let mut timer = TimerState::default();
-                                        let now = runtime.now_ms();
-                                        // The start's own minimum event delay
-                                        // observations fold in (P4.10): the
-                                        // floor the imported state's
-                                        // `llMinEventDelay` left, the deadline
-                                        // its handler starts armed, and the
-                                        // trace's lines. A start that ran
-                                        // nothing — a parcel pause or the
-                                        // document's cleared Running flag —
-                                        // leaves the state empty; the first
-                                        // drive's report mirrors it back
-                                        // either way.
-                                        let mut delay = DelayState::new();
-                                        sync_delay(&mut delay, &state.start, &drive, now);
-                                        // The first drive's request applies
-                                        // here, as the pin's SetTimer runs
-                                        // inside the call during the changed
-                                        // handler (PhloxExecutionScheduler.cs
-                                        // 1231-1256). A parked start's request
-                                        // arms too: its event waits in the
-                                        // posted queue until the answer resumes
-                                        // the session (P4.21), and the fired
-                                        // wake does not make a lane-held
-                                        // session runnable.
-                                        apply_timer_request(
-                                            &mut timer,
-                                            &mut region_host,
-                                            held_id,
-                                            &mut posted,
-                                            state.start.timer_request,
-                                            false,
-                                            now,
-                                        );
-                                        let mut held = RegionHeld {
-                                            session,
-                                            held_id,
-                                            paused,
-                                            asset,
-                                            owner: Some(owner),
-                                            sink,
-                                            state: state.start.clone(),
-                                            facts,
-                                            posted,
-                                            timer,
-                                            delay,
-                                            // A document start is a fresh
-                                            // session, so its reset
-                                            // throttle starts empty (Q245),
-                                            // as the region start's does.
-                                            throttle: ResetThrottle::default(),
-                                            touch: TouchState::default(),
-                                            posted_log: PostedLog::default(),
-                                            pending_post: None,
-                                        };
-                                        if state.start.reset {
-                                            // A reset in the document start's
-                                            // own first drive (Q245): the
-                                            // document arm is the start path
-                                            // Q247's imported-state open
-                                            // landed on, and it takes the
-                                            // same branch the ordinary start
-                                            // has. The shim ran the engine
-                                            // half inside the drive, but the
-                                            // scheduler half — `ResetNow`'s
-                                            // (`PhloxExecutionScheduler.cs`
-                                            // 841-902) throttle count, the
-                                            // run queue or the throttle's
-                                            // sleep for the fresh
-                                            // `state_entry` — runs here from
-                                            // the report or not at all: a
-                                            // session left to `schedule_held`
-                                            // keeps the drive's `finished`
-                                            // false with no sleep, which
-                                            // reads as a slice cap
-                                            // (`script.region-start-slices`)
-                                            // although a reset is not one,
-                                            // and the throttle never counts
-                                            // the reset the pin counted in
-                                            // `OnScriptReset`'s
-                                            // `ThrottleScriptResets`
-                                            // (`LSLSystemAPI.cs` 691-697,
-                                            // 867-890). The reset stop leaves
-                                            // the drive's `timer_requested`
-                                            // recorded (`executor.cpp`'s
-                                            // reset stop clears neither it
-                                            // nor the arm), so the request
-                                            // applied above is cleared here
-                                            // with it: `apply_reset`'s
-                                            // `host.forget` takes any armed
-                                            // timer wake off the heap and
-                                            // `TimerState::default()` takes
-                                            // the interval, the handle and
-                                            // the arm's reading, as the pin's
-                                            // `Reset` zeroes `NextWakeup`,
-                                            // `TimerLastScheduledOn` and
-                                            // `TimerInterval`
-                                            // (`RuntimeState.cs` 410-438).
-                                            // The first reset counts 1, never
-                                            // past the five, so the session
-                                            // goes to the run queue here. A
-                                            // paused start ran nothing and
-                                            // never resets. The mark the
-                                            // start published above restarts
-                                            // here as anywhere else, which at
-                                            // this reading is the same
-                                            // reading and so moves nothing.
-                                            apply_reset(
-                                                &mut held,
-                                                &mut region_host,
-                                                &runtime,
-                                                item,
-                                                now,
-                                            );
+                                        if let Some(message) = lane_fault {
+                                            // The start faulted before the session
+                                            // was kept: retire the mark published
+                                            // above (Q510).
+                                            runtime.forget(SessionId::Item(item));
+                                            sink(RegionNote::Fault(message.clone()));
+                                            Err(ScheduleError::Engine(message))
                                         } else {
-                                            schedule_held(
+                                            // A fresh session's posted queue is
+                                            // empty: nothing waits to deliver, and
+                                            // its timer state is the default, as
+                                            // the region start's is.
+                                            let mut posted = PostedQueue::new();
+                                            let mut timer = TimerState::default();
+                                            let now = runtime.now_ms();
+                                            // The start's own minimum event delay
+                                            // observations fold in (P4.10): the
+                                            // floor the imported state's
+                                            // `llMinEventDelay` left, the deadline
+                                            // its handler starts armed, and the
+                                            // trace's lines. A start that ran
+                                            // nothing — a parcel pause or the
+                                            // document's cleared Running flag —
+                                            // leaves the state empty; the first
+                                            // drive's report mirrors it back
+                                            // either way.
+                                            let mut delay = DelayState::new();
+                                            sync_delay(&mut delay, &state.start, &drive, now);
+                                            // The first drive's request applies
+                                            // here, as the pin's SetTimer runs
+                                            // inside the call during the changed
+                                            // handler (PhloxExecutionScheduler.cs
+                                            // 1231-1256). A parked start's request
+                                            // arms too: its event waits in the
+                                            // posted queue until the answer resumes
+                                            // the session (P4.21), and the fired
+                                            // wake does not make a lane-held
+                                            // session runnable.
+                                            apply_timer_request(
+                                                &mut timer,
                                                 &mut region_host,
                                                 held_id,
-                                                paused,
-                                                &held.state,
-                                                now,
+                                                &mut posted,
+                                                state.start.timer_request,
                                                 false,
+                                                now,
                                             );
-                                        }
-                                        started.insert(item, held);
-                                        Ok(state)
-                                    }
-                                }
-                                Err(fault) => {
-                                    // The start faulted: nothing is held, so
-                                    // the mark published before it is retired
-                                    // here (Q510). The says the start made
-                                    // before the fault are handed on once, then
-                                    // the fault is the start's answer. A kill
-                                    // hands the pin's shout over as the say it
-                                    // is and then RegionNote::Killed, in the
-                                    // pin's order (Q336).
-                                    runtime.forget(SessionId::Item(item));
-                                    if !fault.says.is_empty() {
-                                        sink(RegionNote::Says(fault.says));
-                                    }
-                                    if fault.killed {
-                                        let message = fault.error.to_string();
-                                        sink(RegionNote::Says(vec![kill_shout(asset, &message)]));
-                                        sink(RegionNote::Killed { message });
-                                    }
-                                    match fault.error {
-                                        // The compile phase refused the
-                                        // source. When the region routes this
-                                        // item to YEngine, that is the refusal:
-                                        // the report named the part, the item
-                                        // and the reason once, and nothing is
-                                        // held (D125). On another route it is
-                                        // an ordinary error.
-                                        ExecError::Compile(reason) => {
-                                            match refuse_yengine_only_if(
-                                                &source,
-                                                routing.flags,
-                                                &routing.layout,
-                                                routing.object,
-                                                item,
-                                                Some(&reason),
-                                            ) {
-                                                Some(refusal) => {
-                                                    Err(ScheduleError::Refused(refusal))
-                                                }
-                                                None => Err(from_exec(ExecError::Compile(reason))),
+                                            let mut held = RegionHeld {
+                                                session,
+                                                held_id,
+                                                paused,
+                                                asset,
+                                                owner: Some(owner),
+                                                sink,
+                                                state: state.start.clone(),
+                                                facts,
+                                                posted,
+                                                timer,
+                                                delay,
+                                                // A document start is a fresh
+                                                // session, so its reset
+                                                // throttle starts empty (Q245),
+                                                // as the region start's does.
+                                                throttle: ResetThrottle::default(),
+                                                touch: TouchState::default(),
+                                                posted_log: PostedLog::default(),
+                                                pending_post: None,
+                                            };
+                                            if state.start.reset {
+                                                // A reset in the document start's
+                                                // own first drive (Q245): the
+                                                // document arm is the start path
+                                                // Q247's imported-state open
+                                                // landed on, and it takes the
+                                                // same branch the ordinary start
+                                                // has. The shim ran the engine
+                                                // half inside the drive, but the
+                                                // scheduler half — `ResetNow`'s
+                                                // (`PhloxExecutionScheduler.cs`
+                                                // 841-902) throttle count, the
+                                                // run queue or the throttle's
+                                                // sleep for the fresh
+                                                // `state_entry` — runs here from
+                                                // the report or not at all: a
+                                                // session left to `schedule_held`
+                                                // keeps the drive's `finished`
+                                                // false with no sleep, which
+                                                // reads as a slice cap
+                                                // (`script.region-start-slices`)
+                                                // although a reset is not one,
+                                                // and the throttle never counts
+                                                // the reset the pin counted in
+                                                // `OnScriptReset`'s
+                                                // `ThrottleScriptResets`
+                                                // (`LSLSystemAPI.cs` 691-697,
+                                                // 867-890). The reset stop leaves
+                                                // the drive's `timer_requested`
+                                                // recorded (`executor.cpp`'s
+                                                // reset stop clears neither it
+                                                // nor the arm), so the request
+                                                // applied above is cleared here
+                                                // with it: `apply_reset`'s
+                                                // `host.forget` takes any armed
+                                                // timer wake off the heap and
+                                                // `TimerState::default()` takes
+                                                // the interval, the handle and
+                                                // the arm's reading, as the pin's
+                                                // `Reset` zeroes `NextWakeup`,
+                                                // `TimerLastScheduledOn` and
+                                                // `TimerInterval`
+                                                // (`RuntimeState.cs` 410-438).
+                                                // The first reset counts 1, never
+                                                // past the five, so the session
+                                                // goes to the run queue here. A
+                                                // paused start ran nothing and
+                                                // never resets. The mark the
+                                                // start published above restarts
+                                                // here as anywhere else, which at
+                                                // this reading is the same
+                                                // reading and so moves nothing.
+                                                apply_reset(
+                                                    &mut held,
+                                                    &mut region_host,
+                                                    &runtime,
+                                                    item,
+                                                    now,
+                                                );
+                                            } else {
+                                                schedule_held(
+                                                    &mut region_host,
+                                                    held_id,
+                                                    paused,
+                                                    &held.state,
+                                                    now,
+                                                    false,
+                                                );
                                             }
+                                            started.insert(item, held);
+                                            Ok(state)
                                         }
-                                        error => Err(from_exec(error)),
+                                    }
+                                    Err(fault) => {
+                                        // The start faulted: nothing is held, so
+                                        // the mark published before it is retired
+                                        // here (Q510). The says the start made
+                                        // before the fault are handed on once, then
+                                        // the fault is the start's answer. A kill
+                                        // hands the pin's shout over as the say it
+                                        // is and then RegionNote::Killed, in the
+                                        // pin's order (Q336).
+                                        runtime.forget(SessionId::Item(item));
+                                        if !fault.says.is_empty() {
+                                            sink(RegionNote::Says(fault.says));
+                                        }
+                                        if fault.killed {
+                                            let message = fault.error.to_string();
+                                            sink(RegionNote::Says(vec![kill_shout(
+                                                asset, &message,
+                                            )]));
+                                            sink(RegionNote::Killed { message });
+                                        }
+                                        match fault.error {
+                                            // The compile phase refused the
+                                            // source. When the region routes this
+                                            // item to YEngine, that is the refusal:
+                                            // the report named the part, the item
+                                            // and the reason once, and nothing is
+                                            // held (D125). On another route it is
+                                            // an ordinary error.
+                                            ExecError::Compile(reason) => {
+                                                match refuse_yengine_only_if(
+                                                    &source,
+                                                    routing.flags,
+                                                    &routing.layout,
+                                                    routing.object,
+                                                    item,
+                                                    Some(&reason),
+                                                ) {
+                                                    Some(refusal) => {
+                                                        Err(ScheduleError::Refused(refusal))
+                                                    }
+                                                    None => {
+                                                        Err(from_exec(ExecError::Compile(reason)))
+                                                    }
+                                                }
+                                            }
+                                            error => Err(from_exec(error)),
+                                        }
                                     }
                                 }
                             }
@@ -6947,6 +7093,19 @@ fn script_main(
                     }
                 }
             }
+            Command::PostChanged { item, change } => {
+                // The same drop-not-held shape as the remote-data post, and
+                // the same runnable mark: a queued changed event makes the
+                // session runnable for its next drive, as the pin's
+                // QueueEvent does for every event (`PostEvent` →
+                // `m_WorkArrived`).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Changed(change));
+                    if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
             Command::PostShout { item, text } => {
                 // The pin's fetch-failure shout, which runs on the thread
                 // pool's own thread and lands on the session's DEBUG_CHANNEL
@@ -6976,6 +7135,23 @@ fn script_main(
                     let queued = held.posted.push(SessionPost::LinkMessage(post));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostControl { item, post } => {
+                if let Some(held) = started.get_mut(&item) {
+                    // Halcyon's rule the pin keeps: a control whose change
+                    // word is zero — the viewer repeating held keys, nothing
+                    // new — is not queued while a control already waits
+                    // (`PhloxExecutionScheduler.cs` 1860-1865,
+                    // `IsNullChangeControl` + `ControlQueued`). With nothing
+                    // waiting it queues, as the pin's does.
+                    let suppressed = post.changed == 0 && held.posted.has_control();
+                    if !suppressed {
+                        let queued = held.posted.push(SessionPost::Control(post));
+                        if queued {
+                            let _ = region_host.enqueue(held.held_id);
+                        }
                     }
                 }
             }
