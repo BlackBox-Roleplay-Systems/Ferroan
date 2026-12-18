@@ -5877,9 +5877,10 @@ fn hash_scopes_in_flight() -> u64 {
 /// valid for writing per the contract. The shim calls this on the script
 /// thread; the functions hold no shared state, so the call is reentrant
 /// and thread-safe regardless. A string-status answer hands the shim a
-/// block it frees with [`ferroan_pure_free_string`]; the Q354 ids that
-/// answer one are copied and freed inside the call the shim makes, before
-/// any Lua value is pushed.
+/// block it frees with [`ferroan_pure_free_string`]: the shim copies the
+/// answer into a Lua string inside a protected call and frees the block
+/// once the copy owns it, or on a refused push frees the block and
+/// re-raises the VM's own error (`pure_invoke` in `executor.cpp`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ferroan_pure_call(
     func: c_int,
@@ -5898,8 +5899,7 @@ pub unsafe extern "C" fn ferroan_pure_call(
     // SAFETY: the caller guarantees `args` points at a filled block that
     // outlives the call, the string slots it declares hold the bytes the
     // shim read off the Lua stack, and the integer and float slots hold the
-    // counts and values the id reads (the Q354 arms check the float count
-    // before the first read).
+    // counts and values the id reads.
     let args = unsafe { &*args };
     let checked = |want_strs: c_int,
                    want_ints: c_int,
@@ -6063,7 +6063,7 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
     }
 }
 
-/// A bridge text argument as `&str` (Q354). Every grammar the ids read is
+/// A bridge text argument as `&str` (Q354). Every grammar the entries read is
 /// ASCII — the `CastToInt` and `CastToFloat` arms, the tuple split and the
 /// UUID hex — and a byte at or above 0x80 matches no arm of any of them, so
 /// a lossy read of a non-UTF-8 Lua string answers exactly what the raw bytes
