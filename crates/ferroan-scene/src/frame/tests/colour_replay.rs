@@ -45,7 +45,7 @@
 
 use super::*;
 use crate::terse::{ViewerFeed, ViewerUpdate};
-use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
+use ferroan_scripting::{RanEvent, RegionNote, SceneArgs, SessionId};
 use ferroan_types::TextureEntry;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -349,42 +349,35 @@ fn colour_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
 }
 
 /// The region start of one stored item through the frame: the answer's says
-/// and the sink's notes. The start is the production path's — the frame's
+/// and the whole run's. The start is the production path's — the frame's
 /// `StartRegionScript` handler, the script thread's region-start command with
 /// the part's owner as the scene context, and the scene calls answered here,
 /// on the frame thread, in frame order (D39).
 ///
-/// The region start answers **one drive, not the whole sequence**
-/// (`RegionStart`'s `ran_state_entry`/`finished` are that drive's readout,
-/// and the script thread's scheduler drives the rest). A drive the engine
-/// parks — the slowness punishment's sleep the scene call's frame handoff
-/// sets when the host is loaded, or the eight-slice cap — leaves
-/// `state_entry` unrun to its end in *that* drive; the scheduler resumes the
-/// held session at its wake and the resume drives run the rest, and every
-/// drive hands its says to the sink. The recording's sections each say one
-/// line per case over the one `state_entry`, so a parked run's first note
-/// can be a part of the sequence, and this helper drains the sink until the
-/// recorded lines have all arrived rather than racing the first drive's
-/// window: asserting the first drive's `ran_state_entry` or `finished`
-/// reddens on a loaded host even when the run is correct (the
-/// region-start-window flake family; the two `checks (windows-latest)` runs
-/// of 18 Dec 2026 died on the linkset-root section this way, and
-/// `texture_animation_replay`'s `start_ta_script` carries the same
-/// accommodation). A normal one-drive run is unchanged — it finished, so the
-/// first drive and the sink carry the same says — and a parked run is judged
-/// on the say lines the resume drives made. Each case's say follows its own
-/// write, so the recorded lines' full arrival is also the moment every write
-/// has landed and the section's part reads, taken after this helper returns,
-/// are sound.
-///
-/// `expected` is the section's recorded say-line count — the drain's bound
-/// and its completion signal; the parse ties it to the case list.
+/// The answer carries the first drive's says, and a drive is bounded — eight
+/// windows of 2.5 ms of script time, `script.region-start-slices`
+/// (docs/LIMITS.md) — so on a slow or loaded host the first drive stops with
+/// `state_entry` still in flight and the session goes back to the script
+/// thread's run queue, which drives it to the end on its own passes. This
+/// recording's script is heavy by the family's standards: its `state_entry` is
+/// 62 channel-0 says and every read or write behind them is a scene call the
+/// frame thread answers, so a drive spends its eight windows on frame round
+/// trips. This therefore waits for the run to end rather than reading the first
+/// drive as the whole start — the accommodation `start_anim_script` makes for
+/// the same window — because the sink carries every drive's says and the run
+/// ends with the `state_entry` completion in a [`RegionNote::Ran`]. The
+/// script's start is its `state_entry` alone (`colour.lsl`'s `default` state
+/// holds no `changed`, no `timer` and no `on_rez`), so the drive that completes
+/// the handler is the drive that finishes, and every drive hands its says before
+/// its ran list, which leaves the run whole by the time the completion arrives.
+/// The frame's held-session readout is not the signal here: asking the frame for
+/// it blocks the frame thread on the script thread, which a drive in flight is
+/// blocking on the frame for the scene call it makes.
 fn start_colour_script(
     frame: &TerrainFrame,
     part: Uuid,
     item: u128,
     source: &str,
-    expected: usize,
 ) -> (Vec<HostSay>, Vec<HostSay>) {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(item),
@@ -400,45 +393,45 @@ fn start_colour_script(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let (first_says, ran_state_entry, finished) = match outcome {
-        RegionScriptOutcome::Started {
-            says,
-            ran_state_entry,
-            finished,
-            ..
-        } => (says, ran_state_entry, finished),
+    let answer = match outcome {
+        RegionScriptOutcome::Started { says, .. } => says,
         other => panic!("the section did not start: {other:?}"),
     };
-    // Every drive hands its says to the sink, so the drained notes are the
-    // run's whole say sequence whether the first drive ran `state_entry` to
-    // its end or a resume drive did after the engine parked the first one.
-    // A completion trace rides beside the says on a resumed drive, and a
-    // dropped completion's note can precede them; neither is a say line.
-    let mut notes: Vec<HostSay> = Vec::new();
-    while notes.len() < expected {
-        match rx.recv_timeout(COLOUR_WAIT) {
-            Ok(RegionNote::Says(says)) => notes.extend(says),
-            Ok(RegionNote::Ran(_)) => {}
-            Ok(RegionNote::Fault(message)) => panic!("the run faulted: {message}"),
-            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+    let mut run: Vec<HostSay> = Vec::new();
+    let mut finished = false;
+    let deadline = Instant::now() + COLOUR_WAIT;
+    while !finished {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(RegionNote::Says(says)) => run.extend(says),
+            Ok(RegionNote::Ran(ran)) => {
+                finished = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok);
+            }
+            Ok(other) => panic!("the sink got {other:?}"),
             Err(error) => panic!(
-                "the run said {} of the recording's {} lines, then the sink went quiet: {error}",
-                notes.len(),
-                expected
+                "the section's start did not finish within {COLOUR_WAIT:?}: {error}, \
+                 after {} said lines",
+                run.len()
             ),
         }
     }
-    if ran_state_entry {
-        assert!(finished, "the region start did not finish");
-    }
-    // The says the run made: the first drive's when it finished the sequence,
-    // the sink's when the engine parked the first one.
-    let says = if ran_state_entry {
-        first_says
-    } else {
-        notes.clone()
-    };
-    (says, notes)
+    (answer, run)
+}
+
+/// The answer is the first drive's says and the run is every drive's, so on a
+/// host whose first drive finishes the two are the same lines and on a slow or
+/// loaded one the answer is the head of the run. The head is asserted here, byte
+/// for byte and channel included, so the section compare below runs against the
+/// whole run and the wait drops nothing of the answer's own.
+fn assert_head_of_run(what: &str, answer: &[HostSay], run: &[HostSay]) {
+    assert!(
+        run.starts_with(answer),
+        "the {what} section's answer is not the head of its run: the answer holds {} lines, the run {}",
+        answer.len(),
+        run.len()
+    );
 }
 
 /// One part's stored texture entry after the run, through the stored scene's
@@ -519,15 +512,9 @@ fn the_box_section_matches_the_phlox_recording() {
     let section = recording.section("box");
     let uuid = Uuid::from_u128(COLOUR_ROOT_UUID);
     let frame = colour_frame(vec![colour_part(uuid, 0, Some(COLOUR_ITEM_BOX))]);
-    let (says, notes) = start_colour_script(
-        &frame,
-        uuid,
-        COLOUR_ITEM_BOX,
-        recording.script,
-        recording.cases.len(),
-    );
-    assert_says("box", &recording.cases, &says, &section.says);
-    assert_says("box sink", &recording.cases, &notes, &section.says);
+    let (answer, run) = start_colour_script(&frame, uuid, COLOUR_ITEM_BOX, recording.script);
+    assert_head_of_run("box", &answer, &run);
+    assert_says("box", &recording.cases, &run, &section.says);
 }
 
 /// The linkset-root section: the script in the group's root. Every said line
@@ -544,15 +531,9 @@ fn the_linkset_root_section_matches_the_phlox_recording() {
         colour_part(root_uuid, 1, Some(COLOUR_ITEM_ROOT)),
         colour_part(child_uuid, 2, None),
     ]);
-    let (says, notes) = start_colour_script(
-        &frame,
-        root_uuid,
-        COLOUR_ITEM_ROOT,
-        recording.script,
-        recording.cases.len(),
-    );
-    assert_says("linkset-root", &recording.cases, &says, &section.says);
-    assert_says("linkset-root sink", &recording.cases, &notes, &section.says);
+    let (answer, run) = start_colour_script(&frame, root_uuid, COLOUR_ITEM_ROOT, recording.script);
+    assert_head_of_run("linkset-root", &answer, &run);
+    assert_says("linkset-root", &recording.cases, &run, &section.says);
     assert_part_read(
         "linkset-root's root",
         read_texture(&frame, root_uuid),
@@ -581,20 +562,10 @@ fn the_linkset_child_section_matches_the_phlox_recording() {
         colour_part(root_uuid, 1, None),
         colour_part(child_uuid, 2, Some(COLOUR_ITEM_CHILD)),
     ]);
-    let (says, notes) = start_colour_script(
-        &frame,
-        child_uuid,
-        COLOUR_ITEM_CHILD,
-        recording.script,
-        recording.cases.len(),
-    );
-    assert_says("linkset-child", &recording.cases, &says, &section.says);
-    assert_says(
-        "linkset-child sink",
-        &recording.cases,
-        &notes,
-        &section.says,
-    );
+    let (answer, run) =
+        start_colour_script(&frame, child_uuid, COLOUR_ITEM_CHILD, recording.script);
+    assert_head_of_run("linkset-child", &answer, &run);
+    assert_says("linkset-child", &recording.cases, &run, &section.says);
     assert_part_read(
         "linkset-child's root",
         read_texture(&frame, root_uuid),

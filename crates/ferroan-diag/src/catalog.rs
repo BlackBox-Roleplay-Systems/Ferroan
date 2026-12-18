@@ -621,6 +621,15 @@ pub const GATE_FIXTURE: &str = "gate.fixture";
 pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
+pub const SLUA_ARCHIVE_BYTES: &str = "slua.archive-bytes";
+pub const SLUA_EXPANDED_BYTES: &str = "slua.expanded-bytes";
+pub const SLUA_ARCHIVE_ENTRIES: &str = "slua.archive-entries";
+pub const SLUA_GLOBAL_HEADER_BYTES: &str = "slua.global-header-bytes";
+pub const SLUA_OUTPUT_BYTES: &str = "slua.output-bytes";
+pub const SLUA_LIST_ENTRIES: &str = "slua.list-entries";
+pub const SLUA_SOURCE_FILE_BYTES: &str = "slua.source-file-bytes";
+pub const SLUA_TREE_ENTRIES: &str = "slua.tree-entries";
+pub const SLUA_TREE_BYTES: &str = "slua.tree-bytes";
 pub const BOT_LOGIN_BODY: &str = "bot.login-body";
 pub const BOT_LOGIN_REDIRECTS: &str = "bot.login-redirects";
 pub const BOT_SEED_BODY: &str = "bot.seed-body";
@@ -1134,3 +1143,44 @@ pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
 /// a ceiling over the caller's figure; the bytes an upload assembles are
 /// then charged against it as the packets arrive (122-123).
 pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";
+
+/// The largest codestream `cargo xtask sculpt-j2k` reads
+/// (`sculpt-j2k.codestream-bytes`, Q140). The command decodes JPEG 2000
+/// codestreams from two places outside the process: the pinned checkout's
+/// stock `TexturesAssetSet`, and the codestreams its own oracle step wrote
+/// into a scratch directory. Neither length is trusted before the bytes are
+/// read, so a file's size is checked against this ceiling first and a file
+/// over it fails the run. The pin's largest stock texture is 45,583 bytes and
+/// the three preset codestreams run to 4,117, so the ceiling sits far above
+/// anything the command measures: it refuses a file that grew, and is not a
+/// target. No C# counterpart — the pin's `Meshmerizer` hands a sculpt
+/// codestream's bytes to CoreJ2K with no length bound of its own — though the
+/// oracle project this command runs carries the same 64 MiB figure for its
+/// own input.
+pub const SCULPT_J2K_CODESTREAM_BYTES: &str = "sculpt-j2k.codestream-bytes";
+
+/// The largest number of stock textures `cargo xtask sculpt-j2k` decodes in
+/// one run (`sculpt-j2k.stock-files`, Q140). The pin ships 51 under
+/// `TexturesAssetSet`. The command refuses a directory that grew past the
+/// ceiling rather than decoding a prefix of it, so a pin that adds textures
+/// fails the run instead of silently narrowing the record it commits. No C#
+/// counterpart: the pin decodes whatever the asset set holds.
+pub const SCULPT_J2K_STOCK_FILES: &str = "sculpt-j2k.stock-files";
+
+/// The largest canvas one codestream may declare, in samples
+/// (`sculpt-j2k.canvas-samples`, Q140). `cargo xtask sculpt-j2k` builds
+/// `pnj2k`'s limits from the same probe that reports the declared geometry, so
+/// that limit refuses nothing on its own and the declared size bounds no
+/// allocation at all: a stream declaring a large canvas inside the 64 MiB
+/// compressed ceiling would drive the decoder to allocate far more than the
+/// ceiling suggests. This ceiling is checked against the probe before the parse
+/// allocates, and the decoded plane is the canvas by three or four components,
+/// so 16,777,216 samples bounds the allocation at 64 MiB. The row's largest
+/// stream is 512x512 and a sculpt map is 64x64. The pin has no counterpart,
+/// handing the bytes to CoreJ2K with no ceiling on what they declare, and the
+/// oracle now carries the same ceiling at the same point on its side: it reads
+/// the SIZ geometry out of the codestream header and refuses before
+/// `J2kImage.FromBytes` can allocate, because a ceiling applied to a bitmap the
+/// decoder has already produced bounds the tool's own planes and not the
+/// allocation that bitmap came from.
+pub const SCULPT_J2K_CANVAS_SAMPLES: &str = "sculpt-j2k.canvas-samples";
