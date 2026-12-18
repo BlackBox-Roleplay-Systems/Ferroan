@@ -1,0 +1,390 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q475's controls and permission key on the frame's own request channel: the
+//! three scene calls the bindings carry (`TAKE_CONTROLS` 47500,
+//! `RELEASE_CONTROLS` 47501, `GET_PERMISSIONS_KEY` 47502) driven through
+//! `Request::ScriptScene`, the entry the bridge's part owner serves (D39),
+//! against a stored part carrying a granted script item and a logged-in root
+//! agent.
+//!
+//! These are the rules no recording can carry, tested beside the replay
+//! (`controls_replay.rs`, which drives a real script through the engine and
+//! compares the pin's recording): the refusal's shout over an empty mask, the
+//! three `SendTakeControls` packets a granted take writes and the two a
+//! release writes, the grant-bit end on the stored item, the key answer, and
+//! the control-word mapping an agent update leaves on the presence. The pin's
+//! bodies are `LSLSystemAPI.cs` 3406-3449 and `ScenePresence.cs`
+//! 6455-6741, `LLClientView.SendTakeControls` 2948-2964 at Pin10
+//! 7dbaf74dd6.
+
+use super::*;
+use crate::motion::{CONTROL_AT_POS, clock_ms};
+use ferroan_scripting::{SceneArgs, SessionId};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// The longest the replay waits for a frame answer.
+const CTRL_WAIT: Duration = Duration::from_secs(30);
+
+/// The recorded part, item and agent of the tests, distinct from every other
+/// set's.
+const CTRL_PART: u128 = 0x4750_0001;
+const CTRL_ITEM: u128 = 0x4750_0011;
+const CTRL_AGENT: u128 = 0x4750_0021;
+/// The owner every part carries (Program.cs `Owner`).
+const CTRL_OWNER: u128 = 0x2222;
+
+/// `SlConst.PERMISSION_TAKE_CONTROLS` (SlConst.cs 218, Q475).
+const PERM_TAKE: i32 = 4;
+
+/// `ScriptControlled.CONTROL_FWD` (49) — the direction word
+/// `AGENT_CONTROL_AT_POS` (1 << 0) maps onto unchanged.
+const CONTROL_FWD: u32 = 1;
+
+fn part_uuid() -> Uuid {
+    Uuid::from_u128(CTRL_PART)
+}
+
+fn item_uuid() -> Uuid {
+    Uuid::from_u128(CTRL_ITEM)
+}
+
+fn agent_uuid() -> Uuid {
+    Uuid::from_u128(CTRL_AGENT)
+}
+
+/// One stored part holding the script item under the test's id, with the
+/// grant the case names — the pin's `ApiCallRig.Grant` writes the two words
+/// the same way (ApiCallRig.cs 59-64), and Q476's replay injects them here.
+fn ctrl_part(granter: Uuid, mask: i32) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = part_uuid();
+    part.owner_id = Uuid::from_u128(CTRL_OWNER);
+    let mut script = crate::xml::blank_item(1);
+    script.item_id = item_uuid();
+    script.inv_type = crate::region_start::INV_TYPE_LSL;
+    // The pin's `GetInventorySelf` admits only the `AssetType.LSLText` row
+    // (LSLSystemAPI.cs 527-554), and `part_item_grant` reads the grant off
+    // that row alone, so the item carries the script asset type as Q476's
+    // replay's does.
+    script.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    script.running = true;
+    script.perms_granter = granter;
+    script.perms_mask = mask;
+    part.items.push(script);
+    part
+}
+
+fn ctrl_frame(mask: i32) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![ctrl_part(agent_uuid(), mask)],
+        }]),
+        None,
+    )
+    .expect("the frame starts")
+}
+
+/// Attach, log in and arrive the test's agent as a root, and drain the
+/// arrival's packets so the controls packets are the only ones a case reads.
+fn rooted(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame
+        .attach(agent, link)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the viewer attached");
+    seeds.store(true, Ordering::Release);
+    frame.handshake_reply(agent, 0x7).expect("the handshake");
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    reuse(frame, agent);
+    wait_frames(frame, 2);
+    feed.take_avatar_packets(usize::MAX);
+    feed
+}
+
+/// One scene call against the test's part and item.
+fn ctrl_call(func: i32, args: SceneArgs) -> SceneCall {
+    SceneCall {
+        func,
+        session: SessionId::Item(item_uuid()),
+        owner: SceneOwner::Part(part_uuid()),
+        item: Some(item_uuid()),
+        args,
+    }
+}
+
+/// The answer the frame's loop gave, the way the bridge's part owner takes it.
+fn ctrl_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = std::sync::mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(CTRL_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// The presence's control state, read back on the frame thread after the
+/// calls and the viewer updates landed in frame order.
+fn ctrl_state(frame: &TerrainFrame, agent: Uuid) -> Option<AgentControlState> {
+    frame
+        .control_state(agent)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the state was read")
+}
+
+/// The `ScriptControlChange` packets the feed holds, in queue order, as
+/// `(take_controls, controls, pass_to_agent)` — the pin's one DataBlock per
+/// packet (`LLClientView.cs` 2951-2960).
+fn ctrl_packets(feed: &ViewerFeed) -> Vec<(bool, u32, bool)> {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::ScriptControlChange(packet) => Some(packet),
+            _ => None,
+        })
+        .map(|packet| {
+            let block = packet
+                .data
+                .into_iter()
+                .next()
+                .expect("a SendTakeControls packet carries one DataBlock");
+            (block.take_controls, block.controls, block.pass_to_agent)
+        })
+        .collect()
+}
+
+/// The stored item's grant, read back after a write.
+fn ctrl_grant(frame: &TerrainFrame) -> (Uuid, i32) {
+    let local = frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the stored part resolved");
+    frame
+        .objects
+        .part_item_grant(local, item_uuid())
+        .expect("the item carries a grant row")
+}
+
+/// An empty mask refuses with the pin's shout, writes no registration and
+/// sends no packet (LSLSystemAPI.cs 3425-3430).
+#[test]
+fn a_take_without_the_grant_refuses_with_the_pins_shout() {
+    let frame = ctrl_frame(0);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    match answer {
+        SceneAnswer::ValueDelayed { value, shout, .. } => {
+            assert!(matches!(value, SceneValue::Void));
+            let shout = shout.expect("the refusal shouts");
+            assert!(
+                shout.contains("llTakeControls: PERMISSION_TAKE_CONTROLS not granted."),
+                "the refusal is the pin's text, got {shout:?}"
+            );
+        }
+        other => panic!("an empty mask refuses with the shout, got {other:?}"),
+    }
+    assert!(
+        ctrl_state(&frame, agent)
+            .and_then(|state| state.registrations.into_iter().next())
+            .is_none(),
+        "a refused take registers nothing"
+    );
+}
+
+/// A granted take registers the script and wraps the registration in the
+/// pin's three packets (ScenePresence.cs 6461-6510).
+#[test]
+fn a_granted_take_registers_the_script_and_sends_the_three_packets() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    // (accept 1, pass_on 0): the wiki's default take — ignore and event.
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "a granted take answers nothing, got {answer:?}"
+    );
+
+    let state = ctrl_state(&frame, agent).expect("the agent is logged in");
+    assert_eq!(
+        state.registrations,
+        vec![(item_uuid(), CONTROL_FWD, CONTROL_FWD)],
+        "the registration carries the item and the two words (6464-6503)"
+    );
+    assert_eq!(state.ignored_controls, CONTROL_FWD);
+
+    let packets = ctrl_packets(&feed);
+    assert_eq!(
+        packets,
+        vec![
+            (false, CONTROL_FWD, false),
+            (false, CONTROL_FWD, true),
+            (true, CONTROL_FWD, false),
+        ],
+        "the three SendTakeControls packets — (pass_on 0, take false), \
+         (pass true, take false), (pass pass_on, take true) (6461, 6462, 6510)"
+    );
+}
+
+/// A release clears the registration, ends the grant bit on the stored item
+/// and sends the pin's two packets (LSLSystemAPI.cs 3472-3500,
+/// ScenePresence.cs 6651-6677).
+#[test]
+fn a_granted_release_clears_the_registration_and_the_grant_bit() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(SCENE_RELEASE_CONTROLS, SceneArgs::default()),
+    );
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Void)),
+        "a release answers nothing, got {answer:?}"
+    );
+
+    let state = ctrl_state(&frame, agent).expect("the agent is logged in");
+    assert!(
+        state.registrations.is_empty(),
+        "the release unregisters the item (6660-6672)"
+    );
+    assert_eq!(
+        state.ignored_controls, 0,
+        "the ignore union recomputes empty"
+    );
+
+    // The grant end: the mask loses the bit and the granter goes zero with
+    // it, the pin's `PermsChange` write (3495-3499).
+    let (granter, mask) = ctrl_grant(&frame);
+    assert_eq!(mask, 0, "the release ends the take-controls bit");
+    assert_eq!(granter, Uuid::nil(), "the granter goes zero with the mask");
+
+    let packets = ctrl_packets(&feed);
+    assert_eq!(
+        packets,
+        vec![(false, CONTROL_FWD, false), (false, CONTROL_FWD, true)],
+        "the two SendTakeControls packets carry the removed event word (6663-6664)"
+    );
+}
+
+/// `llGetPermissionsKey` answers the item's granter as the hyphenated key
+/// text (LSLSystemAPI.cs 3406-3411).
+#[test]
+fn the_permission_key_answers_the_granter() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    let answer = ctrl_answer(
+        &frame,
+        ctrl_call(SCENE_GET_PERMISSIONS_KEY, SceneArgs::default()),
+    );
+    match answer {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            key,
+            agent_uuid().to_string().into_bytes(),
+            "the key is the granter, hyphenated"
+        ),
+        other => panic!("the key answers the granter, got {other:?}"),
+    }
+}
+
+/// An agent update maps the control words onto the presence and leaves them
+/// in `LastCommands`, the way `SendControlsToScripts` does (6679-6741). The
+/// post itself needs the script thread the replay drives; the mapping and the
+/// word the presence keeps are the frame's half.
+#[test]
+fn the_agent_update_maps_the_control_words_onto_the_presence() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    ctrl_answer(
+        &frame,
+        ctrl_call(
+            SCENE_TAKE_CONTROLS,
+            SceneArgs {
+                ints: vec![CONTROL_FWD as i32, 1, 0],
+                ..SceneArgs::default()
+            },
+        ),
+    );
+
+    // `AGENT_CONTROL_AT_POS` maps onto `CONTROL_FWD` unchanged through the
+    // norm mask (6703-6704).
+    frame
+        .agent_update(
+            agent,
+            walking_update(clock_ms(Instant::now()), 2, CONTROL_AT_POS),
+        )
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent).expect("the state").last_commands,
+        CONTROL_FWD,
+        "the forward word rides onto LastCommands"
+    );
+
+    // A zero update recovers the last mouse state and writes the word back
+    // (6712-6713): no button is held, so the word falls to the direction bits
+    // alone, which are zero here.
+    frame
+        .agent_update(agent, walking_update(clock_ms(Instant::now()), 3, 0))
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    assert_eq!(
+        ctrl_state(&frame, agent).expect("the state").last_commands,
+        0,
+        "a zero update clears the direction word"
+    );
+}

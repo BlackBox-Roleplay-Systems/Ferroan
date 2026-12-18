@@ -209,11 +209,7 @@ impl ControlState {
         let mut released = false;
         if pass_on == 1 && accept == 0 {
             self.ignored_controls &= !controls;
-            if let Some(position) = self
-                .registrations
-                .iter()
-                .position(|(id, _)| *id == item_id)
-            {
+            if let Some(position) = self.registrations.iter().position(|(id, _)| *id == item_id) {
                 self.registrations.remove(position);
                 released = true;
             }
@@ -221,11 +217,7 @@ impl ControlState {
             // `AddScriptToControlNotifications` (6514-6527): a re-registration
             // of a live key replaces the value in place, as the dictionary's
             // indexer does, and keeps its enumeration place.
-            match self
-                .registrations
-                .iter_mut()
-                .find(|(id, _)| *id == item_id)
-            {
+            match self.registrations.iter_mut().find(|(id, _)| *id == item_id) {
                 Some((_, held)) => *held = obj,
                 None => self.registrations.push((item_id, obj)),
             }
@@ -240,10 +232,7 @@ impl ControlState {
     /// caller sends. `None` when no registration holds the item: the pin
     /// raises nothing and changes nothing (6657-6674).
     pub(crate) fn unregister(&mut self, item: Uuid) -> Option<u32> {
-        let position = self
-            .registrations
-            .iter()
-            .position(|(id, _)| *id == item)?;
+        let position = self.registrations.iter().position(|(id, _)| *id == item)?;
         let (_, removed) = self.registrations.remove(position);
         self.ignored_controls = CONTROL_ZERO;
         for (_, held) in &self.registrations {
@@ -414,7 +403,8 @@ mod tests {
         assert_eq!(state.registrations()[1].1.event_controls, 0x0000_0100);
         assert_eq!(state.registrations()[1].1.ignore_controls, CONTROL_ZERO);
         assert_eq!(
-            state.registrations()[0].1.ignore_controls, 0x0000_0001,
+            state.registrations()[0].1.ignore_controls,
+            0x0000_0001,
             "the first registration keeps its own words"
         );
 
@@ -475,10 +465,17 @@ mod tests {
         state.register(0x0000_0002, 1, 0, group(), item(2));
         assert_eq!(state.ignored_controls, 0x0000_0003);
         assert_eq!(state.unregister(item(1)), Some(0x0000_0001));
-        assert_eq!(state.ignored_controls, 0x0000_0002, "the union of what is left");
+        assert_eq!(
+            state.ignored_controls, 0x0000_0002,
+            "the union of what is left"
+        );
         assert_eq!(state.unregister(item(2)), Some(0x0000_0002));
         assert_eq!(state.ignored_controls, CONTROL_ZERO);
-        assert_eq!(state.unregister(item(1)), None, "the absent item answers nothing");
+        assert_eq!(
+            state.unregister(item(1)),
+            None,
+            "the absent item answers nothing"
+        );
         assert!(!state.has_script_controls(item(1)));
     }
 
@@ -495,7 +492,10 @@ mod tests {
         // The nudge fold-down: NUDGE_AT_POS (1<<19) answers CONTROL_FWD, and
         // the whole nudge band answers the direction band.
         let words = state.control_words(crate::motion::CONTROL_NUDGE_AT_POS);
-        assert_eq!(words & (CONTROL_FWD | CONTROL_BACK | CONTROL_LEFT), CONTROL_FWD);
+        assert_eq!(
+            words & (CONTROL_FWD | CONTROL_BACK | CONTROL_LEFT),
+            CONTROL_FWD
+        );
         let nudges: u32 = crate::motion::CONTROL_NUDGE_AT_POS
             | crate::motion::CONTROL_NUDGE_AT_NEG
             | crate::motion::CONTROL_NUDGE_LEFT_POS
@@ -504,16 +504,28 @@ mod tests {
             | crate::motion::CONTROL_NUDGE_UP_NEG;
         let words = state.control_words(nudges);
         assert_eq!(
-            words & (CONTROL_FWD | CONTROL_BACK | CONTROL_LEFT | CONTROL_RIGHT | CONTROL_UP | CONTROL_DOWN),
+            words
+                & (CONTROL_FWD
+                    | CONTROL_BACK
+                    | CONTROL_LEFT
+                    | CONTROL_RIGHT
+                    | CONTROL_UP
+                    | CONTROL_DOWN),
             CONTROL_FWD | CONTROL_BACK | CONTROL_LEFT | CONTROL_RIGHT | CONTROL_UP | CONTROL_DOWN,
             "the nudge band folds onto the six direction bits"
         );
 
         // The yaw pair, crossed over the pin's reading.
         let words = state.control_words(crate::motion::CONTROL_YAW_NEG);
-        assert_eq!(words & (CONTROL_ROT_RIGHT | CONTROL_ROT_LEFT), CONTROL_ROT_RIGHT);
+        assert_eq!(
+            words & (CONTROL_ROT_RIGHT | CONTROL_ROT_LEFT),
+            CONTROL_ROT_RIGHT
+        );
         let words = state.control_words(crate::motion::CONTROL_YAW_POS);
-        assert_eq!(words & (CONTROL_ROT_RIGHT | CONTROL_ROT_LEFT), CONTROL_ROT_LEFT);
+        assert_eq!(
+            words & (CONTROL_ROT_RIGHT | CONTROL_ROT_LEFT),
+            CONTROL_ROT_LEFT
+        );
 
         // The two button-down bits.
         let words = state.control_words(crate::motion::CONTROL_LBUTTON_DOWN);
@@ -531,7 +543,13 @@ mod tests {
                 | crate::motion::CONTROL_UP_NEG,
         );
         assert_eq!(
-            words & (CONTROL_FWD | CONTROL_BACK | CONTROL_LEFT | CONTROL_RIGHT | CONTROL_UP | CONTROL_DOWN),
+            words
+                & (CONTROL_FWD
+                    | CONTROL_BACK
+                    | CONTROL_LEFT
+                    | CONTROL_RIGHT
+                    | CONTROL_UP
+                    | CONTROL_DOWN),
             CONTROL_FWD | CONTROL_BACK | CONTROL_LEFT | CONTROL_RIGHT | CONTROL_UP | CONTROL_DOWN
         );
     }
@@ -550,7 +568,10 @@ mod tests {
         // The zero update recovers the last mouse state only: the direction
         // word does not ride over, the button does.
         let words = state.control_words(0);
-        assert_eq!(words, CONTROL_LBUTTON, "the zero update answers the last mouse words");
+        assert_eq!(
+            words, CONTROL_LBUTTON,
+            "the zero update answers the last mouse words"
+        );
 
         // A held button with a direction bit: the button rides over from the
         // last state and the direction from the flags.
@@ -617,8 +638,15 @@ mod tests {
         // The empty dictionary answers nothing and moves no word (6683-6686).
         let mut empty = ControlState::default();
         empty.last_commands = 0x55;
-        assert!(empty.control_update(crate::motion::CONTROL_AT_POS).is_empty());
-        assert_eq!(empty.last_commands, 0x55, "the empty state's word does not move");
+        assert!(
+            empty
+                .control_update(crate::motion::CONTROL_AT_POS)
+                .is_empty()
+        );
+        assert_eq!(
+            empty.last_commands, 0x55,
+            "the empty state's word does not move"
+        );
     }
 
     /// The skip condition (6709), read off its one false case: both words
@@ -630,7 +658,10 @@ mod tests {
         // The zero update over a zero last state: both words zero, the loop
         // is skipped — and no event posts even though the mask would hold.
         let events = state.control_update(0);
-        assert!(events.is_empty(), "the pin skips the loop when both words are zero");
+        assert!(
+            events.is_empty(),
+            "the pin skips the loop when both words are zero"
+        );
         // The same update after a held forward: the last state is non-zero,
         // the release posts.
         state.control_update(crate::motion::CONTROL_AT_POS);

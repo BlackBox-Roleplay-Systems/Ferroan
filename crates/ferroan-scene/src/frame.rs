@@ -112,12 +112,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_NUMBER_OF_SIDES, SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS,
     SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PERMISSIONS_KEY, SCENE_GET_PHYSICS_ENGINE_NAME,
     SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_POS, SCENE_GET_PST_WALLCLOCK,
-    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER,
-    SCENE_GET_REGION_FLAGS, SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_ROOT_POSITION, SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE,
-    SCENE_GET_SIM_STATS, SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
-    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
-    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
+    SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_ROOT_POSITION,
+    SCENE_GET_ROOT_ROTATION, SCENE_GET_ROT, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
+    SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
+    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
+    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_LOOK_AT, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
@@ -128,16 +128,16 @@ use ferroan_scripting::scene_ids::{
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOTE_LOAD_SCRIPT,
     SCENE_REMOTE_LOAD_SCRIPT_PIN, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
     SCENE_RESET_TIME, SCENE_ROT_LOOK_AT, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
-    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_COLOUR, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA, SCENE_SET_LINK_COLOUR,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
-    SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE,
-    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ALPHA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_COLOUR, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_ALPHA,
+    SCENE_SET_LINK_COLOUR, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_LOCAL_ROT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_SHOUT, SCENE_START_ANIMATION,
+    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_LOOK_AT,
     SCENE_STOP_OBJECT_ANIMATION, SCENE_TAKE_CONTROLS, SCENE_TARGET_OMEGA, SCENE_VOLUME_DETECT,
     SCENE_WATER, SCENE_WHISPER,
 };
@@ -160,9 +160,9 @@ use crate::avatars::{
     AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation,
 };
 use crate::client_flags::{LinksetPermissions, PermissionMode};
-use crate::controls::{ControlState, remove_ignored_controls};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
+use crate::controls::{ControlState, remove_ignored_controls};
 use crate::culling::CullSettings;
 use crate::descendents::try_parse_uuid;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
@@ -8592,19 +8592,16 @@ fn answer(
         }
         #[cfg(test)]
         Request::ControlState { agent, reply } => {
-            let state = scene
-                .presences
-                .get(&agent)
-                .map(|avatar| AgentControlState {
-                    registrations: avatar
-                        .controls
-                        .registrations()
-                        .iter()
-                        .map(|(item, held)| (*item, held.ignore_controls, held.event_controls))
-                        .collect(),
-                    ignored_controls: avatar.controls.ignored_controls,
-                    last_commands: avatar.controls.last_commands,
-                });
+            let state = scene.presences.get(&agent).map(|avatar| AgentControlState {
+                registrations: avatar
+                    .controls
+                    .registrations()
+                    .iter()
+                    .map(|(item, held)| (*item, held.ignore_controls, held.event_controls))
+                    .collect(),
+                ignored_controls: avatar.controls.ignored_controls,
+                last_commands: avatar.controls.last_commands,
+            });
             let _ = reply.send(state);
         }
         #[cfg(test)]
@@ -19264,8 +19261,7 @@ impl Scene {
         take_controls: bool,
     ) {
         use ferroan_protocol::msgs::{
-            ScriptControlChange,
-            script_control_change::Data as ScriptControlChangeData,
+            ScriptControlChange, script_control_change::Data as ScriptControlChangeData,
         };
         let mut packet = ScriptControlChange::default();
         packet.data.push(ScriptControlChangeData {
@@ -19421,17 +19417,14 @@ impl Scene {
         // `UnRegisterControlEventsToScript` (6657-6674): the two packets
         // carry the removed registration's event word, then the removal and
         // the ignore-union recomputation ride.
-        let event_controls = self
-            .presences
-            .get(&holder)
-            .and_then(|avatar| {
-                avatar
-                    .controls
-                    .registrations()
-                    .iter()
-                    .find(|(item, _)| *item == item_id)
-                    .map(|(_, held)| held.event_controls)
-            });
+        let event_controls = self.presences.get(&holder).and_then(|avatar| {
+            avatar
+                .controls
+                .registrations()
+                .iter()
+                .find(|(item, _)| *item == item_id)
+                .map(|(_, held)| held.event_controls)
+        });
         if let Some(event_controls) = event_controls {
             self.send_take_controls(&holder, event_controls, false, false);
             self.send_take_controls(&holder, event_controls, true, false);
@@ -19456,7 +19449,8 @@ impl Scene {
         let new_mask = mask & !PERM_TAKE_CONTROLS;
         let new_granter = if new_mask == 0 { Uuid::nil() } else { granter };
         if new_mask != mask || new_granter != granter {
-            self.objects.set_item_grant(local_id, item_id, new_granter, new_mask);
+            self.objects
+                .set_item_grant(local_id, item_id, new_granter, new_mask);
         }
         SceneAnswer::Value(SceneValue::Void)
     }
@@ -28989,6 +28983,7 @@ mod tests {
     mod cache_states;
     mod changed_replay;
     mod colour_replay;
+    mod controls_state;
 
     mod creation_replay;
     mod detected_pose_replay;
