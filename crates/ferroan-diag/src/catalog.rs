@@ -609,6 +609,10 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// God-mark resolutions in flight for one region: each carries the account and
+/// group lookups `LandManagementModule.cs` 2417 and 2422 make, which only the
+/// region can answer (Q706).
+pub const PARCEL_GOD_MARKS: &str = "parcel.god-marks";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
