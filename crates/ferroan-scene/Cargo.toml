@@ -33,8 +33,10 @@ log = "0.4"
 md-5 = "0.10.6"
 # The random suffix of a dynamic texture asset's name: the pin's
 # `Util.RandomClass.Next(1, 10000)` (`DynamicTextureModule.cs` 525 at Pin10)
-# draws from `Random.Shared`. MIT OR Apache-2.0, and `Cargo.lock` already
-# resolves 0.10 for the workspace.
+# draws from `Random.Shared`, and so do the wander point's two uniforms
+# (`BotManager.cs` 1345–1346's `Random.Shared.NextDouble`, Q635). MIT OR
+# Apache-2.0, and `Cargo.lock` already resolves 0.10 for the workspace, so
+# no new package enters the tree.
 rand = "0.10"
 serde_json = "1"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "mysql", "postgres", "uuid"] }
