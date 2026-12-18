@@ -127,11 +127,12 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # Q800: bound a stalled transfer so the retry below sees it early.
-        # Git's default hangs for the full five minutes; below one KB per
-        # second for 60 seconds the connection is dead. A connection that
-        # never completes is not a stall, and Git has no connect-timeout
-        # key, so the retries bound that failure mode instead.
+        # Q800: bound a transfer that is open but stalled, so the retry
+        # below sees it early: below one KB per second for 60 seconds the
+        # connection is dead. A connection that never completes is not a
+        # stall. curl's 300-second connect timeout bounds that one per
+        # attempt, Git has no connect-timeout key, and the retries bound
+        # how many attempts a job spends on it.
         export GIT_HTTP_LOW_SPEED_LIMIT=1000
         export GIT_HTTP_LOW_SPEED_TIME=60
         pin() {
