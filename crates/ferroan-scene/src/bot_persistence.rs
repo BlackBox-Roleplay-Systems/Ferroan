@@ -4746,6 +4746,13 @@ mod tests {
             self.parcel = Some(parcel);
             self
         }
+        /// Put an owner on the region's ban list, so `owner_banned` answers true
+        /// for them and `ValidateForRespawn`'s ban clause (1034–1036) refuses
+        /// their records (Q633, self-review finding 3).
+        fn with_banned(mut self, owner: Uuid) -> Self {
+            self.banned.insert(owner);
+            self
+        }
     }
 
     impl BotPersistenceWorld for TestWorld {
@@ -5463,5 +5470,77 @@ VALUES
         assert_eq!(reason_of(&store, obot(1)).await, "cap_exceeded");
         store.close().await;
         dir.assert_removed();
+    }
+
+    /// The `owner_banned` refusal end to end (1034–1036): a record whose owner is
+    /// on the region's ban list is deactivated `owner_banned` and never queued.
+    /// This is the fourth `ValidateForRespawn` refusal and the only one no test
+    /// reached — `TestWorld` carries a `banned` set but had no builder to fill it.
+    /// The default world's parcel grants the create bit, so the parcel and rez
+    /// clauses pass and the ban is what refuses the record; the reason literal is
+    /// the pin's, read back through the store the way `permission_denied` and
+    /// `cap_exceeded` are.
+    #[tokio::test]
+    async fn the_ban_refusal_deactivates_the_record() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-owner-banned");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&oracle_write(5, 1, 1)).await,
+            BotPersistError::Ok
+        );
+        // The owner is banned; the parcel exists and grants the create bit, so the
+        // ban clause (1034–1036) is the refusal that fires.
+        let world = TestWorld::default()
+            .with_part(oobject(5))
+            .with_banned(oowner(1));
+        let plan = store.load_persistent_bots(&world).await;
+        assert!(plan.queue.is_empty());
+        assert_eq!(active_flag(&store, obot(5)).await, 0);
+        assert_eq!(reason_of(&store, obot(5)).await, "owner_banned");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The stagger interval honours the configured `RespawnRate` and the pin's
+    /// `max(1, …)` clamp (1011). `the_respawn_plan_matches_the_persistence_oracle`
+    /// anchors the default rate of 2 against the fixture's recorded 500 ms, but a
+    /// port that ignored the config key or hardcoded 500 would still answer 500
+    /// there, and the clamp for a 0 or negative rate — which docs/found/Q633.md
+    /// records as giving 1000 ms, as the pin's `Math.Max(1, …)` does — is driven by
+    /// no test. Each case sets the rate the store is initialised with and asserts
+    /// the interval the load answers; the expected value is the pin's
+    /// `1000.0 / Math.Max(1, m_respawnRate)` (1011) evaluated by hand — 1000/4 is
+    /// 250, and a rate of 1, 0 or -5 clamps to 1 and so 1000 — not the port's own
+    /// formula, so a hardcoded, ignored or unclamped rate fails here.
+    #[tokio::test]
+    async fn the_stagger_interval_honours_the_configured_rate_and_clamp() {
+        // (respawn_rate, expected interval_ms): the pin's 1011 formula by hand.
+        let cases = [(4, 250.0_f64), (1, 1000.0), (0, 1000.0), (-5, 1000.0)];
+        for (index, (rate, expected)) in cases.iter().copied().enumerate() {
+            let mut config = enabled();
+            config.respawn_rate = rate;
+            let dir = ferroan_testkit::TempDir::new(&format!("ferroan-bot-respawn-rate-{index}"));
+            let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+                .await
+                .expect("open");
+            // One valid record, so the load queues it (to_spawn == 1) and starts
+            // the timer at the configured rate rather than answering `None`.
+            assert_eq!(
+                store.set_persistent(&oracle_write(1, 1, 1)).await,
+                BotPersistError::Ok
+            );
+            let world = TestWorld::default().with_part(oobject(1));
+            let plan = store.load_persistent_bots(&world).await;
+            assert_eq!(plan.queue.len(), 1, "rate {rate} queued one record");
+            let interval = plan.interval_ms.expect("a timer was started");
+            assert!(
+                (interval - expected).abs() < 1e-6,
+                "rate {rate}: the interval is {interval}, the pin's 1011 formula gives {expected}"
+            );
+            store.close().await;
+            dir.assert_removed();
+        }
     }
 }
