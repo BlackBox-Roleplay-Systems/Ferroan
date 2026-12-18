@@ -40,7 +40,12 @@
 //! own order and its `timer` are what tell those two apart, and the engine
 //! stage's wiring — [`the_start_carries_the_plan_s_queue`] — drives the real
 //! script thread so the plan with its queue is the plan `region_start_document`
-//! answers.
+//! answers. Every document the fixtures carry has one `<Queue>` and one of
+//! each inner element, so a reader that replaced the queue, or an event's
+//! parameter or detect list, on a repeated element instead of appending to the
+//! one list the read holds would match all of them;
+//! [`the_repeated_elements_accumulate`] plans the document that tells the
+//! appending read and the replacing one apart.
 //!
 //! The delivery of the queue — the run loop taking the events off, the
 //! `dequeued` and `queue` counts, and the `said` lines the recording's running
@@ -1029,6 +1034,127 @@ fn the_empty_detect_shapes_stay_empty() {
         absent.params.len(),
         1,
         "on_rez carries the parameter the document queues"
+    );
+}
+
+/// The accumulation rule the reader states beside its queue and the pin's
+/// switch carries: the case's lists are the ones the whole read holds, so a
+/// repeated element appends to them — two `<Queue>` elements append to the one
+/// `eventQueue` (`XMRInstCtor.cs` 820, 959, 1048), made once before the switch
+/// and reached again by the second element, and a second `<Params>` or
+/// `<Detected>` inside one `<event>` appends to that event's own parameter
+/// list and detect list (972-978, 979-1043), the inner lists made fresh per
+/// event item (963-964). Every document the fixtures carry has one `<Queue>`
+/// and one of each inner element, so a reader that replaced a list on each
+/// element instead of appending would match all of them; this test plans the
+/// document that tells the two apart — two `<Queue>` elements, and the first
+/// event carrying two `<Params>` and two `<Detected>` children — and reads the
+/// events, the parameters and the detect records in the document's order with
+/// the counts summed across both elements.
+#[test]
+fn the_repeated_elements_accumulate() {
+    let (globals, names) = tables();
+    // The anchors are the fixture's own shapes, each carried once: the
+    // `touch_start` event's parameter item and its `<Detected>` closing, and
+    // the document's queue closing. The substitutions add a second `<Params>`
+    // and a second `<Detected>` to that event and a second `<Queue>` element
+    // after the first, every added value distinct from the fixture's.
+    let params_anchor = "<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">3</Item>\n</Params>";
+    let detects_anchor = "</Detected>\n</event>\n<event event=\"no_sensor\">";
+    let queue_anchor = "</Queue>\n</ScriptState>";
+    for anchor in [params_anchor, detects_anchor, queue_anchor] {
+        assert!(
+            STOPPED_DOC.contains(anchor),
+            "the substitution's anchor is not the fixture's own"
+        );
+    }
+    let document = STOPPED_DOC
+        .replace(
+            params_anchor,
+            "<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">3</Item>\n</Params>\n<Params>\n<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">4</Item>\n</Params>",
+        )
+        .replace(
+            detects_anchor,
+            "</Detected>\n<Detected>\n<detect pos=\"&lt;9.5, 9.5, 9.5&gt;\" linkNum=\"9\" name=\"Theta\">00000000-0000-0000-0000-00000000a009</detect>\n</Detected>\n</event>\n<event event=\"no_sensor\">",
+        )
+        .replace(
+            queue_anchor,
+            "</Queue>\n<Queue>\n<event event=\"listen\">\n<Params>\n<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">11</Item>\n</Params>\n</event>\n<event event=\"communicate\">\n<Detected>\n<detect pos=\"&lt;7.5, 7.5, 7.5&gt;\" linkNum=\"7\" name=\"Iota\">00000000-0000-0000-0000-00000000a007</detect>\n</Detected>\n</event>\n</Queue>\n</ScriptState>",
+        );
+    assert_ne!(document, STOPPED_DOC, "the substitutions must land");
+    let plan = plan_document(document.as_bytes(), &globals, &names)
+        .expect("the accumulated document plans");
+
+    // The events: both queues' items in the document's order, the count
+    // summed across the two elements. A reader that replaced the queue on the
+    // second element carries the second queue's two alone.
+    let held_names: Vec<&str> = plan.queue.iter().map(|event| event.name.as_str()).collect();
+    assert_eq!(
+        held_names,
+        [
+            "touch_start",
+            "no_sensor",
+            "sensor",
+            "on_rez",
+            "timer",
+            "listen",
+            "communicate"
+        ],
+        "the two <Queue> elements do not accumulate in the document's order"
+    );
+
+    // The first event: the two `<Params>` appended, in the document's order,
+    // and the two `<Detected>` appended, in the document's order. A reader
+    // that replaced either list on the second element carries the second
+    // element's alone.
+    let first = &plan.queue[0];
+    assert_eq!(
+        first.params.len(),
+        2,
+        "the second <Params> element replaced the first"
+    );
+    assert_eq!(first.params[0].value, ParamValue::Integer(3));
+    assert_eq!(first.params[1].value, ParamValue::Integer(4));
+    assert_eq!(
+        first.detect.len(),
+        3,
+        "the second <Detected> element replaced the first"
+    );
+    assert_eq!(
+        render_vec(first.detect[0].offset_pos),
+        "<1.25, 2.5, 3.75>",
+        "the first element's first record"
+    );
+    assert_eq!(
+        render_vec(first.detect[1].offset_pos),
+        "<4.5, 5.5, 6.5>",
+        "the first element's second record"
+    );
+    assert_eq!(
+        render_vec(first.detect[2].offset_pos),
+        "<9.5, 9.5, 9.5>",
+        "the second element's record, after the first element's"
+    );
+    assert_eq!(
+        first.detect[2].key.to_string(),
+        "00000000-0000-0000-0000-00000000a009",
+        "the second element's record's key"
+    );
+
+    // The second queue's events carry their own items: the accumulation is
+    // over the elements' children, and the second queue's read is its own.
+    assert_eq!(plan.queue[5].name, "listen");
+    assert_eq!(plan.queue[5].params.len(), 1);
+    assert_eq!(plan.queue[5].params[0].value, ParamValue::Integer(11));
+    assert_eq!(plan.queue[6].name, "communicate");
+    assert_eq!(plan.queue[6].detect.len(), 1);
+    assert_eq!(
+        render_vec(plan.queue[6].detect[0].offset_pos),
+        "<7.5, 7.5, 7.5>"
+    );
+    assert_eq!(
+        plan.queue[6].detect[0].key.to_string(),
+        "00000000-0000-0000-0000-00000000a007"
     );
 }
 
