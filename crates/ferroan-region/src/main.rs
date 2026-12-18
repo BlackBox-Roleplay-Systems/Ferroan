@@ -334,6 +334,22 @@ async fn install_region_values(
                 tracing::warn!("ferroan-region: land resell was not installed: {error}");
             }
         }
+        // `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads this
+        // before `Subdivide` (1230) and `Join` (1348) do anything else. A
+        // missing settings row keeps the pin's initializer, true
+        // (RegionSettings.cs 169), so only a loaded row installs.
+        match frame.set_allow_land_join_divide(settings.allow_land_join_divide) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: land join and divide was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: land join and divide was not installed: {error}");
+            }
+        }
     }
     // `LandObject.UpdateLandProperties` forces the estate's deny
     // bits onto every parcel edit (688-699), so the region reads
@@ -794,6 +810,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Arc::clone(&estate_access_context),
     ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
+    // ExperienceModule's ten read caps (Q643). They read the experience
+    // connector and the groups client, neither of which is the scene, and their
+    // names are disjoint from every name above, so the compose order between
+    // them does not matter; they sit before the media capability so the scene
+    // reader stays last.
+    let experience_caps = Arc::new(ferroan_region::experience_caps::ExperienceCaps::new(
+        config.experience.clone(),
+        config.groups.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -805,14 +830,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
-                            parcel_props_caps.service(),
-                            parcel_caps.service(),
+                            ferroan_region::viewer_bakes::compose(
+                                parcel_props_caps.service(),
+                                parcel_caps.service(),
+                            ),
+                            region_info_caps.service(),
                         ),
-                        region_info_caps.service(),
+                        estate_access_caps.service(),
                     ),
-                    estate_access_caps.service(),
+                    inventory_caps,
                 ),
-                inventory_caps,
+                experience_caps.service(),
             ),
             media.service(),
         )),
@@ -2953,6 +2981,42 @@ fn map_visibility_refresh(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -
     queued(frame.refresh_map_visibility(agent))
 }
 
+/// The (260) `terrain`/`bake` request (Q739): the two gates and the frame
+/// call, in the pin's order. `LLClientView.cs` 11235-11262 runs the packet's
+/// gate first — `CanIssueEstateCommand(c.m_agentId, false)` at 11236, the
+/// manager fold — and a refusal is the case's silent `return` (11262): no
+/// alert, no event, the connection lives. The `bake` parameter then fires
+/// `OnBakeTerrain` into `client_OnBakeTerrain`
+/// (`TerrainModule.cs` 1546-1554), which asks the same chain with the owner
+/// flag (1551, `CanIssueEstateCommand(agentId, true)` — the bypass value,
+/// then `IsAdministrator`, then `IsEstateOwner` at
+/// `EstateSettings.cs` 381-384) and does nothing when that fails: the `if`
+/// has no `else`. A manager who is neither the owner nor an administrator
+/// passes the packet's gate and writes nothing — the row's closing case,
+/// recorded at the pin by the terrain-brush oracle's bake rows.
+///
+/// Past both gates the frame thread runs `UpdateBakedMap`
+/// (`TerrainModule.cs` 752-759): the live map's copy becomes `m_baked`, the
+/// revert baseline moves with it, and `Scene.SaveBakedTerrain` (757) writes
+/// the `bakedterrain` row through the store worker. Nothing goes back to
+/// the viewer: the pin's delegate returns void and the bake sends no packet
+/// — the viewer's next `LayerData` and handshake are other paths'. Both
+/// refusals answer `Applied` exactly as the pin's silent returns do, and
+/// the frame call rides the inbound queue, whose full-queue refusal is the
+/// pin's packet-queue drop (`JobEngine.cs` 206-214) reported under the
+/// bound it already carries.
+fn bake_terrain(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAnswer {
+    // The packet's gate (11236), before the parameter is even read.
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The handler's own gate (1551), with the owner flag.
+    if !staff.can_issue_owner_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.bake_terrain())
+}
+
 /// The (260) `setregiondebug` request (Q741): the gate and the two frame
 /// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
 /// converts the three parameter words; a gate failure is the pin's silent
@@ -3004,6 +3068,58 @@ fn set_region_debug(
             .map_err(|_| SceneRefused)?;
         Ok(SceneReply::Applied)
     })
+}
+
+/// The (260) `estateaccessdelta` manager delta (Q617): the gates, the owner
+/// drop and the manager list are [`StaffGate::estate_access_delta_posted`]'s,
+/// and the alert and the `setaccess` reply go to the frame, which queues them
+/// on the requesting viewer's feed and carries the changed list to the parcel
+/// map's estate row mirror. The pin's identities are the one live
+/// `EstateSettings` object; Ferroan's are the shared cell inside the gate,
+/// so the committed list is visible to every clone — admission, the caps
+/// gate, this closure — before the frame answers. A stopped frame warns and
+/// drops the delta; the circuit still gets its `Applied`, because the (260)
+/// message has no error reply in the pin and the connection lives.
+///
+/// The **posted** form is what keeps the mirror agreeing with the gate. Each
+/// login is served by its own task and the region spawns one per accepted
+/// agent, so two circuits reach this closure at once; with the commit and the
+/// hand-off as two steps they can be taken in one order and queued in the
+/// other, and the frame would then install the earlier list last — leaving the
+/// mirror holding a list older than the gate's until the next delta, and
+/// refusing at the parcel edits' `IsEstateManagerOrOwner` read a manager the
+/// gate had just admitted. The pin has no such window because every one of its
+/// reads goes through the one live object. `estate_access_delta_posted` calls
+/// the callback with the identities lock still held, so the frame queue's
+/// order is the commit's order.
+fn estate_access_delta(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    delta: ferroan_client::EstateAccessDeltaMessage,
+) -> SceneAnswer {
+    staff.estate_access_delta_posted(
+        agent,
+        delta.invoice,
+        delta.access_type,
+        delta.user,
+        |send| {
+            if send.alert.is_none() && send.managers.is_none() {
+                // The pin's drop: the outer gate, the owner drop, or no manager
+                // bit. No alert, no list, no change.
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            match frame.estate_access_delta(agent, send) {
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate access delta was not queued: {error}"
+                    );
+                }
+            }
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        },
+    )
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -3213,6 +3329,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
         }
+        SceneCall::ParcelDivide {
+            west,
+            south,
+            east,
+            north,
+        } => queued(frame.parcel_divide(agent, west, south, east, north)),
         SceneCall::ParcelInfoRequest(parcel_id) => {
             queued(frame.parcel_info_request(agent, parcel_id))
         }
@@ -3328,6 +3450,15 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // run.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::BakeTerrain => {
+            // The same routing for Q739's `terrain`/`bake`: the packet's
+            // gate (LLClientView.cs 11236) and the handler's owner gate
+            // (TerrainModule.cs 1551) run in the login-scene closure, which
+            // this dispatcher does not carry. The arm keeps the match
+            // exhaustive and refuses if it is reached directly, where
+            // neither gate has run and the bake would write unasked.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         // `RequestRegionInfo` (141, Q714) reaches the frame directly, with no
         // gate ahead of it. `HandleRequestRegionInfo`
         // (`LLClientView.cs` 11352-11356) invokes `OnRegionInfoRequest` and
@@ -3355,6 +3486,13 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // route this call and this arm is the handler: it answers without
             // touching the frame, as the empty handler does.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
+        }
+        SceneCall::EstateAccessDelta(_) => {
+            // The login-scene closure routes this call to the estate delta
+            // handler before it reaches the frame (Q617); the arm keeps the
+            // match exhaustive and refuses if it is reached directly, where
+            // the gate and the manager list are not in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
         }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
         // `OnSoundTrigger` with the circuit's agent id as the owner, the
@@ -3595,6 +3733,14 @@ async fn dispatch_circuits(
             if let SceneCall::RefreshMapVisibility = call {
                 return map_visibility_refresh(&frame, estate_gate.clone(), agent);
             }
+            // Q739: `terrain`/`bake` joins the same routed calls. The
+            // packet's gate is the pin's `CanIssueEstateCommand` at 11236
+            // and the handler's is the owner-flag ask at
+            // `TerrainModule.cs` 1551; both run here, where the staff state
+            // lives, before the frame sees the call.
+            if let SceneCall::BakeTerrain = call {
+                return bake_terrain(&frame, estate_gate.clone(), agent);
+            }
             if let SceneCall::SetRegionDebug(debug) = call {
                 return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
             }
@@ -3610,6 +3756,9 @@ async fn dispatch_circuits(
                 && !estate_gate.can_issue_estate_command(agent)
             {
                 return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            if let SceneCall::EstateAccessDelta(delta) = call {
+                return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
             }
             scene_call(&frame, agent, call)
         }));
@@ -4515,6 +4664,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // above there is no session for the circuit to stamp.
                 ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
+                }
+                // The frame already built the `setaccess` packet from the
+                // changed manager list (Q617); only the circuit's own
+                // session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::EstateAccessList(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateAccessList(packet));
                 }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
@@ -7131,6 +7286,383 @@ mod tests {
         }
     }
 
+    /// Q739: the terrain-brush fixture's gate rows, replayed against the
+    /// region's own staff gate. Every one of the fixture's cases records the
+    /// pin's two `CanIssueEstateCommand` verdicts for its actor — the
+    /// packet's `false` flag (`LLClientView.cs` 11236, the manager fold) and
+    /// the handler's `true` flag (`TerrainModule.cs` 1551, the owner fold) —
+    /// and the bake closes on the pair's split: a manager who is neither the
+    /// owner nor an administrator passes the packet's gate and writes
+    /// nothing. The replay builds one gate per row from the ini the oracle
+    /// gave the pin's module — `[Permissions] allow_grid_gods=true` on every
+    /// row (the oracle's `Settings` record), `serverside_object_permissions=
+    /// false` under the bypass key, the module disabled under `NoModule` —
+    /// with the case's own account level noted, and asserts both verdicts.
+    #[test]
+    fn the_terrain_bake_fixture_gate_rows_match_the_region_gates() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            revision: String,
+            users: Users,
+            cases: Vec<Row>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Users {
+            #[serde(rename = "estateOwner")]
+            estate_owner: String,
+            manager: String,
+            #[serde(rename = "parcelOwner")]
+            parcel_owner: String,
+            stranger: String,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Row {
+            observed: Observed,
+        }
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Observed {
+            id: String,
+            actor: String,
+            user_level: i32,
+            estate_managers: bool,
+            bypass: bool,
+            no_module: bool,
+            gates: Gates,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Gates {
+            manager: bool,
+            owner: bool,
+        }
+
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/terrain-brush/observations.json"),
+        )
+        .expect("the terrain-brush fixture reads");
+        let fixture: Fixture =
+            serde_json::from_str(&text).expect("the terrain-brush fixture parses");
+        assert_eq!(
+            fixture.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the fixture was generated at the row's pin"
+        );
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let manager = Uuid::parse_str(&fixture.users.manager).expect("the manager parses");
+        let mut closing = 0;
+        for row in &fixture.cases {
+            let observed = &row.observed;
+            let id = observed.id.as_str();
+            // The oracle's `ActorId` switch: the fixture's actor names are
+            // its own account constants.
+            let actor = Uuid::parse_str(match observed.actor.as_str() {
+                "estate-owner" => &fixture.users.estate_owner,
+                "manager" => &fixture.users.manager,
+                "owner" => &fixture.users.parcel_owner,
+                "stranger" => &fixture.users.stranger,
+                other => panic!("{id}: unknown actor {other}"),
+            })
+            .expect("the fixture's actor id parses");
+            // `NoModule` is the oracle's unregistered module: the pin's
+            // facade finds no handler and answers true to both flags
+            // (`Scene.Permissions.cs` 867-880), which is the config's
+            // disabled-module reading here.
+            let module = if observed.no_module {
+                "[Startup]\nSecurePermissionsLoading=false\n\
+                 [Modules]\nSetup_DefaultPermissionsModule=disabled\n"
+            } else {
+                ""
+            };
+            let server = Config::parse(&format!(
+                "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n\
+                 [Estates]\nDefaultEstateOwnerUUID={estate}\n\
+                 [Permissions]\nallow_grid_gods=true\n\
+                 serverside_object_permissions={serverside}\n\
+                 {module}",
+                estate = fixture.users.estate_owner,
+                serverside = !observed.bypass,
+            ))
+            .expect("the row's config parses");
+            let config = RegionConfig::from_configs(&server, &regions)
+                .unwrap_or_else(|error| panic!("{id}: the row's config reads: {error}"));
+            let mut gate = StaffGate::from_config(&config);
+            if observed.estate_managers {
+                gate.set_managers(vec![manager]);
+            }
+            if observed.user_level > 0 {
+                gate.note_level(actor, observed.user_level);
+            }
+            assert_eq!(
+                gate.can_issue_estate_command(actor),
+                observed.gates.manager,
+                "{id}: the packet's gate (LLClientView.cs 11236)"
+            );
+            assert_eq!(
+                gate.can_issue_owner_estate_command(actor),
+                observed.gates.owner,
+                "{id}: the handler's gate (TerrainModule.cs 1551)"
+            );
+            if observed.gates.manager && !observed.gates.owner {
+                closing += 1;
+            }
+        }
+        assert!(
+            closing >= 1,
+            "the fixture carries the row's closing case: a manager who passes \
+             the packet's gate and fails the handler's"
+        );
+    }
+
+    /// Q739: the shipped `bake_terrain` over a real frame — the two gates in
+    /// the pin's order, then the inbound post that carries the row write.
+    /// The estate owner's bake hands the frame thread a `Baked` job carrying
+    /// the live map's cells, the row write the store worker performs. The
+    /// manager — the row's closing case — passes the packet's gate (asserted
+    /// here, so the pair below is the split and not a shared refusal) and
+    /// fails the handler's: the pin's `if` has no `else`, so the region
+    /// answers the `Applied` the pin's silent return leaves the connection
+    /// with, and no job rides. The stranger fails the packet's gate itself.
+    /// The end-to-end wire is
+    /// `a_260_terrain_bake_packet_moves_the_baked_baseline_through_the_dispatch_closure`.
+    #[tokio::test]
+    async fn the_bake_helper_hands_the_owner_a_row_job_and_nothing_for_the_managers() {
+        let owner = Uuid::from_u128(0x7390_0001);
+        let manager = Uuid::from_u128(0x7390_0002);
+        let stranger = Uuid::from_u128(0x7390_0003);
+        let mut gate = estate_gate(owner);
+        gate.set_managers(vec![manager]);
+
+        let map = ferroan_scene::Heightmap::from_cells(32, 32, vec![18.0; 32 * 32]);
+        let frame = TerrainFrame::start(map).unwrap();
+        let mut inbox = frame
+            .terrain_inbox()
+            .expect("a fresh frame's terrain inbox is untaken");
+
+        // The startup baseline: the pin's no-row fallback (`UpdateBakedMap`
+        // 752-758) copies the loaded map while the store's row is absent.
+        let baseline = frame
+            .baked_terrain()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the frame thread's startup copy");
+        assert_eq!(
+            baseline.cells(),
+            [18.0; 32 * 32].as_slice(),
+            "the fresh frame's baseline is the live map's copy"
+        );
+
+        // The estate owner: both gates admit, the post queues, the job rides.
+        assert!(
+            gate.can_issue_estate_command(owner),
+            "the owner passes the packet's gate"
+        );
+        assert!(
+            gate.can_issue_owner_estate_command(owner),
+            "the owner passes the handler's"
+        );
+        let answer = bake_terrain(&frame, gate.clone(), owner);
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the owner's bake answers the pin's silence with Applied"
+        );
+        let job = tokio::time::timeout(Duration::from_secs(10), inbox.recv())
+            .await
+            .expect("the owner's bake handed a row job")
+            .expect("the queue is open");
+        let ferroan_scene::TerrainSaveJob::Baked(stored) = job else {
+            panic!("the owner's bake handed a job that is not the baked row's");
+        };
+        assert_eq!(
+            stored.cells(),
+            [18.0; 32 * 32].as_slice(),
+            "the job carries the live map's cells"
+        );
+
+        // The manager: the packet's gate admits (11236) and the handler's
+        // refuses (1551). The write the pin does not make, the region does
+        // not make either.
+        assert!(
+            gate.can_issue_estate_command(manager),
+            "the manager passes the packet's gate"
+        );
+        assert!(
+            !gate.can_issue_owner_estate_command(manager),
+            "the manager fails the handler's"
+        );
+        let answer = bake_terrain(&frame, gate.clone(), manager);
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the refused bake answers Applied like the pin's silent return"
+        );
+        let arrived = tokio::time::timeout(Duration::from_millis(500), inbox.recv()).await;
+        assert!(
+            arrived.is_err(),
+            "the manager's bake handed no row job: {arrived:?}"
+        );
+
+        // The stranger: the packet's gate itself refuses (11236), before the
+        // parameter is even read.
+        assert!(!gate.can_issue_estate_command(stranger));
+        assert!(!gate.can_issue_owner_estate_command(stranger));
+        let answer = bake_terrain(&frame, gate, stranger);
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the refused bake answers Applied like the pin's silent return"
+        );
+        let arrived = tokio::time::timeout(Duration::from_millis(500), inbox.recv()).await;
+        assert!(
+            arrived.is_err(),
+            "the stranger's bake handed no row job: {arrived:?}"
+        );
+    }
+
+    /// Q739 end to end: a real 260 `terrain`/`bake` packet on an admitted
+    /// circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, the way Q741's `setregiondebug` does.
+    /// The estate owner's bake moves the frame's baked baseline from the
+    /// stored row's install to the live map's copy — the `UpdateBakedMap`
+    /// (752-759) the pin's delegate runs — and a stranger's, refused at the
+    /// packet's gate (11236), leaves the baseline standing across a held
+    /// window, a refusal being the absence of a write.
+    ///
+    /// The manager fold (the packet's gate admits, the handler's refuses) has
+    /// no harness seat: the harness's gate carries no managers and its config
+    /// names none. The fixture's gate rows and
+    /// `the_bake_helper_hands_the_owner_a_row_job_and_nothing_for_the_managers`
+    /// carry that split.
+    #[tokio::test]
+    async fn a_260_terrain_bake_packet_moves_the_baked_baseline_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let map = ferroan_scene::Heightmap::from_cells(32, 32, vec![18.0; 32 * 32]);
+        let frame = Arc::new(TerrainFrame::start(map).unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // A stored row stands in for the region's load: the baseline the
+        // bake must move, installed the way `load_terrain` installs the
+        // store's `bakedterrain` row.
+        let row = ferroan_scene::Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]);
+        frame.set_baked_terrain(row).unwrap().wait().await.unwrap();
+        let installed = frame
+            .baked_terrain()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .expect("the stored row's baseline");
+        assert_eq!(
+            installed.cells(),
+            [20.0; 32 * 32].as_slice(),
+            "the harness frame holds the row's baseline before the packet"
+        );
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"terrain".to_vec();
+        message.param_list.push(ParamList {
+            parameter: b"bake".to_vec(),
+        });
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        // The baseline moves to the live map's copy: polled, because the
+        // packet travels through the circuit task and the write runs on the
+        // frame thread.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let baked = frame
+                .baked_terrain()
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+                .expect("the bake leaves a baseline");
+            if baked.cells() == [18.0; 32 * 32].as_slice() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the owner's bake never moved the baseline"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // A distinct baseline goes back in before the stranger's packet: the
+        // owner's bake leaves the baseline as the live map's copy (flat 18),
+        // so a wrongly admitted stranger bake would install the very same
+        // cells and the hold below would read an admission as a refusal.
+        // With the distinct row installed, an admitted stranger bake replaces
+        // 20.0 with the live map's 18.0 and the hold reddens.
+        let distinct = ferroan_scene::Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]);
+        frame
+            .set_baked_terrain(distinct)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // A stranger's packet under the same words: the packet's gate
+        // refuses it (11236) and the installed row stands. Held across a
+        // window rather than read once, as `region_debug_held` holds: the
+        // refused packet could otherwise land behind this read.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&other, &message, 4).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        loop {
+            let baked = frame
+                .baked_terrain()
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+                .expect("the refused bake leaves the baseline standing");
+            assert_eq!(
+                baked.cells(),
+                [20.0; 32 * 32].as_slice(),
+                "a refused bake moves nothing: an admitted stranger's bake \
+                 would replace the installed row with the live map's copy"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        harness.finish().await.unwrap();
+    }
+
     /// The (260) read's production routing: a `getinfo` packet on an admitted
     /// circuit that may issue estate commands reaches the frame through the
     /// login-scene closure `dispatch_circuits` installs, and the viewer that
@@ -7222,6 +7754,377 @@ mod tests {
             0,
             "a refused agent gets no reply at all"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// The (260) delta helper: the gate's silent return, and the queue into
+    /// the frame. A refused agent answers its `Applied` and queues nothing;
+    /// the owner's delta queues the `setaccess` reply on the owner's feed,
+    /// with the frame's default estate id (no model installed), and the
+    /// mirror takes the committed list — which the gate's own later read
+    /// also sees, the shared identities' proof. The frame's periodic sends
+    /// share the feed, so the answer is read by variant.
+    #[test]
+    fn the_estate_access_delta_helper_gates_and_queues() {
+        use ferroan_client::EstateAccessDeltaMessage;
+        use ferroan_scene::AvatarPacket;
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let added = Uuid::from_u128(44);
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap(),
+        );
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(owner, link).unwrap().blocking_wait().unwrap();
+        // The arrival's own packets are not what this test reads.
+        feed.take_avatar_packets(usize::MAX);
+
+        let gate = estate_gate(owner);
+        let delta = EstateAccessDeltaMessage {
+            invoice: Uuid::from_u128(77),
+            access_type: 256,
+            user: added,
+        };
+
+        // The stranger's delta: the outer gate's silent return. The helper
+        // answers Applied — the (260) message has no error reply in the pin —
+        // and queues nothing. The frame answers requests in order, so anything
+        // the stranger's request would queue lands in the same drain as the
+        // owner's reply below, ahead of its packet, and the silence is read
+        // from that drain.
+        let answer = estate_access_delta(&frame, gate.clone(), stranger, delta.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+
+        // The owner's delta: the changed list queues as the setaccess reply
+        // on the owner's feed, and the mirror took the list.
+        let answer = estate_access_delta(&frame, gate.clone(), owner, delta);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+
+        // The helper queues the request and returns, so the reply lands on
+        // the feed when the frame thread runs it.
+        let mut lists = Vec::new();
+        let mut alerts = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            for packet in feed.take_avatar_packets(usize::MAX) {
+                match packet {
+                    AvatarPacket::EstateAccessList(packet) => lists.push(*packet),
+                    AvatarPacket::Alert(text) => alerts.push(text),
+                    _ => {}
+                }
+            }
+            if !lists.is_empty() || std::time::Instant::now() > deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(lists.len(), 1, "one setaccess packet");
+        assert!(
+            alerts.is_empty(),
+            "the stranger's silence and the owner's add raise no alert"
+        );
+        let reply = &lists[0];
+        assert_eq!(reply.agent_data.agent_id, owner, "the requester's own id");
+        assert_eq!(reply.method_data.method.as_slice(), b"setaccess\0");
+        assert_eq!(reply.method_data.invoice, Uuid::from_u128(77));
+        assert_eq!(reply.param_list.len(), 7);
+        assert_eq!(
+            reply.param_list[0].parameter,
+            b"0\0".to_vec(),
+            "the default estate id"
+        );
+        assert_eq!(reply.param_list[1].parameter, b"8\0".to_vec());
+        assert_eq!(reply.param_list[5].parameter, b"1\0".to_vec());
+        assert_eq!(
+            reply.param_list[6].parameter,
+            added.as_bytes().to_vec(),
+            "the raw id block"
+        );
+        assert!(
+            frame.parcels().expect("the map").is_estate_staff(added),
+            "the mirror took the committed list"
+        );
+        assert!(gate.managers().contains(&added), "the gate's own read");
+    }
+
+    /// The dispatch closure commits and hands off as **one ordered step** (Q617),
+    /// which is what keeps the parcel map's mirror agreeing with the gate when two
+    /// circuits reach it at once. Each login is served by its own task and the
+    /// region spawns one per accepted agent (`serve_login` inside the per-agent
+    /// `running.spawn(serve(agent, stopping))`), so this drives the real closure
+    /// from two threads the way two viewers would.
+    ///
+    /// What it proves and what it does not. It proves the lock scope does not
+    /// deadlock: the identities lock is now held across a post to the frame's
+    /// request channel, and a frame thread that ever took the same lock would
+    /// turn every concurrent delta into a hang rather than a failure. It proves
+    /// the mirror ends holding both committed ids, which is the convergence the
+    /// lost update broke. It is **not** a race reproduction — the window between
+    /// a commit and a hand-off is a few instructions wide, so a build taking them
+    /// as two steps would pass this almost every run. The ordering itself is
+    /// proved deterministically by `StaffGate`'s
+    /// `estate_access_delta_posted_holds_the_commit_across_the_post`, which stops
+    /// inside the callback with the lock still held and asserts a second task
+    /// cannot commit until it is released.
+    #[test]
+    fn the_estate_access_delta_helper_orders_two_concurrent_circuits() {
+        use ferroan_client::EstateAccessDeltaMessage;
+        use std::sync::mpsc;
+
+        let owner = Uuid::from_u128(42);
+        let first = Uuid::from_u128(44);
+        let second = Uuid::from_u128(45);
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap(),
+        );
+        let gate = estate_gate(owner);
+        assert!(
+            gate.managers().is_empty(),
+            "the helper's own list starts empty"
+        );
+
+        let (done_tx, done_rx) = mpsc::channel::<&'static str>();
+        for (who, user) in [("A", first), ("B", second)] {
+            let frame = Arc::clone(&frame);
+            let gate = gate.clone();
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || {
+                let delta = EstateAccessDeltaMessage {
+                    invoice: Uuid::from_u128(77),
+                    access_type: 256,
+                    user,
+                };
+                let answer = estate_access_delta(&frame, gate, owner, delta);
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "the (260) message has no error reply in the pin"
+                );
+                done_tx.send(who).expect("the done channel is live");
+            });
+        }
+        drop(done_tx);
+
+        // Two posts to an unbounded channel. A hang past this bound is the
+        // deadlock the lock scope must not have, and it is reported as one
+        // rather than left to stop the suite.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            match done_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(who) => seen.push(who),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "only {seen:?} of the two circuits finished: the commit and \
+                         the hand-off of it are deadlocked on the identities lock"
+                    );
+                }
+                Err(other) => panic!("the done channel failed: {other:?}"),
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, vec!["A", "B"], "both circuits answered");
+
+        // The frame thread installs the mirror from the queue, in queue order.
+        let parcels = frame.parcels().expect("the map");
+        let settled = std::time::Instant::now() + Duration::from_secs(10);
+        while !(parcels.is_estate_staff(first) && parcels.is_estate_staff(second)) {
+            assert!(
+                std::time::Instant::now() < settled,
+                "the mirror took {} but not both",
+                if parcels.is_estate_staff(first) {
+                    "the first"
+                } else {
+                    "neither"
+                }
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Both ids and nothing else, and deliberately not in this order: which of
+        // the two threads wins the identities lock first decides the order the
+        // commits land in, so an exact comparison here reports a race the
+        // documentation above says this test is not. The rate is the host's
+        // load, not the test's: two batteries of 200 runs each reddened the
+        // exact-order form 3 times in one and 21 in the other, the second at
+        // loadavg 50-66, and this form 0 of 200 in both.
+        // What the length carries is the lost update this row fixed — two
+        // circuits that both read the empty list leave one id behind, not two —
+        // and the two `contains` carry which ids.
+        let committed = gate.managers();
+        assert_eq!(
+            committed.len(),
+            2,
+            "the gate's own list carries exactly the two commits"
+        );
+        for (who, user) in [("A", first), ("B", second)] {
+            assert!(committed.contains(&user), "the gate carries {who}'s commit");
+        }
+        assert!(
+            parcels.is_estate_staff(first) && parcels.is_estate_staff(second),
+            "the mirror agrees with the gate"
+        );
+    }
+
+    /// The next `setaccess` 260 datagram whose block count is `blocks`,
+    /// reading past the circuit's other packets: a reliable packet this
+    /// socket never acknowledges is retransmitted, so the first 260 on the
+    /// socket is not necessarily the reply the request just earned, and the
+    /// two replies this test reads differ in their block count.
+    async fn setaccess_reply_with_blocks(
+        socket: &tokio::net::UdpSocket,
+        blocks: usize,
+    ) -> ferroan_protocol::msgs::EstateOwnerMessage {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != EstateOwnerMessage::ID {
+                    continue;
+                }
+                let message = packet.decode::<EstateOwnerMessage>().unwrap();
+                if message.method_data.method.as_slice() == b"setaccess\0"
+                    && message.param_list.len() == blocks
+                {
+                    return message;
+                }
+            }
+        })
+        .await
+        .expect("the setaccess reply arrives")
+    }
+
+    /// The (260) delta's production routing: an `estateaccessdelta` packet on
+    /// an admitted circuit reaches the frame through the login-scene closure
+    /// `dispatch_circuits` installs, and the `setaccess` reply comes back on
+    /// the viewer's own socket — the wire the pin's viewer reads. The helper
+    /// test above calls `estate_access_delta` directly, and the client's
+    /// `estate_owner_message_estate_access_delta_posts_converted_values` posts
+    /// the converted call into a recording scene, so neither covers the arm
+    /// that joins them: deleting that arm would leave both green while
+    /// production fell through to `scene_call`'s refusal and replied nothing.
+    ///
+    /// The remove's reply also proves the shared identities end to end: the
+    /// gate clone the closure holds sees the manager the add committed, so
+    /// the remove finds it and the list comes back empty. The harness's
+    /// admitted agent is the configuration's estate owner, and the stranger
+    /// on the same closure gets the outer gate's silence.
+    #[tokio::test]
+    async fn a_260_estateaccessdelta_packet_replies_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The owner adds a manager: bit 256, the user the fixture's owner
+        // will remove again below.
+        let added = "00000000-0000-4000-8000-000000000064";
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"estateaccessdelta".to_vec();
+        message.method_data.invoice = Uuid::from_u128(77);
+        for parameter in ["ignored", "256", added] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let reply = setaccess_reply_with_blocks(&socket, 7).await;
+        assert_eq!(reply.method_data.invoice, Uuid::from_u128(77));
+        assert_eq!(
+            reply.agent_data.session_id, owner.session_id,
+            "the circuit stamps the reply"
+        );
+        assert_eq!(
+            reply.param_list[0].parameter,
+            b"0\0".to_vec(),
+            "the default estate id"
+        );
+        assert_eq!(reply.param_list[1].parameter, b"8\0".to_vec());
+        assert_eq!(reply.param_list[5].parameter, b"1\0".to_vec());
+        assert_eq!(
+            reply.param_list[6].parameter,
+            Uuid::parse_str(added).unwrap().as_bytes().to_vec()
+        );
+
+        // The remove: the closure's gate clone holds the committed manager,
+        // so the list comes back empty and the packet carries no ids.
+        message.param_list[1].parameter = b"512".to_vec();
+        send(&socket, &message, 4).await;
+        let reply = setaccess_reply_with_blocks(&socket, 6).await;
+        assert_eq!(reply.method_data.invoice, Uuid::from_u128(77));
+        assert_eq!(reply.param_list[5].parameter, b"0\0".to_vec());
+
+        // The stranger on the same closure: the outer gate's silence, in the
+        // window the write's test above uses for its refused agent.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        message.param_list[1].parameter = b"256".to_vec();
+        send(&other, &message, 3).await;
+        let quiet = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = other.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == EstateOwnerMessage::ID {
+                    return packet.decode::<EstateOwnerMessage>().unwrap();
+                }
+            }
+        })
+        .await;
+        assert!(quiet.is_err(), "a refused agent gets no setaccess");
         harness.finish().await.unwrap();
     }
 

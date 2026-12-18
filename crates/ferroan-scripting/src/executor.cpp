@@ -3606,8 +3606,9 @@ void register_intconv(lua_State *L, const char *table) {
 
 // The `iw` table of D124. The engine does not create it; this makes it, with
 // the four `iw` functions of P4.F1.7, the three local-time functions of
-// P4.G27.11 and the one of P4.F1.11 whose marker carries the `IW_` prefix,
-// each under two keys: the cut name SLua scripts call (`iw.ReverseString`,
+// P4.G27.11, the one of P4.F1.11 and the two of P4.F1.12 (Q346) whose marker
+// carries the `IW_` prefix, each under two keys: the cut name SLua scripts call
+// (`iw.ReverseString`,
 // `iw.FormatTime`), and the full name the patched LSL compiler imports
 // (`iw.iwReverseString`, `iw.iwFormatTime`, D167), so an LSL call reaches the
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
@@ -3620,9 +3621,10 @@ void register_intconv(lua_State *L, const char *table) {
 // entries; the `ll` table carries the generated registration's copies of the
 // two names as well.
 // Q375's four notecard readers
-// carry their full names in the generated `register_scene(L, "iw")` — which
-// runs after this function, the table it fills being the one made here — and
-// bind their cut names in the block below.
+// and Q558's five P4.G27.2 calls — the two item searches, the two link searches
+// and the link inventory remove — carry their full names in the generated
+// `register_scene(L, "iw")`, which runs after this function, the table it fills
+// being the one made here, and bind their cut names in the block below.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -3647,6 +3649,14 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwFormatTime", ll_format_time);
     pure_set(L, "VerifyType", iw_verify_type);
     pure_set(L, "iwVerifyType", iw_verify_type);
+    // The two `iw` helpers of P4.F1.12 (Q346), the same two keys as the four
+    // above: their markers carry the cut names on `ll`, the way P4.F1.7's do,
+    // and register_ossl's placeholder loop keeps these, so an LSL
+    // `iwReplaceString` reaches the body and not the placeholder.
+    pure_set(L, "ReplaceString", ll_iw_replace_string);
+    pure_set(L, "ValidateURL", ll_iw_validate_url);
+    pure_set(L, "iwReplaceString", ll_iw_replace_string);
+    pure_set(L, "iwValidateURL", ll_iw_validate_url);
     // Q432d's need 4: the two `iwGetLinkInventory*` reads are scene calls,
     // so their keys go in through `scene_set` — the same cut and full name
     // pairs, the frame answering.
@@ -3664,6 +3674,17 @@ void register_iw(lua_State *L) {
     scene_set(L, "GetLinkNumberOfNotecardLines", iw_get_link_number_of_notecard_lines);
     scene_set(L, "GetLinkNotecardLine", iw_get_link_notecard_line);
     scene_set(L, "GetLinkNotecardSegment", iw_get_link_notecard_segment);
+    // Q558's five P4.G27.2 calls — the two item searches, the two link searches
+    // and the link inventory remove — on Q375's convention: each marker names
+    // the `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched LSL
+    // compiler imports and this function carries the cut name an SLua script
+    // calls. The trampolines are in the generated include above.
+    scene_set(L, "RemoveLinkInventory", iw_remove_link_inventory);
+    scene_set(L, "SearchInventory", iw_search_inventory);
+    scene_set(L, "SearchLinkInventory", iw_search_link_inventory);
+    scene_set(L, "SearchLinksByName", iw_search_links_by_name);
+    scene_set(L, "SearchLinksByDesc", iw_search_links_by_desc);
     lua_setglobal(L, "iw");
 }
 
