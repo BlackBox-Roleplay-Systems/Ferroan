@@ -1608,6 +1608,11 @@ pub async fn query_access(
     if result.contains_key("negotiated_inbound_version") {
         outcome.inbound = osd_real(result.get("negotiated_inbound_version"));
         outcome.outbound = osd_real(result.get("negotiated_outbound_version"));
+        // 366–367: the context carries the negotiated versions as they are
+        // read — the write happens with the branch, before the failure test
+        // below, which reads the context's.
+        context.inbound = outcome.inbound;
+        context.outbound = outcome.outbound;
     } else if let Some(version) = result.get("version") {
         // 369–381: the legacy "SIMULATION/x.y" text sets both versions.
         // The member read is lenient — a null member's `AsString` is the
@@ -1622,6 +1627,9 @@ pub async fn query_access(
                     Ok(parsed) => {
                         outcome.inbound = parsed;
                         outcome.outbound = parsed;
+                        // 377–378: the same write, one parse feeding both.
+                        context.inbound = parsed;
+                        context.outbound = parsed;
                     }
                     // 377–378: the parse throws into the catch (437–440),
                     // which only logs — the method answers false at 442
@@ -1647,12 +1655,15 @@ pub async fn query_access(
     );
 
     // 388–412: the failure test on the success and the negotiated versions
-    // — the context's, which the version branch above writes. The
-    // `!has_Result` branch inside (392–409) belongs to the error map the
-    // send failure answers above: on every 200 answer `has_Result` is true
-    // (706–743 always carries `_Result`), so the failure answers the
-    // reason as it stands.
+    // — the context's, which the version branch above writes as it reads
+    // them. The `!has_Result` branch inside (392–409) belongs to the error
+    // map the send failure answers above: on every 200 answer `has_Result`
+    // is true (706–743 always carries `_Result`), so the failure answers
+    // the reason as it stands.
     if !outcome.success || outcome.inbound == 0.0 || outcome.outbound == 0.0 {
+        // 411: the failure answers the literal false, whatever the member
+        // read — zeroed versions fail the test with the success still true.
+        outcome.success = false;
         return outcome;
     }
 
@@ -1668,8 +1679,8 @@ pub async fn query_access(
     } else {
         -1
     };
-    context.inbound = outcome.inbound;
-    context.outbound = outcome.outbound;
+    // 433: the context carries the count as it reads it; the versions went
+    // in with the version branch above.
     context.wearables_count = outcome.wearables_count;
     // 435: the success the test above let through.
     outcome.success = true;
