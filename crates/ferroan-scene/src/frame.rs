@@ -54299,6 +54299,15 @@ mod tests {
     /// `UpdateLandProperties` (1648-1680) and sends nothing to a root over no
     /// parcel (1669). An NPC gets nothing (1032-1033), and this walk never sees
     /// one: an NPC (Q627) seats a presence with no viewer circuit.
+    ///
+    /// The test carries 1818's broadcast too, which the single-viewer buy test
+    /// cannot: every one of the four feeds must hear the overlay chunk set the
+    /// rig's multi-viewer case `p538-walk-order` records the pin sending to
+    /// every client — the same count, sequence ids and chunk length per agent,
+    /// the buyer's bytes differing from the non-owners' and the non-owners
+    /// agreeing byte for byte, the shape the record's per-recipient digests
+    /// show. (Q713's self-review: a `viewer_order().take(1)` in the loop kept
+    /// the whole suite green before this, measured at the merge tip.)
     #[tokio::test]
     async fn the_buy_sends_properties_by_presence_class() {
         let parcels = for_sale_parcels(500).await;
@@ -54324,9 +54333,11 @@ mod tests {
         let neighbour = Uuid::from_u128(32);
         let drifter = Uuid::from_u128(33);
         let child = Uuid::from_u128(34);
+        let mut feeds: Vec<(Uuid, Arc<ViewerFeed>)> = Vec::new();
         for agent in [buyer, neighbour, drifter, child] {
-            let _ = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+            let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
             arrive_in(&mut scene, agent, [128.0, 128.0, 25.0]);
+            feeds.push((agent, feed));
         }
         scene.presences.get_mut(&neighbour).unwrap().pose.position = [other.0, other.1, 25.0];
         scene.presences.get_mut(&drifter).unwrap().pose.position = outside;
@@ -54371,6 +54382,142 @@ mod tests {
                 "{agent}: {xml}"
             );
         }
+
+        // 1818's broadcast and its per-client content, on both sides
+        // (Q713's self-review). The rig's multi-viewer case `p538-walk-order`
+        // records the pin's: every seated client hears every chunk — three
+        // recipients at four entries each, sequenceId 0-3 at 1024 bytes — and
+        // the content is the recipient's own: the new owner's digest differs
+        // from the two non-owners' over the parcels that are his, while the
+        // two non-owners share every digest. The frame's four feeds must carry
+        // the same shape: every agent hears the recorded chunk count, sequence
+        // ids and chunk length, the buyer's bytes differ from each non-owner's
+        // and the three non-owners agree byte for byte. A loop truncated to one
+        // client reddens on the empty feed, and an overlay built without its
+        // recipient reddens on the buyer's; the single-viewer test's
+        // non-emptiness tells neither apart.
+        let overlays = recorded_overlays("p538-walk-order");
+        let walk_observed = recorded_observed("p538-walk-order");
+        let viewer_tags: Vec<String> = walk_observed["viewers"]
+            .as_array()
+            .expect("the viewers")
+            .iter()
+            .map(|viewer| viewer["tag"].as_str().expect("the tag").to_owned())
+            .collect();
+        let mut recipients: Vec<String> = Vec::new();
+        for (tag, _, _, _) in &overlays {
+            if !recipients.contains(tag) {
+                recipients.push(tag.clone());
+            }
+        }
+        let mut by_recipient = recipients.clone();
+        let mut by_viewer = viewer_tags.clone();
+        by_recipient.sort();
+        by_viewer.sort();
+        assert_eq!(
+            by_recipient, by_viewer,
+            "the pin's overlay went to every client: ForEachClient at 1818"
+        );
+        let chunks_of = |tag: &str| -> Vec<(i32, i64, String)> {
+            overlays
+                .iter()
+                .filter(|(entry_tag, ..)| entry_tag.as_str() == tag)
+                .map(|(_, sequence, length, digest)| (*sequence, *length, digest.clone()))
+                .collect()
+        };
+        let shape: Vec<(i32, i64)> = chunks_of(&recipients[0])
+            .iter()
+            .map(|(sequence, length, _)| (*sequence, *length))
+            .collect();
+        for tag in &recipients {
+            let theirs: Vec<(i32, i64)> = chunks_of(tag)
+                .iter()
+                .map(|(sequence, length, _)| (*sequence, *length))
+                .collect();
+            assert_eq!(
+                theirs, shape,
+                "the pin chunks the same region for {tag}: every client hears the same chunk set"
+            );
+        }
+        let digests_of = |tag: &str| -> Vec<String> {
+            chunks_of(tag)
+                .into_iter()
+                .map(|(_, _, digest)| digest)
+                .collect()
+        };
+        assert_eq!(
+            digests_of("other"),
+            digests_of("third"),
+            "the pin's two non-owners hear the same map"
+        );
+        assert_ne!(
+            digests_of("buyer"),
+            digests_of("other"),
+            "the pin's new owner hears his own parcels"
+        );
+
+        let mut heard: Vec<(Uuid, Vec<(i32, Vec<u8>)>)> = Vec::new();
+        for (agent, feed) in &feeds {
+            let chunks: Vec<(i32, Vec<u8>)> = feed
+                .take_avatar_packets(usize::MAX)
+                .iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelOverlay { sequence_id, data } => {
+                        Some((*sequence_id, data.to_vec()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            heard.push((*agent, chunks));
+        }
+        for (agent, chunks) in &heard {
+            assert!(
+                !chunks.is_empty(),
+                "{agent} heard no overlay: 1818's ForEachClient missed it"
+            );
+            assert_eq!(
+                chunks.len(),
+                shape.len(),
+                "{agent} heard {} chunks where the pin's clients hear {}",
+                chunks.len(),
+                shape.len()
+            );
+            let seqs: Vec<i32> = chunks.iter().map(|(sequence, _)| *sequence).collect();
+            let want: Vec<i32> = shape.iter().map(|(sequence, _)| *sequence).collect();
+            assert_eq!(seqs, want, "{agent}: the sequence ids the record carries");
+            for (index, (_, data)) in chunks.iter().enumerate() {
+                assert_eq!(
+                    data.len(),
+                    shape[index].1 as usize,
+                    "{agent} chunk {index}: the length the record carries"
+                );
+            }
+        }
+        let data_of = |agent: Uuid| -> Vec<(i32, Vec<u8>)> {
+            heard
+                .iter()
+                .find(|(heard_agent, _)| *heard_agent == agent)
+                .unwrap_or_else(|| panic!("the feed of {agent}"))
+                .1
+                .clone()
+        };
+        for other in [neighbour, drifter, child] {
+            assert_ne!(
+                data_of(buyer),
+                data_of(other),
+                "the buyer's map is built for him: it differs from {other}'s over his parcels"
+            );
+        }
+        assert_eq!(
+            data_of(neighbour),
+            data_of(drifter),
+            "the frame's non-owners hear the same map, as the pin's did"
+        );
+        assert_eq!(
+            data_of(drifter),
+            data_of(child),
+            "the frame's non-owners hear the same map, as the pin's did"
+        );
     }
 
     /// `LandObject.SendLandProperties`' sequence fold (509-519) across a whole
@@ -55006,6 +55153,30 @@ mod tests {
         (sequence, snap)
     }
 
+    /// The `parcelOverlay` sends a rig case recorded, in the order the pin
+    /// sent them, as `(tag, sequenceId, length, digest)` — the broadcast set
+    /// `ForEachClient(SendParcelOverlay)` (LandManagementModule.cs 1818)
+    /// produced, per recipient. One entry per chunk per client, and the
+    /// digest is the chunk's bytes, so the case witnesses who heard the
+    /// overlay and how each recipient's chunks differed (Q713's self-review).
+    fn recorded_overlays(case: &str) -> Vec<(String, i32, i64, String)> {
+        let observed = recorded_observed(case);
+        observed["sent"]
+            .as_array()
+            .expect("the recorded sends")
+            .iter()
+            .filter(|entry| entry["kind"] == serde_json::json!("parcelOverlay"))
+            .map(|entry| {
+                (
+                    entry["to"].as_str().expect("the recipient").to_owned(),
+                    entry["sequenceId"].as_i64().expect("the sequence") as i32,
+                    entry["length"].as_i64().expect("the length"),
+                    entry["digest"].as_str().expect("the digest").to_owned(),
+                )
+            })
+            .collect()
+    }
+
     /// One recorded rig case's whole `observed`, read off the fixture rather
     /// than written here: what `BuyObject` (1898) was called with, the texts
     /// `SellLandObjects` logs (1883, 1889), and the presence list the client
@@ -55105,6 +55276,9 @@ mod tests {
         );
         // 1818: the overlay to every client. The chunk count is the region's
         // cell map's, so this asserts the send happened rather than its size.
+        // The broadcast set itself — every client, and each one's content — is
+        // pinned in `the_buy_sends_properties_by_presence_class`, which seats
+        // four viewers and reads the recording's per-recipient entries.
         let overlays = feed
             .take_avatar_packets(usize::MAX)
             .iter()
