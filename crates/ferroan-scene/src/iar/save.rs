@@ -2460,6 +2460,65 @@ mod tests {
         }
     }
 
+    /// `Util.cs` 78–80's three bits, pinned against the reference's own text
+    /// rather than against the names the port gives them. The fixture cannot
+    /// witness a permutation: `perm-letters` and `perm-lower` seed items whose
+    /// `CurrentPermissions` are 0, Copy alone and all three, so a `Transfer`
+    /// constant holding `Modify`'s bit records the same members, the same
+    /// counts and the same lines either way — the two letters the seed masks
+    /// never distinguish are the two they leave ambiguous. The pin states each
+    /// value twice, as a shift and as the hex its own comment carries on the
+    /// same line, and both readings are asserted below.
+    #[test]
+    fn the_permission_bits_are_the_pins_literals() {
+        // Util.cs 78: `Transfer = 1 << 13, // 0x02000`
+        assert_eq!(PERMISSION_TRANSFER, 1 << 13);
+        assert_eq!(PERMISSION_TRANSFER, 0x02000);
+        // Util.cs 79: `Modify = 1 << 14, // 0x04000`
+        assert_eq!(PERMISSION_MODIFY, 1 << 14);
+        assert_eq!(PERMISSION_MODIFY, 0x04000);
+        // Util.cs 80: `Copy = 1 << 15, // 0x08000`
+        assert_eq!(PERMISSION_COPY, 1 << 15);
+        assert_eq!(PERMISSION_COPY, 0x08000);
+        // `Util.cs` 86's `All = 0x8e000` is the three bits beside Move's
+        // `1 << 19` (82), which the filter never reads: the three below are
+        // what `All` carries apart from that one.
+        assert_eq!(
+            PERMISSION_TRANSFER | PERMISSION_MODIFY | PERMISSION_COPY,
+            0x8e000 & !(1 << 19)
+        );
+    }
+
+    /// `CanUserArchiveObject` 331–342 over literal masks: each letter the filter
+    /// names, tested against the bit `Util.cs` gives it and against each of the
+    /// other two. The masks are written out here so the test reads the reference
+    /// and not the port's constants — a constant holding another letter's bit
+    /// reddens this even though the recorded archives cannot tell.
+    #[test]
+    fn each_perm_letter_reads_its_own_bit() {
+        // Util.cs 78–80, as hex.
+        const TRANSFER: u32 = 0x02000;
+        const MODIFY: u32 = 0x04000;
+        const COPY: u32 = 0x08000;
+        // Each letter allows the bit it names.
+        assert!(can_user_archive_object(Some("C"), COPY));
+        assert!(can_user_archive_object(Some("T"), TRANSFER));
+        assert!(can_user_archive_object(Some("M"), MODIFY));
+        // And refuses each of the other two, one letter at a time.
+        assert!(!can_user_archive_object(Some("C"), TRANSFER));
+        assert!(!can_user_archive_object(Some("C"), MODIFY));
+        assert!(!can_user_archive_object(Some("T"), COPY));
+        assert!(!can_user_archive_object(Some("T"), MODIFY));
+        assert!(!can_user_archive_object(Some("M"), COPY));
+        assert!(!can_user_archive_object(Some("M"), TRANSFER));
+        // The two shapes the fixture's cases seed, at the letters they use.
+        assert!(can_user_archive_object(
+            Some("CTM"),
+            COPY | TRANSFER | MODIFY
+        ));
+        assert!(!can_user_archive_object(Some("CTM"), 0));
+    }
+
     /// `CanUserArchiveObject` 324–345 and `Execute` 362–367: the unit truth
     /// table of the three letters over the three bits, and the integration fact
     /// that the line's value is uppercased once — a lowercase `--perm=ct`
