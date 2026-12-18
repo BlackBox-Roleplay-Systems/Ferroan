@@ -2960,6 +2960,17 @@ mod tests {
     /// packet it resends carries the terrain it did not move, which is the
     /// comment on [`write_console_job`]'s fan-out.
     ///
+    /// The fourth job is a terrain setter on purpose, and it is the one that
+    /// makes the row read at the end a claim about more than 181. Its save is
+    /// the read-modify-write [`save_settings_row`] runs over the row it opened,
+    /// and it runs **after** the water command's, so the stored water height has
+    /// to still be 250 when the test reads it: the pin's `Save()` (122, 160,
+    /// 183, 238) persists the whole `RegionSettings` object, and a terrain
+    /// command that wrote a row of its own would take the water column with it.
+    /// With the three jobs this test carried before, no assertion could see that
+    /// — the water command ran last and wrote 250 over whatever the two terrain
+    /// saves left.
+    ///
     /// What this test does not do is prove the save runs before the fan-out. Both
     /// steps happening is; their order is the code's and is cited to 122 and 124,
     /// and the reverse order the (260) water path takes (753 then 754) is what
@@ -3040,20 +3051,31 @@ mod tests {
             ferroan_scene::ConsoleWrite::Water { height: 250.0 },
         ))
         .unwrap();
+        // The fourth command: the same terrain setter as the second, queued
+        // after the water command so that its save — the read-modify-write over
+        // the stored row — runs with the water column already at 250.
+        jobs.try_send(RegionWriteJob::Console(
+            ferroan_scene::ConsoleWrite::Heights {
+                corner: ferroan_scene::ALL_CORNERS,
+                low: 2.0,
+                high: 30.0,
+            },
+        ))
+        .unwrap();
 
         let mut seen_one = Vec::new();
         let mut seen_two = Vec::new();
         wait_for(|| {
             seen_one.extend(handshakes(&feed_one));
             seen_two.extend(handshakes(&feed_two));
-            (seen_one.len() == 3 && seen_two.len() == 3).then_some(())
+            (seen_one.len() == 4 && seen_two.len() == 4).then_some(())
         })
         .await;
 
         // One per command per viewer, in the queue's order, each carrying the
         // terrain that command left behind.
         for seen in [&seen_one, &seen_two] {
-            assert_eq!(seen.len(), 3, "one handshake per command, not per corner");
+            assert_eq!(seen.len(), 4, "one handshake per command, not per corner");
             assert_eq!(
                 seen[0].region_info.terrain_detail0, corner_zero,
                 "the texture command's own resend carries it"
@@ -3067,10 +3089,20 @@ mod tests {
                 "the water command resends the terrain it did not move"
             );
             assert_eq!(seen[2].region_info.terrain_start_height00, 2.0);
+            assert_eq!(
+                seen[3].region_info.terrain_detail0, corner_zero,
+                "the fourth command resends the terrain it did not move"
+            );
+            assert_eq!(
+                seen[3].region_info.terrain_start_height00, 2.0,
+                "the fourth command's own resend carries corner -1's first height"
+            );
         }
 
-        // `Save()` put all three on the row, and the water command's 250 is
-        // stored as 250 and not clamped to the viewer panel's 100 m.
+        // `Save()` put the four commands' assignments on the row, and the water
+        // command's 250 is stored as 250 and not clamped to the viewer panel's
+        // 100 m — and it is still 250 after the fourth command's terrain save
+        // ran over the row, which is the column that claim is about.
         let SettingsSource::Row(Some(row)) =
             open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
                 .await
@@ -3095,7 +3127,7 @@ mod tests {
         }
         assert_eq!(
             row.water_height, 250.0,
-            "181 assigns the number the command was given"
+            "181 assigns the number, and the terrain command after it left it"
         );
         assert_eq!(row.terrain_raise_limit, before.terrain_raise_limit);
         assert_eq!(row.terrain_lower_limit, before.terrain_lower_limit);
