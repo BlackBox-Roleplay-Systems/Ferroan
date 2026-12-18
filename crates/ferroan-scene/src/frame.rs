@@ -22314,6 +22314,14 @@ impl Scene {
             &mut |part, slice, out| self.prim_param_read(part, slice, out),
         ) {
             crate::prim_params::GetWalkEnd::Done(out) => SceneAnswer::Value(SceneValue::List(out)),
+            // This arm stays silent on purpose: the charge that stopped the
+            // walk has already reported the refusal on `script.scene-list-bytes`
+            // with the charge that tripped — `charge_answer_items` runs the
+            // encoder's own `charge_ok`, and `charge_ok` is the reporter on
+            // every limit it runs (ferroan-scripting's `scene.rs`). Reporting
+            // again here would leave two readouts for one over-budget call, so
+            // the arm answers and the budget test holds the counter delta at
+            // the one report the charge made.
             crate::prim_params::GetWalkEnd::Refused => {
                 SceneAnswer::Failed("scene list answer is past its budget".into())
             }

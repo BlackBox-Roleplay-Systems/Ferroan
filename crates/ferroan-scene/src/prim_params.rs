@@ -1081,6 +1081,10 @@ mod tests {
         // 17,000 prims × 2 rules = 34,000 answers: the charge passes
         // script.scene-list-bytes' budget at 16,385 elements and the walk
         // stops there, before the frame has built the rest.
+        // The refusing walk reports on `script.scene-list-bytes`, a
+        // process-global counter the handler test deltas under the crate's
+        // limits lock, so this raiser takes the lock in turn with it.
+        let _lock = crate::parcels::limits_lock();
         let rules = [int(PRIM_SIZE), int(PRIM_NAME)];
         let parts: Vec<u32> = (0..17_000).collect();
         let mut log = Vec::new();
@@ -1110,6 +1114,10 @@ mod tests {
         // stays under the budget (640,000 of 1,048,576) and the text carries
         // the walk past it, as the encoder's charge does; at 32 bytes the same
         // walk answers in full.
+        // The 48-byte walk is a raiser on the process-global
+        // `script.scene-list-bytes` counter, so it takes the limits lock the
+        // handler test's delta holds, in turn with the other raisers.
+        let _lock = crate::parcels::limits_lock();
         let rules: Vec<ListValue> = (0..10_000).map(|_| int(PRIM_SIZE)).collect();
         let parts: Vec<u32> = (0..1).collect();
         let end = get_walk(&rules, &parts, &|_| Vec::new(), &mut |_,

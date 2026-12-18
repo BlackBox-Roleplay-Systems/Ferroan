@@ -1023,6 +1023,13 @@ fn the_setter_answer_refuses_past_the_application_cap() {
 /// refused before the frame builds the rest, with the encoder's own refusal
 /// text riding the call. The harness cannot reach the budget from a
 /// recording: the widest captured selection answers under the budget.
+///
+/// The refusal's readout is part of the witness: the charge that stops the
+/// walk reports on `script.scene-list-bytes` itself (the frame's `Refused`
+/// arm stays silent so one over-budget call leaves one readout), and the
+/// counter is process-global — so this test takes the crate's limits lock in
+/// turn with the two unit tests that also drive a refusing walk, and the
+/// delta is the one report this call's charge made.
 #[test]
 fn the_getter_answer_refuses_past_the_list_budget() {
     // 900 position rules over the 20-prim group: 18,000 answers of one entry
@@ -1031,6 +1038,11 @@ fn the_getter_answer_refuses_past_the_list_budget() {
         .map(|_| ListValue::Int(crate::prim_params::PRIM_POSITION))
         .collect();
     let frame = pp_frame(pp_bound_group());
+    let _lock = crate::parcels::limits_lock();
+    let before = refuse_count(
+        &ferroan_diag::metrics(),
+        ferroan_diag::SCRIPT_SCENE_LIST_BYTES,
+    );
     let answer = pp_scene_call_answer(
         &frame,
         SceneCall {
@@ -1049,6 +1061,14 @@ fn the_getter_answer_refuses_past_the_list_budget() {
         answer,
         SceneAnswer::Failed("scene list answer is past its budget".into()),
         "the over-budget getter is not the encoder's refusal"
+    );
+    assert_eq!(
+        refuse_count(
+            &ferroan_diag::metrics(),
+            ferroan_diag::SCRIPT_SCENE_LIST_BYTES
+        ) - before,
+        1,
+        "the over-budget getter did not report the refusal on its id"
     );
 }
 
