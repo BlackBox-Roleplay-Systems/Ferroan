@@ -129,6 +129,11 @@ const TREE_MAX_ENTRIES: u64 = 32_768;
 /// The bytes of the given tree are summed while the walk enumerates, before
 /// any file is read: `slua.tree-bytes`. The pinned tree is 23,917,162 bytes.
 const TREE_MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// The number of case names the `--list_content` scan keeps before it
+/// refuses: `slua.list-entries`. The capture is bounded by `slua.output-bytes`
+/// but not the collection it would become, and the pinned tree's binary lists
+/// 494 cases.
+const LIST_MAX_ENTRIES: u64 = 8192;
 
 /// The VM-only cases the row names. Each is a `TEST_CASE` in the
 /// `SLConformance` suite of `tests/SLConformance.test.cpp` at the pin:
@@ -1301,10 +1306,24 @@ fn list_cases(binary: &Path, scratch: &Path) -> Result<Vec<String>, String> {
             scratch.join("list.stderr.txt").display()
         ));
     }
+    parse_case_list(&report.stdout)
+}
+
+/// The case names out of a `--list_content` capture. The capture is outside
+/// input bounded only by `slua.output-bytes`, and a list of short lines turns
+/// that many bytes into that many `String`s, so the scan counts the names it
+/// collects and refuses past `LIST_MAX_ENTRIES` through `slua.list-entries`
+/// rather than growing with the stream — the same class the failure excerpt's
+/// tail and the reported summary were bounded for (Q293 self-review). A list
+/// past the cap is a refusal and not a truncation, because the count below
+/// compares the names against the binary's own case count and a truncated
+/// list would fail that comparison for the wrong reason.
+fn parse_case_list(stdout: &str) -> Result<Vec<String>, String> {
     let mut listed = Vec::new();
+    let mut seen = 0u64;
     let mut count = None;
     let mut in_list = false;
-    for line in report.stdout.lines() {
+    for line in stdout.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("====") {
             in_list = true;
@@ -1318,6 +1337,20 @@ fn list_cases(binary: &Path, scratch: &Path) -> Result<Vec<String>, String> {
             continue;
         }
         if in_list && !trimmed.is_empty() {
+            seen += 1;
+            if seen > LIST_MAX_ENTRIES {
+                ferroan_diag::refuse(
+                    ferroan_diag::SLUA_LIST_ENTRIES,
+                    ferroan_diag::Kind::Hard,
+                    LIST_MAX_ENTRIES,
+                    seen,
+                    "slua conformance case list",
+                );
+                return Err(format!(
+                    "the case list names more than {LIST_MAX_ENTRIES} cases, past the limit {}; the name past the bound is refused before it is kept",
+                    ferroan_diag::SLUA_LIST_ENTRIES
+                ));
+            }
             listed.push(trimmed.to_string());
         }
     }
@@ -3052,5 +3085,70 @@ mod tests {
                 "the decision does not name {name}, so the marking is not its own"
             );
         }
+    }
+
+    /// The case-list scan is bounded the way the failure excerpt's and the
+    /// reported summary's collections are (Q293 self-review): the capture is
+    /// outside input bounded only by `slua.output-bytes`, and a list of short
+    /// lines becomes one `String` per line, so the scan refuses past
+    /// `LIST_MAX_ENTRIES` through `slua.list-entries` instead of growing with
+    /// the stream. The refusal is a refusal and not a truncation, because the
+    /// binary's own case count is compared against the names it collected, and
+    /// the two checks the bound did not replace still fire.
+    #[test]
+    fn the_case_list_scan_refuses_past_its_entry_bound() {
+        // A `--list_content` capture of `names` cases: the rule, the names,
+        // then the count line the binary writes, which is what ends the list.
+        fn list_of(count_line: &str, names: usize) -> String {
+            let mut text = String::from(RULE);
+            text.push('\n');
+            for index in 0..names {
+                text.push_str(&format!("case {index}\n"));
+            }
+            text.push_str(&format!("{count_line} {names}\n"));
+            text
+        }
+
+        let count_line = "[doctest] unskipped test cases passing the current filters:";
+        let bound: usize = usize::try_from(LIST_MAX_ENTRIES).expect("the bound fits a usize");
+        let listed =
+            parse_case_list(&list_of(count_line, bound)).expect("a list at the bound parses");
+        assert_eq!(listed.len(), bound, "the bound itself is kept");
+        assert_eq!(listed[0], "case 0", "the first name is kept");
+        assert_eq!(
+            listed[bound - 1],
+            format!("case {}", bound - 1),
+            "the last name at the bound is kept"
+        );
+
+        // One name past the bound, inside the list and before the count line
+        // that ends it.
+        let problem = parse_case_list(&list_of(count_line, bound + 1))
+            .expect_err("the name past the bound is refused before it is kept");
+        assert!(
+            problem.contains(ferroan_diag::SLUA_LIST_ENTRIES),
+            "the refusal names the limit id: {problem}"
+        );
+        assert!(
+            problem.contains(&LIST_MAX_ENTRIES.to_string()),
+            "the refusal names the bound: {problem}"
+        );
+
+        // The bound did not replace the three checks the list already had.
+        let disagreeing = format!("{RULE}\none\ntwo\n{count_line} 3\n");
+        assert!(
+            parse_case_list(&disagreeing).is_err(),
+            "the reported count still has to agree with the names"
+        );
+        let no_count = format!("{RULE}\none\ntwo\n");
+        assert!(
+            parse_case_list(&no_count).is_err(),
+            "the count line is still required"
+        );
+        let empty = format!("{RULE}\n{count_line} 0\n");
+        assert!(
+            parse_case_list(&empty).is_err(),
+            "an empty list is still refused"
+        );
     }
 }
