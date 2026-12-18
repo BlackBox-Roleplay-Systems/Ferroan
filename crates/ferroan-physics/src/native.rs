@@ -38722,6 +38722,10 @@ mod tests {
             physics.heartbeat(f64::from(dt)).expect("beat");
             let write = position_vec3(name, case, "write_pos").map(f32::from_bits);
             let law = crate::reground(write, true);
+            // The whole-struct restatement is the port's contract in one
+            // line; the lanes below are what grounds it — the pinned actor's
+            // own fields after ReGround, read back bit for bit, so the
+            // clearing is the recording's and not the test's.
             assert_eq!(
                 law,
                 crate::Reground {
@@ -38738,12 +38742,17 @@ mod tests {
                     position_vec3(name, case, "write_pos")[lane],
                     "{name}: a1_pos lane {lane}"
                 );
+                assert_eq!(
+                    law.velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_vel")[lane],
+                    "{name}: the law's cleared velocity lane {lane} is the recording's"
+                );
+                assert_eq!(
+                    law.target_velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_target")[lane],
+                    "{name}: the law's cleared request lane {lane} is the recording's"
+                );
             }
-            assert_eq!(
-                position_vec3(name, case, "a1_target"),
-                [0; 3],
-                "{name}: the un-bury clears the walking request"
-            );
             assert_eq!(
                 position_count(name, case, "a1_terse"),
                 position_count(name, case, "a0_terse"),
@@ -38781,15 +38790,20 @@ mod tests {
                     a1[lane],
                     "{name}: a1_pos lane {lane}"
                 );
+                // The clears on the recording's own bits: the pinned actor
+                // has no guard, and its fields clear before the backend
+                // refuses, so both lanes are the recording's even here.
+                assert_eq!(
+                    law.velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_vel")[lane],
+                    "{name}: the law's cleared velocity lane {lane} is the recording's"
+                );
+                assert_eq!(
+                    law.target_velocity[lane].to_bits(),
+                    position_vec3(name, case, "a1_target")[lane],
+                    "{name}: the law's cleared request lane {lane} is the recording's"
+                );
             }
-            assert_eq!(
-                law.velocity, [0.0; 3],
-                "{name}: the law clears its velocity"
-            );
-            assert_eq!(
-                law.target_velocity, [0.0; 3],
-                "{name}: the law clears the request"
-            );
             assert!(law.forwards, "{name}: the call forwards");
             let refused = physics
                 .reground_scene_character(handle, write)
