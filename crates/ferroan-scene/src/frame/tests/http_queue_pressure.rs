@@ -208,7 +208,10 @@ fn park_call(frame: &TerrainFrame, session: SessionId) -> SceneAnswer {
 /// threshold's other side — parks nothing, leaving the handler's default. The
 /// depth is published through the runtime's own seam, as the thread publishes
 /// it at the drive's start, so the read under test is the handler's and no
-/// other.
+/// other. The three figures are read out of `sleeps.txt`'s `http-pressure`
+/// section by `http_pressure.rs`'s reader, under that file's digest and pin
+/// header, so this run's expectations are the pinned recording's and no literal
+/// in this file is one.
 #[test]
 fn the_handler_parks_what_the_published_depth_costs() {
     let frame = park_frame();
@@ -231,8 +234,12 @@ fn the_handler_parks_what_the_published_depth_costs() {
         .blocking_wait()
         .unwrap();
 
-    for (depth, want) in [(63usize, 48u32), (39, 1), (38, 0)] {
-        runtime.note_queue_depth(session, depth);
+    let figures = super::http_pressure::the_pin_s_pressure_figures();
+    for (depth, wake) in &figures {
+        // A figure the recording answers with no wake parks nothing, and the
+        // handler leaves its default behind.
+        let want = wake.unwrap_or(0);
+        runtime.note_queue_depth(session, *depth);
         let answer = park_call(&frame, session);
         match &answer {
             SceneAnswer::ValueDelayed {
@@ -242,7 +249,7 @@ fn the_handler_parks_what_the_published_depth_costs() {
             } => {
                 assert_eq!(
                     *sleep_ms, want,
-                    "the depth {depth} did not park the recording's figure"
+                    "the depth {depth} did not park the recording's {want} ms"
                 );
                 match value {
                     SceneValue::Key(text) => assert_eq!(
@@ -258,14 +265,14 @@ fn the_handler_parks_what_the_published_depth_costs() {
     }
 
     // Each call reached the start: the parks rode admitted calls, and the
-    // record ties the three answers to the three figures.
+    // record ties one answer to every figure the recording carries.
     let calls = door.calls.lock().unwrap().clone();
     assert_eq!(
         calls
             .iter()
             .filter(|call| call.starts_with("start "))
             .count(),
-        3,
+        figures.len(),
         "the calls did not each reach the door: {calls:?}"
     );
 }
