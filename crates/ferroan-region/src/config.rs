@@ -508,7 +508,7 @@ pub struct EstatesSettings {
     /// `[Estates] Token` (`EstateModule.cs` 81). `None` unless the operator
     /// set the key — Ferroan does not ship the published default the pin
     /// falls back to (`EstateModule.cs` 51), by section 5 question 16 of
-    /// [PHASE5-LAND-ESTATES-GROUPS.md](../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+    /// [PHASE5-LAND-ESTATES-GROUPS.md](../../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
     /// decided by the maintainer on 10 December 2026: a region with no
     /// configured token refuses every request, and a C# neighbour in a shared
     /// estate must set `[Estates] Token` to match. An empty stored value is
@@ -1334,7 +1334,7 @@ fn money_config(
 /// — Ferroan's are the on verdict, port 0 (the region's own HTTP port, 69 and
 /// 90–91) and no token, because the published default the pin falls back to
 /// (51) is not shipped (section 5 question 16 of
-/// [PHASE5-LAND-ESTATES-GROUPS.md](../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
+/// [PHASE5-LAND-ESTATES-GROUPS.md](../../../docs/plans/PHASE5-LAND-ESTATES-GROUPS.md),
 /// decided 10 December 2026). The section present: the handler name decides
 /// (74–77) and a name that is not `"EstateModule"` returns before the `Port`
 /// and `Token` reads, so a disabled section is not validated here either —
