@@ -379,6 +379,8 @@ impl TerrainFrame {
             notecard_cfg,
             notecard_chat_throttle,
             notecard_cache: NotecardCache::new(),
+            scene_reply_slot: None,
+            pending_sync_reply: None,
             notecard_asset_tx,
             _notecard_asset_hold: None,
             appearance: HashMap::new(),

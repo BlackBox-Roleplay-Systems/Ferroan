@@ -314,6 +314,17 @@ impl Card {
         self.lines.len()
     }
 
+    /// The card's stored lines, each exactly as `SplitLines` cut it and
+    /// **without** the trailing `'\r'`s [`Self::line`] strips. Three of the
+    /// pin's readers answer from the stripped line ([`Self::line`]) and one —
+    /// the integer `llFindNotecardTextSync`, `LSLSystemAPI.cs` 5871-5874 at
+    /// Pin10 — searches the stored line as it is, so a `'\r'` at the end of a
+    /// line is part of the text its `IndexOf` reads (Q376).
+    #[must_use]
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
     /// Line `n` without its trailing `'\r'`s (`Card.Line`), or `None` past
     /// either end — the EOF the line answer turns into [`NOTECARD_EOF`].
     #[must_use]
@@ -480,6 +491,219 @@ pub fn notecard_segment_answer(
     let from = unit_to_byte(result, start);
     let to = unit_to_byte(result, end);
     result[from..to].to_owned()
+}
+
+// ── The Q376 synchronous and `os` readers ────────────────────────────────────
+//
+// The seven bodies of P4.F3.12 read a card's text the way Q375's six do and
+// answer it as the call's own value instead of through a `dataserver` event,
+// so their texts live beside the async ones: the two synchronous reads shout
+// `not found.` where the async reads shout `could not be found.`, the list
+// find answers a missing card with the NAK element, the count find answers a
+// match count, and the two pattern failures shout the engine's own message.
+//
+// Every one of the seven answers from the same parsed card the async reads
+// do — [`Card::from_asset`], the embedded-items and header rules included —
+// where the pin's four non-pattern bodies call `SplitLines(StripNotecardHeader
+// (data))` with no embedded-items test (5853, 5870, 13967 at Pin10). The two
+// agree on every card that carries no embedded items, and part company on one
+// that does: the pin reads its raw text and Ferroan answers it the empty card,
+// as its async readers do. docs/found/Q376.md records the divergence; the
+// row's own list-form case ("a card with embedded items yields no matches",
+// 10401-10403) agrees either way, because that form does run the test.
+
+/// `Notecard '<name>' not found.` — the miss shout of the two synchronous
+/// reads, `llGetNotecardLineSync` (`LSLSystemAPI.cs` 5849 at Pin10) and the
+/// integer `llFindNotecardTextSync` (5865). The async reads' sentence is
+/// [`notecard_not_found_body`], and the two are not the same text: a recording
+/// that holds one does not hold the other.
+#[must_use]
+pub fn notecard_not_found_short_body(name: &str) -> String {
+    format!("Notecard '{name}' not found.")
+}
+
+/// The `NotecardNak` element (10333 at Pin10): newline, U+0015, newline. The
+/// list find answers it as the one element of the list a missing notecard
+/// gives, and the async fetch's failure has no counterpart — every card the
+/// async reads can name can also be read (10400-10403's comment).
+pub const NOTECARD_NAK: &str = "\n\u{15}\n";
+
+/// `ScriptRegex.TimedOutMessage` (`ScriptRegex.cs` 23 at Pin10): the text the
+/// pin's two pattern catches shout after the function name and a colon.
+pub const REGEX_TIMED_OUT: &str = "regex timed out";
+
+/// `<function>: invalid regular expression: <message>` — the shout
+/// `NotecardPattern` runs when `ScriptRegex.Create` throws
+/// (`LSLSystemAPI.cs` 10381-10388 at Pin10). `message` is the engine's own
+/// text: the pin carries `ArgumentException.Message`, and D131's rows keep
+/// `ferroan-regex`'s `Invalid` message the same sentence, probed against
+/// .NET (docs/found/Q347.md).
+#[must_use]
+pub fn invalid_pattern_body(function: &str, message: &str) -> String {
+    format!("{function}: invalid regular expression: {message}")
+}
+
+/// `<function>: regex timed out` — the shout the list find's catch runs
+/// (10425 at Pin10) and the one the count find's answer closure runs (10452).
+#[must_use]
+pub fn pattern_timeout_body(function: &str) -> String {
+    format!("{function}: {REGEX_TIMED_OUT}")
+}
+
+/// `NotecardPattern` (`LSLSystemAPI.cs` 10381-10388 at Pin10): build the
+/// pattern the two find reads search with, before either reads a card.
+/// `Err(message)` is the engine's own text, which the caller shouts after
+/// `<function>: invalid regular expression: ` and answers its failure value
+/// with; `Ok(())` is the pattern the two bodies then carry into the card.
+///
+/// The pin catches one exception there, `ArgumentException`, which is what a
+/// pattern .NET refuses to compile is. Ferroan's engine refuses two more
+/// shapes the pin builds — a pattern past `PATTERN_CHAR_LIMIT` and a balancing
+/// group, which `ferroan_regex` does not execute — and both come back here as
+/// a refusal the caller shouts the same way, the engine's text standing in for
+/// the message .NET would have carried. docs/found/Q376.md records the pair;
+/// no recording reads either, and neither changes an answer the pin gives.
+pub fn notecard_pattern(pattern: &str) -> Result<(), String> {
+    match ferroan_regex::prepare_match(pattern) {
+        Ok(_) => Ok(()),
+        Err(ferroan_regex::MatchError::Invalid { message }) => Err(message),
+        Err(other) => Err(other.to_string()),
+    }
+}
+
+/// What `llGetNotecardLineSync` answers (5844-5859 at Pin10) and what
+/// `osGetNotecardLine` answers for a line in range (13971-13977): the line
+/// without its trailing `'\r'`s, or [`NOTECARD_EOF`] for a negative line or
+/// one past the end. Neither is cut to the configured byte cap — the pin cuts
+/// only the async line read (`NotecardLineAnswer`), so a line longer than
+/// `NotecardLineReadCharsMax` answers whole here.
+#[must_use]
+pub fn notecard_sync_line(card: &Card, line: i32) -> String {
+    match card.line(line) {
+        None => NOTECARD_EOF.to_owned(),
+        Some(text) => text.to_owned(),
+    }
+}
+
+/// What the integer `llFindNotecardTextSync` answers (5860-5878 at Pin10):
+/// the number of the first line at or after `from` that holds `text`, or -1.
+/// `case_sensitive` is the pin's `caseSensitive != 0` — false searches under
+/// `StringComparison.OrdinalIgnoreCase`, true under `StringComparison.Ordinal`
+/// — and the search reads the **stored** line, trailing `'\r'`s included, as
+/// [`Card::lines`] gives it; that is the one of the four readers that does not
+/// answer from [`Card::line`]'s stripped text. A `from` past the last line
+/// answers -1, as `Math.Max(0, line)` running off the end does.
+#[must_use]
+pub fn notecard_find_line(card: &Card, text: &str, from: i32, case_sensitive: bool) -> i32 {
+    let needle: Vec<u16> = text.encode_utf16().collect();
+    let fold = !case_sensitive;
+    let start = usize::try_from(from.max(0)).unwrap_or(usize::MAX);
+    for (index, line) in card.lines().iter().enumerate().skip(start) {
+        let haystack: Vec<u16> = line.encode_utf16().collect();
+        if ferroan_scripting::ordinal_index_of(&haystack, &needle, fold) >= 0 {
+            return i32::try_from(index).unwrap_or(i32::MAX);
+        }
+    }
+    -1
+}
+
+/// The list find's match cap (10420 at Pin10): `count` at or below zero means
+/// 64, and a larger count is capped at 64.
+#[must_use]
+pub fn notecard_match_cap(count: i32) -> i32 {
+    if count <= 0 {
+        NOTECARD_MATCH_CAP
+    } else {
+        count.min(NOTECARD_MATCH_CAP)
+    }
+}
+
+/// The 64 of that cap (10420 at Pin10, `count <= 0 ? 64 : Math.Min(count, 64)`).
+pub const NOTECARD_MATCH_CAP: i32 = 64;
+
+/// The strided list `NotecardMatches` builds (10369-10380 at Pin10):
+/// `[line, column, length]` per match, `skip` matches passed over and at most
+/// `max` taken, the column and the length in UTF-16 code units as
+/// `Match.Index` and `Match.Length` report. A card with embedded items holds no
+/// lines ([`Card::from_asset`]), so it yields nothing, as the pin's does.
+///
+/// The walk is `Regex.Matches` per line — a search from the previous match's
+/// end, one unit past an empty match — which is `ferroan_regex::match_spans`,
+/// and `seen` counts every match examined across every line, so a `skip` past
+/// the card's matches answers the empty list.
+///
+/// # Errors
+///
+/// [`ferroan_regex::MatchError`]: an invalid pattern, a line past the engine's
+/// subject cap, a balancing group the engine does not execute, or a match that
+/// passes 250 ms. The last is the pin's `RegexMatchTimeoutException`, which
+/// both pattern bodies catch and shout ([`pattern_timeout_body`]).
+pub fn notecard_matches(
+    card: &Card,
+    pattern: &str,
+    skip: i32,
+    max: i32,
+) -> Result<Vec<i32>, ferroan_regex::MatchError> {
+    let mut found: Vec<i32> = Vec::new();
+    let skip = i64::from(skip.max(0));
+    let max = i64::from(max);
+    let mut seen: i64 = 0;
+    let mut taken: i64 = 0;
+    for (line, text) in card.lines().iter().enumerate() {
+        if taken >= max {
+            break;
+        }
+        for (start, end) in ferroan_regex::match_spans(pattern, text)? {
+            seen = seen.saturating_add(1);
+            if seen <= skip {
+                continue;
+            }
+            found.push(i32::try_from(line).unwrap_or(i32::MAX));
+            found.push(i32::try_from(start).unwrap_or(i32::MAX));
+            found.push(i32::try_from(end.saturating_sub(start)).unwrap_or(i32::MAX));
+            taken = taken.saturating_add(1);
+            if taken >= max {
+                break;
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// What the count find's answer closure returns (10446-10456 at Pin10): the
+/// number of matches of `pattern` in the card, as text. The pin computes it as
+/// `NotecardMatches(rx, card, 0, int.MaxValue).Count / 3` and every match
+/// contributes exactly three entries, so the count is the number of matches
+/// `Regex.Matches` walks — `ferroan_regex::match_count`, the same walk without
+/// the list's record bound, which is the wider of the two and the one the pin's
+/// own unbounded `max` reads.
+///
+/// # Errors
+///
+/// As [`notecard_matches`].
+pub fn notecard_match_count(
+    card: &Card,
+    pattern: &str,
+) -> Result<String, ferroan_regex::MatchError> {
+    let mut total = 0usize;
+    for text in card.lines() {
+        total = total.saturating_add(ferroan_regex::match_count(pattern, text)?);
+    }
+    Ok(total.to_string())
+}
+
+/// What `osGetNotecard` answers (13981-13990 at Pin10): every line joined with
+/// a newline **after** each, so the text ends with one and an empty card
+/// answers the empty string. Each line is the stored line with its trailing
+/// `'\r'`s stripped, as `OsslNotecardLines` trims before joining.
+#[must_use]
+pub fn ossl_notecard_text(card: &Card) -> String {
+    let mut out = String::new();
+    for line in card.lines() {
+        out.push_str(line.trim_end_matches('\r'));
+        out.push('\n');
+    }
+    out
 }
 
 /// The region's parsed-notecard cache (`PhloxNotecardCache`): entries keyed
@@ -967,6 +1191,24 @@ pub fn notecard_asset_in(items: &[InventoryItem], name: &str, key: Uuid) -> Uuid
     key
 }
 
+/// The asset id of the first notecard item of `name` in the prim's task
+/// inventory (`FindInventoryItem(name, (int)AssetType.Notecard)`,
+/// `LSLSystemAPI.cs` 19519-19527 at Pin10), or `None` when there is none.
+///
+/// The name alone, with no UUID fallback: that is what separates the two
+/// synchronous reads from [`notecard_asset_in`], and a name that happens to
+/// spell a key names no card here where the async reads would take the key
+/// (5846 and 5863 — the plan's "a UUID name (missing, because this form does
+/// not take an asset id)"). The lookup is ordinal and case sensitive over the
+/// inventory's own order, answering the first match, as the pin's does.
+#[must_use]
+pub fn inventory_notecard_asset(items: &[InventoryItem], name: &str) -> Option<Uuid> {
+    items
+        .iter()
+        .find(|item| item.asset_type == ASSET_TYPE_NOTECARD && item.name == name)
+        .map(|item| item.asset_id)
+}
+
 /// The notecard an iwGetLink call reads (`LinkNotecardAssets` 6387-6399):
 /// the asset id of the first notecard item of `name` in the link's prims, in
 /// order, else `key` when the name reads as a non-nil asset key, else `None`
@@ -1043,6 +1285,117 @@ impl NotecardRead {
     }
 }
 
+/// What a Q376 read answers when its fetch lands: the count find's event
+/// text, or one of the five synchronous and `os` reads' own value. The
+/// strided list carries integers only — line, column and length are all
+/// numbers — so the frame maps it to the engine's list without a second walk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotecardQ376Answer {
+    /// The `dataserver` event's text: the number of matches
+    /// (`llFindNotecardTextCount`, 10446-10456 at Pin10).
+    Event(String),
+    /// The call's own text answer.
+    Text(String),
+    /// The call's own integer answer.
+    Int(i32),
+    /// The call's own list answer, `[line, column, length, ...]`.
+    List(Vec<i32>),
+}
+
+/// The read Q376's six cache-missed calls queue (P4.F3.12). Q375's
+/// [`NotecardRead`] stays the six async readers' and `Copy`; this rides
+/// beside it on the job, so neither row's answers reach the other's path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotecardQ376Read {
+    /// `llFindNotecardTextCount` (`LSLSystemAPI.cs` 10435-10457 at Pin10):
+    /// the call answers the query key inline and the event carries the number
+    /// of matches of `pattern`. Its shim is the one of the seven that is not
+    /// `Defer` (7480-7487), so nothing about it waits on the fetch.
+    MatchCount {
+        /// The pattern the call resolved before it queued the job.
+        pattern: String,
+    },
+    /// `llGetNotecardLineSync` (5844-5859): the line at `line`, uncapped.
+    Line(i32),
+    /// The integer `llFindNotecardTextSync` (5860-5878): the first line at or
+    /// after `from` holding `text`.
+    FindLine {
+        /// The text searched for.
+        text: String,
+        /// The line the search starts at, clamped up to zero by the body.
+        from: i32,
+        /// The pin's `caseSensitive != 0`.
+        case_sensitive: bool,
+    },
+    /// The list `llFindNotecardTextSync` (10397-10432): the strided list of
+    /// the matches of `pattern`, `start` matches passed over and `count`
+    /// capped at 64.
+    FindList {
+        /// The pattern.
+        pattern: String,
+        /// The number of matches to skip, clamped up to zero by the body.
+        start: i32,
+        /// The most matches to return; at or below zero means 64.
+        count: i32,
+    },
+    /// `osGetNotecardLine` (13971-13977): the line at `line`, uncapped.
+    OsslLine(i32),
+    /// `osGetNotecard` (13981-13990): every line joined with a newline.
+    OsslAll,
+    /// `osGetNumberOfNotecardLines` (13994-14000): the number of lines.
+    OsslCount,
+}
+
+impl NotecardQ376Read {
+    /// The answer `card` gives this read.
+    ///
+    /// # Errors
+    ///
+    /// [`ferroan_regex::MatchError`] for the two pattern reads: an invalid
+    /// pattern, a line past the engine's subject cap, a balancing group the
+    /// engine does not execute, or a match that passes 250 ms — the pin's
+    /// `RegexMatchTimeoutException`, which both bodies catch and shout. The
+    /// five non-pattern reads cannot fail.
+    #[must_use = "the caller answers the fetch-failure or the timeout shape"]
+    pub fn answer(&self, card: &Card) -> Result<NotecardQ376Answer, ferroan_regex::MatchError> {
+        Ok(match self {
+            Self::MatchCount { pattern } => {
+                NotecardQ376Answer::Event(notecard_match_count(card, pattern)?)
+            }
+            Self::Line(line) => NotecardQ376Answer::Text(notecard_sync_line(card, *line)),
+            Self::FindLine {
+                text,
+                from,
+                case_sensitive,
+            } => NotecardQ376Answer::Int(notecard_find_line(card, text, *from, *case_sensitive)),
+            Self::FindList {
+                pattern,
+                start,
+                count,
+            } => NotecardQ376Answer::List(notecard_matches(
+                card,
+                pattern,
+                *start,
+                notecard_match_cap(*count),
+            )?),
+            Self::OsslLine(line) => NotecardQ376Answer::Text(notecard_sync_line(card, *line)),
+            Self::OsslAll => NotecardQ376Answer::Text(ossl_notecard_text(card)),
+            Self::OsslCount => {
+                NotecardQ376Answer::Int(i32::try_from(card.line_count()).unwrap_or(i32::MAX))
+            }
+        })
+    }
+
+    /// Whether the read's answer is a `dataserver` event's text rather than
+    /// the call's own value — the count find alone, whose shim is inline
+    /// (7480-7487 at Pin10) and whose answer therefore fans out to the
+    /// asker's prim as Q375's six do.
+    #[must_use]
+    pub fn is_event(&self) -> bool {
+        matches!(self, Self::MatchCount { .. })
+    }
+}
+
 /// One cache-missed read bound for the region's notecard worker (Q375): the
 /// fetch the pin queues on its thread pool (`AnswerNotecardRead` 415-439)
 /// with everything the answer owes. The worker fetches `asset` and hands the
@@ -1065,6 +1418,12 @@ pub struct NotecardJob {
     pub query: [u8; 16],
     /// What the event carries.
     pub read: NotecardRead,
+    /// Q376: the read this job answers when it is not one of the six event
+    /// texts above — `Some` for the seven synchronous, `os` and count reads
+    /// of P4.F3.12, `None` for Q375's six. The two never mix: a job carries
+    /// one or the other, and [`NotecardQ376Read::is_event`] is what tells the
+    /// frame's answer path which of the two the job's is.
+    pub q376: Option<NotecardQ376Read>,
     /// The card's name as the script passed it, for the fetch-failure shout
     /// (`ShoutError("Notecard '<name>' could not be found.")` 426, 437).
     pub name: String,
