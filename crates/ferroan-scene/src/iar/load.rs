@@ -97,7 +97,7 @@ const STORE_NAME: &str = "From IAR";
 /// local id and not the owner.
 const STORE_CREATOR: &str = "00000000-0000-0000-0000-000000000000";
 /// `Util.LogFailedXML` (4574–4590) cuts the document it names at this many
-/// characters and appends these three.
+/// UTF-16 code units (`xml[..250]`, 4578) and appends these three.
 const FAILED_XML_CHARS: usize = 250;
 const FAILED_XML_ELLIPSIS: &str = "...";
 /// What `Util.LogFailedXML` writes when the document carries a control
@@ -865,19 +865,31 @@ fn creator_is_null_or_empty(text: Option<&str>) -> bool {
 
 /// `Util.LogFailedXML` (4574–4590): the second line the pin logs beside its
 /// deserialization error, naming the document it could not read. The count is
-/// the whole text's character count, which the message calls bytes; the cut is
-/// 250 characters and is taken before the control-character test, so a control
-/// character past the cut does not replace the text; and one anywhere inside
-/// the cut replaces it whole.
+/// the whole text's length, which the message calls bytes, and the cut is 250
+/// of it, taken before the control-character test so a control character past
+/// the cut does not replace the text; one anywhere inside the cut replaces it
+/// whole. Both the count and the cut are .NET UTF-16 code units — `xml.Length`
+/// at 4576 and the range at 4578 — so a document carrying a non-BMP character
+/// is two units per character here, and quoting scalar values would name a
+/// different length and show the text cut one place earlier.
 fn log_failed_xml(message: &str, xml: &str) -> String {
-    let length = xml.chars().count();
+    // The count scans the whole text and retains nothing, and the cut stops its
+    // own scan at `FAILED_XML_CHARS` units, so neither holds a second copy of a
+    // member the `iar.object-bytes` cap lets reach 64 MiB.
+    let length = xml.encode_utf16().count();
     let shown = if length > FAILED_XML_CHARS {
-        let head: String = xml.chars().take(FAILED_XML_CHARS).collect();
+        // Where the cut leaves a lone half of a surrogate pair, .NET keeps that
+        // half in the string and `from_utf16_lossy` writes U+FFFD. A surrogate
+        // half and U+FFFD are both above 0x20, so the test below reaches the
+        // same answer either way and the two differ only in the character the
+        // log line carries.
+        let head: Vec<u16> = xml.encode_utf16().take(FAILED_XML_CHARS).collect();
+        let head = String::from_utf16_lossy(&head);
         format!("{head}{FAILED_XML_ELLIPSIS}")
     } else {
         xml.to_owned()
     };
-    let shown = if shown.chars().any(|character| u32::from(character) < 0x20) {
+    let shown = if shown.encode_utf16().any(|unit| unit < 0x20) {
         FAILED_XML_BINARY.to_owned()
     } else {
         shown
@@ -1293,11 +1305,15 @@ mod tests {
         // whole text's and the text it shows is the first `FAILED_XML_CHARS`
         // of it plus the ellipsis, so a log line that quoted the shown length,
         // or showed the whole text, goes red here.
-        let sanitized = crate::oar::assets::sanitized_object_text(&xml.as_bytes());
-        let shown: String = sanitized.chars().take(FAILED_XML_CHARS).collect();
+        // This member is ASCII and carries no trailing NUL, so the sanitizer
+        // leaves it as it is and its length in UTF-16 code units is its
+        // character count. `the_failed_xml_line_counts_and_cuts_in_utf16_units`
+        // below carries the unit arithmetic the fixture cannot, and the
+        // recorded `object-failed-xml` case carries the pin's own line.
+        let shown: String = xml.chars().take(FAILED_XML_CHARS).collect();
         let expected_failed = format!(
             "[SERIALIZER]: Failed XML ({0} bytes) = {1}{2}",
-            sanitized.chars().count(),
+            xml.chars().count(),
             shown,
             FAILED_XML_ELLIPSIS
         );
@@ -1318,6 +1334,39 @@ mod tests {
                 .iter()
                 .any(|message| message.starts_with("[COALESCED")),
             "{messages:?}"
+        );
+    }
+
+    /// The failure line counts and cuts in UTF-16 code units, which is what
+    /// `xml.Length` (4576) and `xml[..250]` (4578) are, and not in scalar
+    /// values. The literals below are the design's arithmetic written out, so a
+    /// port that counted `chars()`, or took the cut with `chars().take()`,
+    /// quotes 311 and shows one character more; the recorded
+    /// `object-failed-xml` case carries the same rule from the pin's own line.
+    #[test]
+    fn the_failed_xml_line_counts_and_cuts_in_utf16_units() {
+        // 248 `a`, one character outside the BMP, `b`, U+0001 and 60 `c`: 312
+        // UTF-16 code units, 311 scalar values and 314 UTF-8 bytes. The cut
+        // falls after the emoji's second unit, so the shown text ends on the
+        // emoji and both the `b` and the control character are past it — the
+        // shape that tells "cut, then test for a control character" apart from
+        // "test, then cut", and a scalar count apart from a unit count.
+        let text = format!("{}🙂b\u{1}{}", "a".repeat(248), "c".repeat(60));
+        assert_eq!(text.chars().count(), 311, "the scalar count moved");
+        assert_eq!(text.len(), 314, "the byte count moved");
+        assert_eq!(text.encode_utf16().count(), 312, "the unit count moved");
+        let shown = "a".repeat(FAILED_XML_CHARS - 2);
+        assert_eq!(
+            log_failed_xml("[SERIALIZER]:", &text),
+            format!("[SERIALIZER]: Failed XML (312 bytes) = {shown}🙂...")
+        );
+        // One control character inside the cut replaces the shown text whole,
+        // and a text of exactly `FAILED_XML_CHARS` units is not cut at all:
+        // `length > 250` at 4577.
+        let inside = format!("{}\u{1}", "a".repeat(FAILED_XML_CHARS - 1));
+        assert_eq!(
+            log_failed_xml("[SERIALIZER]:", &inside),
+            "[SERIALIZER]: Failed XML (250 bytes) = Unprintable binary data"
         );
     }
 

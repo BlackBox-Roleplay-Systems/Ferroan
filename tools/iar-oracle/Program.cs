@@ -2901,7 +2901,9 @@ static class CaseList
                         Archive.ItemFile(Archive.Dir("Loot", loot), itemName, Ids.OldItem(c, shape.Slot)),
                         Archive.ItemXml(Ids.OldItem(c, shape.Slot), itemName, assetId, creator, shape.ItemExtra));
                 }
-                string xml = ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape);
+                string xml = shape.CutProbe
+                    ? CutProbeMember()
+                    : ObjectXml(partId, itemId, taskAsset, stranger, lastOwner, group, shape);
                 if (shape.ScriptState)
                     xml = WithScriptStates(xml, itemId);
                 w.WriteFile(
@@ -2953,7 +2955,11 @@ static class CaseList
         bool ItemCreatorData,
         string CreatorText,
         string ItemExtra,
-        Func<UUID, UUID, UUID, string, (string, UUID, string)[]> Items);
+        Func<UUID, UUID, UUID, string, (string, UUID, string)[]> Items,
+        // The one shape whose member is not a serializer's document: it carries
+        // text written to measure `Util.LogFailedXML`'s cut, and defaults to
+        // false so the six serializer shapes above stay as they are.
+        bool CutProbe = false);
 
     static List<ObjectShape> ObjectShapes()
     {
@@ -3019,7 +3025,33 @@ static class CaseList
                 [
                     ("Holder", objectAsset, creator),
                 ]),
+            // The same failure with a member past `Util.LogFailedXML`'s cut, so
+            // the recorded line pins the length the pin quotes and the text it
+            // shows. `object-malformed`'s seven bytes take the other branch of
+            // `length > 250` and never reach the ellipsis.
+            new("object-failed-xml", 7, false, false, false, false, CreatorOspa, "",
+                (objectAsset, taskAsset, user, creator) =>
+                [
+                    ("Holder", objectAsset, creator),
+                ],
+                CutProbe: true),
         ];
+    }
+
+    /// The member `object-failed-xml` carries: text that will not parse and is
+    /// past `Util.LogFailedXML`'s cut, so the line the pin records pins both the
+    /// length it quotes and the text it shows.
+    ///
+    /// 248 `a`, one character outside the BMP, `b`, U+0001 and 60 `c` are 312
+    /// UTF-16 code units, 311 scalar values and 314 UTF-8 bytes, so a port that
+    /// counted scalar values quoted 311 and one that cut at 250 of them showed
+    /// one character more. The cut falls after the emoji's second unit, which
+    /// puts both the `b` and the control character past it: that is the shape
+    /// which tells 4577-4587's "cut, then test for a control character" apart
+    /// from "test, then cut", and the control character never reaches the line.
+    static string CutProbeMember()
+    {
+        return new string('a', 248) + "\U0001F642" + "b" + "\u0001" + new string('c', 60);
     }
 
     /// One archived object document, written by the pin's own serializer so the
