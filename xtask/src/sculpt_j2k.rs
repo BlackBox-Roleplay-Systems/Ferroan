@@ -1438,10 +1438,19 @@ mod tests {
 
         // One stream that matches and one that diverges on three samples, two
         // below CoreJ2K and one above.
-        let rows = vec![
-            summary_row("matches", 0, 0, 0),
-            summary_row("diverges", 3, 2, 1),
-        ];
+        let mut diverges = summary_row("diverges", 3, 2, 1);
+        // This histogram is deliberately inconsistent with the counts, and that
+        // is the whole point of it. `measure` renders the string from the same map
+        // the counts come from, so in production the two agree and a row whose
+        // string disagrees can only be built here. If `summary_text` ever went
+        // back to re-deriving the headline totals by re-parsing the string, it
+        // would read 7 below and 4 above instead of the 2 and 1 this row carries —
+        // and a re-parse that counted parts rather than the counts inside them
+        // would read 1 and 1 — so either regression reddens the assertion below.
+        // As it stands the totals can only come from the numbers, which is the
+        // property this round changed.
+        diverges.histogram = "-1x7 +1x4".to_owned();
+        let rows = vec![summary_row("matches", 0, 0, 0), diverges];
         let summary = summary_text("test-revision", dir.path(), "", "PATTERN", &rows)
             .expect("the summary builds from synthetic rows");
         assert!(
