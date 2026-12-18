@@ -60,11 +60,12 @@
 //! and the core-release lifecycle, whose Ferroan wiring is the permission
 //! lifecycle's follow-on rows).
 //!
-//! The bounds hold without a new limit id: a registration is keyed by the
-//! calling script's own item id — the pin's `m_itemID`, the one id a scene
-//! call carries — so one script leaves one entry on one presence however
-//! often it re-takes, the entries die with the presence and with the release,
-//! and the control words are fixed-width. A registration whose item is
+//! No cap and no new limit id, because the pin's bound on this dictionary is
+//! its prune, not a ceiling: a registration is keyed by the calling script's
+//! own item id — the pin's `m_itemID`, the one id a scene call carries — so
+//! one script leaves one entry on one presence however often it re-takes, the
+//! entries die with the presence and with the release, and the control words
+//! are fixed-width. A registration whose item is
 //! deleted, de-rezzed or reset while its granter stays logged in is not yet
 //! pruned here: the pin prunes those through `RemoveScriptsPermissions`
 //! (`SceneObjectPartInventory.cs` 874, 919, 963) and script teardown
