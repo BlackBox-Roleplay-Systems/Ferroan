@@ -159,10 +159,11 @@ impl LabelRefusal {
 /// * a key element is its text — Phlox's lists hold keys as strings
 ///   (`LSLSystemAPI.cs` 16128-16129), so the engine's key text is the label;
 /// * an integer element is its decimal text;
-/// * a float element is .NET's `float.ToString()` for the values both engines
-///   spell alike — shortest round trip, `NaN`, `Infinity` and `-Infinity`
-///   included — and Rust's spelling at the exponent edges (`1e20` is .NET's
-///   `1E+20`), the divergence docs/found/Q367.md records;
+/// * a float element is .NET's `float.ToString()` — shortest round trip,
+///   `NaN`, and the en-US infinity symbols `∞` and `-∞`, which is what every
+///   .NET runtime answers under the culture the pin's own server sets
+///   (`Culture.cs` 84) — and Rust's spelling at the exponent edges (`1e20` is
+///   .NET's `1E+20`), the divergence docs/found/Q367.md records;
 /// * a vector and a rotation are the OpenMetaverse `<x, y, z>` and
 ///   `<x, y, z, w>` frames the project's own crossing records
 ///   (`executor.cpp`'s element-to-string note), with the float spelling above;
@@ -227,31 +228,37 @@ fn render_label(element: &ListValue) -> String {
 }
 
 /// The label walk's float spelling: Rust's shortest round trip in the fixed
-/// region, `NaN` and `-0` for the values every culture spells alike, and
-/// `Infinity`/`-Infinity` — Ferroan's invariant spelling against the en-US
-/// `∞`/`-∞` the pin's runtime answers under the harness culture. The pin
-/// switches to scientific below an exponent of -4 and at or above 9 for the
-/// `Single` it boxes an LSL float as (`1E-05`, `9.999999E-05`, `1E+09`,
-/// `1E+20`, `3.4E+38`); this answers Rust's positional spelling at those
-/// edges (`0.00001`, `0.00009999999`, `1000000000`,
+/// region, `NaN` and `-0` for the values every culture spells alike, and the
+/// en-US infinity symbols `∞` and `-∞`. Those two are the pin's law and not
+/// the harness's: the pin's server sets the culture itself —
+/// `Source/OpenSim.Framework/Culture.cs` 84 builds
+/// `new CultureInfo("en-US", false)` and 99-107 put it on the thread and as
+/// `DefaultThreadCurrentCulture`, "to make string processing of numbers
+/// simpler" — so a Tranquillity server always answers the symbols, which is
+/// what `ferroan-format`'s number renderer answers and what `ferroan-client`'s
+/// estate-owner message refuses to read as anything else. The pin switches to
+/// scientific below an exponent of -4 and at or above 9 for the `Single` it
+/// boxes an LSL float as (`1E-05`, `9.999999E-05`, `1E+09`, `1E+20`,
+/// `3.4E+38`); this answers Rust's positional spelling at those edges
+/// (`0.00001`, `0.00009999999`, `1000000000`,
 /// `100000000000000000000`, `340000000000000000000000000000000000000`), and
 /// at the boundaries the two spell alike — `0.0001`, `12345678`, `123456790`
 /// for `123456789`, `100000000` for `1e8` — it matches the pin. Every edge
 /// and boundary is measured at the runtime the oracle builds with (10.0.15)
-/// and pinned by `the_label_walk_is_the_pins`; the divergences are recorded
-/// in docs/found/Q367.md (F7). No label the row's recording sends reaches
-/// one.
+/// and pinned by `the_label_walk_is_the_pins`; the exponent divergences are
+/// recorded in docs/found/Q367.md (F7). No label the row's recording sends
+/// reaches one.
 fn dotnet_float_text(value: f32) -> String {
     if value.is_nan() {
         return "NaN".to_owned();
     }
     if value.is_infinite() {
-        return if value.is_sign_negative() {
-            "-Infinity"
+        let symbol = if value.is_sign_negative() {
+            "-∞"
         } else {
-            "Infinity"
-        }
-        .to_owned();
+            "∞"
+        };
+        return symbol.to_owned();
     }
     format!("{value}")
 }
@@ -602,6 +609,20 @@ mod tests {
             render_button_labels(&[ListValue::Rotation([0.0, 0.0, 0.0, 1.0])]),
             Ok(vec!["<0, 0, 0, 1>".to_owned()])
         );
+        // The infinity symbols through the production walk and not only
+        // through the helper: a button list whose two floats are infinite, and
+        // a rotation whose z is, each inside the twenty-four-unit bound.
+        assert_eq!(
+            render_button_labels(&[
+                ListValue::Float(f32::INFINITY),
+                ListValue::Float(f32::NEG_INFINITY),
+            ]),
+            Ok(vec!["∞".to_owned(), "-∞".to_owned()])
+        );
+        assert_eq!(
+            render_button_labels(&[ListValue::Rotation([0.0, 0.0, f32::INFINITY, 0.0])]),
+            Ok(vec!["<0, 0, ∞, 0>".to_owned()])
+        );
         // The nested list's `[a,b]` spelling (LSLList.ToString, 212-225): a
         // null member appends nothing between the commas.
         assert_eq!(
@@ -614,12 +635,11 @@ mod tests {
         );
 
         // The float's special spellings: NaN and -0 are .NET's under every
-        // culture, and the infinities are Ferroan's invariant spelling
-        // against the en-US ∞ and -∞ the pin's runtime answers under the
-        // harness culture (docs/found/Q367.md, F7, measured at runtime
-        // 10.0.15).
-        assert_eq!(dotnet_float_text(f32::INFINITY), "Infinity");
-        assert_eq!(dotnet_float_text(f32::NEG_INFINITY), "-Infinity");
+        // culture, and the infinities are the en-US symbols the pin's runtime
+        // answers, its own server setting that culture (`Culture.cs` 84;
+        // docs/found/Q367.md, F7, measured at runtime 10.0.15).
+        assert_eq!(dotnet_float_text(f32::INFINITY), "∞");
+        assert_eq!(dotnet_float_text(f32::NEG_INFINITY), "-∞");
         assert_eq!(dotnet_float_text(f32::NAN), "NaN");
         assert_eq!(dotnet_float_text(-0.0), "-0");
 
