@@ -1384,7 +1384,12 @@ WHERE bot_id = ? AND active = 1",
     /// (692–697), so a bot that was dirty but is skipped or refused stays cleared,
     /// as the pin's does. A row whose UPDATE throws aborts the save the way the
     /// pin's single catch (760–763) does: the transaction rolls back — nothing is
-    /// saved — the method answers 0 and one error is logged.
+    /// saved — the method answers 0 and one error is logged. An over-size
+    /// appearance — past [`APPEARANCE_BYTES`], the bound the insert charges under
+    /// its own route — is refused with a `region.bot-appearance-bytes` report
+    /// under the save's route, and the row falls back to the pin's own
+    /// position-and-rotation statement (735–741), so the position still saves and
+    /// the over-size bytes never reach the file.
     ///
     /// Answers how many rows it wrote, which the pin's void return does not; the
     /// frame loop and the tests read it, the pin's behaviour does not depend on it.
@@ -1424,8 +1429,20 @@ WHERE bot_id = ? AND active = 1",
                 continue;
             };
             let id = bot_id.to_string();
-            // 710: `dirtySet.Contains(botID) && sp.Appearance != null`.
-            let with_appearance = dirty.contains(bot_id) && pose.appearance.is_some();
+            // 710: `dirtySet.Contains(botID) && sp.Appearance != null`. The
+            // appearance is bytes a presence carries, so Ferroan's bound charges
+            // it before the statement — the same `region.bot-appearance-bytes`
+            // the insert charges — and an over-size one falls back to the pin's
+            // own position-and-rotation statement (735–741) instead of reaching
+            // the file; a non-dirty bot's appearance is not written either way,
+            // so it is not charged either.
+            let appearance = if dirty.contains(bot_id) {
+                pose.appearance
+                    .and_then(|bytes| charge_appearance(bytes, POSITION_SAVE_ROUTE))
+            } else {
+                None
+            };
+            let with_appearance = appearance.is_some();
             let outcome = if with_appearance {
                 // 723–731: position, rotation and appearance.
                 sqlx::query(
@@ -1442,7 +1459,7 @@ WHERE bot_id = ? AND active = 1",
                 .bind(pose.rotation.y)
                 .bind(pose.rotation.z)
                 .bind(pose.rotation.w)
-                .bind(pose.appearance.as_deref())
+                .bind(appearance)
                 .bind(&now)
                 .bind(&id)
                 .execute(&mut *transaction)
@@ -1507,7 +1524,10 @@ WHERE bot_id = ? AND active = 1",
     /// scene half. The active-row read is bounded at `MaxPerRegion` by
     /// [`Self::bound_active_rows`], which reports `region.bot-persistent-active-
     /// rows` when a file holds more active rows than the cap, so the queue it
-    /// builds never exceeds the cap.
+    /// builds never exceeds the cap. Each record's `appearance_data` column is
+    /// bounded like the save's write — `charge_appearance` — so a file seeded
+    /// elsewhere with an over-size blob reads as no appearance under the load's
+    /// route instead of pulling an unbounded blob into the queue.
     pub async fn load_persistent_bots(&self, world: &impl BotPersistenceWorld) -> RespawnPlan {
         if !self.is_enabled() {
             return RespawnPlan::default();
@@ -1548,7 +1568,7 @@ LIMIT ?",
         self.bound_active_rows(&mut rows, LOAD_ROUTE);
         let mut records = Vec::with_capacity(rows.len());
         for row in &rows {
-            match self.persistent_bot_from_row(row) {
+            match self.persistent_bot_from_row(row, LOAD_ROUTE) {
                 Some(record) => records.push(record),
                 None => {
                     ferroan_diag::log_error(LOAD_ROUTE, &ReadFailure);
@@ -1594,6 +1614,7 @@ LIMIT ?",
     fn persistent_bot_from_row(
         &self,
         row: &sqlx::sqlite::SqliteRow,
+        route: &str,
     ) -> Option<PersistentBotRecord> {
         use sqlx::Row;
         Some(PersistentBotRecord {
@@ -1618,10 +1639,14 @@ LIMIT ?",
                 row.try_get::<f64, _>("rotation_z").ok()? as f32,
                 row.try_get::<f64, _>("rotation_w").ok()? as f32,
             ),
+            // The column is bounded like the write side: an over-size blob in a
+            // file seeded elsewhere reads as no appearance — the shape the pin
+            // has for a presence without one (295–296) — and reports.
             appearance: row
                 .try_get::<Option<Vec<u8>>, _>("appearance_data")
                 .ok()
-                .flatten(),
+                .flatten()
+                .and_then(|bytes| charge_appearance(bytes, route)),
             tags_json: row.try_get::<Option<String>, _>("tags").ok().flatten(),
             custom_data_json: row
                 .try_get::<Option<String>, _>("custom_data")
@@ -1762,6 +1787,30 @@ impl std::fmt::Display for ReadFailure {
 }
 
 impl std::error::Error for ReadFailure {}
+
+/// Charge [`APPEARANCE_BYTES`] over one appearance blob and answer it, or `None`
+/// with a `region.bot-appearance-bytes` report under `route`. The pin reads no
+/// cap on this column anywhere — `SetPersistent` writes whatever the presence
+/// carries (294–310, 353–354), `SaveAllPositions` binds `sp.Appearance`
+/// (743–752) and `LoadPersistentBots` reads the column back (917–979) — so this
+/// is Ferroan's bound, the same class as [`BotPersistenceStore::bound_active_rows`]:
+/// a legitimate value is never refused (the test is `>`, and the insert admits
+/// at the bound), and an over-size one never reaches the statement or the record.
+fn charge_appearance(bytes: Vec<u8>, route: &str) -> Option<Vec<u8>> {
+    let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if total > APPEARANCE_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_APPEARANCE_BYTES,
+            ferroan_diag::Kind::Hard,
+            APPEARANCE_BYTES,
+            total,
+            route,
+        );
+        None
+    } else {
+        Some(bytes)
+    }
+}
 
 /// Charge the two bounds this row adds before any of `write` is bound into a
 /// statement: the appearance bytes against [`APPEARANCE_BYTES`] and each name
@@ -3295,6 +3344,15 @@ mod tests {
         // from outside, and the appearance is bytes a presence carries. The
         // refusal reports `region.bot-appearance-bytes` and answers the code the
         // pin's own catch answers, so a caller cannot tell the two apart.
+        //
+        // The whole bound in one test because the refusals move a process-global
+        // counter: every phase that raises this id lives here, and no other test
+        // in the binary passes an over-size appearance through any path, so this
+        // test is the id's only delta reader. Three separate delta-reading tests
+        // raced instead — with the window widened the pair went red 4/4 and the
+        // second raiser landed inside the window (`left: 3, right: 2`) — so the
+        // save and load phases joined the insert's rather than standing beside
+        // it, the way npc.rs's cap gate holds all of its refusals in one test.
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-bound");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
             .await
@@ -3316,8 +3374,124 @@ mod tests {
         assert_eq!(count, 0);
         // At the bound it is admitted, so the test is `>` and not `>=`.
         let mut at = write(id(4), id(5), id(6));
-        at.appearance = Some(vec![b'x'; APPEARANCE_BYTES as usize]);
+        let admitted = vec![b'x'; APPEARANCE_BYTES as usize];
+        at.appearance = Some(admitted.clone());
         assert_eq!(store.set_persistent(&at).await, BotPersistError::Ok);
+
+        // The save's write path, which the pin does not bound: a dirty bot's
+        // over-size appearance is refused with the same report, and the row
+        // still writes through the pin's own position-and-rotation statement
+        // (735–741), so the position saves and the column keeps the bytes the
+        // insert admitted.
+        store.mark_appearance_dirty(id(4));
+        let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
+        let world = TestWorld::default().with_pose(
+            id(4),
+            PersistentBotPose {
+                position: Vec3::new(10.0, 20.0, 30.0),
+                rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                appearance: Some(vec![b'z'; APPEARANCE_BYTES as usize + 1]),
+            },
+        );
+        assert_eq!(
+            store.save_all_positions(&world).await,
+            1,
+            "the fallback statement still writes the row"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
+            before + 1,
+            "the save's refusal reports the same id"
+        );
+        let saved =
+            sqlx::query("SELECT appearance_data, position_x FROM persistent_bots WHERE bot_id = ?")
+                .bind(id(4).to_string())
+                .fetch_one(store.pool.as_ref().expect("open"))
+                .await
+                .expect("the row");
+        let appearance: Option<Vec<u8>> = saved.try_get("appearance_data").expect("blob");
+        assert_eq!(
+            appearance.as_deref(),
+            Some(&admitted[..]),
+            "the column keeps the bytes the insert admitted"
+        );
+        let position_x: f64 = saved.try_get("position_x").expect("position");
+        assert_eq!(position_x, 10.0, "the fallback wrote the position");
+
+        // An appearance at the bound is written by the save too: no report, and
+        // the column carries the bound's worth.
+        store.mark_appearance_dirty(id(4));
+        let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
+        let at_bound = vec![b'y'; APPEARANCE_BYTES as usize];
+        let world = TestWorld::default().with_pose(
+            id(4),
+            PersistentBotPose {
+                position: Vec3::new(11.0, 21.0, 31.0),
+                rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                appearance: Some(at_bound.clone()),
+            },
+        );
+        assert_eq!(store.save_all_positions(&world).await, 1);
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
+            before,
+            "at the bound nothing is reported"
+        );
+        let rewritten = sqlx::query("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
+            .bind(id(4).to_string())
+            .fetch_one(store.pool.as_ref().expect("open"))
+            .await
+            .expect("the row");
+        let written_appearance: Option<Vec<u8>> =
+            rewritten.try_get("appearance_data").expect("blob");
+        assert_eq!(written_appearance.as_deref(), Some(&at_bound[..]));
+
+        // The load's read side: a file seeded elsewhere with an over-size blob
+        // must not pull an unbounded blob into the record. The pin reads the
+        // column back with no cap (917–979); the bound reports under the load's
+        // route and the over-size column reads as no appearance, the shape the
+        // pin has for a presence without one (295–296). Both rows still load
+        // and queue.
+        seed_active(&store, region(), id(7000), id(8000), id(9000), id(9500), 60).await;
+        seed_active(&store, region(), id(7001), id(8001), id(9000), id(9500), 50).await;
+        let over = vec![b'q'; APPEARANCE_BYTES as usize + 1];
+        let through = vec![b'w'; APPEARANCE_BYTES as usize];
+        for (bot, bytes) in [(id(7000), &over), (id(7001), &through)] {
+            sqlx::query("UPDATE persistent_bots SET appearance_data = ? WHERE bot_id = ?")
+                .bind(bytes)
+                .bind(bot.to_string())
+                .execute(store.pool.as_ref().expect("open"))
+                .await
+                .expect("the blob");
+        }
+        let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
+        // The creator object exists, so the cleanup's sweep — which runs before
+        // the load — leaves both seeded rows active and queues them in the
+        // created_at ASC order. (The sweep does orphan `id(4)`, whose creator
+        // has no part in this world; nothing below asserts it.)
+        let world = TestWorld::default().with_part(id(9000));
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(plan.queue.len(), 2, "both rows still load and queue");
+        assert_eq!(
+            plan.queue[0].bot_id,
+            id(7000),
+            "the created_at ASC order holds"
+        );
+        assert!(
+            plan.queue[0].appearance.is_none(),
+            "the over-size column reads as no appearance"
+        );
+        assert_eq!(plan.queue[1].bot_id, id(7001));
+        assert_eq!(
+            plan.queue[1].appearance.as_deref(),
+            Some(&through[..]),
+            "at the bound the column reads through"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
+            before + 1,
+            "only the over-size column reports"
+        );
         store.close().await;
         dir.assert_removed();
     }
