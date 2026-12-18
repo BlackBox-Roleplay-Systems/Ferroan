@@ -46,12 +46,23 @@ internal static class Program
     private const int Width = 64;
     private const int Height = 64;
 
-    /// A bound on one input codestream, checked before the file is read. The
-    /// pin's largest stock texture is 45,583 bytes; this is a refusal ceiling
-    /// for a hand-run tool and not a product limit — no viewer, network or
-    /// database input reaches it, and the decoded allocation is bounded on the
-    /// Rust side from the codestream's own declared size before a pixel exists.
+    /// A bound on one input codestream, checked before the file is read, and
+    /// named after the limit id `sculpt-j2k.codestream-bytes`, which the Rust
+    /// side of the same run holds in `docs/limits/`. The pin's largest stock
+    /// texture is 45,583 bytes; this is a refusal ceiling for a hand-run tool
+    /// and not a product limit — no viewer, network or database input reaches
+    /// it.
     private const long MaxInputBytes = 64L * 1024 * 1024;
+
+    /// The largest canvas one codestream may declare, in samples, mirroring
+    /// `sculpt-j2k.canvas-samples` on the Rust side of the same run. Both planes
+    /// below are sized from the decoded image's own dimensions, and the product
+    /// of two int dimensions overflows silently, so a codestream inside the
+    /// compressed ceiling could otherwise ask for a bitmap far larger than that
+    /// ceiling suggests, or wrap to a small one and write past it. This process
+    /// cannot report through `ferroan_diag`, which is a Rust crate, so the
+    /// refusal names the id instead.
+    private const long MaxCanvasSamples = 4096L * 4096L;
 
     private static int Main(string[] args)
     {
@@ -181,7 +192,7 @@ internal static class Program
                 if (info.Length > MaxInputBytes)
                 {
                     throw new IOException(
-                        $"{info.Length} bytes is over the {MaxInputBytes} byte ceiling");
+                        $"{info.Length} bytes is over the {MaxInputBytes} byte ceiling (sculpt-j2k.codestream-bytes)");
                 }
 
                 byte[] encoded = File.ReadAllBytes(path);
@@ -229,7 +240,18 @@ internal static class Program
 
         int width = idata.Width;
         int height = idata.Height;
-        byte[] plane = new byte[width * height * 4];
+        // The canvas is bounded before either plane is allocated, and the sample
+        // count is carried as a long so the product cannot overflow silently:
+        // both dimensions come from the codestream's own declaration, and a
+        // codestream inside the compressed ceiling can declare a canvas far
+        // larger than that ceiling suggests.
+        long samples = (long)width * height;
+        if (samples == 0 || samples > MaxCanvasSamples)
+        {
+            throw new InvalidDataException(
+                $"{name}: the codestream declares {width}x{height} ({samples} samples), over the {MaxCanvasSamples} a plane may declare (sculpt-j2k.canvas-samples)");
+        }
+        byte[] plane = new byte[checked((int)(samples * 4))];
         int ndx = 0;
         int alphaNot255 = 0;
         for (int y = 0; y < height; y++)
@@ -256,7 +278,7 @@ internal static class Program
             throw new InvalidOperationException(
                 $"{name}: {rawComponents} components, outside 1 to 4");
         }
-        byte[] raw = new byte[width * height * rawComponents];
+        byte[] raw = new byte[checked((int)(samples * rawComponents))];
         for (int y = 0; y < height; y++)
         {
             for (int x = 0; x < width; x++)

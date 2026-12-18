@@ -93,7 +93,15 @@ stream and `presets.txt`, whose `plane_equals_raw` line is the measurement that
 the bitmap conversion changes no sample and whose `diff_from_source` line is how
 far each preset sits from the pattern it was encoded from. `decode` writes one
 RGBA hex plane per input and records a per-file failure instead of stopping the
-run; a file over 64 MiB is refused before it is read.
+run; a file over 64 MiB is refused before it is read, and a codestream declaring
+a canvas over 16,777,216 samples (4096x4096) is refused before either plane is
+allocated, both dimensions coming from the codestream's own declaration and
+their product overflowing `int` silently. Both refusals name the limit id the
+Rust side of the same run holds for them — `sculpt-j2k.codestream-bytes` and
+`sculpt-j2k.canvas-samples`, each with its own entry under `docs/limits/` —
+which is as far as this side goes: `ferroan_diag` is a Rust crate, so a C#
+process cannot report a hit through it, and no limit entry is held by a `.cs`
+file.
 
 ## The verdict
 
