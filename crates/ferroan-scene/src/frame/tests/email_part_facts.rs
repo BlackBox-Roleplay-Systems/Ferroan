@@ -431,7 +431,7 @@ fn start_seat_script(
                     RegionNote::Killed { message } => format!("KILLED: {message}"),
                     RegionNote::Ran(_) => "ran".to_owned(),
                 };
-                let _ = notes
+                notes
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .push(rendered);
