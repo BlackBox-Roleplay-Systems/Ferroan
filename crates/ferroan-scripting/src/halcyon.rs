@@ -2656,4 +2656,58 @@ mod tests {
             "INVARIANT_KEEPS is exactly the code points the pin's ToLowerInvariant keeps"
         );
     }
+
+    /// The two `extraParams` items D-Q349 refuses, held through the entry the
+    /// generated dispatch calls.
+    ///
+    /// `crates/ferroan-scripting/tests/codec_binding.rs` holds the six the pin
+    /// renders, through the engine, as the six `param-*` cases of
+    /// `codec-binding.txt`. These two have no route from LSL — a list literal
+    /// cannot nest and an LSL list holds no null, which `scene.rs`'s
+    /// `RawElement::Null` says itself — so no recording reaches them and the
+    /// engine test cannot hold them. What they carry is the row's one departure
+    /// from the pin: `GetLSLStringItem`'s last arm renders both through .NET's
+    /// `object.ToString()`, and this port refuses instead, so the script stops
+    /// as a throw and not as the pin's kill. Dropping the `Ok(None)` arm of
+    /// `list_item_param`, or the throw that reads it at `string_codec_entry`,
+    /// leaves nothing red without this test.
+    #[test]
+    fn the_refused_items_stop_the_script_as_a_throw() {
+        let refused = [
+            ListValue::List(vec![ListValue::Int(1), ListValue::Text(b"nested".to_vec())]),
+            ListValue::List(vec![]),
+            ListValue::Null,
+        ];
+        for value in &refused {
+            let outcome = string_codec_entry(b"x", b"base16", 1, std::slice::from_ref(value));
+            let thrown = match &outcome {
+                crate::executor::Outcome::Throw(text) => Some(text.as_ref()),
+                _ => None,
+            };
+            assert_eq!(
+                thrown,
+                Some(CODEC_ITEM_UNSUPPORTED),
+                "a refused extraParams item did not stop the script with the refusal's text"
+            );
+        }
+
+        // The refusal is the refused item's and not its neighbour's. An integer
+        // the pin renders, on its own, answers what the recording's integer case
+        // answers; the same integer beside a null stops the script for the null.
+        let alone = string_codec_entry(b"48656c6c6f", b"base64", 1, &[ListValue::Int(7)]);
+        assert!(
+            matches!(alone, crate::executor::Outcome::Str(_)),
+            "an integer item on its own did not answer a string"
+        );
+        let beside = string_codec_entry(
+            b"48656c6c6f",
+            b"base64",
+            1,
+            &[ListValue::Int(7), ListValue::Null],
+        );
+        assert!(
+            matches!(beside, crate::executor::Outcome::Throw(_)),
+            "an item the pin renders beside a refused one did not stop the script"
+        );
+    }
 }
