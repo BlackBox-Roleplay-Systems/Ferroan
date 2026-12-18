@@ -333,6 +333,22 @@ async fn install_region_values(
                 tracing::warn!("ferroan-region: land resell was not installed: {error}");
             }
         }
+        // `JoinDivideAllowed` (LandManagementModule.cs 1331-1336) reads this
+        // before `Subdivide` (1230) and `Join` (1348) do anything else. A
+        // missing settings row keeps the pin's initializer, true
+        // (RegionSettings.cs 169), so only a loaded row installs.
+        match frame.set_allow_land_join_divide(settings.allow_land_join_divide) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: land join and divide was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: land join and divide was not installed: {error}");
+            }
+        }
     }
     // `LandObject.UpdateLandProperties` forces the estate's deny
     // bits onto every parcel edit (688-699), so the region reads
@@ -629,10 +645,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // docs/found/Q688.md records.
     let remote_admin_policy =
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
+    // scene through `m_application.SceneManager`; a Ferroan region process
+    // hosts one, so the identity and the frame behind it are attached here.
+    let admin_region = || ferroan_region::remote_admin::AdminRegion {
+        id: config.id,
+        name: config.name.clone(),
+        frame: terrain.clone(),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound.
-        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Shared => Some(Arc::new(
+            RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region()),
+        )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
                 "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
@@ -645,7 +671,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                Arc::new(RemoteAdmin::new(&config.remote_admin)?.with_region(admin_region())),
                 *address,
                 *port,
                 config.http_bind.ip(),
@@ -711,6 +737,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Arc::clone(&estate_access_context),
     ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
+    // ExperienceModule's ten read caps (Q643). They read the experience
+    // connector and the groups client, neither of which is the scene, and their
+    // names are disjoint from every name above, so the compose order between
+    // them does not matter; they sit before the media capability so the scene
+    // reader stays last.
+    let experience_caps = Arc::new(ferroan_region::experience_caps::ExperienceCaps::new(
+        config.experience.clone(),
+        config.groups.clone(),
+    ));
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
@@ -722,14 +757,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(
                         ferroan_region::viewer_bakes::compose(
-                            parcel_props_caps.service(),
-                            parcel_caps.service(),
+                            ferroan_region::viewer_bakes::compose(
+                                parcel_props_caps.service(),
+                                parcel_caps.service(),
+                            ),
+                            region_info_caps.service(),
                         ),
-                        region_info_caps.service(),
+                        estate_access_caps.service(),
                     ),
-                    estate_access_caps.service(),
+                    inventory_caps,
                 ),
-                inventory_caps,
+                experience_caps.service(),
             ),
             media.service(),
         )),
@@ -3130,6 +3168,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelDwellRequest { local_id } => {
             queued(frame.parcel_dwell_request(agent, local_id))
         }
+        SceneCall::ParcelDivide {
+            west,
+            south,
+            east,
+            north,
+        } => queued(frame.parcel_divide(agent, west, south, east, north)),
         SceneCall::ParcelInfoRequest(parcel_id) => {
             queued(frame.parcel_info_request(agent, parcel_id))
         }
