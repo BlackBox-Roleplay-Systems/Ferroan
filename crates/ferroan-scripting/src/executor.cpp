@@ -13930,9 +13930,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     try {
         // The scheduler served the sleep: clear it before the window, the
         // same shape as the pin's resume (Script.h getSleep: the host
-        // zeroes it once the sleep is served). A finished script's drive is
-        // a no-op that reports finished. The marker goes with it (Q630a):
-        // the sleep it stood for has been served.
+        // zeroes it once the sleep is served). The window is the drive's:
+        // region_continue opens none of its own — both arms call
+        // drive_region_start, whose every slice runs under that slice's
+        // ClockUse (Q630a) — so a woken handler is cut by the same work
+        // bound as a fresh one. A finished script's drive is a no-op that
+        // reports finished. The marker goes with it (Q630a): the sleep it
+        // stood for has been served.
         session->script->setSleep(0.0f);
         session->record.host_sleep = false;
         session->record.sim_fps = sim_fps;
