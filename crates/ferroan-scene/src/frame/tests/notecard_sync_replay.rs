@@ -46,7 +46,7 @@ use crate::notecard::{
     Card, NOTECARD_EOF, NOTECARD_NAK, NotecardFetch, NotecardInbox, NotecardJob, NotecardQ376Read,
     invalid_pattern_body, inventory_notecard_asset, notecard_find_line, notecard_match_cap,
     notecard_match_count, notecard_matches, notecard_not_found_body, notecard_not_found_short_body,
-    notecard_pattern, notecard_sync_line, ossl_notecard_text,
+    notecard_pattern, notecard_sync_line, ossl_notecard_text, pattern_timeout_body,
 };
 use ferroan_scripting::scene_ids::{
     SCENE_FIND_NOTECARD_TEXT_COUNT, SCENE_FIND_NOTECARD_TEXT_SYNC,
@@ -217,7 +217,7 @@ fn the_sync_line_misses_are_the_shouts_and_the_eof_the_pin_recorded() {
     // the EOF; a UUID that names no item goes down the same road (5848), so it
     // shouts the same text with the UUID as its name. The empty name is the one
     // miss with no shout at all: 5847's IsNullOrEmpty answers before the
-    // lookup. Two shouts for four misses, in that order.
+    // lookup. Three shouts for four misses, in that order.
     assert_eq!(
         shouts("line-miss"),
         vec![
@@ -977,5 +977,231 @@ fn the_recorded_line_script_compiles_and_runs_through_the_deferred_answer() {
     assert_eq!(
         got, want,
         "the frame's says are not the pin's recorded ones"
+    );
+}
+
+/// The line sync's inventory miss answers the pin's own two observables, and
+/// the recording's `line-miss` section holds both: the shout `ShoutError`
+/// raises at 5849 rides the answer with no pause, and the value is the EOF
+/// marker. The empty name is the miss with no shout at all (5847's guard
+/// answers before the lookup), and the UUID that names no item goes down the
+/// name's road (5848), shouting the same text with the UUID as its name. The
+/// handler carried a bare EOF as this miss answer — the value without the
+/// shout — until the round's self-review caught it, and no test could: the
+/// miss test above compares the recording's shouts with the helpers that
+/// build them, and every frame test reads cards that exist. This one drives
+/// the handler's real call path for all four misses and compares each shout
+/// with the recording's own.
+#[test]
+fn the_line_sync_miss_answers_the_recording_s_shout_and_the_eof() {
+    let frame = notecard_frame(notecard_config(""), vec![sync_frame_part()]);
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let recorded = shouts("line-miss");
+    assert_eq!(recorded.len(), 3, "the recording's line-miss shouts");
+
+    // The name miss: the recording's first shout and the EOF.
+    let rx = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("nope", 0));
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::ValueDelayed {
+            value: SceneValue::Text(value),
+            sleep_ms: 0,
+            shout: raised,
+        }) => {
+            assert_eq!(
+                value,
+                NOTECARD_EOF.as_bytes().to_vec(),
+                "the name miss's value is not the EOF"
+            );
+            assert_eq!(
+                raised.as_deref(),
+                Some(recorded[0].as_str()),
+                "the name miss's shout is not the pin's"
+            );
+        }
+        Ok(other) => panic!("the name miss answered {other:?}, not the shout and the EOF"),
+        Err(error) => panic!("the name miss was never answered: {error}"),
+    }
+
+    // The empty name: the EOF with no shout at all.
+    let rx = scene_call_send(&frame, SCENE_GET_NOTECARD_LINE_SYNC, line_args("", 0));
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::Value(SceneValue::Text(value))) => assert_eq!(
+            value,
+            NOTECARD_EOF.as_bytes().to_vec(),
+            "the empty name's value is not the EOF"
+        ),
+        Ok(other) => panic!("the empty name answered {other:?}, not the silent EOF"),
+        Err(error) => panic!("the empty name was never answered: {error}"),
+    }
+
+    // The UUID that names no item, and again: the same road (5848) and the
+    // recording's other two shouts, in its order.
+    for want in [1, 2] {
+        let rx = scene_call_send(
+            &frame,
+            SCENE_GET_NOTECARD_LINE_SYNC,
+            line_args(&uuid_miss_name(), 0),
+        );
+        match rx.recv_timeout(NC_WAIT) {
+            Ok(SceneAnswer::ValueDelayed {
+                value: SceneValue::Text(value),
+                sleep_ms: 0,
+                shout: raised,
+            }) => {
+                assert_eq!(
+                    value,
+                    NOTECARD_EOF.as_bytes().to_vec(),
+                    "the uuid miss's value is not the EOF"
+                );
+                assert_eq!(
+                    raised.as_deref(),
+                    Some(recorded[want].as_str()),
+                    "the uuid miss's shout is not the pin's"
+                );
+            }
+            Ok(other) => panic!("the uuid miss answered {other:?}, not the shout and the EOF"),
+            Err(error) => panic!("the uuid miss was never answered: {error}"),
+        }
+    }
+
+    assert!(
+        inbox.try_recv().is_err(),
+        "a miss queued a fetch behind the miss"
+    );
+}
+
+/// A pattern's timeout inside the two pattern reads answers the pin's own
+/// timeout observables, and the recording never made them fire: the list
+/// find's catch shouts `llFindNotecardTextSync: regex timed out` and answers
+/// the empty list (10423-10426), and the count's closure shouts
+/// `llFindNotecardTextCount: regex timed out` and answers "0" (10450-10453).
+/// The card is the backtracking one the walk's own timeout test builds and
+/// the deadline is the walk's real 250 ms, so the card spends it and the
+/// error back is the engine's own.
+#[test]
+fn the_pattern_reads_answer_the_timeout_the_walk_s_deadline_raises() {
+    let card = Card::new(&"a".repeat(40));
+    let pattern = "(a+)+b".to_owned();
+
+    let list = NotecardQ376Read::FindList {
+        pattern: pattern.clone(),
+        start: 0,
+        count: 0,
+    };
+    let error = match list.answer(&card) {
+        Ok(_) => panic!("the backtracking card answered instead of spending the deadline"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, ferroan_regex::MatchError::Timeout { .. }),
+        "the error is not the walk's timeout"
+    );
+    match q376_pattern_error(&list, &error) {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::List(found),
+            sleep_ms: 0,
+            shout: raised,
+        } => {
+            assert!(found.is_empty(), "the timeout list is not the empty list");
+            assert_eq!(
+                raised.as_deref(),
+                Some(shout(&pattern_timeout_body("llFindNotecardTextSync")).as_str()),
+                "the list find's timeout shout is not the pin's"
+            );
+        }
+        other => panic!("the list find's timeout answered {other:?}"),
+    }
+
+    let (text, count_shout) = q376_count_event(&card, &pattern);
+    assert_eq!(text, "0", "the count's timeout answer is not \"0\"");
+    assert_eq!(
+        count_shout.as_deref(),
+        Some(shout(&pattern_timeout_body("llFindNotecardTextCount")).as_str()),
+        "the count's timeout shout is not the pin's"
+    );
+}
+
+/// The count's timeout shout reaches the script before the event it answers:
+/// the pin's closure shouts inside the answer it posts (10447-10455), and
+/// Ferroan posts the shout and only then fans the "0" out, in
+/// `notecard_q376_fetched`'s event branch. The run is the recorded line
+/// script's shape — a started script — but it carries no responder thread:
+/// the count call parks nothing, so its job is already in the inbox when the
+/// start answers, and this thread takes it and answers it. A polling
+/// responder would race the job, which lands between the call and the
+/// outcome; the recorded line test's responder works only because the
+/// synchronous reads park the drive until it answers them. The card is the
+/// run's `long` card's 1398-character run walked under `(z+)+b`, the one
+/// card-and-pattern pair here that spends the walk's 250 ms, and the walk
+/// runs on this thread inside the answer. What the says' arrival order has
+/// to show is the claim: the shout on DEBUG_CHANNEL before the event's say,
+/// and the event's text the timeout's "0".
+#[test]
+fn the_count_s_timeout_shout_is_posted_before_the_event_it_answers() {
+    let frame = Arc::new(notecard_frame(notecard_config(""), vec![sync_frame_part()]));
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, SYNC_FRAME_ITEM);
+
+    let source = "key gQ;\ndefault\n{\n    state_entry()\n    {\n        gQ = llFindNotecardTextCount(\"long\", \"(z+)+b\", []);\n        if (gQ == NULL_KEY) llSay(0, \"key null\");\n        else llSay(0, \"key set\");\n        llSay(0, \"done\");\n    }\n    dataserver(key q, string data)\n    {\n        if (q == gQ) llSay(0, \"got=\" + data);\n    }\n}\n";
+
+    let outcome = run
+        .start_hold(
+            &frame,
+            script_item(SYNC_FRAME_ITEM, Uuid::from_u128(SYNC_FRAME_ROOT)),
+            source.as_bytes(),
+            tx,
+        )
+        .blocking_wait()
+        .expect("the start answers");
+
+    let RegionScriptOutcome::Started {
+        ran_state_entry, ..
+    } = &outcome
+    else {
+        panic!("the count script did not start: {outcome:?}");
+    };
+    assert!(
+        *ran_state_entry,
+        "the start's state_entry did not complete: {outcome:?}"
+    );
+
+    // The call drew its key inside `state_entry` with no pause, so its job
+    // is in the inbox already, carrying the count's own payload.
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = poll_job(&mut inbox);
+    assert_eq!(
+        job.q376,
+        Some(NotecardQ376Read::MatchCount {
+            pattern: "(z+)+b".to_owned(),
+        }),
+        "the job's read is not the call's own"
+    );
+    assert_eq!(job.name, "long", "the job's name is not the call's own");
+
+    // Answered with the run's long card, whose 1398-character run is what
+    // spends the walk's deadline — on this thread, inside the answer.
+    answer_with_run_card(&frame, job);
+
+    // The shout posts before the fan-out, so the event's say ends the wait,
+    // and the arrival order of the says is the ordering the claim is.
+    run.wait_say_prefix("got=");
+    run.assert_quiet();
+    let all = run.says_all();
+    let want_shout = shout(&pattern_timeout_body("llFindNotecardTextCount"));
+    let shout_at = all
+        .iter()
+        .position(|(channel, text)| *channel == DEBUG_CHANNEL && text == &want_shout);
+    let got_at = all
+        .iter()
+        .position(|(channel, text)| *channel == 0 && text.starts_with("got="));
+    let shout_at = shout_at.expect("the timeout shout never reached the script");
+    let got_at = got_at.expect("the event's say never reached the script");
+    assert!(
+        shout_at < got_at,
+        "the shout was posted after the event it answers: {all:?}"
+    );
+    assert_eq!(
+        all[got_at].1, "got=0",
+        "the event's text is not the timeout's \"0\""
     );
 }

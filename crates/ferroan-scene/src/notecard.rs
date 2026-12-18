@@ -1683,6 +1683,25 @@ mod tests {
     }
 
     #[test]
+    fn the_find_reads_the_stored_line_and_the_readers_trim_it() {
+        // A card whose lines end in '\r's: the split keeps them, `Card::line`
+        // and the os join strip them, and the integer find is the one reader
+        // of the seven that searches the stored line — the pin's `IndexOf`
+        // reads what the card holds (5875), and its `TrimEnd('\r')` belongs
+        // to the line reader's body (5856), not the find's. Every other card
+        // in the suite and the recording is `'\n'`-only, so this is the one
+        // that tells the stored line from the trimmed one.
+        let card = Card::new("a\r\nb\r\r\n");
+        // The stored second line is "b\r\r": the needles only the stored text
+        // holds answer line 1, and the trimmed text never does.
+        assert_eq!(notecard_find_line(&card, "b\r\r", 0, true), 1);
+        assert_eq!(notecard_find_line(&card, "b\r", 0, true), 1);
+        // The trimmed readers answer without the stored tail.
+        assert_eq!(notecard_sync_line(&card, 1), "b");
+        assert_eq!(ossl_notecard_text(&card), "a\nb\n");
+    }
+
+    #[test]
     fn a_multibyte_line_counts_bytes_not_characters() {
         // A line of an astral character (4 UTF-8 bytes, 2 UTF-16 units) and
         // four ASCII bytes: the cap counts the line's UTF-8 bytes.

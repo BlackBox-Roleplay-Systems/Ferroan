@@ -450,6 +450,12 @@ impl Run {
             .collect()
     }
 
+    /// Every say the sink has handed over, in arrival order, each with its
+    /// channel: the ordering witness one channel's filter cannot give.
+    pub(super) fn says_all(&self) -> &[(i32, String)] {
+        &self.says
+    }
+
     /// Pump and drain until a say equals `text`, or [`NC_WAIT`] passes: the
     /// fetch answer travels the frame's request loop and the thread's
     /// command queue, so the say it owes arrives without the test's next

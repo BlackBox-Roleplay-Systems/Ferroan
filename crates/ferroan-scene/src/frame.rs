@@ -21876,7 +21876,15 @@ impl Scene {
             owner_local,
             &name,
             asset,
-            notecard_eof_answer(),
+            // 5849: the inventory miss shouts the short "not found" before it
+            // answers, and the shout rides the answer with no pause, as the
+            // other six reads' shouts do. The bare EOF this argument carried
+            // answered the value without the shout the pin raises.
+            SceneAnswer::ValueDelayed {
+                value: SceneValue::Text(NOTECARD_EOF.as_bytes().to_vec()),
+                sleep_ms: 0,
+                shout: Some(script_error_shout(&notecard_not_found_short_body(&name))),
+            },
             NotecardQ376Read::Line(line),
             notecard_eof_answer(),
         )
