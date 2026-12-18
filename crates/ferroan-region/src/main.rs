@@ -6405,7 +6405,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(frame),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let owner = harness.admit(false, false).await;
@@ -6919,7 +6919,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let owner = harness.admit(false, false).await;
@@ -7245,7 +7245,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(frame),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let owner = harness.admit(false, false).await;
@@ -11013,7 +11013,7 @@ mod tests {
                 report_gate,
                 login_wait,
                 scene,
-                god_account,
+                god,
                 String::new(),
             )
             .await
@@ -11030,7 +11030,7 @@ mod tests {
                 None,
                 Duration::from_secs(120),
                 scene,
-                false,
+                GodAccount::plain(),
                 format!(
                     "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL={offline_url}\n"
                 ),
@@ -11053,7 +11053,7 @@ mod tests {
                 None,
                 Duration::from_secs(120),
                 scene,
-                false,
+                GodAccount::plain(),
                 "[Modules]\nSetup_SceneCommandsModule=disabled\n".to_string(),
             )
             .await
@@ -11070,7 +11070,7 @@ mod tests {
             report_gate: Option<Arc<tokio::sync::Semaphore>>,
             login_wait: Duration,
             scene: Option<Arc<TerrainFrame>>,
-            god_account: bool,
+            god: GodAccount,
             extra_settings: String,
         ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
