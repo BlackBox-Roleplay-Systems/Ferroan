@@ -1190,7 +1190,13 @@ WHERE region_id = ? AND owner_id = ? AND active = 1",
         };
         match cleared.await {
             Ok(count) => {
-                // 1262–1273: rebuild the set, dropping this owner's bots.
+                // 1262–1273: rebuild the set, dropping this owner's bots. The
+                // owners are resolved *outside* the lock and the set is then taken
+                // once: `world.bot_owner` is a caller-supplied read that may re-enter
+                // the store, and calling it while the set's mutex is held would
+                // deadlock a non-reentrant lock the moment the scene's `GetBotOwner`
+                // asks the store anything (1268's `GetBotOwner` is the pin's own read
+                // here, made safe by never crossing it with the guard).
                 let ids: Vec<Uuid> = self
                     .set()
                     .lock()
@@ -1198,14 +1204,16 @@ WHERE region_id = ? AND owner_id = ? AND active = 1",
                     .iter()
                     .copied()
                     .collect();
+                let owned: Vec<Uuid> = ids
+                    .into_iter()
+                    .filter(|id| world.bot_owner(*id) == owner)
+                    .collect();
                 let mut set = self
                     .set()
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                for id in ids {
-                    if world.bot_owner(id) == owner {
-                        set.remove(&id);
-                    }
+                for id in owned {
+                    set.remove(&id);
                 }
                 count
             }
