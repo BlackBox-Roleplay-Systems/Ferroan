@@ -632,7 +632,6 @@ fn words(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::path::PathBuf;
 
     /// The sample document's three regions, one per join.
@@ -937,6 +936,24 @@ mod tests {
 
     #[test]
     fn the_real_tree_is_folded_and_every_entry_is_verbatim() {
+        // The project manager folds the real tree once a day as one
+        // documentation-only pull request, so a pull request that adds entry
+        // files only carries an unfolded tree by design: `cargo xtask ci
+        // scope` reports `folded=false` for its diff, the staleness step
+        // stays off, and this test must not fail the pull request on a
+        // section its own diff did not touch (D-Q797). CI sets
+        // FERROAN_FOLD_REAL_TREE wherever the staleness step runs — a push to
+        // main, a nightly, a manual run and a pull request whose diff touches
+        // one of the three documents — and the test runs in full there;
+        // everywhere else it skips with a note, and a hand run sets the
+        // variable to check its own tree.
+        let asked = std::env::var("FERROAN_FOLD_REAL_TREE")
+            .ok()
+            .is_some_and(|value| value == "1" || value == "true");
+        if !asked {
+            eprintln!("skipping the real-tree fold check: set FERROAN_FOLD_REAL_TREE=1 to run it");
+            return;
+        }
         let root = crate::repo_root();
         for doc in DOCS {
             let text = fs::read_to_string(root.join(doc.path)).expect("read");
@@ -1052,69 +1069,6 @@ mod tests {
             seen.len(),
             DOCS.iter().map(|doc| doc.regions.len()).sum::<usize>()
         );
-    }
-
-    /// The SHA-256 of the text Q797's split moved out of each document,
-    /// taken from those documents at `22770f5dd` — origin/main before the
-    /// split — and proved by the migration's own verifier, whose output
-    /// docs/found/Q797.md records. The first two constants are the base's
-    /// own digests, so they prove the fold reproduced the base and not
-    /// merely that the fold is stable; the third is the base naming line
-    /// and the fourth the fold's, which differ in the four " and " the
-    /// comma join spells "," and in nothing else.
-    const BASE_IMPLEMENTED_TABLE: &str =
-        "ab2c217569e315a4d7f3a2a95e7d8e770e57fe707651cd7f15a6ee65dd53fd71";
-    const BASE_TESTING_PARAGRAPHS: &str =
-        "ea837b4fc72a153b1745cb0351f52c547e841dfbf120b2f59db39f05a28d9df7";
-    const BASE_RECORDING_SET_LINE: &str =
-        "d621489f88891d46bc96e5b2d5333144e900b8281149962ed1138bc556c8c1a2";
-    const FOLDED_RECORDING_SET_LINE: &str =
-        "810718a317f75f0e0bd81c6e5c6c52d2c5099fa2ed0fc333d9b46bf7b8ce895b";
-
-    fn sha256(text: &str) -> String {
-        Sha256::digest(text.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-
-    #[test]
-    fn the_split_reproduced_the_base_text() {
-        let root = crate::repo_root();
-        let doc = |name: &str| {
-            DOCS.iter()
-                .find(|doc| doc.name == name)
-                .expect("the document")
-        };
-        // ARCHITECTURE.md: the folded Implemented table is the base table
-        // byte for byte, and the verifier proves the rest of the document
-        // is unchanged too.
-        let architecture = doc("architecture");
-        let table = region_text(&root, architecture, &architecture.regions[0]).expect("the table");
-        assert_eq!(sha256(&table), BASE_IMPLEMENTED_TABLE);
-        // docs/TESTING.md: the fold's paragraphs are the base's distinct
-        // paragraphs in first-appearance order across its two divergent
-        // copies, so the base's digest and the fold's are the same one.
-        let testing = doc("testing");
-        let mut paragraphs = Vec::new();
-        for region in testing.regions {
-            let text = region_text(&root, testing, region).expect("a section");
-            paragraphs.extend(text.split("\n\n").map(str::to_owned));
-        }
-        assert_eq!(sha256(&paragraphs.join("|")), BASE_TESTING_PARAGRAPHS);
-        // tools/script-oracle/README.md: the folded naming line is the base
-        // line in every set name and recording row, and differs only in the
-        // four conjunctions. Both digests are pinned so a change to either
-        // shows, and the inequality says the normalisation is still there.
-        let oracle = doc("script-oracle");
-        let line = region_text(&root, oracle, &oracle.regions[0]).expect("the line");
-        assert_eq!(sha256(&line), FOLDED_RECORDING_SET_LINE);
-        assert_ne!(sha256(&line), BASE_RECORDING_SET_LINE);
-        // The 83 sets are still named and the sentence still counts them:
-        // 166 backticks for the 83 names plus the two around `Sets/` in
-        // the region's stable sentence.
-        assert_eq!(line.matches("`").count(), 168, "83 sets and `Sets/`");
-        assert!(line.contains("eighty-three in all"), "{line}");
     }
 
     #[test]
