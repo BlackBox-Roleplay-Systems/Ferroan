@@ -577,8 +577,10 @@ fn run_under(
 /// codec shout pauses only under that switch. The switch is the region's, read
 /// once where the pin reads it (`PhloxEngine.cs` 304, default `true` at 185).
 ///
-/// The three numbers below are the pin's, and the two switch-off ones are
-/// captured by the pin's own codec golden test and not only read off its code.
+/// The three numbers below are the pin's. The switch-off 0 is captured by the
+/// pin's own codec golden test for the very call this drive makes; the
+/// switch-off 50 the golden test captures for a no-shout input, and this
+/// drive's shouting input reads its 50 off the pin's code.
 /// `Tests/InWorldz.Phlox.Tests/IwStringCodecGoldenTests.cs` 256-267,
 /// `WithChatThrottleOffAnErrorDoesNotSleep`, builds its rig with `ChatThrottle`
 /// set to `false` (59-62) and makes the unknown-codec call `SHORT_SHOUT` makes —
@@ -601,12 +603,16 @@ fn run_under(
 ///   sleep in the way: its case `iwStringCodec bad codec` (213) takes the
 ///   default `Later: 0` (141), so `AnErrorHalcyonPausedOnPauses15Ms` (245-251)
 ///   asserts `c.Later + 15`.
-/// - 50 ms with the switch off, for a 1,000-unit input: the pin asserts it at
-///   `IwStringCodecGoldenTests.cs` 266, and `stringcodec.txt` case 25 records
-///   the same 50 for the same input where no shout competes with the length
-///   sleep, as does `codec-binding.txt`'s `sleepcase 1 length-1000 50 Sleeping`
-///   through this very binding. `ChatSleep` returning without calling
-///   `ScriptSleep` is why the length sleep stands.
+/// - 50 ms with the switch off, for a 1,000-unit input: no capture holds this
+///   drive's shouting input with the switch off, and its 50 is read off the
+///   pin's code — the length sleep is written first (`HalcyonStringCodec.cs`
+///   99-101) and `ChatSleep` returning without calling `ScriptSleep` is why it
+///   stands. Three captures hold the same 50 for a 1,000-unit input where no
+///   shout competes with the length sleep: `IwStringCodecGoldenTests.cs` 266,
+///   a base64 validate (operation 2); `stringcodec.txt` case 25, a base16
+///   encode (operation 1, the codec the case's hex spells); and
+///   `codec-binding.txt`'s `sleepcase 1 length-1000 50 Sleeping`, a base16
+///   encode through this very binding.
 /// - 0 ms with the switch off and no length sleep armed: the pin asserts it at
 ///   `IwStringCodecGoldenTests.cs` 265. `stringcodec.txt` records the same 0 for
 ///   the 34 of its 44 cases that write no sleep at all, the ten that record a
@@ -638,7 +644,9 @@ fn the_chat_pause_is_written_only_under_the_chat_throttle() {
     assert_eq!(
         long_off.sleep_ms, 50,
         "with the switch off the shout wrote a pause over the length sleep the \
-         same input arms; the pin leaves 50 (stringcodec.txt cases 25 and 27)"
+         same input arms; the pin leaves 50 where no shout competes \
+         (stringcodec.txt case 25) and 15 where the switch on lets the shout \
+         replace it (case 27)"
     );
     assert_shout(&long_off, "the long shout with the switch off");
 
