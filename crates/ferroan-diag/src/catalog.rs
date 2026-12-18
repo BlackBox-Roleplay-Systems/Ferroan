@@ -56,6 +56,12 @@ pub const UDP_MAP_BLOCK_QUEUE: &str = "udp.map-block-queue";
 /// A world-map block request dropped for an agent inside its 30 second spam
 /// block (`WorldMapModule.cs` 901 and 979).
 pub const UDP_MAP_BLOCK_SPAM: &str = "udp.map-block-spam";
+/// Queued map name searches for the region (`MapSearchModule.cs` 96-163). The
+/// pin has no queue: the handler runs on the client's own thread and its grid
+/// call blocks that thread. Ferroan's grid call runs on the region's name
+/// worker, and this bound is what keeps a slow grid from growing its queue
+/// without end.
+pub const UDP_MAP_NAME_QUEUE: &str = "udp.map-name-queue";
 pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
@@ -180,6 +186,7 @@ pub const TERRAIN_EDGE: &str = "terrain.edge";
 pub const TERRAIN_BLOB: &str = "terrain.blob";
 pub const TERRAIN_IMAGE_BYTES: &str = "terrain.image-bytes";
 pub const TERRAIN_IMAGE_EDGE: &str = "terrain.image-edge";
+pub const TERRAIN_TERRAGEN_EDGE: &str = "terrain.terragen-edge";
 pub const PHYSICS_CONTACTS: &str = "physics.contacts";
 pub const PHYSICS_COMPLEXITY_REFUSALS: &str = "physics.complexity-refusals";
 pub const PHYSICS_MESH_POINTS: &str = "physics.mesh-points";
@@ -536,6 +543,13 @@ pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 /// grid client asks for a world-sized one.
 pub const GRID_RANGE_AREA: &str = "grid.range-area";
 
+/// Rows the client reads from a grid name search reply. C#'s handler builds a
+/// block for every row the grid service answers, and the cap the handler asks
+/// for (20) is not a filter; Ferroan bounds the rows it reads at 256, above the
+/// recorded 25-row over-cap case, so a grid service that answers more than the
+/// cap does not make the region do unbounded work per viewer search.
+pub const GRID_NAME_SEARCH_ROWS: &str = "grid.name-search-rows";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";
@@ -596,6 +610,13 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// Bytes one text string of an outbound `ParcelMediaUpdate` may carry before
+/// the cut reports it (Q661): 255 for the `MediaURL`, `MediaType` and
+/// `MediaDesc`, the three fields `LLClientView.SendParcelMediaUpdate`
+/// (13081-13097) fills through `Util.StringToBytes256`. The pin truncates at
+/// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
+/// it here, as `estate.floater-text` and `region.info-text` do.
+pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -1047,3 +1068,22 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one Xfer upload's file name may carry (`xfer-upload.name-bytes`,
+/// Q736). The pin's `EstateTerrainXferHandler` takes whatever name the estate
+/// tool typed and puts the whole of it in the `RequestXfer` it asks with
+/// (`EstateTerrainXferHandler.cs` 62, 81 at Pin10), with no bound; the name
+/// is not charged against the upload's byte ceiling, it only decides how
+/// wide the ask's `Filename` field is — the field `Utils.StringToBytes`
+/// fills is at most the name's byte length plus one, and its one length
+/// byte cannot carry past 255.
+pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
+
+/// The largest file-size ceiling one Xfer upload may be begun with
+/// (`xfer-upload.max-bytes`, Q736). The pin bounds the file by the maximum
+/// its caller passes (`EstateTerrainXferHandler.cs` 51, 117, 122-123) and
+/// that caller's own figure comes from region settings, so a mis-read one
+/// would ask for an unbounded buffer with no ceiling over it. Ferroan puts
+/// a ceiling over the caller's figure; the bytes an upload assembles are
+/// then charged against it as the packets arrive (122-123).
+pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";

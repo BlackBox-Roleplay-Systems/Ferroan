@@ -243,6 +243,20 @@ pub enum AvatarPacket {
     /// be stamped, so `take_avatar_packets` tells the two apart on the
     /// method name.
     EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `SendParcelMediaUpdate` (Q661, `LLClientView.cs` 13081-13097): this
+    /// viewer's `ParcelMediaUpdate` (420), built by the scene's
+    /// `parcel_media` for every root viewer stamped on the parcel whose media
+    /// changed. C# writes it through `LLClientView.OutPacket` on the `Task`
+    /// category (13096) and the template marks 420 `Unencoded`
+    /// (`message_template.msg` 8991), so this is reliable and not zero-coded;
+    /// the pin's own packet class sets `Header.Reliable` and leaves
+    /// `Zerocoded` clear, as the recording in `fixtures/parcel-media` shows.
+    ParcelMediaUpdate(Box<ferroan_protocol::msgs::ParcelMediaUpdate>),
+    /// `SendParcelMediaCommand` (Q661, `LLClientView.cs` 13071-13079): this
+    /// viewer's `ParcelMediaCommandMessage` (419), the flags, the command and
+    /// the time. The same `Task` category (13078) and the same `Unencoded`
+    /// marking (8978), so reliable and not zero-coded like the update above.
+    ParcelMediaCommandMessage(Box<ferroan_protocol::msgs::ParcelMediaCommandMessage>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
