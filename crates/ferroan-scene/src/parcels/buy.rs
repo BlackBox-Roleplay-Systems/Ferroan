@@ -251,6 +251,14 @@ pub fn land_sold(current: &Parcel, args: &LandBuyArgs, now: i32) -> Parcel {
     next
 }
 
+/// `SellLandObjects`' two refusal logs, verbatim (LandObject.cs 1883 and
+/// 1889). The frame writes them through `tracing::error!`; the fixture records
+/// the pin's own, and `the_sale_carries_the_previous_owner_box_to_the_buyer`
+/// compares these two strings against it.
+pub const SELL_NO_BUY_SELL_MODULE: &str = "[LAND OBJECT]: BuySellModule not found";
+/// The second refusal (1889): the buyer is not in the scene, so nothing moves.
+pub const SELL_BUYER_ABSENT: &str = "[LAND OBJECT]: New owner is not present in scene";
+
 /// `LandObject.UpdateLandSold`'s object-move decision (762-763): whether this
 /// sale carries the parcel's objects with it. The bit is read from the parcel
 /// **before** `UpdateLandObject` (LandManagementModule.cs 252-275) replaced it
@@ -260,14 +268,6 @@ pub fn land_sold(current: &Parcel, args: &LandBuyArgs, now: i32) -> Parcel {
 ///
 /// The bit alone is not a sale — [`validate_land_buy`] says why at 1842-1845 —
 /// so this decides only what a sale that was admitted carries.
-/// `SellLandObjects`' two refusal logs, verbatim (LandObject.cs 1883 and
-/// 1889). The frame writes them through `tracing::error!`; the fixture records
-/// the pin's own, and `the_sale_carries_the_previous_owner_box_to_the_buyer`
-/// compares these two strings against it.
-pub const SELL_NO_BUY_SELL_MODULE: &str = "[LAND OBJECT]: BuySellModule not found";
-/// The second refusal (1889): the buyer is not in the scene, so nothing moves.
-pub const SELL_BUYER_ABSENT: &str = "[LAND OBJECT]: New owner is not present in scene";
-
 pub fn sell_objects_with_land(current: &Parcel, args: &LandBuyArgs) -> bool {
     (current.flags & flags::SELL_PARCEL_OBJECTS) != 0 && !current.group_owned && !args.group_owned
 }
