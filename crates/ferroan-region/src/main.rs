@@ -8233,6 +8233,159 @@ mod tests {
         );
     }
 
+    /// The binary's own wiring, driven the way `serve` drives it (Q689's
+    /// self-review): `build_create_context` over a configured `RegionConfig` —
+    /// the estate store the `[EstateDataStore]` section names, the regions
+    /// directory and the account URI, the four create keys as written, and the
+    /// registry seeded with the process's own region from the config's name,
+    /// id, location, address and scope — attached with the same
+    /// `with_create_context` call `serve` makes, and a create request posted
+    /// through the shared mount over a real socket. The reply must be the
+    /// create flow's own body: the store the wiring opened carries the flow
+    /// past the checks to the pin's own owner-details refusal, while the
+    /// not-implemented stub's text would mean the context never reached the
+    /// dispatch. Dropping `build_create_context`'s call or either
+    /// `.with_create_context(...)` reddens this test, and a wrong seed reddens
+    /// the field checks below.
+    #[tokio::test]
+    async fn the_serve_wiring_carries_the_create_context_to_the_dispatch() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-create-wiring");
+        // The store is the migrated fixture's copy, the way the estate
+        // service's own tests take it: the open succeeds, so the pool is the
+        // proof the wiring carried the configured store, and the request's
+        // estate name matches nothing in it, so the flow runs to the pin's
+        // own owner-details refusal.
+        let store = dir.path().join("EstateStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/EstateStore.db"),
+            &store,
+        )
+        .expect("the fixture store");
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI=http://127.0.0.1:8099\n\
+             [EstateDataStore]\nStorageProvider=SQLite\n\
+             ConnectionString=\"Data Source={};Version=3;\"\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             region_limit=2\ncreate_region_enable_voice=true\n\
+             create_region_public=false\nregion_file_template={{4}}wiring.ini\n",
+            store.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Wiring Region]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b02\n\
+             Location=1201,1202\nInternalAddress=127.0.0.9\nInternalPort=9200\n\
+             ExternalHostName=wiring.example.test\n\
+             ScopeID=3f9c2a17-5d6e-4b08-9c1f-0a2b3c4d5e6f\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        // `RegionConfig::load` sets the directory from the config directory's
+        // `Startup.regionload_regionsdir`; `from_configs` leaves it empty, so
+        // the test carries the value `serve`'s config would hold.
+        config.regions_dir = dir.path().join("Regions");
+
+        let context = Arc::new(build_create_context(&config).await);
+        // The seed is the config's own region, field for field.
+        let seeded = context.registry.first().expect("the seeded region");
+        assert_eq!(seeded.name, "Wiring Region", "the seeded name");
+        assert_eq!(
+            seeded.id.to_string(),
+            "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b02",
+            "the seeded id"
+        );
+        assert_eq!((seeded.loc_x, seeded.loc_y), (1201, 1202), "the seed");
+        assert_eq!(seeded.addr.to_string(), "127.0.0.9", "the seeded address");
+        assert_eq!(seeded.port, 9200, "the seeded port");
+        assert_eq!(
+            seeded.scope_id.to_string(),
+            "3f9c2a17-5d6e-4b08-9c1f-0a2b3c4d5e6f",
+            "the seeded scope"
+        );
+        // The store, the directory, the account URI and the four keys the pin
+        // reads per call, each a distinguishing non-default.
+        assert!(context.estate.is_some(), "the configured store opened");
+        assert_eq!(
+            context.regions_dir,
+            dir.path().join("Regions"),
+            "the regions directory"
+        );
+        assert_eq!(
+            context.accounts_uri, "http://127.0.0.1:8099",
+            "the account service URI"
+        );
+        assert_eq!(context.region_limit.as_deref(), Some("2"), "region_limit");
+        assert_eq!(
+            context.enable_voice.as_deref(),
+            Some("true"),
+            "create_region_enable_voice"
+        );
+        assert_eq!(
+            context.public.as_deref(),
+            Some("false"),
+            "create_region_public"
+        );
+        assert_eq!(
+            context.file_template.as_deref(),
+            Some("{4}wiring.ini"),
+            "region_file_template"
+        );
+
+        // The shared mount the way `serve` builds it for port 0: the context
+        // attached with the same call, over a real socket.
+        let admin = Arc::new(
+            RemoteAdmin::new(&config.remote_admin)
+                .expect("a listener")
+                .with_create_context(Some(Arc::clone(&context))),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = socket.local_addr().expect("the address");
+        let base = axum::Router::new().fallback(region_fallback);
+        let service = shared_http_service(base, Some(admin), Arc::new(RegionMeters::new()));
+        tokio::spawn(async move {
+            axum::serve(socket, service)
+                .await
+                .expect("the listener serves");
+        });
+        // The recorded case's own member shape: a random id, a name and a
+        // location the seed does not collide with, and an estate name the
+        // wired store holds no row for.
+        let create = "<methodCall><methodName>admin_create_region</methodName><params><param><value><struct>\
+            <member><name>password</name><value><string>s3cret-pass</string></value></member>\
+            <member><name>region_name</name><value><string>NewRegion</string></value></member>\
+            <member><name>listen_ip</name><value><string>127.0.0.5</string></value></member>\
+            <member><name>external_address</name><value><string>wiring.example.test</string></value></member>\
+            <member><name>estate_name</name><value><string>WiringEstate</string></value></member>\
+            <member><name>region_x</name><value><i4>1000</i4></value></member>\
+            <member><name>region_y</name><value><i4>1000</i4></value></member>\
+            <member><name>listen_port</name><value><i4>9002</i4></value></member>\
+            </struct></value></param></params></methodCall>";
+        let posted = reqwest::Client::new()
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(create.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(posted.status().as_u16(), 200, "the dispatch answered");
+        let body = posted.text().await.expect("the body");
+        assert!(
+            !body.contains("not implemented"),
+            "the stub answered, so the context never reached the method: {body}"
+        );
+        assert!(
+            body.contains("Estate owner details not provided."),
+            "the wired store did not carry the flow to the owner check: {body}"
+        );
+    }
+
     /// The stored `AllowDamage` reaches the scene through the startup path the
     /// region runs (Q572), in both directions: a row that stores the flag on is read
     /// back by the frame's own request, the one the script rows will make, and a row
