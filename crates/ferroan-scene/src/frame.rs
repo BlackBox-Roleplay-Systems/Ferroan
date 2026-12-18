@@ -54456,9 +54456,9 @@ mod tests {
             "the pin's new owner hears his own parcels"
         );
 
-        let mut heard: Vec<(Uuid, Vec<(i32, Vec<u8>)>)> = Vec::new();
+        let mut heard: Vec<(Uuid, HeardOverlay)> = Vec::new();
         for (agent, feed) in &feeds {
-            let chunks: Vec<(i32, Vec<u8>)> = feed
+            let chunks: HeardOverlay = feed
                 .take_avatar_packets(usize::MAX)
                 .iter()
                 .filter_map(|packet| match packet {
@@ -54493,7 +54493,7 @@ mod tests {
                 );
             }
         }
-        let data_of = |agent: Uuid| -> Vec<(i32, Vec<u8>)> {
+        let data_of = |agent: Uuid| -> HeardOverlay {
             heard
                 .iter()
                 .find(|(heard_agent, _)| *heard_agent == agent)
@@ -55176,6 +55176,12 @@ mod tests {
             })
             .collect()
     }
+
+    /// What one agent's feed heard of the 1818 overlay: each chunk as its
+    /// sequence id and its bytes, in the order the feed delivered them - the
+    /// frame-side counterpart of the recording's per-recipient entries, and
+    /// the shape the presence-class test compares both sides in.
+    type HeardOverlay = Vec<(i32, Vec<u8>)>;
 
     /// One recorded rig case's whole `observed`, read off the fixture rather
     /// than written here: what `BuyObject` (1898) was called with, the texts
