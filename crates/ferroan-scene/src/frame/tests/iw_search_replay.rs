@@ -41,8 +41,23 @@ use ferroan_scripting::RegionNote;
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const IWS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
-/// The longest the replay waits for the frame's say note.
+/// The longest the replay waits for the frame's first say note.
 const IWS_WAIT: Duration = Duration::from_secs(30);
+
+/// The quiet that ends the drain: once a note has arrived, the run's last note
+/// follows it well inside this window, and a run that says nothing at all never
+/// reaches it. The window is generous because a short one only ever turns a
+/// green run red — the compare beside it holds the whole recording, so a drain
+/// that stopped early fails on the missing lines and cannot pass quietly.
+///
+/// A drain is needed at all because a refused match type's shout carries the
+/// pin's 15 ms `ChatSleep` (`LSLSystemAPI.cs` 258-261), and the replay's frame
+/// runs with that switch on: `EngineThrottles::from_config` answers
+/// `defaults()` — both keys true — when the region's config holds no
+/// `[InWorldz.Phlox]` section (`throttles.rs` 45-53, 64-67), which is what a
+/// frame opened without one gets. The pause hands the rest of the run to a
+/// later drive, whose says arrive as a later note.
+const IWS_QUIET: Duration = Duration::from_secs(10);
 
 /// The recorded prims of the replay (the oracle's IwSRoot/IwSChildA/IwSChildB).
 /// The link numbers are the ones linking leaves: the root 1 and the two
@@ -165,16 +180,13 @@ fn start_iws_script(
         } => (says, ran_state_entry, finished),
         other => panic!("the section did not start: {other:?}"),
     };
-    // Every drive hands its says to the sink, so this is the run's whole say
-    // sequence whether the first drive ran `state_entry` to the end or a resume
-    // drive did after the engine parked the first one: a refused match type's
-    // shout and the chat throttle's pause leave the first drive's own readout
-    // `ran_state_entry`/`finished` false for a run that did happen.
-    let notes = match rx.recv_timeout(IWS_WAIT) {
-        Ok(RegionNote::Says(says)) => says,
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    };
+    // Every drive hands its says to the sink, in order, and a run whose call
+    // answered a pause arrives in more than one note: `start_region_script`'s
+    // own contract is that the sink takes the start's says and those of the
+    // drives the script thread's scheduler loop runs later, "a sleep's resume"
+    // named beside them. Reading the first note alone would compare the opening
+    // of a run the recording holds whole.
+    let notes = iws_drain(&rx);
     assert!(
         ran_state_entry || !notes.is_empty(),
         "state_entry did not run: the first drive left it unrun and the sink got no say"
@@ -182,12 +194,29 @@ fn start_iws_script(
     if ran_state_entry {
         assert!(finished, "the region start did not finish");
     }
-    let says = if ran_state_entry {
-        first_says
-    } else {
-        notes.clone()
-    };
-    (says, notes)
+    (first_says, notes)
+}
+
+/// Every note the sink hands over until the run goes quiet, in order. The first
+/// note is waited for as long as the whole replay allows and each later one for
+/// [`IWS_QUIET`], so a run that says nothing fails the compare beside it and
+/// not the wait.
+fn iws_drain(rx: &mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says: Vec<HostSay> = Vec::new();
+    loop {
+        let window = if says.is_empty() { IWS_WAIT } else { IWS_QUIET };
+        match rx.recv_timeout(window) {
+            Ok(RegionNote::Says(mut next)) => says.append(&mut next),
+            // The ran-event trace (P4.6): the events this drive ran to
+            // completion, in order. The pin's completion list is not what the
+            // recording holds and the region's delivery ignores it, so it rides
+            // along and is dropped, as the grant test beside it does.
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(RegionNote::Fault(fault)) => panic!("the drive faulted: {fault}"),
+            Ok(RegionNote::Killed { message }) => panic!("the drive was killed: {message}"),
+            Err(_) => return says,
+        }
+    }
 }
 
 /// One recorded section: its name, engine, script hash, the said (channel,
@@ -523,8 +552,13 @@ fn the_search_section_matches_the_phlox_recording() {
         .push(iws_row(IWS_ITEM_TEX, IWS_TEXTURE, "tex"));
     let frame = iws_frame(vec![root, child_a, child_b]);
     let (says, notes) = start_iws_script(&frame, root_uuid, IWS_ITEM_SEARCH, script.source);
-    assert_said("search section", &section.says, &says);
-    assert_said("search sink", &section.says, &notes);
+    assert_said("search section", &section.says, &notes);
+    assert!(
+        notes.starts_with(&says),
+        "the search section's first drive said {} lines and the sink's notes do not open with them, the whole run having said {}",
+        says.len(),
+        notes.len()
+    );
 }
 
 /// The link section: the two functions over the same three prims, the
@@ -556,8 +590,13 @@ fn the_links_section_matches_the_phlox_recording() {
     );
     let frame = iws_frame(vec![root, child_a, child_b]);
     let (says, notes) = start_iws_script(&frame, root_uuid, IWS_ITEM_LINKS, script.source);
-    assert_said("links section", &section.says, &says);
-    assert_said("links sink", &section.says, &notes);
+    assert_said("links section", &section.says, &notes);
+    assert!(
+        notes.starts_with(&says),
+        "the links section's first drive said {} lines and the sink's notes do not open with them, the whole run having said {}",
+        says.len(),
+        notes.len()
+    );
 }
 
 /// The remove section: one link and then `LINK_SET`, the list after each, a name
@@ -602,6 +641,11 @@ fn the_remove_section_matches_the_phlox_recording() {
         .push(iws_row(IWS_KEEP_B, IWS_NOTECARD, "keep-b"));
     let frame = iws_frame(vec![root, child_a, child_b]);
     let (says, notes) = start_iws_script(&frame, root_uuid, IWS_ITEM_REMOVE, script.source);
-    assert_said("remove section", &section.says, &says);
-    assert_said("remove sink", &section.says, &notes);
+    assert_said("remove section", &section.says, &notes);
+    assert!(
+        notes.starts_with(&says),
+        "the remove section's first drive said {} lines and the sink's notes do not open with them, the whole run having said {}",
+        says.len(),
+        notes.len()
+    );
 }

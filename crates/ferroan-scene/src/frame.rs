@@ -19498,10 +19498,13 @@ impl Scene {
                     stopped = Some(text);
                     break;
                 }
-                ferroan_scripting::RegexOutcome::Int(answered) => {
-                    if answered == 1 {
-                        kept.push(position);
-                    }
+                // The answer the pin keeps a name on is 1: `IwMatchStringCore`
+                // answers 1 or 0 at 15660-15670, and the two counting types
+                // that answer a count instead are refused before the walk
+                // starts. The timeout's own arm above takes the shouting call
+                // first, so this one sees only a call that answered.
+                ferroan_scripting::RegexOutcome::Int(1) => {
+                    kept.push(position);
                 }
                 // `iw_match_string` answers an integer or stops; the other
                 // two outcomes belong to the three `os*` bodies beside it.
@@ -19604,7 +19607,14 @@ impl Scene {
         if let Some(shout) = Self::search_inventory_refusal(match_type) {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::List(Vec::new()),
-                sleep_ms: 0,
+                // `LSLError` (277) is a `ScriptShoutError` (269-273), and its
+                // `ChatSleep` (258-261) is the engine's 15 ms under
+                // `ChatThrottle` and nothing without it. The pin's own paused
+                // table names both of these texts (`ErrorPauseTests.cs` 180-181)
+                // and `AnErrorHalcyonPausedOnPauses15Ms` asserts the pause while
+                // `ThePauseChangesNoTextChannelOrResult` proves the recording's
+                // text, channel and result are the same either way.
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
                 shout: Some(shout),
             };
         }
@@ -19664,7 +19674,10 @@ impl Scene {
         if match_type > 2 {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::List(Vec::new()),
-                sleep_ms: 0,
+                // `ScriptShoutError` at 18495 and 18515 carries the same
+                // `ChatSleep` (258-261), and the pin's paused table names both
+                // wordings (`ErrorPauseTests.cs` 209-210).
+                sleep_ms: if self.notecard_chat_throttle { 15 } else { 0 },
                 shout: Some(script_error_shout(&format!(
                     "IW_MATCH_COUNT/REGEX not valid for {function}"
                 ))),
