@@ -1436,14 +1436,20 @@ fn the_stats_reported_section_replays_the_installed_array() {
 /// recorded in the jolt-file stats fixture instead, and the beat that writes
 /// it is witnessed by `the_beat_leaves_the_array_ll_get_sim_stats_indexes`
 /// in `sim_stats.rs`; this test witnesses the handler's half: the stored
-/// array comes back whole, at its own length, element for element.
+/// array comes back whole, at its own length, element for element. The
+/// installed and expected length is the fixture's `array_length` read
+/// through `crate::sim_stats::pin_stats_shape`, not the constant the beat
+/// writes with, so the handler answers at the length the pin's own reporter
+/// published rather than at a length Ferroan agrees with itself about
+/// (Q545's first-pass review check 4).
 #[test]
 fn the_stats_handler_answers_the_beats_array_length() {
     let recording = sim_recording();
     let section = recording.section("stats-reported");
     let frame = sim_frame(section);
-    let mut values: Vec<f32> = Vec::with_capacity(crate::sim_stats::SIM_STATS_ARRAY_LEN);
-    for index in 0..crate::sim_stats::SIM_STATS_ARRAY_LEN {
+    let shape = crate::sim_stats::pin_stats_shape();
+    let mut values: Vec<f32> = Vec::with_capacity(shape.array_length);
+    for index in 0..shape.array_length {
         values.push(index as f32 + 0.5);
     }
     frame
@@ -1455,7 +1461,7 @@ fn the_stats_handler_answers_the_beats_array_length() {
         SceneAnswer::Value(SceneValue::List(list)) => {
             assert_eq!(
                 list.len(),
-                crate::sim_stats::SIM_STATS_ARRAY_LEN,
+                shape.array_length,
                 "the beaten list is not the array the beat publishes"
             );
             for (index, value) in list.iter().enumerate() {

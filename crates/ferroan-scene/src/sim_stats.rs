@@ -79,7 +79,7 @@ use crate::terse::ViewerFeed;
 /// holds `None` for.
 pub(crate) const SIM_STATS_ARRAY_LEN: usize = 48;
 
-/// `StatsIndex.FrameDilation2` (`SimStats.cs` 156): internal slot 42, the
+/// `StatsIndex.FrameDilation2` (`SimStats.cs` 153): internal slot 42, the
 /// interval dilation rounded to 1 decimal place and 0.1 for NaN
 /// (`SimStatsReporter.cs` 396), which the beat writes and Ferroan fills from
 /// [`StatsReport::frame_dilation_2`].
@@ -526,6 +526,69 @@ fn run(
     }
 }
 
+/// The pin's own record of the beat's array shape, for tests to read their
+/// expected length and slot positions from instead of from the constants
+/// they check (Q545's first-pass review: a constant and the tests built
+/// from it agree with themselves and prove nothing about the pin).
+///
+/// Two fixture sources, each recording one part. The length is
+/// `fixtures/jolt-file/stats/transform.txt`'s `array_length`, the length
+/// `tools/jolt-config-oracle`'s `FileOracle.cs` 561 recorded from the real
+/// array the pin's reporter republished on an active scene (Pin9
+/// `41f18f983b`, the jolt oracles' pin; `SimStatsReporter.cs` and
+/// `SimStats.cs` are byte-identical at Pin10, so the fixture carries the
+/// row's citations). The two internal slot positions are
+/// `fixtures/monitor-stats/figures.json`'s `stats_index` entries
+/// `FrameDilation2` and `NPCs` — the pin's compiled `StatsIndex` reflected
+/// by `tools/monitor-stats-oracle` at Pin10 `7dbaf74dd6` (`SimStats.cs`
+/// 153 and 158), the same recording
+/// `the_slot_constants_are_the_pins_own_stats_index` in ferroan-region
+/// anchors the twenty-four viewer slot constants with.
+#[cfg(test)]
+pub(crate) struct PinStatsShape {
+    /// The fixture's `array_length`, the same in all nine recorded cases.
+    pub array_length: usize,
+    /// `stats_index["FrameDilation2"]` (`SimStats.cs` 153 at Pin10).
+    pub frame_dilation_2_slot: usize,
+    /// `stats_index["NPCs"]` (`SimStats.cs` 158 at Pin10).
+    pub npcs_slot: usize,
+}
+
+/// Read [`PinStatsShape`]. Test builds only — the panics are fixture
+/// breakage, and no production path calls this.
+#[cfg(test)]
+pub(crate) fn pin_stats_shape() -> PinStatsShape {
+    let transform = include_str!("../../../fixtures/jolt-file/stats/transform.txt");
+    let lengths: Vec<usize> = transform
+        .lines()
+        .filter_map(|line| line.strip_prefix("array_length "))
+        .map(|value| value.parse().expect("the fixture's array_length"))
+        .collect();
+    assert!(!lengths.is_empty(), "the stats fixture holds no case");
+    assert!(
+        lengths.windows(2).all(|pair| pair[0] == pair[1]),
+        "the stats fixture's cases disagree about the published length"
+    );
+    let recorded: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/monitor-stats/figures.json"))
+            .expect("the monitor-stats fixture");
+    let stats_index = recorded
+        .get("stats_index")
+        .and_then(serde_json::Value::as_object)
+        .expect("the recording's stats_index");
+    let slot = |name: &str| {
+        stats_index
+            .get(name)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_else(|| panic!("{name} is not in the recording's stats_index"))
+    };
+    PinStatsShape {
+        array_length: lengths[0],
+        frame_dilation_2_slot: slot("FrameDilation2") as usize,
+        npcs_slot: slot("NPCs") as usize,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -646,6 +709,42 @@ mod tests {
         assert_eq!(script.region_fps().unwrap(), 0.0);
     }
 
+    /// The beat's three constants against the pin's own records — the
+    /// sibling of ferroan-region's `the_slot_constants_are_the_pins_own_stats_index`,
+    /// which anchors the twenty-four viewer slot constants the same way
+    /// (Q545's first-pass review check 4).
+    ///
+    /// The FIX this item carries was that `osGetRegionStats` answered the
+    /// wrong array length, and without this test nothing in the tree ties
+    /// Ferroan's new shape to the pin: `beat_array` resizes and indexes with
+    /// `SIM_STATS_ARRAY_LEN`, `INTERNAL_SLOT_FRAME_DILATION_2` and
+    /// `INTERNAL_SLOT_NPCS`, the beat test asserted its expected length and
+    /// slot positions against those same three constants, and the handler
+    /// test built and checked its installed array against the length
+    /// constant alone, so a constant at 49 would publish forty-nine floats
+    /// where the pin's beat publishes the fixture's forty-eight and every
+    /// test stayed green. The expected values are the
+    /// pin's own records — the jolt-file fixture's `array_length`, written
+    /// from the array the pin's real reporter published, and the
+    /// monitor-stats recording's reflected `StatsIndex` — not Ferroan's
+    /// transcription of them.
+    #[test]
+    fn the_beat_constants_are_the_pins_own_stats_index() {
+        let shape = pin_stats_shape();
+        assert_eq!(
+            SIM_STATS_ARRAY_LEN, shape.array_length,
+            "SIM_STATS_ARRAY_LEN is not the length the pin's beat published"
+        );
+        assert_eq!(
+            INTERNAL_SLOT_FRAME_DILATION_2, shape.frame_dilation_2_slot,
+            "INTERNAL_SLOT_FRAME_DILATION_2 is not the pin's own FrameDilation2"
+        );
+        assert_eq!(
+            INTERNAL_SLOT_NPCS, shape.npcs_slot,
+            "INTERNAL_SLOT_NPCS is not the pin's own NPCs"
+        );
+    }
+
     /// The beat leaves the array `llGetSimStats` indexes, and it is the array
     /// the packet went out with — `lastReportedSimStats = newvalues`
     /// (`SimStatsReporter.cs` 403 at Pin10 `7dbaf74dd6`) is one write serving
@@ -660,7 +759,11 @@ mod tests {
     /// answers the length a script indexing `STATS_SCRIPT_NPCS` (47) needs
     /// (Q545). The jolt-file stats fixture records the same array from the
     /// pin's own reporter; this test witnesses Ferroan's half — the length,
-    /// the dilation slot and the NPC count.
+    /// the dilation slot and the NPC count — reading the expected length and
+    /// the two slot positions from that fixture and the recording's reflected
+    /// `StatsIndex` ([`pin_stats_shape`]), not from the constants
+    /// `beat_array` writes with, so a wrong constant cannot agree with its
+    /// own test.
     ///
     /// `publish` is called directly rather than through `Reporter::start`: the
     /// timer fires on its own cadence, so a test reading the array after a
@@ -801,12 +904,18 @@ mod tests {
         // The array is the length the pin's beat republishes, so
         // `osGetRegionStats` answers `StatsIndex.ArraySize` floats and a
         // script indexing `STATS_SCRIPT_NPCS` (47, `LSL_Constants.cs` 900)
-        // reads a slot instead of past the list (Q545).
+        // reads a slot instead of past the list (Q545). The expected length
+        // and the two internal slot positions are the pin's own records —
+        // the jolt-file fixture's `array_length` and the reflected
+        // `StatsIndex` ([`pin_stats_shape`]) — not the constants
+        // `beat_array` wrote with.
+        let shape = pin_stats_shape();
         assert_eq!(
             values.len(),
-            SIM_STATS_ARRAY_LEN,
-            "the beat published {} entries, not the pin's ArraySize (48)",
-            values.len()
+            shape.array_length,
+            "the beat published {} entries, not the pin's ArraySize ({})",
+            values.len(),
+            shape.array_length
         );
         // Slot 41 is never written by the pin — `newvalues` is zeroed at
         // allocation and no line assigns it (`SimStatsReporter.cs` 258,
@@ -818,14 +927,15 @@ mod tests {
             values[41]
         );
         // Slot 42 is the interval's dilation rounded to 1 decimal place
-        // (`SimStatsReporter.cs` 396): four frames at 0.74 read 0.7 here,
-        // where viewer slot 0 reads the 3-decimal 0.74 — the two roundings
-        // are the pin's own, and a dropped internal write reads 0.0.
+        // (`SimStatsReporter.cs` 396), at the pin's own `FrameDilation2`
+        // position: four frames at 0.74 read 0.7 here, where viewer slot 0
+        // reads the 3-decimal 0.74 — the two roundings are the pin's own,
+        // and a dropped internal write reads 0.0.
         assert_eq!(
-            values[INTERNAL_SLOT_FRAME_DILATION_2].to_bits(),
+            values[shape.frame_dilation_2_slot].to_bits(),
             0.7_f32.to_bits(),
             "FrameDilation2 reads {}, not the interval dilation rounded to 1 decimal",
-            values[INTERNAL_SLOT_FRAME_DILATION_2]
+            values[shape.frame_dilation_2_slot]
         );
         // Slots 43 to 46 are the counters Ferroan does not track
         // (`docs/found/Q545.md` records the gap); the bare beat leaves them
@@ -841,13 +951,13 @@ mod tests {
             );
         }
         // Slot 47 is `SceneGraph.GetRootNPCCount` (`SimStatsReporter.cs`
-        // 401): the scene's own count, not the zero a dropped internal write
-        // would leave.
+        // 401), at the pin's own `NPCs` position: the scene's own count,
+        // not the zero a dropped internal write would leave.
         assert_eq!(
-            values[INTERNAL_SLOT_NPCS].to_bits(),
+            values[shape.npcs_slot].to_bits(),
             2.0_f32.to_bits(),
             "NPCs reads {}, not the scene's root NPC count",
-            values[INTERNAL_SLOT_NPCS]
+            values[shape.npcs_slot]
         );
     }
 
