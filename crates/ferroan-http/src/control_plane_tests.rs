@@ -284,18 +284,12 @@ async fn the_address_text_gate_parses_then_applies_the_same_trust_rule() {
     assert!(!access.allows_address_text("").await);
     assert!(!access.allows_address_text("not-an-address").await);
     // The texts it parses, through the rule: loopback without a settings
-    // entry, the trusted literal, and an untrusted one.
+    // entry, the trusted literal, and an untrusted one. The literals are the
+    // expected values; an equivalence loop over `allows(parse_address(text))`
+    // was removed here because its expected value was the implementation's
+    // own composition and could not fail on a wrong trust rule.
     assert!(access.allows_address_text("127.0.0.1").await);
     assert!(access.allows_address_text("::1").await);
     assert!(access.allows_address_text("192.0.2.7").await);
     assert!(!access.allows_address_text("10.0.0.1").await);
-    // What the text gate answers must be what the parsed form answers.
-    for text in ["127.0.0.1", "::1", "192.0.2.7", "10.0.0.1"] {
-        let address = parse_address(text).expect("these texts parse");
-        assert_eq!(
-            access.allows_address_text(text).await,
-            access.allows(address).await,
-            "{text}"
-        );
-    }
 }

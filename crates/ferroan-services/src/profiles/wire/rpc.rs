@@ -117,7 +117,12 @@ impl WireReply {
         }
     }
 
-    fn empty(status: u16) -> Self {
+    /// The layer's failure answer: the status with no body. `pub(crate)` for
+    /// the connector route, which answers the 500 for a body it could not
+    /// read at all — a transport error or an aborted client — without the
+    /// limit report [`refuse_oversize_body`] makes, because that bound was
+    /// never crossed.
+    pub(crate) fn empty(status: u16) -> Self {
         Self {
             status,
             content_type: REPLY_CONTENT_TYPE,

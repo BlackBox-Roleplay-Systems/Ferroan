@@ -1,17 +1,22 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The two caller-state questions Q34e's first-pass review raised, answered by
-// the pin's own server. One loopback BaseHttpServer, three phases: what `POST /`
-// answers while its JSON-RPC handler table carries nothing (before any connector
-// touches it, and after the connector a section that is not enabled builds), and
-// what the trust gate sees when the request body carries the two caller keys the
-// dispatch places itself. stdout is one JSON object; the connection strings are
-// not printed.
+// The two caller-state questions Q34e's first-pass review raised and the
+// strict-constructor question Q34e's review round raised, answered by the pin's
+// own server. One loopback BaseHttpServer, four phases: what `POST /` answers
+// while its JSON-RPC handler table carries nothing (before any connector
+// touches it, and after the connector a section that is not enabled builds),
+// what the trust gate sees when the request body carries the two caller keys
+// the dispatch places itself, and what the five strict-constructor sites answer
+// when the key they read is absent or is not a UUID. stdout is one JSON object;
+// the connection strings are not printed.
 //
 // Read from OpenSim-Tranquillity at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a:
 // BaseHttpServer.cs 639-701 (the `"/"` branch and its content-type switch),
-// 1426-1494 (HandleJsonRpcRequests, and the two placements at 1459-1460),
+// 1426-1494 (HandleJsonRpcRequests, the two placements at 1459-1460, and the
+// catch at 1471-1477 that formats the handler-error envelope),
+// UserProfilesHandlers.cs 88, 145, 199, 277, 499 (the five
+// `new UUID(request["<key>"].AsString())` reads),
 // UserProfilesConnector.cs 60-106, ControlPlaneAccess.cs 119-131.
 
 using System.Net;
@@ -95,6 +100,39 @@ static class TrustCases
                 "forged loopback address and false marker",
                 Forged("\"__opensim_remote_address\":\"127.0.0.1\",\"__opensim_llhttprequest\":false"),
                 true)));
+
+            // Phase four: the five strict-constructor sites
+            // (`new UUID(request["<key>"].AsString())`, UserProfilesHandlers.cs
+            // 88, 145, 199, 277, 499) and the whole replies the pin's own
+            // server answers them. Each site reads its key strictly: an absent
+            // member reads as the empty string `AsString` gives and the
+            // constructor refuses it with its own `Invalid UUID` message, and
+            // the server's catch (BaseHttpServer.cs 1471-1477) wraps the throw
+            // in the `-32604` envelope. Recording the whole envelope is the
+            // point: the Rust test then compares the reply the pin answers
+            // byte for byte instead of a text built from the fixture's pieces,
+            // so a handler wired with the `TryGetValue` form, one reading
+            // another key, and one refusing with another code or text all fail
+            // on the recorded bytes. Every body fails before the store is
+            // reached, so no step here carries a wall-clock stamp.
+            var missingSites = new[]
+            {
+                ("avatarclassifiedsrequest", "creatorId"),
+                ("classified_delete", "classifiedId"),
+                ("avatarpicksrequest", "creatorId"),
+                ("picks_delete", "pickId"),
+                ("image_assets_request", "avatarId"),
+            };
+            foreach (var (method, key) in missingSites)
+            {
+                steps.Add(ServiceCases.Post(client, port, ServiceCases.case_body(
+                    $"strict uuid {method} {key} missing",
+                    ServiceCases.Rpc(method, "{}"))));
+            }
+            steps.Add(ServiceCases.Post(client, port, ServiceCases.case_body(
+                "strict uuid avatarclassifiedsrequest creatorId not a uuid",
+                ServiceCases.Rpc("avatarclassifiedsrequest",
+                    "{\"creatorId\":\"not-a-uuid\"}"))));
         }
         finally
         {

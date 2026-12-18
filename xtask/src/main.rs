@@ -308,11 +308,13 @@
 //! service-verify` re-records the 61-step `POST /` capture from the pin,
 //! replays it through the Rust service, and compares it with the committed
 //! fixture with the wall-clock stamps normalised. `profiles trust-verify` does
-//! the same for `fixtures/profiles/trust.json`, the five caller-state
-//! observations the 61-step capture carries none of: the pin's answer with an
-//! empty JSON-RPC handler table and with the connector a section that is not
-//! enabled builds, and the three bodies that carry the two caller keys the
-//! dispatch places themselves. `groups
+//! the same for `fixtures/profiles/trust.json`, the eleven observations the
+//! 61-step capture carries none of: the five caller-state ones — the pin's
+//! answer with an empty JSON-RPC handler table and with the connector a
+//! section that is not enabled builds, and the three bodies that carry the two
+//! caller keys the dispatch places themselves — and the six strict-constructor
+//! refusals, the five `new UUID(request["<key>"].AsString())` sites with their
+//! key absent and one with a key whose text is not a UUID. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
 //! throwaway MySQL container of its own — loaded from

@@ -27,10 +27,13 @@ equivalents) compute both from `DateTime.Now`, seven days out when `Flags` is
 2 and 365 days otherwise. A comparison pins the Rust clock to `clock` and then
 compares every other byte exactly, so a wrong duration rule still fails.
 
-`trust.json` is the same shape and the same revision, and records the five
-caller-state observations `service.json` carries none of
+`trust.json` is the same shape and the same revision, and records the eleven
+observations `service.json` carries none of
 (`ProfilesOracle.dll trust generate <pin> <port> <path>`, one loopback
-`BaseHttpServer`, three phases):
+`BaseHttpServer`, four phases): the five caller-state observations, and the six
+strict-constructor refusals the handlers' five
+`new UUID(request["<key>"].AsString())` sites answer
+(`UserProfilesHandlers.cs` 88, 145, 199, 277 and 499):
 
 | step | what it measures |
 | --- | --- |
@@ -39,16 +42,27 @@ caller-state observations `service.json` carries none of
 | `forged shard marker, no shard header` | a body carrying `__opensim_llhttprequest: true` with no `X-SecondLife-Shard` header |
 | `forged untrusted address` | a body carrying `__opensim_remote_address: "10.1.2.3"` from the loopback the trust list answers |
 | `forged loopback address and false marker` | a body carrying both keys, posted **with** the shard header |
+| `strict uuid avatarclassifiedsrequest creatorId missing` | the whole `-32604` envelope the pin answers `avatarclassifiedsrequest` with an empty `params` map |
+| `strict uuid classified_delete classifiedId missing` | the same for `classified_delete` reading its absent `classifiedId` |
+| `strict uuid avatarpicksrequest creatorId missing` | the same for `avatarpicksrequest` reading its absent `creatorId` |
+| `strict uuid picks_delete pickId missing` | the same for `picks_delete` reading its absent `pickId` |
+| `strict uuid image_assets_request avatarId missing` | the same for `image_assets_request` reading its absent `avatarId` |
+| `strict uuid avatarclassifiedsrequest creatorId not a uuid` | the same refusal for a `creatorId` whose text is not a UUID |
 
 The first two are byte-identical, which is the measurement behind
 `a_disabled_section_registers_nothing`: `POST /` is the server's route
 (`BaseHttpServer.cs` 639-667) and not the connector's, so a disabled section
 leaves the server answering 200 with `-32600` "No handler defined for
-picks_update" and not a 404. The last three are the replacement measurement:
+picks_update" and not a 404. The forged three are the replacement measurement:
 each body's forged value and the dispatch's own value have opposite answers, so
-the recorded reply says which one the gate read. No step of this file carries a
-wall-clock stamp, so `cargo xtask profiles trust-verify` compares the replies as
-recorded and masks nothing.
+the recorded reply says which one the gate read. The strict six carry the whole
+envelope the server's catch (`BaseHttpServer.cs` 1471-1477) formats around the
+constructor's own `Invalid UUID` message, so
+`a_strict_uuid_site_answers_the_recorded_refusal` compares the pin's answer
+byte for byte; every one of those bodies is refused before the store is
+reached. No step of this file carries a wall-clock stamp, so
+`cargo xtask profiles trust-verify` compares the replies as recorded and masks
+nothing.
 
 `service-mysql.json` and `service-postgres.json` do not exist yet. The
 `service-mysql` and `service-postgres` modes of the oracle write them, and the
@@ -302,9 +316,10 @@ other fifty-two steps and the eighteen handlers themselves are replayed by
 `cargo xtask profiles service-verify` re-records this file from the pin and
 compares the two with the wall-clock stamps normalised — the six stamped steps'
 `clock` and `expiration` fields are what make that byte compare possible.
-`trust.json` is read by the two tests at the top of
+`trust.json` is read by the three tests at the top of
 `crates/ferroan-services/tests/profiles_service.rs` — the disabled section
-against its recorded reply, and the three forged bodies from both peers — and
+against its recorded reply, the three forged bodies from both peers, and the
+six strict-constructor refusals byte for byte — and
 `cargo xtask profiles trust-verify` re-records it from the pin.
 `conv.json` is read by `convert.rs`'s tests, and `members.json` and
 `scalars.json` by the wire layer's member and scalar tests, each through

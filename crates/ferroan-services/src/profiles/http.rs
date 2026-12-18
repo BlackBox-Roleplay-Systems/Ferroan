@@ -227,13 +227,35 @@ async fn post_root(
     let shard = headers.contains_key("X-SecondLife-Shard");
     let bytes = match axum::body::to_bytes(body, MAX_RPC_BODY_BYTES).await {
         Ok(bytes) => bytes,
-        // The read stopped at the cap, so the body's length is unknown; the
-        // refusal reports the first size past it, as the friends route reports
-        // its query cap, and the 500 the in-layer check answers is the answer.
-        Err(_) => return wire_response(refuse_oversize_body(MAX_RPC_BODY_BYTES as u64 + 1)),
+        // axum's own limit test, from its `to_bytes` documentation: the
+        // error's source is `LengthLimitError` exactly when the read stopped
+        // at the cap. Only that case is the bound being hit.
+        Err(error) if read_hit_the_cap(&error) => {
+            // The read stopped at the cap, so the body's length is unknown;
+            // the refusal reports the first size past it, as the friends route
+            // reports its query cap, and the 500 the in-layer check answers is
+            // the answer.
+            return wire_response(refuse_oversize_body(MAX_RPC_BODY_BYTES as u64 + 1));
+        }
+        // A transport error or an aborted client: the body never crossed the
+        // bound, so no limit hit is reported and the readout stays true to
+        // the bound it guards. The answer is the layer's own failure answer
+        // for a request it could not read, the same 500 with no body the
+        // refusal answers.
+        Err(_) => return wire_response(WireReply::empty(500)),
     };
     let reply = handle_post_root(content_type, &bytes, peer.ip(), shard, &http.registry).await;
     wire_response(reply)
+}
+
+/// Whether a `to_bytes` error is the length limit being hit. axum's
+/// documentation for `to_bytes` gives this test — the error's own source is
+/// `http_body_util::LengthLimitError` when `Limited` stopped the read at the
+/// cap — and every other source is a transport error or an aborted client,
+/// which never crossed the bound and must not report a hit on it.
+fn read_hit_the_cap(error: &axum::Error) -> bool {
+    std::error::Error::source(error)
+        .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
 }
 
 /// One wire reply as an HTTP response: the status, the pin's default content

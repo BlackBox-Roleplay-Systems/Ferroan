@@ -27,13 +27,16 @@
 //! connector's constructor makes before anything loads, the cast texts the
 //! `cast_errors` array of `fixtures/profiles/scalars.json` records for a
 //! `params` that is not a map, the account provider this build degrades to the
-//! pin's settings-error answer, and the route's own body bound.
+//! pin's settings-error answer, the route's own body bound, and the five
+//! strict-constructor sites' refusals.
 //!
-//! Two of them read a second recording, `fixtures/profiles/trust.json`, for the
-//! caller states the 61 steps carry none of: what the pin's server answers with
-//! an empty JSON-RPC handler table and with the connector a section that is not
-//! enabled builds, and what the trust gate sees when the request body carries
-//! the two caller keys the dispatch places itself.
+//! Three of them read a second recording, `fixtures/profiles/trust.json`, for
+//! the observations the 61 steps carry none of: what the pin's server answers
+//! with an empty JSON-RPC handler table and with the connector a section that
+//! is not enabled builds, what the trust gate sees when the request body
+//! carries the two caller keys the dispatch places itself, and what the five
+//! `new UUID(request["<key>"].AsString())` sites answer when the key they read
+//! is absent or is not a UUID.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -234,6 +237,18 @@ async fn call_shard(
     body: &str,
     shard: bool,
 ) -> (u16, String, Bytes) {
+    call_body(app, peer, Body::from(body.as_bytes().to_vec()), shard).await
+}
+
+/// One call through the real router with a body of any shape — the string
+/// forms above, and the aborted stream [`aborted_body`] builds, which no
+/// `&str` can carry.
+async fn call_body(
+    app: &axum::Router,
+    peer: SocketAddr,
+    body: Body,
+    shard: bool,
+) -> (u16, String, Bytes) {
     let mut builder = Request::builder()
         .method(Method::POST)
         .uri("/")
@@ -244,11 +259,7 @@ async fn call_shard(
     let response = app
         .clone()
         .layer(axum::extract::connect_info::MockConnectInfo(peer))
-        .oneshot(
-            builder
-                .body(Body::from(body.as_bytes().to_vec()))
-                .expect("request"),
-        )
+        .oneshot(builder.body(body).expect("request"))
         .await
         .expect("service");
     let status = response.status().as_u16();
@@ -262,6 +273,28 @@ async fn call_shard(
         .await
         .expect("body");
     (status, content_type, body)
+}
+
+/// How many times a limit has refused so far, read from this process's own
+/// diag readout — the same line the wire layer's tests read
+/// (`wire/tests.rs`'s `refuse_count`).
+fn refuse_count(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The shape an aborted client leaves: a body stream that fails with a
+/// transport error before the cap is reached. The route's read answers it the
+/// same 500 with no body, and reports no limit hit, because the bound was
+/// never crossed.
+fn aborted_body() -> Body {
+    Body::from_stream(futures_util::stream::once(async {
+        Err(std::io::Error::other("the client aborted")) as Result<Bytes, std::io::Error>
+    }))
 }
 
 #[tokio::test]
@@ -710,6 +743,101 @@ async fn a_forged_caller_key_is_replaced_by_the_dispatch() {
     dir.assert_removed();
 }
 
+/// The five strict-constructor sites' refusals, recorded at the pin: each site
+/// reads its key with `new UUID(request["<key>"].AsString())`
+/// (`UserProfilesHandlers.cs` 88, 145, 199, 277 and 499 at Pin10), an absent
+/// member reads as the empty string `AsString` gives and the constructor
+/// refuses it with its own `Invalid UUID` message — the `uuid_text` array's
+/// `""` and `"not-a-uuid"` rows of `fixtures/profiles/scalars.json` record
+/// that verdict — and the server's catch (`BaseHttpServer.cs` 1471-1477) wraps
+/// the throw in the `-32604` envelope. The trust recording carries the whole
+/// envelope the pin answers, and the replay below compares it byte for byte,
+/// so a handler wired with the `TryGetValue` form (an absent key would reach
+/// the store instead of being refused), one refusing with another code or
+/// text, and the `-32600` the params check answers all fail here. What the key
+/// each site reads is, and what a valid key answers, are the capture's own:
+/// its steps drive all five with their key present and are replayed byte for
+/// byte by the test above, which is what tells a wrong key apart from this
+/// one — a site reading another key answers `-32604` on a body the recording
+/// carries a success for.
+#[tokio::test]
+async fn a_strict_uuid_site_answers_the_recorded_refusal() {
+    let (dir, http) = fresh("ferroan-profiles-strict-uuid").await;
+    let closer = http.closer().expect("the profiles pool");
+    let accounts_closer = http.accounts_closer().expect("the account pool");
+    let app = http.into_router();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let capture = trust_capture();
+    let mut driven = 0;
+    for (label, key, absent) in [
+        (
+            "strict uuid avatarclassifiedsrequest creatorId missing",
+            "creatorId",
+            true,
+        ),
+        (
+            "strict uuid classified_delete classifiedId missing",
+            "classifiedId",
+            true,
+        ),
+        (
+            "strict uuid avatarpicksrequest creatorId missing",
+            "creatorId",
+            true,
+        ),
+        ("strict uuid picks_delete pickId missing", "pickId", true),
+        (
+            "strict uuid image_assets_request avatarId missing",
+            "avatarId",
+            true,
+        ),
+        (
+            "strict uuid avatarclassifiedsrequest creatorId not a uuid",
+            "creatorId",
+            false,
+        ),
+    ] {
+        let step = recorded_step(&capture, label);
+        let body = step["body"].as_str().expect("body");
+        // The body really does carry the shape its label names — an empty
+        // params map for the absent cases and the text for the invalid one —
+        // so the comparison below cannot pass on a body the site never judged.
+        let request: Value = serde_json::from_str(body).expect("the body is JSON");
+        let params = request["params"].as_object().expect("params is a map");
+        if absent {
+            assert!(params.is_empty(), "{label}: the body is not absent: {body}");
+        } else {
+            assert_eq!(
+                params.get(key),
+                Some(&json!("not-a-uuid")),
+                "{label}: the body does not carry the text: {body}"
+            );
+        }
+        let (status, content_type, reply) = call(&app, peer, body).await;
+        let context = format!("{label}: ");
+        assert_eq!(
+            status,
+            step["status"].as_u64().expect("status") as u16,
+            "{context}status"
+        );
+        assert_eq!(
+            content_type,
+            step["contentType"].as_str().expect("contentType"),
+            "{context}content type"
+        );
+        assert_eq!(
+            hex(&reply),
+            step["reply"].as_str().expect("reply"),
+            "{context}reply"
+        );
+        driven += 1;
+    }
+    assert_eq!(driven, 6, "every recorded strict-uuid step was driven");
+    accounts_closer.close().await;
+    closer.close().await;
+    dir.assert_removed();
+}
+
 /// The cast form end-to-end: a `params` that is present but not a map reaches
 /// the ten `ContainsKey` handlers' hard cast, and the reply is the `-32604`
 /// the server's catch formats (BaseHttpServer.cs 1471-1477) with the pin's own
@@ -840,7 +968,14 @@ async fn a_mysql_account_provider_degrades_to_the_settings_error() {
 /// The route's own bound: a body past the wire layer's cap stops the read, and
 /// the refusal the layer answers for an over-cap body is the 500 with no body
 /// and the pin's default content type — the shape the capture's two 500 steps
-/// record.
+/// record. The second half witnesses the read's error split: a body whose
+/// stream fails before the cap is reached — the shape an aborted client
+/// leaves — gets the same 500 with no body but reports no limit hit, because
+/// the bound was never crossed, and the readout stays true to the bound it
+/// guards. The two halves share this test so the counter deltas are read in
+/// one window, and no other test in this binary posts a body that can trip
+/// the bound; under the conflation this fix removed, the aborted stream
+/// reported a hit here and this test fails.
 #[tokio::test]
 async fn a_body_past_the_cap_is_refused_with_the_500() {
     let (dir, http) = fresh("ferroan-profiles-oversize").await;
@@ -848,10 +983,25 @@ async fn a_body_past_the_cap_is_refused_with_the_500() {
     let accounts_closer = http.accounts_closer().expect("the account pool");
     let app = http.into_router();
     let peer = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let before = refuse_count(ferroan_diag::PROFILES_RPC_BYTES);
     let (status, content_type, body) = call(&app, peer, &"x".repeat(MAX_RPC_BODY_BYTES + 1)).await;
     assert_eq!(status, 500);
     assert_eq!(content_type, "text/html; charset=UTF-8");
     assert!(body.is_empty(), "the 500 carries no body");
+    assert_eq!(
+        refuse_count(ferroan_diag::PROFILES_RPC_BYTES),
+        before + 1,
+        "the capped read reports the hit once through ferroan-diag"
+    );
+    let (status, content_type, body) = call_body(&app, peer, aborted_body(), false).await;
+    assert_eq!(status, 500);
+    assert_eq!(content_type, "text/html; charset=UTF-8");
+    assert!(body.is_empty(), "the 500 carries no body");
+    assert_eq!(
+        refuse_count(ferroan_diag::PROFILES_RPC_BYTES),
+        before + 1,
+        "a transport error reports no limit hit: the bound was never crossed"
+    );
     accounts_closer.close().await;
     closer.close().await;
     dir.assert_removed();

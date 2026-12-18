@@ -317,14 +317,15 @@ resets and the `FERROAN_PROFILES_ADO_MYSQL` / `FERROAN_PROFILES_ADO_POSTGRES`
 connection strings; they clear the six tables first.
 
 ```sh
-# The caller states the HTTP sequence carries none of: one server, three phases.
+# The observations the HTTP sequence carries none of: one server, four phases.
 dotnet .../ProfilesOracle.dll trust generate <pin> <port> fixtures/profiles/trust.json
 dotnet .../ProfilesOracle.dll trust verify   <pin> <port> fixtures/profiles/trust.json
 ```
 
 `trust` takes the same `generate|verify <pin> <port> <fixture>` and answers the
-two questions Q34e's first-pass review raised, on one loopback `BaseHttpServer`
-in three phases. Phase one posts before any connector touches the server, so its
+two questions Q34e's first-pass review raised and the strict-constructor
+question its review round raised, on one loopback `BaseHttpServer` in four
+phases. Phase one posts before any connector touches the server, so its
 JSON-RPC handler table is empty. Phase two constructs the connector a section
 that is not enabled builds — whose constructor returns at
 `UserProfilesConnector.cs` 71-75, before the plugin loads and before 88-105
@@ -332,7 +333,15 @@ registers the eighteen names — and posts the same body again. Phase three
 constructs the enabled connector and posts three bodies carrying
 `__opensim_remote_address` or `__opensim_llhttprequest`, the two keys
 `BaseHttpServer.cs` 1459-1460 places, in the body itself; one of the three is
-sent with the `X-SecondLife-Shard` header.
+sent with the `X-SecondLife-Shard` header. Phase four posts the five
+strict-constructor sites — each reads its key with
+`new UUID(request["<key>"].AsString())`, `UserProfilesHandlers.cs` 88, 145,
+199, 277 and 499 — with the key absent, and `avatarclassifiedsrequest` once
+more with a key present whose text is not a UUID. Every one of those bodies is
+refused by the constructor before the store is reached, and the recorded reply
+is the whole `-32604` envelope the server's catch (`BaseHttpServer.cs`
+1471-1477) formats, so the Rust replay compares the pin's own answer byte for
+byte instead of a text built from the fixture's pieces.
 
 The first two steps are byte-identical, which settles what a disabled section
 leaves the server answering: 200 with `-32600` "No handler defined for", and not
