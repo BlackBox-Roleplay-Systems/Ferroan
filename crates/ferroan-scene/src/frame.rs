@@ -28867,6 +28867,7 @@ mod tests {
     mod onrez_replay;
     mod ossl_info_replay;
     mod position_replay;
+    mod prim_params_replay;
     mod probes;
     mod region_identity_replay;
     mod remote_load_replay;
