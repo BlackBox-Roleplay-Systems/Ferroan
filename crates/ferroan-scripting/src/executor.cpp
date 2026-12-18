@@ -3621,9 +3621,10 @@ void register_intconv(lua_State *L, const char *table) {
 // entries; the `ll` table carries the generated registration's copies of the
 // two names as well.
 // Q375's four notecard readers
-// carry their full names in the generated `register_scene(L, "iw")` — which
-// runs after this function, the table it fills being the one made here — and
-// bind their cut names in the block below.
+// and Q558's five P4.G27.2 calls — the two item searches, the two link searches
+// and the link inventory remove — carry their full names in the generated
+// `register_scene(L, "iw")`, which runs after this function, the table it fills
+// being the one made here, and bind their cut names in the block below.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -3686,6 +3687,17 @@ void register_iw(lua_State *L) {
     scene_set(L, "GetLastOwner", iw_get_last_owner);
     scene_set(L, "GetLinkInventoryDesc", iw_get_link_inventory_desc);
     scene_set(L, "GetLinkInventoryLastOwner", iw_get_link_inventory_last_owner);
+    // Q558's five P4.G27.2 calls — the two item searches, the two link searches
+    // and the link inventory remove — on Q375's convention: each marker names
+    // the `iw` table outright and its `lsl` already carries the prefix, so the
+    // generated `register_scene(L, "iw")` carries the full name the patched LSL
+    // compiler imports and this function carries the cut name an SLua script
+    // calls. The trampolines are in the generated include above.
+    scene_set(L, "RemoveLinkInventory", iw_remove_link_inventory);
+    scene_set(L, "SearchInventory", iw_search_inventory);
+    scene_set(L, "SearchLinkInventory", iw_search_link_inventory);
+    scene_set(L, "SearchLinksByName", iw_search_links_by_name);
+    scene_set(L, "SearchLinksByDesc", iw_search_links_by_desc);
     lua_setglobal(L, "iw");
 }
 
