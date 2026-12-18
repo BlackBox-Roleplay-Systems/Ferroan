@@ -104,14 +104,20 @@
 //! pin's module caches at connect.
 //!
 //! Every reply is the pinned handler's bytes, built by the same `string.Format`
-//! pieces the pin's handler uses. The byte-exact comparison is outstanding:
-//! neither `fixtures/experience/caps.json` nor the `cargo xtask experience
-//! caps-*` commands that would record and check it exist yet, and the recipe
-//! for building them is in `docs/found/Q643.md`. Until then the handlers rest
-//! on a line-by-line transcription of the pin and on the tests at the foot of
-//! this file, which cover the deterministic core — the gate, the grant, the
-//! query parsing, the union, the escaping, the map's format and the bounds —
-//! and not a whole reply against a recording.
+//! pieces the pin's handler uses, and the byte-exact comparison is
+//! [tools/experience-caps-oracle](../../../tools/experience-caps-oracle/README.md):
+//! `cargo xtask experience caps-generate` writes
+//! [`fixtures/experience/caps.json`](../../../fixtures/experience/README.md) —
+//! 9 gate rows and 52 handler rows, and both halves of each the pin's own — and
+//! `cargo xtask experience caps-verify` requires the same document, so a pin
+//! move moves the fixture instead of passing quietly.
+//! `every_recorded_cap_answers_the_pinned_bytes`, at the foot of this file,
+//! replays all 52 handler rows through the real path and compares the status,
+//! the content type, the whole body and its digest with the forms the client
+//! posted. Five rows sit on that test's `NOT_REPRODUCED` table and each names
+//! the deviation it stands for in `docs/found/Q643.md`; the deterministic core —
+//! the gate, the grant, the query parsing, the union, the escaping, the map's
+//! format and the bounds — has its own tests beside it.
 
 use std::sync::Arc;
 
@@ -977,6 +983,105 @@ mod tests {
         }
     }
 
+    /// The nine gate rows of the capture, replayed through this module's own
+    /// gate and grant. Each row's config is rebuilt from what the oracle wrote
+    /// into Nini — the section's presence, and the `Enabled` value quoted so a
+    /// padded ` true ` reaches the parser padded and not trimmed — and the
+    /// verdict is compared with the row's `module_enabled`.
+    ///
+    /// The two grants are then set beside each other. The pin registers the
+    /// fourteen names only where the scene also holds an `IExperienceService`,
+    /// because `RegionLoaded` 98–105 returns before it subscribes
+    /// `OnRegisterCaps` without one, and this side grants the ten read names on
+    /// `Enabled` alone. So the two part on exactly the rows the gate turned on —
+    /// the pin's count being fourteen with a service and none without, which is
+    /// deviation 1 in `docs/found/Q643.md` — and on no row the gate left off.
+    /// The four write names are Q669's and Q644's and are not this row's.
+    #[test]
+    fn the_capture_gate_rows_agree_with_the_grant_except_where_deviation_one_says() {
+        let fixture = caps_fixture();
+        let gate = fixture["gate"].as_array().expect("the gate rows");
+        assert!(!gate.is_empty(), "the capture recorded no gate row");
+        let mut measured = 0;
+        for row in gate {
+            let label = row["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a gate row without a label"));
+            let mut text = String::from("[Startup]\n");
+            if row["section"].as_bool().expect("a section flag") {
+                text.push_str(&format!("[{SECTION}]\n"));
+                if let Some(value) = row["enabled"].as_str() {
+                    text.push_str(&format!("{ENABLED_KEY} = \"{value}\"\n"));
+                }
+            }
+            let config = Config::parse(&text).unwrap();
+            let on = enabled(&config);
+            assert_eq!(
+                on,
+                row["module_enabled"].as_bool().expect("a module_enabled"),
+                "{label}: the gate answered differently from the pin's"
+            );
+
+            let mut granted = CapGrantSet::default();
+            grant(&mut granted, &config);
+            let names: Vec<&str> = granted.iter().map(|(name, _)| name).collect();
+            if on {
+                assert_eq!(
+                    names, READ_CAPS,
+                    "{label}: the grant is not the ten read names"
+                );
+            } else {
+                assert!(
+                    names.is_empty(),
+                    "{label}: the gate left the module off and {names:?} was granted"
+                );
+            }
+
+            let caps = row["caps"].as_array().expect("the caps");
+            assert_eq!(
+                caps.len(),
+                14,
+                "{label}: the capture recorded {} names",
+                caps.len()
+            );
+            let pin: Vec<&str> = caps
+                .iter()
+                .filter(|cap| cap["granted"].as_bool().unwrap_or(false))
+                .map(|cap| cap["name"].as_str().expect("a cap name"))
+                .collect();
+            let service = row["service"].as_bool().expect("a service flag");
+            if on {
+                assert_eq!(
+                    pin.len(),
+                    if service { 14 } else { 0 },
+                    "{label}: the pin registered {} of the fourteen",
+                    pin.len()
+                );
+                if service {
+                    for name in READ_CAPS {
+                        assert!(
+                            pin.contains(name),
+                            "{label}: the pin did not register {name}"
+                        );
+                    }
+                } else {
+                    // Deviation 1's row: the pin registered nothing because the
+                    // scene holds no service, and this side grants the ten.
+                    measured += 1;
+                }
+            } else {
+                assert!(
+                    pin.is_empty(),
+                    "{label}: the pin registered {pin:?} with the module off"
+                );
+            }
+        }
+        assert_eq!(
+            measured, 1,
+            "deviation 1 is measured by the one no-service row and not by {measured}"
+        );
+    }
+
     /// The map `GetExperienceInfoGetHandler` 1329–1341 and
     /// `FindExperienceByNameGetHandler` 823–835 format identically: the fixed
     /// quota 128 and expiration 600, the keys in the pin's order, and
@@ -1359,5 +1464,443 @@ mod tests {
                 assert!(answer.body.is_empty(), "{name} {method}");
             }
         }
+    }
+
+    // ---- the capture ----
+
+    use serde_json::Value;
+    use sha2::Digest as _;
+    use std::collections::HashMap;
+
+    /// `fixtures/experience/caps.json`: the ten read handlers' recorded bytes
+    /// and the service replies they were answered from, written by
+    /// `cargo xtask experience caps-generate` from
+    /// `tools/experience-caps-oracle`. Both halves come out of the pin. The
+    /// bytes are what the pin's own handler classes returned running the pin's
+    /// own module over a stub service holding the row's data; the replies are
+    /// the bytes the pin's own served post handler answered the form the pin's
+    /// own connector posted for the same data. Nothing here is re-encoded by
+    /// this crate.
+    fn caps_fixture() -> Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/caps.json"
+        );
+        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION
+        );
+        assert_eq!(fixture["backend"], serde_json::json!("in-process"));
+        fixture
+    }
+
+    /// The two power bits and the content type the capture read out of the
+    /// pin's assemblies, against the three this module carries: a pin that
+    /// moved a bit or the layer's default content type moves the capture, and
+    /// this is the test that says the module moved with it.
+    #[test]
+    fn the_capture_reads_the_bits_and_the_content_type_the_module_carries() {
+        let powers = &caps_fixture()["powers"];
+        assert_eq!(powers["experience_admin"].as_u64(), Some(EXPERIENCE_ADMIN));
+        assert_eq!(
+            powers["experience_creator"].as_u64(),
+            Some(EXPERIENCE_CREATOR)
+        );
+        assert_eq!(powers["default_content_type"].as_str(), Some(CONTENT_TYPE));
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        let text = text.as_bytes();
+        assert_eq!(text.len() % 2, 0, "an odd hex length");
+        (0..text.len() / 2)
+            .map(|i| {
+                let digit = |byte: u8| match byte {
+                    b'0'..=b'9' => byte - b'0',
+                    b'a'..=b'f' => byte - b'a' + 10,
+                    b'A'..=b'F' => byte - b'A' + 10,
+                    other => panic!("not a hex digit: {}", other as char),
+                };
+                (digit(text[2 * i]) << 4) | digit(text[2 * i + 1])
+            })
+            .collect()
+    }
+
+    /// The groups body one case is answered with: the membership rows the
+    /// capture's `group_powers` names, in the shape Q33d recorded from the pin
+    /// at `fixtures/group-memberships/member.xml`. The powers themselves are
+    /// this row's case data; the body's shape is that recording's, and
+    /// [`GroupsClient::memberships`] reading it back is asserted per case.
+    fn groups_document(powers: &serde_json::Map<String, Value>) -> Vec<u8> {
+        let mut rows = String::new();
+        for (index, (group, value)) in powers.iter().enumerate() {
+            rows.push_str(&format!(
+                "<m-{index} type=\"List\"><GroupID>{group}</GroupID>\
+                 <GroupPowers>{}</GroupPowers></m-{index}>",
+                value.as_u64().expect("a power mask")
+            ));
+        }
+        format!(
+            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\">{rows}</RESULT></ServerResponse>"
+        )
+        .into_bytes()
+    }
+
+    /// What a row on [`NOT_REPRODUCED`] answers and posts instead of its own
+    /// recorded bytes and forms.
+    enum StandsIn {
+        /// The bytes the capture records for another row, with the forms the
+        /// capture recorded for this one: the deviation is in the answer and
+        /// not in the calls, so what is compared is still the pin's own output.
+        Captured(&'static str),
+        /// What this module answers and posts, written out because no captured
+        /// row says it. The row measures a piece of the pin this crate does not
+        /// carry, and the literals are what make the difference fail rather than
+        /// pass silently if this module's own behaviour moves under it.
+        Written {
+            body: &'static str,
+            forms: &'static [&'static str],
+        },
+    }
+
+    /// The recorded rows this module does not answer with the pin's own bytes,
+    /// each with the deviation that says why and what it answers instead. None
+    /// is dropped. The first is a defect in the pin, and [AGENTS.md]
+    /// (../../../AGENTS.md) §1 keeps a bug's observable behaviour only where
+    /// something depends on it. The other four are deviations 2, 3 and 8 in
+    /// `docs/found/Q643.md`: pieces of the pin — a connect-time permission
+    /// cache, the estate lists, the presence the group powers belong to — that
+    /// this crate does not carry yet, each naming the item that will.
+    const NOT_REPRODUCED: &[(&str, &str, StandsIn)] = &[
+        (
+            "info no key",
+            "deviation 9 in docs/found/Q643.md and TB393: `GetValues` answers null \
+             for an absent key and the handler's `foreach` throws, so the pin \
+             answers its layer's 500 where this answers the empty array an id it \
+             cannot resolve gives",
+            StandsIn::Captured("info missing id"),
+        ),
+        (
+            "region estate set",
+            "deviation 3 in docs/found/Q643.md: the three lists come from \
+             `RegionInfo.EstateSettings`, which P5.16d (Q720) stores and P5.54 \
+             (Q722) reads into the cap; until then this answers the empty estate, \
+             the shape the pin writes for an estate that stores none",
+            StandsIn::Captured("region estate empty"),
+        ),
+        (
+            "permissions agent never seen",
+            "deviation 2 in docs/found/Q643.md: the pin answers `GetExperiences` \
+             from the connect-time cache `OnNewClient` 113–116 fills, so an agent \
+             it never saw answers the two empty arrays whatever the service holds; \
+             the cache is P5.52's (Q644) and this reads the service per request, \
+             so it answers the split of what the service holds for that agent",
+            StandsIn::Written {
+                body: "<llsd><map><key>blocked</key><undef /><key>experiences</key>\
+                       <array><uuid>66666666-6666-4666-8666-666666666666</uuid></array>\
+                       </map></llsd>",
+                forms: &["METHOD=getpermissions&agent_id=11111111-1111-4111-8111-111111111111"],
+            },
+        ),
+        (
+            "admin powers without presence",
+            "deviation 8 in docs/found/Q643.md: the pin gates the group read on a \
+             scene presence (532–541) and answers the owned ids alone when the \
+             agent has none; this holds no such cache and reads the groups \
+             service, so the gate is always open and the group read is made",
+            StandsIn::Written {
+                body: "<llsd><map><key>experience_ids</key><array>\
+                       <uuid>66666666-6666-4666-8666-666666666666</uuid>\
+                       <uuid>77777777-7777-4777-8777-777777777777</uuid>\
+                       </array></map></llsd>",
+                forms: &[
+                    "METHOD=getagentexperiences&AGENT=11111111-1111-4111-8111-111111111111",
+                    "METHOD=getexperiencesforgroups&id_0=33333333-3333-4333-8333-333333333333",
+                ],
+            },
+        ),
+        (
+            "is-admin powers without presence",
+            "deviation 8 in docs/found/Q643.md, as above at 592–597: the pin \
+             answers false for an agent it holds no presence for, and this reads \
+             the groups service and answers the bit the agent's groups carry",
+            StandsIn::Written {
+                body: "<?xml version=\"1.0\" ?><llsd><map><key>status</key>\
+                       <boolean>true</boolean></map></llsd>",
+                forms: &["METHOD=getexperienceinfos&id_0=66666666-6666-4666-8666-666666666666"],
+            },
+        ),
+    ];
+
+    /// The body the capture records for one row, read by label.
+    fn recorded_body<'a>(cases: &'a [Value], label: &str) -> &'a str {
+        cases
+            .iter()
+            .find(|row| row["label"].as_str() == Some(label))
+            .and_then(|row| row["body"].as_str())
+            .unwrap_or_else(|| panic!("the capture holds no row {label} to read a body from"))
+    }
+
+    /// The two loopback services one case is answered by. `/experience` answers
+    /// the recorded document for the exact form posted and keeps every form it
+    /// received, so a case whose client posted a different form fails on the
+    /// bytes of the form and not only on the reply; `/groups` answers the case's
+    /// powers. A form nothing recorded answers 500 and is kept, so an unrecorded
+    /// call is visible rather than silently served.
+    struct CapsStub {
+        replies: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+        forms: std::sync::Mutex<Vec<String>>,
+        groups: std::sync::Mutex<Vec<u8>>,
+        group_forms: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CapsStub {
+        async fn spawn(
+            replies: HashMap<String, Vec<u8>>,
+            groups: Vec<u8>,
+        ) -> (Arc<CapsStub>, u16, tokio::task::JoinHandle<()>) {
+            let stub = Arc::new(CapsStub {
+                replies: std::sync::Mutex::new(replies),
+                forms: std::sync::Mutex::new(Vec::new()),
+                groups: std::sync::Mutex::new(groups),
+                group_forms: std::sync::Mutex::new(Vec::new()),
+            });
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let experience = Arc::clone(&stub);
+            let served = Arc::clone(&stub);
+            let app = axum::Router::new()
+                .route(
+                    "/experience",
+                    axum::routing::post(move |body: String| {
+                        let state = Arc::clone(&experience);
+                        async move {
+                            state.forms.lock().unwrap().push(body.clone());
+                            match state.replies.lock().unwrap().get(&body).cloned() {
+                                Some(reply) => (
+                                    axum::http::StatusCode::OK,
+                                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                    reply,
+                                ),
+                                None => (
+                                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                    Vec::new(),
+                                ),
+                            }
+                        }
+                    }),
+                )
+                .route(
+                    "/groups",
+                    axum::routing::post(move |body: String| {
+                        let state = Arc::clone(&served);
+                        async move {
+                            state.group_forms.lock().unwrap().push(body);
+                            let reply = state.groups.lock().unwrap().clone();
+                            (
+                                axum::http::StatusCode::OK,
+                                [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                                reply,
+                            )
+                        }
+                    }),
+                );
+            let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+            (stub, port, task)
+        }
+
+        fn take_forms(&self) -> Vec<String> {
+            std::mem::take(&mut *self.forms.lock().unwrap())
+        }
+    }
+
+    /// Every recorded row, replayed through the real path: `ExperienceCaps`
+    /// over a client pointed at the recorded service and a groups client
+    /// pointed at the recorded powers, driven through `service` with the
+    /// recorded name, path, method, query and agent. The status, the content
+    /// type, the whole body and its digest are compared with the pin's, and the
+    /// forms the client posted are compared with the forms the pin's own
+    /// connector posted for the same data — the pin's per-id reads, or the one
+    /// coalesced read where deviation 4 says this side makes one.
+    #[tokio::test]
+    async fn every_recorded_cap_answers_the_pinned_bytes() {
+        let fixture = caps_fixture();
+        let cases = fixture["cases"].as_array().expect("the cases");
+        assert!(!cases.is_empty(), "the capture recorded no case");
+        let mut replayed = 0;
+        for case in cases {
+            let label = case["label"]
+                .as_str()
+                .unwrap_or_else(|| panic!("a recorded row without a label"));
+            let wire = case["wire"].as_array().expect("the wire rows");
+            let mut replies = HashMap::new();
+            // The shapes a row's reads come in. Every one is served from the
+            // reply map; each is selected only where the row says so. `pin` is a
+            // read the pin's own module makes. `coalesced` is the single read
+            // this side makes where the pin makes one per id (deviation 4), so a
+            // row that recorded one is expected to post that and nothing else:
+            // a client posting the pin's per-id forms instead would be served
+            // all the same and would fail on the forms it posted. `gated` is a
+            // read the pin's scene presence gate closes and this side's does not
+            // (deviation 8); its forms are named by the row's own entry in
+            // `NOT_REPRODUCED`, so a gated read never enters the selection here.
+            // A call that threw on the pin's side records no form at all, and
+            // none of them does.
+            let mut pin_forms = Vec::new();
+            let mut coalesced_forms = Vec::new();
+            let mut gated_forms = Vec::new();
+            for row in wire {
+                assert!(
+                    !row["threw"].as_bool().unwrap_or(false),
+                    "{label}: the capture's own service call threw {}",
+                    row["threw_type"].as_str().unwrap_or("?")
+                );
+                let form = row["form"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{label}: a recorded service call with no form"));
+                let reply = row["reply"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{label}: a recorded call with no reply"));
+                replies.insert(form.to_owned(), hex(reply));
+                match row["shape"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{label}: a recorded call with no shape"))
+                {
+                    "pin" => pin_forms.push(form.to_owned()),
+                    "coalesced" => coalesced_forms.push(form.to_owned()),
+                    "gated" => gated_forms.push(form.to_owned()),
+                    other => panic!("{label}: an unknown wire shape {other}"),
+                }
+            }
+            let powers = case["group_powers"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{label}: no group powers object"))
+                .clone();
+            let (stub, port, task) = CapsStub::spawn(replies, groups_document(&powers)).await;
+            let config = Config::parse(&format!(
+                "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+                 [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n\
+                 [Groups]\nEnabled = true\nModule = Groups Module V2\n\
+                 ServicesConnectorModule = Groups Remote Service Connector\n\
+                 GroupsServerURI = http://127.0.0.1:{port}\n"
+            ))
+            .unwrap();
+            let client = ExperienceClient::open(&config).await.unwrap();
+            assert!(client.enabled(), "{label}: the connector did not open");
+            let groups = GroupsClient::from_config(&config).unwrap();
+            // The powers the capture recorded are the powers the groups reader
+            // answers for the body this test serves, so the case data and the
+            // wire agree before a byte is compared.
+            let mut want = std::collections::BTreeMap::new();
+            for (group, value) in &powers {
+                want.insert(
+                    Uuid::parse_str(group).unwrap_or_else(|_| panic!("{label}: a group id")),
+                    value.as_u64().expect("a power mask"),
+                );
+            }
+            assert_eq!(
+                &groups.memberships(client_agent(case)).await.unwrap(),
+                &want,
+                "{label}: the groups reader did not answer the recorded powers"
+            );
+            let caps = Arc::new(ExperienceCaps::new(client, groups));
+            let answer = (caps.service())(CapExchange {
+                name: case["cap"].as_str().expect("a cap").to_owned(),
+                path: case["path"].as_str().expect("a path").to_owned(),
+                method: case["method"].as_str().expect("a method").to_owned(),
+                query: case["query"].as_str().expect("a query").to_owned(),
+                range: None,
+                body: Vec::new(),
+                agent_id: client_agent(case),
+                peer: None,
+            })
+            .await;
+            // What this row is expected to answer and to post, and the note
+            // that goes on every failure. A row on `NOT_REPRODUCED` answers and
+            // posts what that table says; a row whose handler threw answers the
+            // 500 the pin's layer answers that throw produces and writes no
+            // body; every other row answers its own recorded bytes with the
+            // forms the capture recorded for it.
+            let found = NOT_REPRODUCED.iter().find(|(row, _, _)| *row == label);
+            assert!(
+                gated_forms.is_empty() || found.is_some(),
+                "{label}: the capture recorded a presence-gated read on a row \
+                 that is not on NOT_REPRODUCED"
+            );
+            let thrown = case["threw"].as_bool().unwrap_or(false);
+            let note = match found {
+                Some((_, why, _)) => format!(" — {why}"),
+                None if thrown => format!(
+                    " — the pin's handler threw {} and its layer answered the 500",
+                    case["threw_type"].as_str().unwrap_or("?")
+                ),
+                None => String::new(),
+            };
+            let recorded_forms = if coalesced_forms.is_empty() {
+                pin_forms
+            } else {
+                coalesced_forms
+            };
+            let want_status = if thrown && found.is_none() {
+                500u16
+            } else {
+                case["status"].as_u64().expect("a status") as u16
+            };
+            let want_body = match found.map(|(_, _, stands_in)| stands_in) {
+                Some(StandsIn::Captured(other)) => recorded_body(cases, other).to_owned(),
+                Some(StandsIn::Written { body, .. }) => (*body).to_owned(),
+                None if thrown => String::new(),
+                None => case["body"].as_str().expect("a body").to_owned(),
+            };
+            let want_forms = match found.map(|(_, _, stands_in)| stands_in) {
+                Some(StandsIn::Written { forms, .. }) => {
+                    forms.iter().map(|form| (*form).to_owned()).collect()
+                }
+                _ => recorded_forms,
+            };
+
+            let posted = stub.take_forms();
+            assert_eq!(posted, want_forms, "{label}: the forms posted differ{note}");
+            assert!(answer.handled, "{label}: the cap was not handled{note}");
+            assert_eq!(
+                answer.status.as_u16(),
+                want_status,
+                "{label}: the status differs{note}"
+            );
+            assert_eq!(
+                answer.content_type,
+                case["content_type"].as_str().expect("a content type"),
+                "{label}: the content type differs{note}"
+            );
+            let text = String::from_utf8(answer.body.clone()).expect("a UTF-8 body");
+            assert_eq!(text, want_body, "{label}: the body differs{note}");
+            // The length and the digest are the row's own only where the row is
+            // the row: a substituted body has no recorded length or digest.
+            if found.is_none() && !thrown {
+                assert_eq!(
+                    text.len(),
+                    case["body_length"].as_u64().expect("a length") as usize,
+                    "{label}: the body length differs{note}"
+                );
+                let sha: String = sha2::Sha256::digest(&answer.body)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                assert_eq!(
+                    sha,
+                    case["body_sha256"].as_str().expect("a digest"),
+                    "{label}: the digest differs{note}"
+                );
+            }
+            task.abort();
+            replayed += 1;
+        }
+        assert_eq!(replayed, cases.len(), "not every recorded row ran");
+    }
+
+    fn client_agent(case: &Value) -> Uuid {
+        Uuid::parse_str(case["agent"].as_str().expect("an agent"))
+            .unwrap_or_else(|_| panic!("a recorded agent that is not a uuid"))
     }
 }
