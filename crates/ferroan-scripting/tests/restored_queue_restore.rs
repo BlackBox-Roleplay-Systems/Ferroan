@@ -992,10 +992,8 @@ fn the_start_carries_the_plan_s_queue() {
         start.failure
     );
     let plan: &Plan = start.plan.as_ref().expect("the document was planned");
-    let expected_names: Vec<&str> = ["touch_start", "no_sensor", "sensor", "on_rez", "timer"]
-        .iter()
-        .copied()
-        .collect();
+    let expected_names: Vec<&str> =
+        ["touch_start", "no_sensor", "sensor", "on_rez", "timer"].to_vec();
     let held_names: Vec<&str> = plan.queue.iter().map(|event| event.name.as_str()).collect();
     assert_eq!(
         held_names, expected_names,

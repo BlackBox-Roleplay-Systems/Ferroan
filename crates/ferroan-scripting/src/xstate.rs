@@ -891,7 +891,7 @@ fn read_queue_detects(
 ///
 /// The `pos` attribute is the one of the nine the reader does not protect
 /// (982-983, TB295 and TB318): read before
-/// the guarded block and its vector built on the next line, so an absent
+/// the guarded block and its vector built there, so an absent
 /// attribute's null dereference and the trailing-separator text's
 /// `ArgumentOutOfRangeException` both leave the loop into `processXstate`'s
 /// bare catch, which fails the whole document (1087-1090). Any other
@@ -920,8 +920,13 @@ fn read_detect(node: &Node) -> Result<RestoredDetectRecord, DocumentError> {
         .attr("pos")
         .ok_or_else(|| DocumentError::Decode(FAIL_DECODE.to_owned()))?;
     let offset = vector3_construct(pos_text)?;
-    let mut record = RestoredDetectRecord::default();
-    record.offset_pos = [offset.0, offset.1, offset.2];
+    // The record starts at the constructor's defaults (985-992) with the one
+    // field the unguarded read answers; every guarded block assignment below
+    // is conditional, the pin's.
+    let mut record = RestoredDetectRecord {
+        offset_pos: [offset.0, offset.1, offset.2],
+        ..Default::default()
+    };
     // The guarded block, in the pin's order: the `break` is the empty catch,
     // and once an attribute abandoned itself every later attribute keeps its
     // default and the block reaches the record's addition.
