@@ -60,10 +60,13 @@
 //!
 //! The decision is the pure half — [`parse_call`] then [`decide`] — and the
 //! transport is the half that touches the scene. The fixtures under
-//! `fixtures/estate-handler` record the pin's own answers for both halves'
-//! shared inputs (the parse, the field verdicts, the comparison and the reply
-//! bytes), written by the http oracle's estate cases and compared by
-//! `tests/estate_handler_fixtures.rs`.
+//! `fixtures/estate-handler` record the pin's own answers for the inputs both
+//! halves run over the empty scene list (the parse, the field verdicts and
+//! the reply bytes), written by the http oracle's estate cases and compared
+//! by `tests/estate_handler_fixtures.rs`; the estate id comparisons the empty
+//! list makes unobservable — both rules answer True over loops that run zero
+//! times — are carried by the unit tests below, and
+//! [docs/found/Q663.md](../../../docs/found/Q663.md) records the gap.
 //!
 //! # What the pin does, and what Ferroan does instead
 //!
@@ -144,12 +147,15 @@ pub const ESTATE_PATH: &str = "/estate";
 pub const ESTATE_BODY_BYTES: usize = 16 * 1024;
 
 /// The parse's field cap for this surface. `ServerUtils.ParseQueryString`
-/// bounds nothing; the port's default 4,096 (`http.fields`) sits **below** the
-/// largest field count the body bound admits — the shortest stored field is
-/// three bytes, so 16,384 bytes hold 5,462 — and a field-count refusal the pin
-/// cannot produce would answer where the pin parses. The cap therefore sits
-/// above any body the transport reads, and the byte bound is the reachable
-/// one.
+/// bounds nothing; the port's default 4,096 (`http.fields`) would not sit
+/// above the largest field count the body bound admits — the shortest term
+/// that stores a field is a one-character name and `=`, three bytes with its
+/// separator, so 16,384 bytes admit at most 5,461, and 90 one-character names
+/// with 4,007 two-character ones carry 4,097 distinct fields in 16,297 bytes,
+/// inside the bound — and a field-count refusal the pin cannot produce would
+/// answer where the pin parses. The cap therefore sits above any field count
+/// a bounded body can hold, and the byte bound is the reachable one. The
+/// `estate.body-bytes` row carries the same arithmetic.
 const PARSE_FIELD_CAP: usize = 8192;
 
 /// `BoolResult(true)` through `Util.DocToBytes` (`EstateRequestHandler.cs`
