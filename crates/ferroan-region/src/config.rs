@@ -1683,12 +1683,22 @@ fn remote_admin_settings(server: &Config) -> Result<RemoteAdminSettings, RegionC
     })
 }
 
-/// `[RemoteAdmin] port`. Unlike [`port`], zero is allowed: it is the shipped
-/// value and it means the region's own HTTP server
+/// `[RemoteAdmin] port`, read as the pin's `GetInt` reads it (101): through
+/// [`csharp_int`], the pinned runtime's own integer rule — the six ASCII
+/// whitespaces at either end, the trailing NULs, then the trailing whitespaces
+/// again — whose faces `ini.json`'s `int_probes` record from the pin's Nini and
+/// docs/found/Q689.md records this round's probes over (`"21\0"` answers 21,
+/// `"5\0 "` and a leading NUL refuse). The Rust trim-and-parse this replaces
+/// met the pin in neither direction: it refused the trailing-NUL texts the pin
+/// takes, and its Unicode trim took NBSP- and U+3000-wrapped texts the pin's
+/// six-whitespace set refuses. Unlike [`port`], zero is allowed: it is the
+/// shipped value and it means the region's own HTTP server
 /// (`MainServer.GetHttpServer` 377–380). A value outside `u16` stops startup,
 /// as the pin's `(uint)port` cast and the listener's bind fail there.
 fn remote_admin_port(server: &Config) -> Result<u16, RegionConfigError> {
-    let port = number(server, "RemoteAdmin", "port", "0")?;
+    let text = server.get("RemoteAdmin", "port").unwrap_or("0");
+    let port =
+        csharp_int(text).ok_or_else(|| value("RemoteAdmin", "port", "expected an integer"))?;
     u16::try_from(port).map_err(|_| value("RemoteAdmin", "port", "expected a port from 0 to 65535"))
 }
 
