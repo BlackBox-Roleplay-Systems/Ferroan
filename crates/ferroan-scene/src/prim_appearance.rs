@@ -1511,6 +1511,40 @@ mod tests {
     }
 
     #[test]
+    fn set_face_texture_id_nil_id_writes_nothing_over_a_held_face() {
+        // SetTexture (LSLSystemAPI.cs 7213-7251 at Pin10) resolves the name and
+        // returns at 7217 when the id is UUID.Zero — the name nothing holds —
+        // so the face keeps the id it already carried. The recording cannot see
+        // this guard: every section builds its part over `TextureEntry(
+        // UUID.Zero)` (docs/found/Q500.md's first entry), so the face the
+        // missing case writes starts empty, and writing nil and not writing
+        // both read back NULL_KEY. A removed nil guard writes the nil over the
+        // held id and fails these asserts.
+        let held = Uuid::from_u128(0xAAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA_AAAA);
+        let mut entry = painted(2, (1.0, 1.0, 1.0, 1.0));
+        set_face_texture_id(&mut entry, 6, 0, held);
+        assert_eq!(texture_id_at(&entry, 6, 0), held);
+        // llSetTexture by a name nothing holds: the nil write leaves face zero
+        // carrying its id.
+        set_face_texture_id(&mut entry, 6, 0, Uuid::nil());
+        assert_eq!(
+            texture_id_at(&entry, 6, 0),
+            held,
+            "the nil write cleared a held face"
+        );
+        // The ALL_SIDES arm stands behind the same early return: neither the
+        // created faces nor the default texture take the nil, and the
+        // ALL_SIDES read (face zero) still answers the held id.
+        set_face_texture_id(&mut entry, 6, ALL_SIDES, Uuid::nil());
+        assert_eq!(
+            texture_id_at(&entry, 6, 0),
+            held,
+            "the nil ALL_SIDES write cleared a held face"
+        );
+        assert_eq!(texture_id_at(&entry, 6, ALL_SIDES), held);
+    }
+
+    #[test]
     fn set_face_offset_and_rotation_all_sides_create_every_face() {
         // OffsetTexture (7474-7503) and RotateTexture (7506-7529) at Pin10 run
         // `CreateFace(i)` over every face below the count in their ALL_SIDES
