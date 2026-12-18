@@ -11656,7 +11656,9 @@ impl Scene {
         // 139–154: the attachment branch. The wearer is not modelled, so the
         // pin's `TryGetScenePresence(grp.AttachedAvatar)` — a zero uuid an
         // attachment with no wearer holds — fails here exactly as it fails
-        // there, and the method returns having written the two fields above.
+        // there, and the return at 142–143 precedes 145's private/public
+        // split: the method returns having written the two fields above, at
+        // any point. (docs/found/Q613.md F2)
         if target.attachment {
             return;
         }
@@ -72788,15 +72790,18 @@ mod tests {
         );
     }
 
-    /// 139–154's attachment branch and Ferroan's deviation from it: the wearer
-    /// is not modelled (Q610's F1, Q612's F9), so the pin's
-    /// `TryGetScenePresence(grp.AttachedAvatar)` — a zero uuid an attachment
-    /// with no wearer holds — fails here too, and a marked part returns
-    /// **without sending**: not to the wearer alone as a private point (31–38)
-    /// would, and not to the parcel-filtered broadcast of a public one either.
-    /// The two writes at 128–133 still happen — the pin's order puts them
-    /// before the branch — and the unmarked control proves the refusal is the
-    /// mark's, not the part's.
+    /// 139–154's attachment branch and the one precondition Ferroan lacks
+    /// from it: the wearer is not modelled (Q610's F1, Q612's F9), so the
+    /// pin's `TryGetScenePresence(grp.AttachedAvatar)` — a zero uuid an
+    /// attachment with no wearer holds — fails here too at 142–143, and that
+    /// return precedes 145's private/public split: a marked part
+    /// **sends nothing** — not to the wearer alone as the private branch
+    /// (145–150) would, and not to the parcel-filtered broadcast as the
+    /// public path (152–160) would. The pin answers a public point with no
+    /// wearer the same way, so the refusal is the faithful answer, not a
+    /// suppression (docs/found/Q613.md F2). The two writes at 128–133 still
+    /// happen — the pin's order puts them before the branch — and the
+    /// unmarked control proves the refusal is the mark's, not the part's.
     #[test]
     fn a_marked_attachment_sends_nothing_but_still_writes_the_two_fields() {
         let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000eu64, true, 0.0);
