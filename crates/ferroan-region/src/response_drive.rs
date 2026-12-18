@@ -619,10 +619,22 @@ mod tests {
         /// The `GETITEM` answers by item id; an id the map lacks answers
         /// `RESULT False`, the connector's null (536-561).
         items: Arc<Mutex<HashMap<Uuid, String>>>,
+        /// The status `GETITEM` carries: `200` on the served and the refused
+        /// roads, and `500` in the test that drives the transport failure the
+        /// connector catches and folds into the missing item — the copy read's
+        /// `Err` arm, whose log line and fall to the folder branch the test
+        /// pins from outside.
+        item_status: Arc<Mutex<u16>>,
         /// The `GETFOLDER` answers by folder id; an id the map lacks answers
         /// `RESULT False`, the null the connector folds a refusal into
         /// (630-650).
         folders: Arc<Mutex<HashMap<Uuid, String>>>,
+        /// The status `GETFOLDER` carries: `200` on the served and the refused
+        /// roads, and `500` in the tests that drive the transport failure the
+        /// connector catches and folds into the missing folder — the task
+        /// accept's destination read and the folder branch's copy read, whose
+        /// `Err` arms log the fold and answer the null road's silence.
+        folder_status: Arc<Mutex<u16>>,
         /// The `GETFOLDERCONTENT` answers by folder id; an id the map lacks
         /// answers the empty collection.
         contents: Arc<Mutex<HashMap<Uuid, String>>>,
@@ -647,7 +659,9 @@ mod tests {
                 trash: Arc::new(Mutex::new(None)),
                 trash_status: Arc::new(Mutex::new(200)),
                 items: Arc::new(Mutex::new(HashMap::new())),
+                item_status: Arc::new(Mutex::new(200)),
                 folders: Arc::new(Mutex::new(HashMap::new())),
+                folder_status: Arc::new(Mutex::new(200)),
                 contents: Arc::new(Mutex::new(HashMap::new())),
                 refused: Arc::new(Mutex::new(Vec::new())),
                 content_status: Arc::new(Mutex::new(200)),
@@ -931,6 +945,8 @@ mod tests {
                     // false, so an unparseable answer takes the null road too.
                     let mut status = axum::http::StatusCode::OK;
                     let reply = if body.contains("METHOD=GETITEM") {
+                        status = axum::http::StatusCode::from_u16(*lock(&mock.item_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
                         let id = form_uuid(&body, "ID");
                         lock(&mock.items)
                             .get(&id)
@@ -955,6 +971,8 @@ mod tests {
                                 .unwrap_or_else(empty_content)
                         }
                     } else if body.contains("METHOD=GETFOLDER&") {
+                        status = axum::http::StatusCode::from_u16(*lock(&mock.folder_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
                         let folder = form_uuid(&body, "ID");
                         lock(&mock.folders)
                             .get(&folder)
@@ -1365,13 +1383,19 @@ mod tests {
     }
 
     /// A walk the service refuses stops the job: `Stopped`, no packet, and the
-    /// move the service already took stays (the pin's throw at 2738).
+    /// move the service already took stays (the pin's throw at 2738). The
+    /// refusal road's own log line is part of what the job answers from
+    /// outside: the content read's two failure roads make the same calls up
+    /// to the read, so the capture pins the refusal's line present and the
+    /// outage's line absent — the way the outage test below pins its own from
+    /// both sides, and the way the trash read's two roads are told apart.
     #[tokio::test]
     async fn a_refused_walk_collection_stops_the_job() {
         let mock = MockResponse::new();
         *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
         lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
         lock(&mock.refused).push(COPY_FOLDER);
+        let (lines, _capture) = capture();
         let (_base, client) = mock_service(mock.clone()).await;
         let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
         assert!(
@@ -1381,6 +1405,15 @@ mod tests {
         assert!(
             matches!(outcome, ResponseOutcome::Stopped),
             "a refused collection stops the job: {outcome:?}"
+        );
+        let out = captured(&lines);
+        assert!(
+            out.contains("the inventory service refused the content"),
+            "the refusal road's own line: {out}"
+        );
+        assert!(
+            !out.contains("the inventory service failed for the content"),
+            "the outage road's line would mean the fold: {out}"
         );
     }
 
@@ -1446,6 +1479,102 @@ mod tests {
         assert!(
             !out.contains("refused the content"),
             "the refusal road's line would mean the fold: {out}"
+        );
+    }
+
+    /// The folder branch's copy read (377/331) fails the same way the pin's
+    /// caught failure does: the connector's `GetFolder` catches and answers
+    /// null (630-650), so an outage reads as the missing folder and the
+    /// branch answers the empty move before any move or walk — no MOVEFOLDER,
+    /// no GETFOLDERCONTENT — and the read the client does not catch is logged
+    /// on its own line first. A 500 on `GETFOLDER` drives the `Err` arm
+    /// beside the served `RESULT False`
+    /// `the_recorded_decline_of_a_copy_that_is_neither_item_nor_folder_moves_nothing`
+    /// drives, and the capture pins the line's wording.
+    #[tokio::test]
+    async fn an_out_during_the_folder_read_moves_nothing_on_the_logged_road() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        // The copy is in neither map, so the item read answers `RESULT False`
+        // and the branch takes the folder read — which the 500 turns into
+        // the transport failure first.
+        *lock(&mock.folder_status) = 500;
+        let (lines, _capture) = capture();
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            [
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER"
+            ],
+            "the outage stops the branch before the move and the walk"
+        );
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("the outage reads as the missing folder: {outcome:?}");
+        };
+        assert!(create_update.is_none() && bulk.is_empty());
+        let out = captured(&lines);
+        assert!(
+            out.contains("the folder read failed"),
+            "the folder read's failed road logs on its own line: {out}"
+        );
+        assert!(
+            out.contains("the pin's connector answers null"),
+            "the line names the pin's fold: {out}"
+        );
+    }
+
+    /// The copy read (362/315) carries the same fold: the connector's
+    /// `GetItem` catches and answers null (536-561), so an outage reads as
+    /// the missing item and the arm falls to the folder branch, as the pin
+    /// does — the walk answers the served folder and the bulk packet still
+    /// goes out — and the read the client does not catch is logged on its
+    /// own line first. A 500 on `GETITEM` drives the `Err` arm beside the
+    /// served `RESULT False`; an implementation that alerted or stopped on
+    /// the failed item read, or skipped the folder branch, fails here.
+    #[tokio::test]
+    async fn an_out_during_the_item_read_falls_to_the_folder_branch_on_the_logged_road() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
+        *lock(&mock.item_status) = 500;
+        let (lines, _capture) = capture();
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            [
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=MOVEFOLDER",
+                "METHOD=GETFOLDERCONTENT"
+            ],
+            "the failed item read falls to the folder branch, which moves and walks"
+        );
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("the folder branch answers the walk: {outcome:?}");
+        };
+        assert!(create_update.is_none());
+        assert!(!bulk.is_empty(), "the walk still answers");
+        let out = captured(&lines);
+        assert!(
+            out.contains("the item read failed"),
+            "the item read's failed road logs on its own line: {out}"
+        );
+        assert!(
+            out.contains("the pin's connector answers null"),
+            "the line names the pin's fold: {out}"
         );
     }
 
@@ -1688,6 +1817,52 @@ mod tests {
             "a zero session stops before the copy read"
         );
         assert!(matches!(outcome, ResponseOutcome::Moved { .. }));
+    }
+
+    /// The task accept's destination read (306-309) fails the same way the
+    /// pin's caught failure does: the connector's `GetFolder` catches and
+    /// answers null (630-650), so an outage reads as the missing folder and
+    /// the arm answers the empty move silently — no copy read, no move — and
+    /// the read the client does not catch is logged on its own line first.
+    /// The destination and the copy are both served in the mock, so a fold
+    /// that let the outage through to the move — or an alert, or a stop —
+    /// fails here, beside the served `RESULT False` the missing-destination
+    /// test drives.
+    #[tokio::test]
+    async fn an_out_during_the_destination_read_moves_nothing_on_the_logged_road() {
+        let mock = MockResponse::new();
+        lock(&mock.folders).insert(DEST, getfolder_reply(DEST, Uuid::nil(), 6));
+        lock(&mock.items).insert(COPY_ITEM, item_reply(COPY_ITEM, OBJECT_FOLDER));
+        *lock(&mock.folder_status) = 500;
+        let (lines, _capture) = capture();
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = task_accept(
+            &job(DIALOG_TASK_INVENTORY_ACCEPTED, COPY_ITEM, Some(DEST)),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.methods(),
+            ["METHOD=GETFOLDER"],
+            "the outage stops before the copy read, as the missing folder does"
+        );
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("the outage reads as the missing folder: {outcome:?}");
+        };
+        assert!(create_update.is_none() && bulk.is_empty());
+        let out = captured(&lines);
+        assert!(
+            out.contains("the destination-folder read failed"),
+            "the destination read's failed road logs on its own line: {out}"
+        );
+        assert!(
+            out.contains("the pin's connector answers null"),
+            "the line names the pin's fold: {out}"
+        );
     }
 
     /// Q665: the fixture's own plain decline through the worker. The mock is
