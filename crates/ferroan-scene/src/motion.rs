@@ -851,6 +851,14 @@ impl Body {
         self.motion.speed_modifier = value;
     }
 
+    /// The presence's `m_speedModifier` read (1147–1151), which the
+    /// move-to-target door forms its speed product from
+    /// (`ScenePresence.cs` 3296, `AgentControlNormalVel * m_speedModifier`;
+    /// Q635's `SetBotSpeed` is the bot module's writer).
+    pub(crate) fn speed_modifier(&self) -> f32 {
+        self.motion.speed_modifier
+    }
+
     /// `sp.Velocity = Vector3.Zero` and a new physics actor at rest. The fly
     /// and sit flags, the angular velocity and a pending delayed stop stay:
     /// neither `TeleportAgentWithinRegion` nor `MakeRootAgent` clears them.

@@ -414,6 +414,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
        cargo xtask viewer-cache verify
+       cargo xtask xfer-upload generate
+       cargo xtask xfer-upload verify
        cargo xtask script-engine generate
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
@@ -919,6 +921,18 @@ fn main() -> ExitCode {
             "viewer-cache",
             "ViewerCacheOracle.csproj",
             &repo_root().join("fixtures/viewer-cache"),
+            "verify",
+        ),
+        ["xfer-upload", "generate"] => fixture_oracle::run(
+            "xfer-upload",
+            "XferUploadOracle.csproj",
+            &repo_root().join("fixtures/xfer-upload"),
+            "generate",
+        ),
+        ["xfer-upload", "verify"] => fixture_oracle::run(
+            "xfer-upload",
+            "XferUploadOracle.csproj",
+            &repo_root().join("fixtures/xfer-upload"),
             "verify",
         ),
         ["script-engine", "generate"] => fixture_oracle::run(
