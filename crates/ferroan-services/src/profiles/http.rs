@@ -103,7 +103,8 @@ pub struct ProfilesHttp {
     service: Option<Arc<ProfilesService>>,
     /// A handle for the account pool, taken when the open moved it into the
     /// service, so a test that removed the folder can close it first
-    /// (docs/TESTING.md). `None` when the section named no account service.
+    /// (docs/TESTING.md). `None` when the section named no account service or
+    /// one this build degrades, as `open_accounts` documents.
     accounts_closer: Option<PoolCloser>,
 }
 
@@ -242,9 +243,22 @@ fn wire_response(reply: WireReply) -> Response {
 /// [`ACCOUNT_SETTINGS_ERROR`](super::service::ACCOUNT_SETTINGS_ERROR); a name
 /// for another plugin is loaded by the pin and refused by the same type check,
 /// so it lands here in the same place the null does. Only the pin's
-/// `UserAccountService` opens, over the `[UserAccountService]` section its own
-/// constructor reads — the SQLite store this crate's account service opens, as
-/// `AccountHttp::open` does while MySQL and PostgreSQL wait for P1.A1 (#59).
+/// `UserAccountService` opens as a store, over the `[UserAccountService]`
+/// section `UserAccountServiceBase`'s constructor reads. Every configuration
+/// shape that leaves the pin without a service degrades here to the same
+/// `(None, None)` and the same refusal: a missing provider or connection
+/// string throws in that constructor, `LoadPlugin` catches the throw and
+/// answers null (ServerUtils.cs 257-270), and the null meets the type check
+/// exactly as a missing name does, so the connector opens and only the two
+/// preference methods differ. The divergence that remains is the provider
+/// itself: the pin's `UserAccountService` loads the MySQL, PostgreSQL and Null
+/// data plugins as readily as the SQLite one — the type check tests the
+/// service class, not the provider — so those configurations open working
+/// lookups there, while this crate's account store is SQLite alone until
+/// P1.A1 (#59) and those configurations degrade to the pin's own unavailable
+/// answer here (docs/found/Q34e.md records the divergence). A store that is
+/// configured and named but fails to open stays an error: that is
+/// infrastructure, not a configuration shape.
 async fn open_accounts(
     config: &Config,
 ) -> Result<(Option<AccountService>, Option<PoolCloser>), ProfilesError> {
@@ -254,22 +268,20 @@ async fn open_accounts(
     if module != "UserAccountService" && !module.ends_with(":UserAccountService") {
         return Ok((None, None));
     }
-    let provider = nonempty(config, "UserAccountService", "StorageProvider")
+    // A provider or a connection string the pin cannot read leaves it a null
+    // service behind the same settings-error refusal; only the SQLite store
+    // this build opens reaches the pool below.
+    let sqlite = nonempty(config, "UserAccountService", "StorageProvider")
         .or_else(|| nonempty(config, "DatabaseService", "StorageProvider"))
-        .ok_or(ProfilesError::Config(
-            "No UserAccountService StorageProvider configured",
-        ))?;
-    if !provider.contains("SQLite") {
-        return Err(ProfilesError::Message(
-            "this account service only opens a SQLite store; MySQL and PostgreSQL wait for P1.A1 (#59)"
-                .to_string(),
-        ));
+        .is_some_and(|provider| provider.contains("SQLite"));
+    if !sqlite {
+        return Ok((None, None));
     }
-    let connection = nonempty(config, "UserAccountService", "ConnectionString")
+    let Some(connection) = nonempty(config, "UserAccountService", "ConnectionString")
         .or_else(|| nonempty(config, "DatabaseService", "ConnectionString"))
-        .ok_or(ProfilesError::Config(
-            "No UserAccountService ConnectionString configured",
-        ))?;
+    else {
+        return Ok((None, None));
+    };
     let realm = nonempty(config, "UserAccountService", "Realm").unwrap_or("UserAccounts");
     let pool = Pool::open(Backend::Sqlite, connection, &["UserAccount"]).await?;
     let accounts_closer = pool.closer();

@@ -78,7 +78,7 @@ measured only where it differs cannot show an agreement.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
 ```
 
-`scalars` writes one JSON object with seven arrays and needs no database, no
+`scalars` writes one JSON object with eight arrays and needs no database, no
 server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
 deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
 is its stdout byte for byte.
@@ -151,6 +151,20 @@ so every "with BOM" row went out unmarked, the pin read them as UTF-8 full of
 NUL bytes and refused all six, and the record appeared to say the pin ignores
 UTF-16 and UTF-32. Each row now carries `body_hex` and the test asserts a mark
 is present, which is what makes a row a decoder row.
+
+`cast_errors` gives the eight arms of the `(OSDMap)json["params"]` cast the ten
+`ContainsKey` handlers make: six bodies a request can carry — each read through
+the pin's own `OSDParser.DeserializeJson`, exactly as a handler sees it — plus
+the `OSDUUID` form built in code (`OSD.FromUUID`), which no body can carry, and
+the empty map the cast accepts. Each row carries `params_literal`, the member's
+JSON text itself, so an end-to-end test puts the same value in a whole request
+envelope, and the `{ok, error, message}` of the throw — `InvalidCastException`
+and the pinned package's own text — which `cast_params` in
+`crates/ferroan-services/src/profiles/handlers.rs` answers verbatim and
+`handler_error` wraps in the server's `[BASE HTTP SERVER]:` form
+(BaseHttpServer.cs 1471-1477). The arm loop in `handlers.rs` compares every
+arm's text with its row, and the test in `profiles_service.rs` drives the six
+bodies through `classified_delete` and compares each whole reply.
 
 `json_id`'s `id_json` is the reply's opening for that `id`, serialized by the
 pin's own writer from `OSD.FromString(AsString)`. It is recorded separately

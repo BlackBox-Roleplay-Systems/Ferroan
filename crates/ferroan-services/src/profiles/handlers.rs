@@ -317,7 +317,11 @@ impl JsonRpcProfileHandlers {
                 response.error_message = Some(result);
                 false
             }
-            Err(error) => handler_error(response, "classified_info_request", &error.to_string()),
+            // The pin's catch formats the method name off the request
+            // (BaseHttpServer.cs 1471-1477), so the text carries the name the
+            // client called — the connector's registration, not this function's
+            // name.
+            Err(error) => handler_error(response, "classifieds_info_query", &error.to_string()),
         }
     }
 
@@ -782,10 +786,13 @@ fn params_map(request: &Osd) -> Option<&Osd> {
 /// `params` that is not a map throws the `InvalidCastException` the handler's
 /// C# counterpart lets reach `BaseHttpServer`'s catch, and the message below
 /// is the pinned OpenMetaverse 1.2.9's own for each variant a JSON body can
-/// carry, measured on .NET 10 (docs/found/Q34e.md). A JSON `null` reads as the
-/// base `OSD` the message names; the `Osd::Uuid` arm is the one variant no
-/// request body can carry — the wire reader never produces it — measured
-/// beside the others so the match answers every variant with the pin's text.
+/// carry: `fixtures/profiles/scalars.json`'s `cast_errors` array records all
+/// eight, the oracle's `scalars` mode reading each body through the pin's own
+/// reader and building the UUID form in code (docs/found/Q34e.md records the
+/// probe's original run). A JSON `null` reads as the base `OSD` the message
+/// names; the `Osd::Uuid` arm is the one variant no request body can carry —
+/// the wire reader never produces it — measured beside the others so the match
+/// answers every variant with the pin's text.
 fn cast_params(value: &Osd) -> Result<&Osd, &'static str> {
     match value {
         Osd::Map(_) => Ok(value),
@@ -830,4 +837,68 @@ fn cast_params(value: &Osd) -> Result<&Osd, &'static str> {
 /// probe re-measures the two the handlers can reach).
 fn strict_uuid(params: &Osd, key: &str) -> Result<Uuid, &'static str> {
     dotnet_new_uuid(&params.get(key).as_string()).map_err(|_| "Invalid UUID")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every arm of `cast_params` against the `cast_errors` array
+    /// `fixtures/profiles/scalars.json` records: the seven throws verbatim —
+    /// six bodies the oracle read through the pin's own reader and the UUID
+    /// form it built in code — and the map the cast accepts. A reworded arm
+    /// goes red here, and in the end-to-end test in `tests/profiles_service.rs`
+    /// that drives one body through a `ContainsKey` handler and compares the
+    /// whole reply the server's catch would format.
+    #[test]
+    fn every_cast_arm_answers_the_recorded_text() {
+        let scalars: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../fixtures/profiles/scalars.json"))
+                .expect("scalars.json parses");
+        let rows = scalars["cast_errors"]
+            .as_array()
+            .expect("cast_errors is an array");
+        assert_eq!(rows.len(), 8, "the record carries every arm of the match");
+        let mut checked = 0;
+        for row in rows {
+            let label = row["label"].as_str().expect("label");
+            let value = match label {
+                "array" => Osd::Array(vec![Osd::Integer(1), Osd::Integer(2)]),
+                "string" => Osd::String("text".to_string()),
+                "integer" => Osd::Integer(7),
+                "real" => Osd::Real(7.5),
+                "boolean" => Osd::Boolean(true),
+                // The JSON `null`: the pin's reader boxes it as the base `OSD`.
+                "null" => Osd::Undef,
+                "uuid" => Osd::Uuid(Uuid::nil()),
+                "map" => Osd::map(),
+                other => panic!("the record carries an arm the match has no: {other}"),
+            };
+            if label == "map" {
+                assert_eq!(
+                    row["ok"].as_bool(),
+                    Some(true),
+                    "the record's map row is the accepted cast"
+                );
+                assert!(cast_params(&value).is_ok(), "the map the cast accepts");
+            } else {
+                assert_eq!(row["ok"].as_bool(), Some(false), "{label}");
+                assert_eq!(
+                    row["error"].as_str(),
+                    Some("InvalidCastException"),
+                    "{label}"
+                );
+                match cast_params(&value) {
+                    Ok(_) => panic!("{label}: the recorded throw came back accepted"),
+                    Err(message) => assert_eq!(
+                        message,
+                        row["message"].as_str().expect("message"),
+                        "{label}"
+                    ),
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 8, "every recorded row was checked");
+    }
 }

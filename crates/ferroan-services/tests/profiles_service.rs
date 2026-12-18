@@ -23,8 +23,11 @@
 //!
 //! The tests below the replay cover the paths the capture does not: the trust
 //! gate from a caller outside the trust list (every captured call comes from
-//! the loopback), the section checks the connector's constructor makes before
-//! anything loads, and the route's own body bound.
+//! the loopback) across all eighteen registered names, the section checks the
+//! connector's constructor makes before anything loads, the cast texts the
+//! `cast_errors` array of `fixtures/profiles/scalars.json` records for a
+//! `params` that is not a map, the account provider this build degrades to the
+//! pin's settings-error answer, and the route's own body bound.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -80,6 +83,14 @@ fn connection(database: &Path) -> String {
 }
 
 fn config(profiles_db: &Path, accounts_db: &Path) -> Config {
+    config_with_accounts(profiles_db, accounts_db, "OpenSim.Data.SQLite.dll")
+}
+
+/// The oracle's section with the account provider named: SQLite is the one the
+/// capture ran and the one this build opens; a provider it does not name is
+/// the degradation `open_accounts` documents, and the connection string beside
+/// it is then never read.
+fn config_with_accounts(profiles_db: &Path, accounts_db: &Path, account_provider: &str) -> Config {
     let mut config = Config::default();
     // The section the oracle's `ServiceCases.Run` builds: enabled, the plugin
     // name, the SQLite provider and connection, and the account service the
@@ -105,11 +116,7 @@ fn config(profiles_db: &Path, accounts_db: &Path) -> Config {
         "UserAccountService",
         "OpenSim.Services.UserAccountService.dll:UserAccountService",
     );
-    config.set(
-        "UserAccountService",
-        "StorageProvider",
-        "OpenSim.Data.SQLite.dll",
-    );
+    config.set("UserAccountService", "StorageProvider", account_provider);
     config.set(
         "UserAccountService",
         "ConnectionString",
@@ -117,6 +124,20 @@ fn config(profiles_db: &Path, accounts_db: &Path) -> Config {
     );
     config.set("UserAccountService", "Realm", "UserAccounts");
     config
+}
+
+/// The scalar record `fixtures/profiles/scalars.json` holds: the oracle's
+/// `scalars` mode output. Unlike the capture it carries no pin or backend
+/// field to check — every value in it is a literal in `ScalarCases.cs`, read
+/// off the pinned OpenMetaverse package, so the run is deterministic by
+/// construction.
+fn scalars() -> Value {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/profiles/scalars.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} unreadable: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("{} does not parse: {error}", path.display()))
 }
 
 /// The reply bytes as the fixture records them: lowercase hex.
@@ -347,13 +368,16 @@ async fn a_disabled_section_registers_nothing() {
 /// `AuthorizeJsonRpc` (ControlPlaneAccess.cs 119-131) over a caller outside
 /// the trust list. The capture's four shard steps witness the refusal for the
 /// marker; its callers are all the loopback, so the address arm is witnessed
-/// here: the eleven handlers that authorize answer the `-32601` the shard
-/// steps record, and one of the seven that do not — `UserProfilesHandlers`
-/// registers it without the call — reaches the store and answers the empty
-/// array the capture's "avatarpicksrequest other" step records. The loopback
-/// control between them is what tells the two wrong implementations apart:
-/// one that authorizes nothing fails the first half, one that authorizes
-/// every handler fails the second.
+/// here — in detail for one name on each side, and then across all eighteen
+/// registered names. The eleven handlers that authorize answer the `-32601`
+/// the shard steps record from the untrusted caller and reach their own
+/// handler from the loopback; the seven that do not — `UserProfilesHandlers`
+/// registers them without the call — answer both peers alike, and
+/// `avatarpicksrequest` answers the empty array the capture's "avatarpicks-
+/// request other" step records. The loopback control is what tells the two
+/// wrong implementations apart: one that authorizes nothing fails the eleven's
+/// exact-bytes check, one that authorizes every handler fails the seven's
+/// byte-equality check.
 #[tokio::test]
 async fn an_untrusted_caller_is_refused_from_the_eleven_and_reaches_the_seven() {
     let (dir, http) = fresh("ferroan-profiles-untrusted").await;
@@ -396,7 +420,197 @@ async fn an_untrusted_caller_is_refused_from_the_eleven_and_reaches_the_seven() 
         r#"{"id":"1","jsonrpc":"2.0","result":[]}"#,
         "a handler that does not authorize reaches the store"
     );
+    // The boundary for all eighteen, not the two above: every name the
+    // connector registers, from both peers. An empty `params` map reaches each
+    // handler's own params check, so what the loop tells apart is only the
+    // gate in front of it — the eleven answer the gate's refusal from outside
+    // and their handler's answer from the loopback, and the seven answer
+    // their handler from both.
+    let authorizing = [
+        "classified_update",
+        "classified_delete",
+        "picks_update",
+        "picks_delete",
+        "avatarnotesrequest",
+        "avatar_notes_update",
+        "avatar_properties_update",
+        "avatar_interests_update",
+        "user_preferences_request",
+        "user_preferences_update",
+        "user_data_update",
+    ];
+    let reaching = [
+        "avatarclassifiedsrequest",
+        "classifieds_info_query",
+        "avatarpicksrequest",
+        "pickinforequest",
+        "avatar_properties_request",
+        "image_assets_request",
+        "user_data_request",
+    ];
+    for name in authorizing {
+        let request = format!(r#"{{"jsonrpc":"2.0","id":"1","method":"{name}","params":{{}}}}"#);
+        let (status, _content_type, body) = call(&app, untrusted, &request).await;
+        assert_eq!(status, 200, "{name}");
+        assert_eq!(
+            std::str::from_utf8(&body).expect("text"),
+            r#"{"id":"1","jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}"#,
+            "{name} from outside the trust list"
+        );
+        let (status, _content_type, body) = call(&app, loopback, &request).await;
+        assert_eq!(status, 200, "{name}");
+        let reply: Value = serde_json::from_slice(&body).expect("the reply is JSON");
+        assert_ne!(
+            reply["error"]["code"].as_i64(),
+            Some(-32601),
+            "{name} from the loopback must reach its handler: {reply}"
+        );
+    }
+    for name in reaching {
+        let request = format!(r#"{{"jsonrpc":"2.0","id":"1","method":"{name}","params":{{}}}}"#);
+        let (status, _content_type, from_outside) = call(&app, untrusted, &request).await;
+        assert_eq!(status, 200, "{name}");
+        let reply: Value = serde_json::from_slice(&from_outside).expect("the reply is JSON");
+        assert_ne!(
+            reply["error"]["code"].as_i64(),
+            Some(-32601),
+            "{name} does not authorize, so no gate can refuse it: {reply}"
+        );
+        let (status, _content_type, from_loopback) = call(&app, loopback, &request).await;
+        assert_eq!(status, 200, "{name}");
+        assert_eq!(
+            from_outside, from_loopback,
+            "{name} answers both peers alike: no trust gate stands in front"
+        );
+    }
     accounts_closer.close().await;
+    closer.close().await;
+    dir.assert_removed();
+}
+
+/// The cast form end-to-end: a `params` that is present but not a map reaches
+/// the ten `ContainsKey` handlers' hard cast, and the reply is the `-32604`
+/// the server's catch formats (BaseHttpServer.cs 1471-1477) with the pin's own
+/// `InvalidCastException` text — the `cast_errors` array
+/// `fixtures/profiles/scalars.json` records, each body driven through
+/// `classified_delete` whole. The UUID form and the accepted map are not
+/// bodies; the arm loop in `handlers.rs` drives those two. The TryGetValue
+/// form beside it answers the ParseError the capture's step 18 records, so the
+/// two params-check forms are witnessed side by side.
+#[tokio::test]
+async fn a_non_map_params_answers_the_cast_text_the_record_carries() {
+    let (dir, http) = fresh("ferroan-profiles-cast").await;
+    let closer = http.closer().expect("the profiles pool");
+    let accounts_closer = http.accounts_closer().expect("the account pool");
+    let app = http.into_router();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let scalars = scalars();
+    let rows = scalars["cast_errors"]
+        .as_array()
+        .expect("cast_errors is an array");
+    let mut driven = 0;
+    for row in rows {
+        let label = row["label"].as_str().expect("label");
+        // The rows without a literal are the UUID form and the accepted map.
+        let Some(literal) = row["params_literal"].as_str() else {
+            continue;
+        };
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":"1","method":"classified_delete","params":{literal}}}"#
+        );
+        let (status, _content_type, body) = call(&app, peer, &request).await;
+        assert_eq!(status, 200, "{label}");
+        let expected = format!(
+            r#"{{"id":"1","jsonrpc":"2.0","error":{{"code":-32604,"message":"[BASE HTTP SERVER]: Json-Rpc Handler Error method classified_delete - {}"}}}}"#,
+            row["message"].as_str().expect("message")
+        );
+        assert_eq!(
+            std::str::from_utf8(&body).expect("text"),
+            expected,
+            "{label}"
+        );
+        driven += 1;
+    }
+    assert_eq!(driven, 6, "every body the record carries was driven");
+    // The TryGetValue form: the capture's own step, replayed through the same
+    // router, replies byte for byte as recorded.
+    let fixture = capture();
+    let step = fixture["steps"]
+        .as_array()
+        .expect("steps is an array")
+        .iter()
+        .find(|step| step["label"].as_str() == Some("picks_update params array"))
+        .expect("the capture carries the step");
+    let (status, _content_type, body) =
+        call(&app, peer, step["body"].as_str().expect("body")).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        hex(&body),
+        step["reply"].as_str().expect("reply"),
+        "the TryGetValue form answers the ParseError the capture records"
+    );
+    accounts_closer.close().await;
+    closer.close().await;
+    dir.assert_removed();
+}
+
+/// A provider this build does not open degrades the way the pin's null account
+/// service degrades (UserProfilesService.cs 162-189): the connector opens, the
+/// methods that never touch the account service answer as they always do, and
+/// the preference methods answer the settings-error string the pin's type
+/// check answers — false with no result, which the handler answers `-32604`.
+/// The pin opens working MySQL and PostgreSQL stores here; P1.A1 (#59) owns
+/// them and docs/found/Q34e.md records the divergence.
+#[tokio::test]
+async fn a_mysql_account_provider_degrades_to_the_settings_error() {
+    let dir = ferroan_testkit::TempDir::new("ferroan-profiles-mysql");
+    let profiles_db = dir.path().join("UserProfiles.db");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/UserProfiles.db"),
+        &profiles_db,
+    )
+    .unwrap();
+    // The account file is never created: the provider is not SQLite, so the
+    // open stops before it reads a connection string.
+    let config = config_with_accounts(
+        &profiles_db,
+        &dir.path().join("UserAccount.db"),
+        "OpenSim.Data.MySQL.dll:MySqlUserAccountData",
+    );
+    let http = ProfilesHttp::open(&config)
+        .await
+        .expect("the connector opens");
+    assert!(
+        http.accounts_closer().is_none(),
+        "no account pool is opened"
+    );
+    let closer = http.closer().expect("the profiles pool");
+    let app = http.into_router();
+    let peer = SocketAddr::from(([127, 0, 0, 1], 8080));
+    let (status, _content_type, body) = call(
+        &app,
+        peer,
+        r#"{"jsonrpc":"2.0","id":"1","method":"avatarpicksrequest","params":{"creatorId":"22222222-2222-4222-8222-222222222222"}}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        std::str::from_utf8(&body).expect("text"),
+        r#"{"id":"1","jsonrpc":"2.0","result":[]}"#,
+        "a method that never touches the account service still answers"
+    );
+    let (status, _content_type, body) = call(
+        &app,
+        peer,
+        r#"{"jsonrpc":"2.0","id":"1","method":"user_preferences_update","params":{}}"#,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        std::str::from_utf8(&body).expect("text"),
+        r#"{"id":"1","jsonrpc":"2.0","error":{"code":-32604,"message":"UserAccountService settings error in UserProfileService!"}}"#,
+        "the preference method answers the pin's settings-error string"
+    );
     closer.close().await;
     dir.assert_removed();
 }

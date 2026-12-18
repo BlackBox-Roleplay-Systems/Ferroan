@@ -118,8 +118,9 @@ long" step carries, and the capture answers it 500 with no body.
 `scalars.json` is `ProfilesOracle.dll scalars` at the same revision: the two
 texts a Real goes out as, the answer to a UUID text, what the pin's own JSON
 reader makes of an `id`, what `OSD.AsString` answers for each OSD type a body can
-carry, and what its reader and writer make of the request bodies a body can
-arrive in. Every value is a
+carry, what its reader and writer make of the request bodies a body can
+arrive in, and what the ten `ContainsKey` handlers' `(OSDMap)` cast throws for
+each variant. Every value is a
 literal in `ScalarCases.cs`, so the file is that mode's stdout byte for byte and
 carries no clock, no database and no server. `reals` is
 
@@ -247,6 +248,21 @@ body holds that character as two units and the pin rejoins them. The first run o
 this array measured nothing and said the opposite, because `Encoding.GetBytes`
 does not write the preamble and every "with BOM" row went out unmarked.
 
+`cast_errors` is the `(OSDMap)json["params"]` cast the ten `ContainsKey`
+handlers make, once per arm of `cast_params` in `handlers.rs`:
+
+| field | meaning |
+| --- | --- |
+| `label` | the variant, as it is named in `ScalarCases.cs`: one of the six bodies a request can carry, the `uuid` form the mode builds in code, or the `map` the cast accepts |
+| `params_literal` | the member's own JSON text, on the six body rows, which is what the end-to-end test puts in a whole request envelope |
+| `ok` / `count` | where the cast accepted, the map's member count |
+| `error` / `message` | where it threw: `InvalidCastException` and the pinned package's own text, which the handler's catch wraps in the server's `[BASE HTTP SERVER]:` form |
+
+The seven throws are what no capture step carries: every captured `params` that
+reaches one of the ten is either absent or a map, so the cast texts rest on this
+array alone, and both tests that read it — the arm loop in `handlers.rs` and
+the end-to-end test in `profiles_service.rs` — go red on a reworded arm.
+
 `as_string` and `json` are **not** the same text for the same value. Over the
 thirty-two values the record shows the exponent letter's case (`1e-05` against
 `1E-05`) and what an infinity is (U+221E against `Infinity`) as their only two
@@ -268,6 +284,9 @@ compares the two with the wall-clock stamps normalised — the six stamped steps
 `include_str!`, so a missing file fails the build rather than skipping the
 check. `scalars.json`'s `uuid_text` array is read by `convert.rs`'s tests as
 well, so both UUID readers are proved against the record and not only against
-the literals beside their assertions; every array in `members.json` and
+the literals beside their assertions; `cast_errors` is read twice — by the arm
+loop in `handlers.rs` through `include_str!` and by the cast test in
+`profiles_service.rs` through the file, which checks the whole replies the
+texts land in; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.

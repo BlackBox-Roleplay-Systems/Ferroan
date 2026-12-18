@@ -287,8 +287,9 @@ async fn the_envelope_cases_match_the_capture() {
     ))
     .expect("service.json parses");
     let steps = fixture["steps"].as_array().expect("steps is an array");
-    // The registry is empty until P1.11e registers the eighteen names, so every
-    // method the capture reaches a handler with is out of scope here; the steps
+    // The registry here is empty, as the wire layer's own is: the eighteen names
+    // are registered by P1.11e's connector, and `profiles_service.rs` replays
+    // every method the capture reaches one with. Out of scope here; the steps
     // below are the ones the envelope alone answers.
     let registry = JsonRpcRegistry::new();
     let mut checked = 0;

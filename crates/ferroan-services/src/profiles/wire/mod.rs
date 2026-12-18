@@ -40,7 +40,7 @@
 //!
 //! This is the machinery P1.11e's eighteen handlers run on; the handlers
 //! ([`crate::profiles::handlers`]), the `ControlPlaneAccess` authorization
-//! ([`crate::profiles::service`]) and the full 61-step service replay
+//! eleven of them run first, and the full 61-step service replay
 //! (`crates/ferroan-services/tests/profiles_service.rs`) are that row. What is
 //! here is proved against the capture in
 //! [`fixtures/profiles/service.json`](../../../../../fixtures/profiles/service.json)
