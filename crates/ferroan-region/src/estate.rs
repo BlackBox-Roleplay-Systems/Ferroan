@@ -149,8 +149,8 @@ pub const ESTATE_BODY_BYTES: usize = 16 * 1024;
 /// The parse's field cap for this surface. `ServerUtils.ParseQueryString`
 /// bounds nothing; the port's default 4,096 (`http.fields`) would not sit
 /// above the largest field count the body bound admits — 90 one-character
-/// names with 4,007 two-character ones carry 4,097 distinct fields in 16,297
-/// bytes, inside 16,384 — and a field-count refusal the pin cannot produce
+/// names with 4,007 two-character ones carry 4,097 distinct fields in 12,201
+/// bytes as =-less terms, inside 16,384 — and a field-count refusal the pin cannot produce
 /// would answer where the pin parses. The cap sits above every field count a
 /// bounded body can hold: the parser counts distinct stored keys, a repeated
 /// name raises nothing, and a term with no `=` stores the empty value rather
