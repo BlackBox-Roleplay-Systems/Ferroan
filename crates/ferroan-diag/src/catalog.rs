@@ -301,8 +301,30 @@ pub const BOT_APPEARANCE_BYTES: &str = "region.bot-appearance-bytes";
 /// their length. 255 is the class the pin writes these strings in, and the same
 /// number `region.npc-name-bytes` and `region.bot-outfit-name-bytes` use.
 /// Charged before either name is bound into the insert, under the route
-/// `bot.set-persistent`.
+/// `bot.set-persistent`. Q633 charges the same bound again on the two reads
+/// that fetch the columns back — `load_persistent_bots` and `ListActiveBots`
+/// (`RunCleanup`'s orphan sweep reads no name) — each SELECT fetching the cell
+/// through `substr(CAST(cell AS BLOB), 1, 256)` so an over-length name in a file
+/// seeded elsewhere never reaches a Rust `String`.
 pub const BOT_NAME_BYTES: &str = "region.bot-name-bytes";
+/// Bytes one other stored cell of `persistent_bots` may carry on a read (Q633).
+/// The pin reads no cap on any of them: the six uuid cells are `UUID.Parse` of
+/// `reader.GetString` (`BotPersistenceManager.cs` 940-945 for the load,
+/// 1310-1311 and 1316 for the list), the three timestamps are `DateTime.Parse`
+/// (965-968), and `tags`/`custom_data` are `GetString` behind an `IsDBNull` test
+/// (953-954) — and the table declares none of them a length SQLite enforces
+/// (188-215). 64 KiB is far past the widest cell the pin's own writers produce
+/// (36 characters for a `UUID.ToString()`, the round-trip timestamp's 30, NULL
+/// for `custom_data` on every insert at 357, and a JSON array of tag strings for
+/// `tags` at 313-316) and is the same number `extra.bytes` puts on a stored
+/// per-object payload. Each of the three reads fetches every such cell through
+/// `substr(CAST(cell AS BLOB), 1, 65537)`, so a wide cell in a file seeded
+/// elsewhere is never materialised, and charges it per cell under the route of
+/// the read that fetched it (`bot.load-persistent`, `bot.cleanup`,
+/// `bot.admin`). A refused uuid or timestamp cell refuses its row, a refused
+/// `tags`/`custom_data` cell degrades to the pin's own NULL, and a refused
+/// `expires_at` refuses its row rather than reading as no expiry.
+pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at

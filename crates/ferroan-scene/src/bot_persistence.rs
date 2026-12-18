@@ -49,6 +49,26 @@
 //! insert (357) and takes `tags` from `BotManager.GetBotTags` (313), and
 //! Ferroan's bot session holds no tags until Q638.
 //!
+//! The three reads bound every stored cell the file holds. The pin reads them
+//! with no cap — `UUID.Parse(reader.GetString(...))` for the six ids (940–945),
+//! `GetString` for the two names (946–947), `DateTime.Parse` for the three
+//! timestamps (965–968) and `GetString` behind an `IsDBNull` test for
+//! `tags`/`custom_data` (953–954) — and the table declares no length SQLite
+//! enforces on any of them (188–215), so a file seeded elsewhere with a wide
+//! cell would materialise it in full. Each read's SELECT therefore fetches every
+//! such cell through `substr(CAST(cell AS BLOB), 1, bound + 1)` — the cast
+//! because `substr` counts characters for a TEXT column — and charges the bytes
+//! the fetch carries: the two names against [`NAME_BYTES`] under
+//! `region.bot-name-bytes`, every other cell against [`CELL_BYTES`] under
+//! `region.bot-persistent-cell-bytes`. What a refusal does to its row follows
+//! the column's class: a name, a uuid or a timestamp refuses it, the shape the
+//! pin's own parse throws into its catch (975–979, 1324–1327); the two optional
+//! columns degrade to the pin's own NULL; and an over-length `expires_at`
+//! refuses the row rather than reading as no expiry, which would make it
+//! immortal to the cleanup's expiry test (792–797). The record of the two
+//! numbers, the per-column behaviour and the deferral it supersedes is
+//! `docs/decisions/D-Q633-persistence-read-column-bounds.md`.
+//!
 //! The scene-side half of `SetPersistent` is the caller's. The pin reads the
 //! bot's presence, the parcel under it and its rez rights before it reaches the
 //! capacity test (262–285); those are scene and land reads this crate reaches
@@ -127,8 +147,24 @@ pub const APPEARANCE_BYTES: u64 = 1024 * 1024;
 /// these strings in (`Util.StringToBytes256` truncates there, `Util.cs`
 /// 2880–2883), and the same number `region.npc-name-bytes` and
 /// `region.bot-outfit-name-bytes` use. Charged before either is bound or kept,
-/// under [`SET_ROUTE`].
+/// under [`SET_ROUTE`], and charged again on every read that fetches one
+/// (Q633), under the route of the read.
 pub const NAME_BYTES: u64 = 255;
+
+/// Bytes one other stored cell of `persistent_bots` may carry on a read (Q633):
+/// the six uuid cells, the three timestamps and `tags`/`custom_data`. The pin
+/// reads all of them with no cap — the six id columns are `UUID.Parse` of
+/// `reader.GetString` (940–945, 1310–1311, 1316), the three timestamps are
+/// `DateTime.Parse` (965–968), and `tags`/`custom_data` are `GetString` behind an
+/// `IsDBNull` test (953–954) — and none of the three declarations bounds a
+/// length SQLite enforces (188–215), so a file seeded elsewhere with a wide cell
+/// would materialise it in full. 64 KiB is far past the widest cell the pin's own
+/// writers produce — 36 characters for a `UUID.ToString()`, the round-trip
+/// timestamp's 30, and `NULL` for `custom_data` on every insert (357) with `tags`
+/// a JSON array of the bot's tag strings (313–316) — and is the same 64 KiB
+/// `extra.bytes` puts on a stored per-object payload. Charged per cell, under the
+/// route of the read that fetched it.
+pub const CELL_BYTES: u64 = 64 * 1024;
 
 /// The route the store reports a persistence refusal under.
 pub const SET_ROUTE: &str = "bot.set-persistent";
@@ -1087,23 +1123,42 @@ WHERE bot_id = ? AND active = 1",
     /// SELECT's `created_at ASC` order (1301), the ten columns the `list
     /// persistent bots` console command prints. A query or row that fails is
     /// logged and answers the empty list, as the pin's catch (1324–1327) does.
-    /// The read is bounded at `MaxPerRegion` by [`Self::bound_active_rows`].
+    /// The read is bounded at `MaxPerRegion` by [`Self::bound_active_rows`], and
+    /// every stored text cell of it is fetched through a bounded `substr` and
+    /// charged by [`Self::active_bot_from_row`], the module's read paragraph
+    /// naming the two ids and what a refusal does to the row.
     pub async fn list_active_bots(&self) -> Vec<ActiveBot> {
         let Some(pool) = self.pool.as_ref() else {
             return Vec::new();
         };
         let region = self.region_id.to_string();
+        // Every stored text cell of this read is fetched through
+        // `substr(CAST(cell AS BLOB), 1, bound + 1)` and charged by
+        // `active_bot_from_row`, so a file seeded elsewhere with a wide cell
+        // reports instead of materialising it. The cast is what makes the
+        // fetch byte-exact: `substr` counts characters for a TEXT column. The
+        // `ORDER BY` names the table's own column, because an unqualified
+        // `created_at` now matches the bounded fetch's alias and not the column
+        // the pin orders by (1301).
         let rows = async {
             sqlx::query(
-                "SELECT bot_id, owner_id, bot_first_name, bot_last_name,
-       position_x, position_y, position_z, parcel_id, created_at, expires_at
+                "SELECT substr(CAST(bot_id AS BLOB), 1, ?4) AS bot_id,
+       substr(CAST(owner_id AS BLOB), 1, ?4) AS owner_id,
+       substr(CAST(bot_first_name AS BLOB), 1, ?3) AS bot_first_name,
+       substr(CAST(bot_last_name AS BLOB), 1, ?3) AS bot_last_name,
+       position_x, position_y, position_z,
+       substr(CAST(parcel_id AS BLOB), 1, ?4) AS parcel_id,
+       substr(CAST(created_at AS BLOB), 1, ?4) AS created_at,
+       substr(CAST(expires_at AS BLOB), 1, ?4) AS expires_at
 FROM persistent_bots
-WHERE region_id = ? AND active = 1
-ORDER BY created_at ASC
-LIMIT ?",
+WHERE region_id = ?1 AND active = 1
+ORDER BY persistent_bots.created_at ASC
+LIMIT ?2",
             )
             .bind(&region)
             .bind(self.config.max_per_region.max(0).saturating_add(1))
+            .bind(fetch_length(NAME_BYTES))
+            .bind(fetch_length(CELL_BYTES))
             .fetch_all(pool)
             .await
         };
@@ -1117,7 +1172,7 @@ LIMIT ?",
         self.bound_active_rows(&mut rows, ADMIN_ROUTE);
         let mut result = Vec::with_capacity(rows.len());
         for row in &rows {
-            let parsed = self.active_bot_from_row(row);
+            let parsed = self.active_bot_from_row(row, ADMIN_ROUTE);
             match parsed {
                 Some(bot) => result.push(bot),
                 None => {
@@ -1133,26 +1188,28 @@ LIMIT ?",
         result
     }
 
-    fn active_bot_from_row(&self, row: &sqlx::sqlite::SqliteRow) -> Option<ActiveBot> {
+    /// One row of [`Self::list_active_bots`]' read. Every stored text cell is
+    /// bounded in SQL and charged here: a refused name, uuid or timestamp
+    /// refuses the row, which is the shape the pin's `UUID.Parse` and
+    /// `DateTime.Parse` (1310–1318) throw into its catch (1324–1327), and the
+    /// caller answers the list built so far.
+    fn active_bot_from_row(&self, row: &sqlx::sqlite::SqliteRow, route: &str) -> Option<ActiveBot> {
         use sqlx::Row;
         // The three position columns are REAL, which sqlx-sqlite decodes as f64;
         // the pin wrote f32 values (948–949), so the f64→f32 cast is exact.
         Some(ActiveBot {
-            bot_id: Uuid::parse_str(&row.try_get::<String, _>("bot_id").ok()?).ok()?,
-            owner_id: Uuid::parse_str(&row.try_get::<String, _>("owner_id").ok()?).ok()?,
-            first_name: row.try_get::<String, _>("bot_first_name").ok()?,
-            last_name: row.try_get::<String, _>("bot_last_name").ok()?,
+            bot_id: bounded_uuid(row, "bot_id", route)?,
+            owner_id: bounded_uuid(row, "owner_id", route)?,
+            first_name: bounded_name(row, "bot_first_name", route)?,
+            last_name: bounded_name(row, "bot_last_name", route)?,
             position: Vec3::new(
                 row.try_get::<f64, _>("position_x").ok()? as f32,
                 row.try_get::<f64, _>("position_y").ok()? as f32,
                 row.try_get::<f64, _>("position_z").ok()? as f32,
             ),
-            parcel_id: Uuid::parse_str(&row.try_get::<String, _>("parcel_id").ok()?).ok()?,
-            created_at: parse_stored_time(&row.try_get::<String, _>("created_at").ok()?)?,
-            expires_at: match row.try_get::<Option<String>, _>("expires_at").ok()? {
-                Some(text) => Some(parse_stored_time(&text)?),
-                None => None,
-            },
+            parcel_id: bounded_uuid(row, "parcel_id", route)?,
+            created_at: bounded_time(row, "created_at", route)?,
+            expires_at: bounded_expiry(row, route)?,
         })
     }
 
@@ -1275,7 +1332,10 @@ WHERE region_id = ? AND owner_id = ? AND active = 1",
     /// autocommit already wrote stay written. The orphan sweep's read is bounded at
     /// `MaxPerRegion` by [`Self::bound_active_rows`], which reports
     /// `region.bot-persistent-active-rows` when a file holds more active rows
-    /// than the cap.
+    /// than the cap, and its two cells are fetched through a bounded `substr`
+    /// and charged under `region.bot-persistent-cell-bytes`: a wide one leaves
+    /// the row alone, the answer the pin's `UUID.TryParse` (814) gives a creator
+    /// that does not parse.
     pub async fn run_cleanup(&self, world: &impl BotPersistenceWorld) -> CleanupReport {
         let Some(pool) = self.pool.as_ref() else {
             return CleanupReport::default();
@@ -1304,14 +1364,20 @@ WHERE region_id = ? AND active = 1 AND expires_at IS NOT NULL AND expires_at < ?
         }
         // 2. Collect the orphaned rows (800–823): active rows whose creator object
         // parses and is gone. Bounded at `MaxPerRegion` by `bound_active_rows`.
+        // The sweep's two cells are fetched through the same bounded `substr` as
+        // the other two reads', so a wide `bot_id` or `creator_object` in a file
+        // seeded elsewhere reports instead of materialising.
         let orphans = async {
             sqlx::query(
-                "SELECT bot_id, creator_object FROM persistent_bots
-WHERE region_id = ? AND active = 1
-LIMIT ?",
+                "SELECT substr(CAST(bot_id AS BLOB), 1, ?3) AS bot_id,
+       substr(CAST(creator_object AS BLOB), 1, ?3) AS creator_object
+FROM persistent_bots
+WHERE region_id = ?1 AND active = 1
+LIMIT ?2",
             )
             .bind(&region)
             .bind(self.config.max_per_region.max(0).saturating_add(1))
+            .bind(fetch_length(CELL_BYTES))
             .fetch_all(pool)
             .await
         };
@@ -1323,13 +1389,15 @@ LIMIT ?",
             }
         };
         self.bound_active_rows(&mut orphans, CLEANUP_ROUTE);
-        use sqlx::Row;
         let mut to_orphan = Vec::new();
         for row in &orphans {
-            let Ok(bot_id) = row.try_get::<String, _>("bot_id") else {
+            // A cell past the bound reports and leaves the row alone, the same
+            // answer the pin's `UUID.TryParse` (814) gives a creator that does
+            // not parse.
+            let Some(bot_id) = bounded_store_cell(row, "bot_id", CLEANUP_ROUTE) else {
                 continue;
             };
-            let Ok(creator) = row.try_get::<String, _>("creator_object") else {
+            let Some(creator) = bounded_store_cell(row, "creator_object", CLEANUP_ROUTE) else {
                 continue;
             };
             // 814: `UUID.TryParse` — an unparseable creator is never orphaned.
@@ -1530,7 +1598,12 @@ WHERE bot_id = ? AND active = 1",
     /// `charge_appearance` refuses what the fetch carries, so a file seeded
     /// elsewhere with an over-size blob never materialises it — the column
     /// reads as no appearance under the load's route, and with the row-count
-    /// bound the load's memory stays bounded.
+    /// bound the load's memory stays bounded. Every other stored text cell of
+    /// the row is bounded the same way and charged by
+    /// [`Self::persistent_bot_from_row`]: the two names under
+    /// `region.bot-name-bytes`, the six uuid cells, the three timestamps and the
+    /// two optional columns under `region.bot-persistent-cell-bytes`, the
+    /// module's read paragraph naming what each class's refusal does.
     pub async fn load_persistent_bots(&self, world: &impl BotPersistenceWorld) -> RespawnPlan {
         if !self.is_enabled() {
             return RespawnPlan::default();
@@ -1543,28 +1616,46 @@ WHERE bot_id = ? AND active = 1",
             return RespawnPlan::default();
         };
         let region = self.region_id.to_string();
-        // The appearance fetch is bounded in SQL: at most one byte past
-        // `APPEARANCE_BYTES`, so an over-size blob in a file seeded elsewhere is
-        // never materialised and the charge below measures a fetch that can
-        // carry at most one byte past the bound — the refuse-before-allocate
-        // shape D160 records for the glob and substitution bounds.
-        let appearance_fetch = i64::try_from(APPEARANCE_BYTES + 1).unwrap_or(i64::MAX);
+        // Every stored cell of this read is bounded in SQL, so nothing a file
+        // seeded elsewhere holds wider than its bound is ever materialised and
+        // the charges below measure fetches that carry at most one byte past
+        // their bound — the refuse-before-allocate shape D160 records for the
+        // glob and substitution bounds. The appearance fetch is at most one byte
+        // past `APPEARANCE_BYTES`; the two names at most one past `NAME_BYTES`;
+        // every other text cell at most one past `CELL_BYTES`, through a cast
+        // that makes `substr` count bytes rather than characters. The `ORDER BY`
+        // names the table's own column, because an unqualified `created_at` now
+        // matches the bounded fetch's alias and not the column the pin orders by
+        // (931).
+        let appearance_fetch = fetch_length(APPEARANCE_BYTES);
         let rows = async {
             sqlx::query(
-                "SELECT bot_id, owner_id, creator_script, creator_object, region_id, parcel_id,
-       bot_first_name, bot_last_name,
+                "SELECT substr(CAST(bot_id AS BLOB), 1, ?4) AS bot_id,
+       substr(CAST(owner_id AS BLOB), 1, ?4) AS owner_id,
+       substr(CAST(creator_script AS BLOB), 1, ?4) AS creator_script,
+       substr(CAST(creator_object AS BLOB), 1, ?4) AS creator_object,
+       substr(CAST(region_id AS BLOB), 1, ?4) AS region_id,
+       substr(CAST(parcel_id AS BLOB), 1, ?4) AS parcel_id,
+       substr(CAST(bot_first_name AS BLOB), 1, ?3) AS bot_first_name,
+       substr(CAST(bot_last_name AS BLOB), 1, ?3) AS bot_last_name,
        position_x, position_y, position_z,
        rotation_x, rotation_y, rotation_z, rotation_w,
-       substr(appearance_data, 1, ?) AS appearance_data, tags, custom_data,
-       created_at, updated_at, expires_at
+       substr(appearance_data, 1, ?5) AS appearance_data,
+       substr(CAST(tags AS BLOB), 1, ?4) AS tags,
+       substr(CAST(custom_data AS BLOB), 1, ?4) AS custom_data,
+       substr(CAST(created_at AS BLOB), 1, ?4) AS created_at,
+       substr(CAST(updated_at AS BLOB), 1, ?4) AS updated_at,
+       substr(CAST(expires_at AS BLOB), 1, ?4) AS expires_at
 FROM persistent_bots
-WHERE region_id = ? AND active = 1
-ORDER BY created_at ASC
-LIMIT ?",
+WHERE region_id = ?1 AND active = 1
+ORDER BY persistent_bots.created_at ASC
+LIMIT ?2",
             )
-            .bind(appearance_fetch)
             .bind(&region)
             .bind(self.config.max_per_region.max(0).saturating_add(1))
+            .bind(fetch_length(NAME_BYTES))
+            .bind(fetch_length(CELL_BYTES))
+            .bind(appearance_fetch)
             .fetch_all(pool)
             .await
         };
@@ -1621,6 +1712,12 @@ LIMIT ?",
         }
     }
 
+    /// One row of [`Self::load_persistent_bots`]' read. Every stored cell is
+    /// bounded in SQL and charged here: a refused name, uuid or timestamp
+    /// refuses the row and the caller answers the empty plan, the shape the
+    /// pin's `UUID.Parse` and `DateTime.Parse` (940–945, 965–968) throw into its
+    /// catch (975–979); the two optional columns degrade to the pin's own absent
+    /// shape instead, as the appearance column does.
     fn persistent_bot_from_row(
         &self,
         row: &sqlx::sqlite::SqliteRow,
@@ -1628,16 +1725,14 @@ LIMIT ?",
     ) -> Option<PersistentBotRecord> {
         use sqlx::Row;
         Some(PersistentBotRecord {
-            bot_id: Uuid::parse_str(&row.try_get::<String, _>("bot_id").ok()?).ok()?,
-            owner_id: Uuid::parse_str(&row.try_get::<String, _>("owner_id").ok()?).ok()?,
-            creator_script: Uuid::parse_str(&row.try_get::<String, _>("creator_script").ok()?)
-                .ok()?,
-            creator_object: Uuid::parse_str(&row.try_get::<String, _>("creator_object").ok()?)
-                .ok()?,
-            region_id: Uuid::parse_str(&row.try_get::<String, _>("region_id").ok()?).ok()?,
-            parcel_id: Uuid::parse_str(&row.try_get::<String, _>("parcel_id").ok()?).ok()?,
-            first_name: row.try_get::<String, _>("bot_first_name").ok()?,
-            last_name: row.try_get::<String, _>("bot_last_name").ok()?,
+            bot_id: bounded_uuid(row, "bot_id", route)?,
+            owner_id: bounded_uuid(row, "owner_id", route)?,
+            creator_script: bounded_uuid(row, "creator_script", route)?,
+            creator_object: bounded_uuid(row, "creator_object", route)?,
+            region_id: bounded_uuid(row, "region_id", route)?,
+            parcel_id: bounded_uuid(row, "parcel_id", route)?,
+            first_name: bounded_name(row, "bot_first_name", route)?,
+            last_name: bounded_name(row, "bot_last_name", route)?,
             position: Vec3::new(
                 row.try_get::<f64, _>("position_x").ok()? as f32,
                 row.try_get::<f64, _>("position_y").ok()? as f32,
@@ -1661,17 +1756,15 @@ LIMIT ?",
                 .ok()
                 .flatten()
                 .and_then(|bytes| charge_appearance(bytes, route)),
-            tags_json: row.try_get::<Option<String>, _>("tags").ok().flatten(),
-            custom_data_json: row
-                .try_get::<Option<String>, _>("custom_data")
-                .ok()
-                .flatten(),
-            created_at: parse_stored_time(&row.try_get::<String, _>("created_at").ok()?)?,
-            updated_at: parse_stored_time(&row.try_get::<String, _>("updated_at").ok()?)?,
-            expires_at: match row.try_get::<Option<String>, _>("expires_at").ok()? {
-                Some(text) => Some(parse_stored_time(&text)?),
-                None => None,
-            },
+            // Both columns are optional, so a cell past the bound degrades to
+            // the pin's own absent shape — SQL NULL (953–954), which is what
+            // every row Ferroan and the pin write holds today — and reports,
+            // instead of refusing a row whose respawn needs neither column.
+            tags_json: bounded_store_cell(row, "tags", route),
+            custom_data_json: bounded_store_cell(row, "custom_data", route),
+            created_at: bounded_time(row, "created_at", route)?,
+            updated_at: bounded_time(row, "updated_at", route)?,
+            expires_at: bounded_expiry(row, route)?,
         })
     }
 
@@ -1826,6 +1919,131 @@ fn charge_appearance(bytes: Vec<u8>, route: &str) -> Option<Vec<u8>> {
         None
     } else {
         Some(bytes)
+    }
+}
+
+/// The `substr` length one bounded cell is fetched at: the bound, plus the one
+/// byte past it that tells an over-length cell from one at it, so the charge
+/// measures a fetch that can carry at most one byte more than the bound.
+/// `i64::MAX` is unreachable for the two bounds this file fetches and would
+/// fetch the whole cell rather than bound it, so the conversion is total here.
+fn fetch_length(bound: u64) -> i64 {
+    i64::try_from(bound.saturating_add(1)).unwrap_or(i64::MAX)
+}
+
+/// Charge one stored text cell the read's SELECT fetched through
+/// `substr(CAST(cell AS BLOB), 1, bound + 1)` and answer its text, or `None`
+/// with a report under `limit` and `route` past `bound`.
+///
+/// The fetch casts to BLOB because `substr` counts characters for a TEXT column
+/// and would let a cell of multibyte text reach the driver at up to four times
+/// the bound in bytes; the cast makes it count bytes, the same reason
+/// `environment.rs`'s measured cell casts (`environment.rs` 556–557). The charge is
+/// then on bytes, and the cell that reaches it carries at most `bound + 1` of
+/// them.
+///
+/// `None` answers three cases, and the caller decides what each means for its
+/// row: a cell that is SQL NULL, a cell past `bound` — which reports, with the
+/// bytes the fetch carried as the observed value, a lower bound for the cell's
+/// own length the way the load's appearance column already does — and a cell
+/// that is not valid UTF-8, the shape the row's own decode failure has.
+fn charge_cell_bytes(
+    bytes: Vec<u8>,
+    bound: u64,
+    limit: &'static str,
+    route: &str,
+) -> Option<String> {
+    let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if total > bound {
+        ferroan_diag::refuse(limit, ferroan_diag::Kind::Hard, bound, total, route);
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// [`charge_cell_bytes`] over the cell a row's SELECT fetched, where SQL NULL
+/// and an absent answer are the same thing.
+fn charge_cell(
+    cell: Option<Vec<u8>>,
+    bound: u64,
+    limit: &'static str,
+    route: &str,
+) -> Option<String> {
+    charge_cell_bytes(cell?, bound, limit, route)
+}
+
+/// One stored text cell of a read's row, fetched through
+/// `substr(CAST(cell AS BLOB), 1, bound + 1)` and charged against `bound`.
+fn bounded_cell(
+    row: &sqlx::sqlite::SqliteRow,
+    column: &str,
+    bound: u64,
+    limit: &'static str,
+    route: &str,
+) -> Option<String> {
+    use sqlx::Row;
+    charge_cell(
+        row.try_get::<Option<Vec<u8>>, _>(column).ok().flatten(),
+        bound,
+        limit,
+        route,
+    )
+}
+
+/// A cell of `persistent_bots` that is neither one of the two names nor the
+/// appearance blob — the six uuid cells, the three timestamps and
+/// `tags`/`custom_data` — charged against [`CELL_BYTES`] under
+/// `region.bot-persistent-cell-bytes`.
+fn bounded_store_cell(row: &sqlx::sqlite::SqliteRow, column: &str, route: &str) -> Option<String> {
+    bounded_cell(
+        row,
+        column,
+        CELL_BYTES,
+        ferroan_diag::BOT_PERSISTENT_CELL_BYTES,
+        route,
+    )
+}
+
+/// One of the two names, charged against [`NAME_BYTES`] under
+/// `region.bot-name-bytes` — the bound the insert already charges, now charged
+/// again on every read that fetches it.
+fn bounded_name(row: &sqlx::sqlite::SqliteRow, column: &str, route: &str) -> Option<String> {
+    bounded_cell(row, column, NAME_BYTES, ferroan_diag::BOT_NAME_BYTES, route)
+}
+
+/// A uuid cell: [`bounded_store_cell`], then the `UUID.Parse` the pin makes of
+/// it (940–945, 1310–1311, 1316). A cell that parses to no uuid is the row's own
+/// decode failure and reports nothing, as it did before the bound.
+fn bounded_uuid(row: &sqlx::sqlite::SqliteRow, column: &str, route: &str) -> Option<Uuid> {
+    bounded_store_cell(row, column, route).and_then(|text| Uuid::parse_str(&text).ok())
+}
+
+/// A timestamp cell: [`bounded_store_cell`], then the `DateTime.Parse` the pin
+/// makes of it (965–968, 1317–1318).
+fn bounded_time(row: &sqlx::sqlite::SqliteRow, column: &str, route: &str) -> Option<DateTime<Utc>> {
+    bounded_store_cell(row, column, route).and_then(|text| parse_stored_time(&text))
+}
+
+/// `expires_at`, where SQL NULL and a cell past the bound must stay apart. NULL
+/// is the pin's "no expiry" (`IsDBNull`, 957 and 1318) and answers `Some(None)`;
+/// a wide cell refuses the row rather than reading as no expiry, which would
+/// make the row immortal to the cleanup's expiry test (792–797).
+fn bounded_expiry(row: &sqlx::sqlite::SqliteRow, route: &str) -> Option<Option<DateTime<Utc>>> {
+    use sqlx::Row;
+    match row
+        .try_get::<Option<Vec<u8>>, _>("expires_at")
+        .ok()
+        .flatten()
+    {
+        None => Some(None),
+        Some(bytes) => charge_cell_bytes(
+            bytes,
+            CELL_BYTES,
+            ferroan_diag::BOT_PERSISTENT_CELL_BYTES,
+            route,
+        )
+        .and_then(|text| parse_stored_time(&text))
+        .map(Some),
     }
 }
 
@@ -3536,6 +3754,262 @@ mod tests {
         let mut at = write(id(7), id(8), id(9));
         at.last_name = "x".repeat(NAME_BYTES as usize);
         assert_eq!(store.set_persistent(&at).await, BotPersistError::Ok);
+        store.close().await;
+        dir.assert_removed();
+
+        // The read side, which the pin does not bound at all: `LoadPersistentBots`
+        // reads the two columns into records (946–947) and `ListActiveBots` into
+        // console rows (1312–1313), both through `reader.GetString`, so a file
+        // seeded elsewhere with a wide name would materialise it into the respawn
+        // queue or the list. Both reads now fetch each name through
+        // `substr(CAST(name AS BLOB), 1, NAME_BYTES + 1)` and charge it, under
+        // the read's own route. A wide name refuses its row, which is the shape
+        // the pin's own decode failure has: the list answers the rows built
+        // before it and stops (1324–1327), the load answers the empty plan
+        // (975–979). This test stays the id's only delta reader, so the read
+        // phases join the insert's rather than standing beside it.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-name-read");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        // The wide name is on the newer row, so the older one reads first and the
+        // list's answer proves it stopped at the wide one rather than at the cap.
+        seed_active(&store, region(), id(7000), id(8000), id(9000), id(9500), 60).await;
+        seed_active(&store, region(), id(7001), id(8001), id(9000), id(9500), 50).await;
+        set_column(
+            &store,
+            id(7001),
+            "bot_first_name",
+            Some(&"x".repeat(NAME_BYTES as usize + 1)),
+        )
+        .await;
+        let world = TestWorld::default().with_part(id(9000));
+
+        let before = limit_hits(ferroan_diag::BOT_NAME_BYTES);
+        let listed = store.list_active_bots().await;
+        assert_eq!(
+            listed.len(),
+            1,
+            "the list carries the row before the wide name and stops at it"
+        );
+        assert_eq!(listed[0].bot_id, id(7000));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_NAME_BYTES),
+            before + 1,
+            "the list reports region.bot-name-bytes"
+        );
+
+        let before = limit_hits(ferroan_diag::BOT_NAME_BYTES);
+        let plan = store.load_persistent_bots(&world).await;
+        assert!(
+            plan.queue.is_empty(),
+            "the load answers the empty plan, as the pin's catch does"
+        );
+        assert_eq!(plan.deactivated, 0, "the refused row is never validated");
+        assert_eq!(plan.interval_ms, None, "an empty queue starts no timer");
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_NAME_BYTES),
+            before + 1,
+            "the load reports the same id under its own route"
+        );
+        store.close().await;
+        dir.assert_removed();
+
+        // At the bound both names read through on both reads and report nothing,
+        // so the test is `>` and not `>=` on the read side as on the write side.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-name-at");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        seed_active(&store, region(), id(7002), id(8002), id(9000), id(9500), 60).await;
+        let at_bound = "y".repeat(NAME_BYTES as usize);
+        set_column(&store, id(7002), "bot_last_name", Some(&at_bound)).await;
+        let before = limit_hits(ferroan_diag::BOT_NAME_BYTES);
+        let listed = store.list_active_bots().await;
+        assert_eq!(listed.len(), 1, "the row at the bound is listed");
+        assert_eq!(listed[0].last_name, at_bound, "the whole name reads back");
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(plan.queue.len(), 1, "the row at the bound queues");
+        assert_eq!(plan.queue[0].last_name, at_bound);
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_NAME_BYTES),
+            before,
+            "at the bound nothing is reported"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn an_over_length_cell_is_bounded_on_every_read_and_reported() {
+        // Ferroan's bound, not the pin's: the pin reads every cell of these three
+        // reads with nothing in front of it — `UUID.Parse(reader.GetString(...))`
+        // for the six ids (940–945, 1310–1311, 1316), `DateTime.Parse` for the three
+        // timestamps (965–968) and `GetString` behind an `IsDBNull` test for
+        // `tags`/`custom_data` (953–954) — and the table declares no length SQLite
+        // enforces on any of them (188–215), so a file seeded elsewhere with a wide
+        // cell materialises it in full and, on the load, into every record the
+        // respawn queue holds. Each read now fetches every such cell through
+        // `substr(CAST(cell AS BLOB), 1, CELL_BYTES + 1)` and charges it per cell
+        // under `region.bot-persistent-cell-bytes`, under the route of the read.
+        //
+        // The whole bound in one test because the refusals move a process-global
+        // counter, the way `an_appearance_past_the_bound_is_refused_and_reported`
+        // holds all of that id's phases: no other test in the binary passes an
+        // over-length cell through any of the three reads.
+        let world = TestWorld::default().with_part(id(9000));
+        let wide = "z".repeat(CELL_BYTES as usize + 1);
+
+        // The two optional columns degrade: a wide `tags` or `custom_data` reads
+        // as the pin's own absent shape, SQL NULL, and the row still loads and
+        // queues. A cell inside the bound reads through on the third row, so the
+        // two `is_none` assertions are not satisfied by a decode that answers
+        // nothing.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-cell-optional");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        seed_active(&store, region(), id(7000), id(8000), id(9000), id(9500), 60).await;
+        seed_active(&store, region(), id(7001), id(8001), id(9000), id(9500), 50).await;
+        seed_active(&store, region(), id(7002), id(8002), id(9000), id(9500), 40).await;
+        set_column(&store, id(7000), "tags", Some(&wide)).await;
+        set_column(&store, id(7001), "custom_data", Some(&wide)).await;
+        set_column(&store, id(7002), "tags", Some(r#"["patrol","guard"]"#)).await;
+        let before = limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES);
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(
+            plan.queue.len(),
+            3,
+            "neither optional column refuses its row, in the created_at ASC order"
+        );
+        assert_eq!(plan.queue[0].bot_id, id(7000));
+        assert!(
+            plan.queue[0].tags_json.is_none(),
+            "the wide tags read as the pin's NULL"
+        );
+        assert!(
+            plan.queue[1].custom_data_json.is_none(),
+            "the wide custom_data reads as the pin's NULL"
+        );
+        assert_eq!(
+            plan.queue[2].tags_json.as_deref(),
+            Some(r#"["patrol","guard"]"#),
+            "a cell inside the bound reads through"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+            before + 2,
+            "each wide optional column reports once"
+        );
+        store.close().await;
+        dir.assert_removed();
+
+        // The identity cells refuse their row: a wide `owner_id`, `created_at` or
+        // `expires_at` is that row's own decode failure, so the load answers the
+        // empty plan and deactivates nothing, the shape the pin's parse throws
+        // into its catch (975–979). A wide `expires_at` must not read as no
+        // expiry, which would make the row immortal to the cleanup's expiry test
+        // (792–797); the empty plan is what proves it refused instead. `bot_id`
+        // is not here because the sweep reads it too, and its two reads are driven
+        // below where each count is the read's alone.
+        for column in ["owner_id", "created_at", "expires_at", "updated_at"] {
+            let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-cell-identity");
+            let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+                .await
+                .expect("open");
+            seed_active(&store, region(), id(7003), id(8003), id(9000), id(9500), 60).await;
+            set_column(&store, id(7003), column, Some(&wide)).await;
+            let before = limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES);
+            let plan = store.load_persistent_bots(&world).await;
+            assert!(
+                plan.queue.is_empty(),
+                "a wide {column} refuses the row, so the load answers the empty plan"
+            );
+            assert_eq!(plan.deactivated, 0, "the refused row is never validated");
+            assert_eq!(
+                limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+                before + 1,
+                "the load reports the wide {column} once"
+            );
+            store.close().await;
+            dir.assert_removed();
+        }
+
+        // The sweep's two cells, read directly so each count is the sweep's alone:
+        // a wide cell leaves the row alone, the answer the pin's `UUID.TryParse`
+        // (814) gives a creator that does not parse, and reports under the
+        // cleanup's route.
+        for column in ["bot_id", "creator_object"] {
+            let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-cell-sweep");
+            let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+                .await
+                .expect("open");
+            seed_active(&store, region(), id(7004), id(8004), id(9000), id(9500), 60).await;
+            set_column(&store, id(7004), column, Some(&wide)).await;
+            let before = limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES);
+            let report = store.run_cleanup(&world).await;
+            assert_eq!(report.orphaned, 0, "a wide {column} orphans nothing");
+            assert_eq!(report.expired, 0, "and expires nothing");
+            let active: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots WHERE active = 1")
+                    .fetch_one(&pool(&store).await)
+                    .await
+                    .expect("the count");
+            assert_eq!(active, 1, "the row stays active for a later read");
+            assert_eq!(
+                limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+                before + 1,
+                "the sweep reports the wide {column} once"
+            );
+            store.close().await;
+            dir.assert_removed();
+        }
+
+        // The list read, whose answer is the rows built before the refusal: a wide
+        // `bot_id` or `owner_id` empties it and reports once under the admin
+        // route.
+        for column in ["bot_id", "owner_id"] {
+            let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-cell-list");
+            let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+                .await
+                .expect("open");
+            seed_active(&store, region(), id(7005), id(8005), id(9000), id(9500), 60).await;
+            set_column(&store, id(7005), column, Some(&wide)).await;
+            let before = limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES);
+            let listed = store.list_active_bots().await;
+            assert!(listed.is_empty(), "a wide {column} empties the list");
+            assert_eq!(
+                limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+                before + 1,
+                "the list reports the wide {column} once"
+            );
+            store.close().await;
+            dir.assert_removed();
+        }
+
+        // A cell at the bound reads through, so the test is `>` and not `>=` on
+        // the read side as on the write side: 64 KiB of `tags` loads and reports
+        // nothing.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-cell-at");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        seed_active(&store, region(), id(7006), id(8006), id(9000), id(9500), 60).await;
+        let at_bound = "b".repeat(CELL_BYTES as usize);
+        set_column(&store, id(7006), "tags", Some(&at_bound)).await;
+        let before = limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES);
+        let plan = store.load_persistent_bots(&world).await;
+        assert_eq!(plan.queue.len(), 1, "the row at the bound queues");
+        assert_eq!(
+            plan.queue[0].tags_json.as_deref(),
+            Some(at_bound.as_str()),
+            "the whole cell reads back"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+            before,
+            "at the bound nothing is reported"
+        );
         store.close().await;
         dir.assert_removed();
     }
