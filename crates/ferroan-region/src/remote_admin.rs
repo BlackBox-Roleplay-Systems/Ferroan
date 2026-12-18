@@ -820,15 +820,18 @@ impl RemoteAdmin {
     /// root whatever the `from` says.
     ///
     /// The message's null is the one face this body treats differently from
-    /// the other two: a `<nil/>` member and an absent key alike read the
-    /// `Hashtable` indexer's null, and the null reaches
-    /// `LLClientView.SendAgentAlertMessage` (3232–3244), whose
+    /// the other two: a `<nil/>` member, an absent key and an empty
+    /// `<string></string>` member alike read the null — the pinned
+    /// deserializer boxes an empty string element as null (its `_text` is
+    /// reset at every `<value>` start and assigned only when a text node set
+    /// it), so the wire has no empty-text message face at all — and the null
+    /// reaches `LLClientView.SendAgentAlertMessage` (3232–3244), whose
     /// `message.StartsWith` at 3237 dereferences it. The per-presence catch
     /// (SceneGraph.cs 1457–1464) swallows the null reference, so the walk
     /// delivers nothing to anybody and the reply keeps both flags. Ferroan
-    /// follows that outcome — a null message skips the walk — and carries an
-    /// empty string message, which the pin does not dereference and whose
-    /// "/" field both sides give it. [TB395](../../../docs/tranquillity-bugs/tb395-sendagentalertmessage-dereferences-a-null-message.md)
+    /// follows that outcome — a null message skips the walk — and
+    /// `messages.json`'s "the message is the empty text" case records the
+    /// face on both walks. [TB395](../../../docs/tranquillity-bugs/tb395-sendagentalertmessage-dereferences-a-null-message.md)
     /// records the dereference.
     async fn dialog(&self, members: &[(String, Value)]) -> Result<Vec<(String, Value)>, Throw> {
         // 466: the message, as the null-or-text face above decides.
@@ -1385,12 +1388,34 @@ impl Value {
 
     fn parse(element: &Element) -> Result<Self, String> {
         // A bare `<value>text</value>` is a string, as the spec and the
-        // deserializer both read it.
+        // deserializer both read it. The pinned deserializer's rule is
+        // narrower than "no child element, so a string", though: its `_text`
+        // is reset at every `<value>` start and set only by a text node, and
+        // `</value>` assigns it while `_value` is still null — so a value
+        // whose text is empty boxes as null, `<value></value>` and
+        // `<value><string></string></value>` alike, and the bodies read that
+        // null the way they read `<nil/>`. The fixtures record the face:
+        // `auth.json`'s "the password is empty" and `messages.json`'s
+        // empty-`message` cases all send `<string></string>`, and the pin
+        // answers the null path for each — the dialog's TB395 skip among
+        // them, which an empty text boxed as a string would deliver instead.
         let Some(kind) = element.elements().next() else {
-            return Ok(Self::String(element.text()));
+            let text = element.text();
+            return Ok(if text.is_empty() {
+                Self::Nil
+            } else {
+                Self::String(text)
+            });
         };
         Ok(match kind.name.as_str() {
-            "string" => Self::String(kind.text()),
+            "string" => {
+                let text = kind.text();
+                if text.is_empty() {
+                    Self::Nil
+                } else {
+                    Self::String(text)
+                }
+            }
             // Int32 is the pinned width: `http.json` records the member past
             // it answering 404, and the whitespace, `+` and leading-zero
             // spellings the pinned reader takes are the ones a trim plus this

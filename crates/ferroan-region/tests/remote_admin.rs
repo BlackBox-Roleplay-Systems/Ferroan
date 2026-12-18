@@ -1194,7 +1194,7 @@ async fn the_five_bodies_answer_the_recording() {
         deliveries(label, method, case, host);
         seen += 1;
     }
-    assert_eq!(seen, 44, "every recorded case ran");
+    assert_eq!(seen, 47, "every recorded case ran");
 }
 
 async fn seated_host(regions: &[&Value], identity: &Value) -> Host {
@@ -1336,7 +1336,8 @@ fn deliveries(label: &str, method: &str, case: &Value, host: &Host) {
 ///
 /// The recorded null is the pin's null message: `messages.json` records the
 /// body-to-client contract, and the pinned `TestClient` fires with the null
-/// the body handed it. What the feed sees is Ferroan's reading of it — the
+/// the body handed it — including for the empty-text cases, because the
+/// pinned deserializer boxes an empty `<string>` element as the same null. What the feed sees is Ferroan's reading of it — the
 /// alert and broadcast paths carry the null as the empty text, the pin's
 /// `StringToBytes256` reading the null as the empty span and answering the
 /// empty field — and the dialog walk, whose client-side dereference the

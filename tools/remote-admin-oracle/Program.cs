@@ -2048,6 +2048,19 @@ static class Program
             Host = Host(first),
             Body = MsgCall("admin_broadcast", Raw("message", "<i4>7</i4>")),
         };
+        yield return new MessageCall
+        {
+            Label = "the message is the empty text",
+            Method = "XmlRpcAlertMethod",
+            Host = Host(first),
+            // The empty string is text, not the indexer's null: 441 reads it
+            // and the walk at 447-453 runs with it. The pinned TestClient's
+            // `SendAlertMessage` (916-919) fires with the empty text it is
+            // handed, so the delivery the recording carries is the empty
+            // string — the face a fold of `""` into the null reading would
+            // lose, and the one the missing-key case above cannot show.
+            Body = MsgCall("admin_broadcast", Str("message", "")),
+        };
 
         // --- admin_dialog (458-481) ------------------------------------------
         yield return new MessageCall
@@ -2118,6 +2131,21 @@ static class Program
             // walk swallows the same dereference and the reply keeps both
             // flags.
             Body = MsgCall("admin_dialog", Str("from", Absent.ToString())),
+        };
+        yield return new MessageCall
+        {
+            Label = "the message is the empty text",
+            Method = "XmlRpcDialogMethod",
+            Host = Host(first),
+            // The empty string is text, not the null the production
+            // `LLClientView` dereferences at 3237: the walk runs, and the
+            // pinned TestClient's `SendAgentAlertMessage` (921-923) fires
+            // with the empty text it is handed, modal false. This is the
+            // boundary TB395's null reading sits beside — a fold of `""`
+            // into that reading would deliver nothing here and still pass
+            // every case above.
+            Body = MsgCall("admin_dialog",
+                Str("message", ""), Str("from", Absent.ToString())),
         };
 
         // --- admin_get_opensim_version (2365-2375) ----------------------------
@@ -2207,6 +2235,23 @@ static class Program
             // than reading the nil uuid; the catch writes the throw's text,
             // so the reply carries the error and no `accepted`.
             Body = MsgCall("admin_get_agent_count", Str("region_id", "not-a-uuid")),
+        };
+        yield return new MessageCall
+        {
+            Label = "the region id is an uppercase spelling",
+            Method = "XmlRpcGetAgentCount",
+            Host = Host(first),
+            // `(UUID)(string)` at 2482 is case-insensitive — the probe in
+            // `fixtures/xmlrpc/literals.json` carries the uppercase spelling
+            // through `new UUID` — so the text reaches the miss, and
+            // `String.Format` at 2483-2484 writes the *parsed* UUID's own
+            // `ToString`, which OpenMetaverse documents as "lowercase and
+            // with hyphens", not the caller's text. The case pins both
+            // halves: the spelling is accepted, and the miss text is the
+            // canonical form — the face an implementation that echoed the
+            // caller's string would answer differently.
+            Body = MsgCall("admin_get_agent_count",
+                Str("region_id", "00000691-0000-4000-8000-0000000000FF")),
         };
         yield return new MessageCall
         {
