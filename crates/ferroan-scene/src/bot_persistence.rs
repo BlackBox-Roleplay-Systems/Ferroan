@@ -1267,8 +1267,12 @@ WHERE region_id = ? AND owner_id = ? AND active = 1",
     /// parses and `world.creator_object_exists` answers false for is taken
     /// inactive with reason `orphaned` and dropped from the persistent set; a row
     /// whose creator does not parse is left alone, as the pin's `UUID.TryParse`
-    /// (814) leaves it. A failure is logged and answers the counts so far, as the
-    /// pin's catch (849–852) does. The orphan sweep's read is bounded at
+    /// (814) leaves it. A failure is logged once and stops the sweep where the
+    /// pin's single catch (849–852) stops it: the expiry and the orphan-read
+    /// failures answer the counts so far, and an orphan whose UPDATE (833) throws
+    /// breaks the loop — its removal from the set (836–840) sits after 833 and the
+    /// throw skips it, later orphans are not attempted, and the rows the pin's
+    /// autocommit already wrote stay written. The orphan sweep's read is bounded at
     /// `MaxPerRegion` by [`Self::bound_active_rows`], which reports
     /// `region.bot-persistent-active-rows` when a file holds more active rows
     /// than the cap.
@@ -1348,16 +1352,24 @@ WHERE bot_id = ? AND active = 1",
                 .await
             };
             match deactivated.await {
-                Ok(result) => report.orphaned += result.rows_affected() as usize,
-                Err(source) => {
-                    ferroan_diag::log_error(CLEANUP_ROUTE, &source);
+                Ok(result) => {
+                    report.orphaned += result.rows_affected() as usize;
+                    // 836–840: the removal sits after the UPDATE (833), so the
+                    // pin's throw skips it and the failed orphan stays in the
+                    // set; an UPDATE that succeeded and matched no row removes.
+                    if let Ok(bot_uuid) = Uuid::parse_str(bot_id) {
+                        self.set()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&bot_uuid);
+                    }
                 }
-            }
-            if let Ok(bot_uuid) = Uuid::parse_str(bot_id) {
-                self.set()
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .remove(&bot_uuid);
+                Err(source) => {
+                    // 833's throw unwinds the loop inside the single try (787):
+                    // the catch (849–852) logs once and the sweep stops here.
+                    ferroan_diag::log_error(CLEANUP_ROUTE, &source);
+                    break;
+                }
             }
         }
         report
@@ -1370,7 +1382,9 @@ WHERE bot_id = ? AND active = 1",
     /// `m_scene.GetScenePresence` (705, 743–752); a bot whose presence is gone is
     /// skipped (706). The dirty set is snapshotted and cleared before the writes
     /// (692–697), so a bot that was dirty but is skipped or refused stays cleared,
-    /// as the pin's does. A failure is logged, as the pin's catch (760–763) does.
+    /// as the pin's does. A row whose UPDATE throws aborts the save the way the
+    /// pin's single catch (760–763) does: the transaction rolls back — nothing is
+    /// saved — the method answers 0 and one error is logged.
     ///
     /// Answers how many rows it wrote, which the pin's void return does not; the
     /// frame loop and the tests read it, the pin's behaviour does not depend on it.
@@ -1457,7 +1471,19 @@ WHERE bot_id = ? AND active = 1",
             match outcome {
                 Ok(result) => written += result.rows_affected() as usize,
                 Err(source) => {
+                    // 753's throw unwinds the foreach inside the single try
+                    // (699), and the catch (760–763) logs once: the `using` at
+                    // 701 disposes the transaction uncommitted, so nothing is
+                    // saved. Roll it back here and answer 0 — the rows the
+                    // statements before the throw wrote are not persisted. A
+                    // rollback that itself fails logs under the same route; the
+                    // pin has no counterpart, the path being unreachable while
+                    // the connection lives.
                     ferroan_diag::log_error(POSITION_SAVE_ROUTE, &source);
+                    if let Err(rollback) = transaction.rollback().await {
+                        ferroan_diag::log_error(POSITION_SAVE_ROUTE, &rollback);
+                    }
+                    return 0;
                 }
             }
         }
@@ -5122,6 +5148,162 @@ VALUES
             appearance_of(&store, obot(1)).await.as_deref(),
             Some(&b"q633-first-new"[..]),
             "the second save did not keep the dirty bot's appearance"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// `SaveAllPositions` 699–763: the single catch wraps the whole transaction,
+    /// so a row whose `ExecuteNonQuery` (753) throws unwinds the foreach and the
+    /// `using` (701) disposes the transaction uncommitted — nothing is saved and
+    /// one error is logged. The trigger blocks the second bot's UPDATE only, and
+    /// the bot ids come off the set in an arbitrary order, so whichever row the
+    /// throw lands on, a save that kept iterating and committed would answer 1
+    /// and leave the other bot's pose in the file; the pin's shape answers 0 and
+    /// leaves both rows at their create.
+    #[tokio::test]
+    async fn the_position_save_rolls_back_the_whole_transaction_when_a_row_throws() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-save-rollback");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        for bot in 1..=2 {
+            assert_eq!(
+                store.set_persistent(&oracle_write(bot, 1, 1)).await,
+                BotPersistError::Ok
+            );
+        }
+        break_the_file(
+            &store,
+            &format!(
+                "CREATE TRIGGER q633_block_one_position BEFORE UPDATE ON persistent_bots \
+                 WHEN OLD.bot_id = '{}' BEGIN SELECT RAISE(ABORT, 'q633 blocked'); END",
+                obot(2)
+            ),
+        )
+        .await;
+        let world = TestWorld::default()
+            .with_pose(
+                obot(1),
+                PersistentBotPose {
+                    position: Vec3::new(111.5, 222.25, 33.75),
+                    rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                    appearance: Some(b"q633-rollback-new".to_vec()),
+                },
+            )
+            .with_pose(
+                obot(2),
+                PersistentBotPose {
+                    position: Vec3::new(44.5, 55.25, 66.5),
+                    rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+                    appearance: Some(b"q633-rollback-new2".to_vec()),
+                },
+            );
+        store.mark_appearance_dirty(obot(1));
+        let before = route_errors(POSITION_SAVE_ROUTE);
+        let written = store.save_all_positions(&world).await;
+        assert_eq!(written, 0, "the rolled-back save persists no row");
+        assert_eq!(
+            route_errors(POSITION_SAVE_ROUTE),
+            before + 1,
+            "the pin's single catch (760–763) leaves one readout"
+        );
+        // Neither row moved: the other bot's live write rolled back with the
+        // transaction, and the dirty bot's appearance stayed cleared (692–697
+        // runs before the try, as the pin's does), so the create's bytes remain.
+        assert_eq!(
+            position_of(&store, obot(1)).await,
+            (0.5, 0.0, 0.0),
+            "the first bot's row rolled back to its create"
+        );
+        assert_eq!(
+            position_of(&store, obot(2)).await,
+            (0.5, 0.0, 0.0),
+            "the second bot's row never wrote"
+        );
+        assert_eq!(
+            appearance_of(&store, obot(1)).await.as_deref(),
+            Some(&b"<osd/>"[..]),
+            "the dirty bot's appearance was not rewritten"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// `RunCleanup` 825–852: the per-orphan UPDATEs (833) run inside the single
+    /// try (787), so a throw unwinds the loop — the failed orphan's removal from
+    /// the set (836–840) is skipped, later orphans are never attempted, and the
+    /// catch (849–852) logs once. The rows the autocommit already wrote stay
+    /// written: the pin runs without a transaction. The trigger blocks the first
+    /// orphan in the sweep's scan order only, so the loop aborts before the
+    /// second is reached.
+    #[tokio::test]
+    async fn the_orphan_sweep_stops_at_the_row_that_throws() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-cleanup-abort");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        for bot in 1..=2 {
+            assert_eq!(
+                store.set_persistent(&oracle_write(bot, 1, 1)).await,
+                BotPersistError::Ok
+            );
+        }
+        // The sweep's SELECT (804–806) carries no ORDER BY, as the pin's does
+        // not; on a fresh file the scan answers the insertion order. The test
+        // pins that assumption with the sweep's own query instead of relying on
+        // it silently.
+        let scan: Vec<String> = sqlx::query_scalar(
+            "SELECT bot_id FROM persistent_bots WHERE region_id = ? AND active = 1 LIMIT 51",
+        )
+        .bind(region().to_string())
+        .fetch_all(&pool(&store).await)
+        .await
+        .expect("a scan");
+        assert_eq!(
+            scan,
+            vec![obot(1).to_string(), obot(2).to_string()],
+            "the sweep scans the insertion order on a fresh file"
+        );
+        break_the_file(
+            &store,
+            &format!(
+                "CREATE TRIGGER q633_block_one_orphan BEFORE UPDATE ON persistent_bots \
+                 WHEN OLD.bot_id = '{}' BEGIN SELECT RAISE(ABORT, 'q633 blocked'); END",
+                obot(1)
+            ),
+        )
+        .await;
+        // Neither creator object exists, so both rows are orphans; neither
+        // expires (the write's 600 s TTL is still ahead), so the expiry step
+        // matches nothing and the sweep is the only writer.
+        let world = TestWorld::default();
+        let before = route_errors(CLEANUP_ROUTE);
+        let report = store.run_cleanup(&world).await;
+        assert_eq!(report.orphaned, 0, "the sweep stopped at the first orphan");
+        assert_eq!(report.expired, 0, "no row expired");
+        assert_eq!(
+            route_errors(CLEANUP_ROUTE),
+            before + 1,
+            "the pin's single catch (849–852) leaves one readout"
+        );
+        assert_eq!(
+            active_flag(&store, obot(1)).await,
+            1,
+            "the throwing orphan was not deactivated"
+        );
+        assert_eq!(
+            active_flag(&store, obot(2)).await,
+            1,
+            "the later orphan was never attempted"
+        );
+        assert!(
+            store.is_persistent(obot(1)),
+            "836–840 sits after 833, which the throw skipped"
+        );
+        assert!(
+            store.is_persistent(obot(2)),
+            "the sweep stopped before the second orphan"
         );
         store.close().await;
         dir.assert_removed();
