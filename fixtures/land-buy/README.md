@@ -178,12 +178,18 @@ land-properties sequence the seed holds before the buy.
   the buy — the value a later snap send at sequence 0 would reuse (511-513) and
   the value a `-10000` send stores (516-518). Read through the field, not derived.
 - `objectSales`: the `BuyObject` calls `SellLandObjects` (LandObject.cs
-  1872-1901) made at 1898, each with the `client` the pin passed resolved to the
-  tag the rig installed it under, the `category` it passed (`UUID.Zero`), the
-  object's `localId`, the `saleType` byte and the `salePrice`. The recorded
-  `saleType` is 1, the byte the pin passes as `(byte)SaleType.Original`. The
-  region's `IBuySellModule` is a recorder that answers true, which the pin ignores
-  there; whether the call happens at all is the pin's own decision, and
+  1872-1901) made at 1898, each with the `step` the case's shared send log gave
+  it, the `client` the pin passed resolved to the tag the rig installed it under,
+  the `category` it passed (`UUID.Zero`), the object's `localId`, the `saleType`
+  byte and the `salePrice`. The recorded `saleType` is 1, the byte the pin passes
+  as `(byte)SaleType.Original`. The `step` is the same counter `sent` draws from,
+  so the two lists interleave as the pin ordered them instead of sitting in two
+  lists that cannot be put in order against each other: the transfer handler runs
+  `UpdateLandSold` at LandManagementModule.cs 1817 — holding the sale at
+  LandObject.cs 767-768 — before the overlay at 1818 and the walk at 1819, and in
+  the one case that sells the sale holds step 0 while the five sends hold 1-5.
+  The region's `IBuySellModule` is a recorder that answers true, which the pin
+  ignores there; whether the call happens at all is the pin's own decision, and
   `CanSellObject` (1897) is the real `DefaultPermissionsModule`'s.
 - `logErrors`: the errors the land channel's own loggers raised while the case
   ran. This is how `SellLandObjects`' two `LogError` texts (LandObject.cs 1883,
@@ -252,7 +258,9 @@ land-properties sequence the seed holds before the buy.
   records the walk. Two prims stand on the parcel there, one under the parcel's
   previous owner and one under a stranger, and `CanSellObject` (1897) admits only
   the first, so the record names the object that reached `BuyObject` and, by its
-  absence, the one that did not.
+  absence, the one that did not. That `BuyObject` also carries step 0 against the
+  case's five sends at 1-5, which is how the record says the sale ran inside 1817
+  and ahead of 1818 and 1819 rather than leaving the order to be read off the C#.
 - `p538-sell-group-owned`: the seeded parcel group-owned before the buy, so
   `before.isGroupOwned` is true. `sellObjects` reads the **old** data's
   `IsGroupOwned` (LandObject.cs 762-763), that term fails, `SellLandObjects` is

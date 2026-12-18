@@ -15510,9 +15510,15 @@ impl Scene {
         }
         // 767-768 first: `SellLandObjects` runs inside `UpdateLandSold`, which
         // 1817 calls before the wrapper's two sends, so the object move precedes
-        // both of them. The recording does not pin the interleaving — the
-        // oracle's `objectSales` entries carry no step index (docs/found/
-        // Q713.md) — so the order here is read off 1817-1819 and not compared.
+        // both of them. The recording pins that interleaving: the oracle stamps
+        // each `BuyObject` with the send-log step the two sends carry, so
+        // `p538-sell-buyer-present` records the sale at step 0 against its five
+        // sends at 1-5, and the sale test compares the recorded order. What is
+        // still not compared is this code's own order — the move reaches the
+        // viewer's terse queue through `offer_properties`/`offer_edit` while the
+        // two sends reach the hook a frame test installs, and the harness runs no
+        // circuit, so flipping the two halves here would leave every test green.
+        // docs/found/Q713.md records the gap and why it stays.
         if let Some(previous) = previous
             && crate::parcels::buy::sell_objects_with_land(&previous, &outcome.after_transfer)
         {
@@ -54336,6 +54342,10 @@ mod tests {
     /// rules out at the gate — reddens here rather than passing on the move
     /// alone.
     ///
+    /// The order the three run in is compared too, not read off the C#: the rig
+    /// stamps every call it records with one shared step index, so the sale's step
+    /// sits below every send's and 1817 ahead of 1818 and 1819 is witnessed.
+    ///
     /// `BuyObject`'s two offers (151, 154) are not asserted: they queue entity
     /// updates on the viewer's feed, which the circuit drains and this harness
     /// does not run, so `take_avatar_packets` cannot see them and an emptiness
@@ -54376,6 +54386,29 @@ mod tests {
         );
         assert_eq!(sale["saleType"], serde_json::json!(1), "SaleType.Original");
         assert_eq!(sale["salePrice"], serde_json::json!(0), "1898 passes 0");
+        // The interleaving 1817-1819 fixes, and two lists that cannot be put in
+        // order against each other never did: the sale runs inside
+        // `UpdateLandSold`, which the transfer handler calls before the overlay
+        // at 1818 and the walk at 1819, so the rig's shared step index puts it
+        // below every send. A move that ran last — the order this code was in
+        // before the sale moved ahead of the two sends — records a step above
+        // all of them and reddens here, which the two lists on their own cannot.
+        let sale_step = sale["step"].as_i64().expect("the recorded sale's step");
+        let send_steps: Vec<i64> = observed["sent"]
+            .as_array()
+            .expect("the recorded sends")
+            .iter()
+            .map(|entry| entry["step"].as_i64().expect("the send's step"))
+            .collect();
+        assert!(
+            !send_steps.is_empty(),
+            "a case that records no send cannot put the sale's step against anything"
+        );
+        assert!(
+            send_steps.iter().all(|step| *step > sale_step),
+            "1817 runs the sale before the overlay at 1818 and the walk at 1819, \
+             so its step is the lowest: sale {sale_step}, sends {send_steps:?}"
+        );
         // The rig records the client by viewer tag, so "1898 hands over the
         // new owner's presence" is read through the record: the viewer the sale
         // names is the one whose agent is the stored parcel's new owner.

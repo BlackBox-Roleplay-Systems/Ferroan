@@ -734,7 +734,11 @@ static class Program
                     scene.EventManager.TriggerParcelPrimCountUpdate();
                 if (c.Rig.BuySellModule)
                 {
-                    rig.BuySell = new BuySellRecorder { ResolveTag = rig.TagOf };
+                    rig.BuySell = new BuySellRecorder
+                    {
+                        ResolveTag = rig.TagOf,
+                        Log = rig.Sent,
+                    };
                     scene.RegisterModuleInterface<IBuySellModule>(rig.BuySell);
                     if (scene.RequestModuleInterface<IBuySellModule>() is not BuySellRecorder)
                         throw new InvalidOperationException("the recording BuySellModule did not register");
@@ -1208,11 +1212,23 @@ static class Program
         /// the tag the rig installed it under.</summary>
         public Func<IClientAPI, string> ResolveTag;
 
+        /// <summary>The case's shared send log, so a sale carries the step index
+        /// the two sends carry and one record can say which came first. The sale
+        /// runs inside <c>UpdateLandSold</c>, which LandManagementModule.cs 1817
+        /// calls before the overlay at 1818 and the walk at 1819, so in a case
+        /// that sells the sale holds the lowest step. Taking a step here shifts
+        /// the sends' own indices up by one, which is the point: <c>sent</c> and
+        /// <c>objectSales</c> then interleave as the pin ordered them instead of
+        /// sitting in two lists that cannot be put in order against each other.
+        /// </summary>
+        public SendLog Log;
+
         public bool BuyObject(IClientAPI remoteClient, UUID categoryID, uint localID,
             byte saleType, int salePrice)
         {
             Bought.Add(new
             {
+                step = Log.Take(),
                 client = ResolveTag(remoteClient),
                 category = categoryID.ToString(),
                 localId = localID,

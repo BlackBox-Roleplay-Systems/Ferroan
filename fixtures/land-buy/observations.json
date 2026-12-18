@@ -6658,7 +6658,7 @@
         ],
         "sent": [
           {
-            "step": 0,
+            "step": 1,
             "kind": "parcelOverlay",
             "to": "buyer",
             "sequenceId": 0,
@@ -6666,7 +6666,7 @@
             "digest": "091589d9eb23cf92"
           },
           {
-            "step": 1,
+            "step": 2,
             "kind": "parcelOverlay",
             "to": "buyer",
             "sequenceId": 1,
@@ -6674,7 +6674,7 @@
             "digest": "59463d9326ca3e34"
           },
           {
-            "step": 2,
+            "step": 3,
             "kind": "parcelOverlay",
             "to": "buyer",
             "sequenceId": 2,
@@ -6682,7 +6682,7 @@
             "digest": "59463d9326ca3e34"
           },
           {
-            "step": 3,
+            "step": 4,
             "kind": "parcelOverlay",
             "to": "buyer",
             "sequenceId": 3,
@@ -6690,7 +6690,7 @@
             "digest": "59463d9326ca3e34"
           },
           {
-            "step": 4,
+            "step": 5,
             "kind": "landProperties",
             "to": "buyer",
             "sequenceId": 0,
@@ -6706,6 +6706,7 @@
         "lastSequence": 0,
         "objectSales": [
           {
+            "step": 0,
             "client": "buyer",
             "category": "00000000-0000-0000-0000-000000000000",
             "localId": 720001,
