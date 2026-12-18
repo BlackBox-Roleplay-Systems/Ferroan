@@ -550,6 +550,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
        cargo xtask dwell generate|verify
+       cargo xtask parcel-divide generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
        cargo xtask parcel-media generate|verify
@@ -737,6 +738,12 @@ fn main() -> ExitCode {
         }
         ["dwell", "generate"] => access_oracle::run("dwell", "DwellOracle", true),
         ["dwell", "verify"] => access_oracle::run("dwell", "DwellOracle", false),
+        ["parcel-divide", "generate"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", true)
+        }
+        ["parcel-divide", "verify"] => {
+            access_oracle::run("parcel-divide", "ParcelDivideOracle", false)
+        }
         ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["parcel-props-cap", "generate"] => {
