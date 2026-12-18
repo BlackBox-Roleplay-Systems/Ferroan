@@ -798,11 +798,20 @@ fn read_queue(node: &Node, queue: &mut Vec<RestoredEvent>) -> Result<(), Documen
 /// `PreserveWhitespace` off): a text node of only those four characters is
 /// dropped, while a node of U+00A0, U+2028 or U+3000 survives as a `#text`
 /// child and reaches the attribute read the way a content text node does.
-/// Rust's `str::trim` answers the Unicode `White_Space` property, which
-/// counts U+00A0 and its siblings as whitespace, so the three Queue-case
-/// skips test this set and not `trim` — a document carrying either
-/// whitespace fails the whole document here the way the pin's null
-/// dereference fails it there.
+/// The 2026-12-18 re-measurement walks every code point of the Unicode
+/// `White_Space` property outside the four — U+0085, U+00A0, U+1680, U+2000
+/// through U+200A, U+2028, U+2029, U+202F, U+205F and U+3000 — and each
+/// survives as a `#text` child where each of the four drops, a node mixing
+/// one of them with a newline surviving too. Rust's `str::trim` answers that
+/// same `White_Space` property, which counts all of them as whitespace, so
+/// the five skips of a document's text children — this row's `<Queue>`,
+/// `<Params>` and `<Detected>` levels, and the `read_variables` and
+/// `read_list` arms below — test this set and not `trim`. A document
+/// carrying either whitespace fails the whole document here the way the
+/// pin's null dereference fails it there: `XMRInstCtor.cs` 890-893 and
+/// 1155-1163 hand every child to the attribute reads at 1166-1168 and
+/// 1188-1193, whose `GetNamedItem` answers null for a `#text` node, and the
+/// bare catch at 1087-1089 turns the throw into `Xstate fail decode`.
 fn is_xml_whitespace(text: &str) -> bool {
     text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
 }
@@ -1052,11 +1061,16 @@ fn read_variables(
 ) -> Result<(), DocumentError> {
     for piece in &variables.content {
         match piece {
-            // The whitespace-only text children are the oracle document's
-            // own newlines, which the pin's reader steps over; a text child
-            // with content reaches ReadXTypedValue's attribute read and the
-            // null dereference its catch turns into the fail decode.
-            Content::Text(text) if text.trim().is_empty() => {}
+            // The pin's `Variables` case hands every child to
+            // `ReadXTypedValue` (XMRInstCtor.cs 890-893), which reads the
+            // `name` attribute at 1166-1168: a `#text` child's is null, and
+            // its throw the bare catch's fail decode. The pin's DOM never
+            // carries the children that are only the XML whitespace
+            // production, so the skip is that four-character set and not
+            // `trim`'s Unicode one — a U+00A0 child survives the pin's load
+            // and fails the document here as it does there
+            // ([`is_xml_whitespace`], measured 2026-12-18).
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
             Content::Node(node) => {
                 let name = node
@@ -1423,15 +1437,18 @@ fn read_typed(node: &Node) -> Result<Read, DocumentError> {
 
 /// Read one `<Variable type="list">` the way `ReadXList` reads it
 /// (`XMRInstCtor.cs` 1155-1165): every child element is an item read
-/// through the same walk. A non-whitespace text child reaches the item's
-/// attribute read and the null dereference the catch turns into the fail
-/// decode.
+/// through the same walk, and the loop takes a text child as one item too —
+/// it reaches `ReadXTypedValue`'s `type` read (1193) and the null
+/// dereference the catch turns into the fail decode. The skip is the XML
+/// whitespace production the pin's loader drops, and not `trim`'s Unicode
+/// set: a U+00A0 child survives that load and fails the document here as it
+/// does there ([`is_xml_whitespace`]).
 fn read_list(node: &Node) -> Result<Vec<Read>, DocumentError> {
     let mut items = Vec::new();
     for child in &node.content {
         match child {
             Content::Node(item) => items.push(read_typed(item)?),
-            Content::Text(text) if text.trim().is_empty() => {}
+            Content::Text(text) if is_xml_whitespace(text) => {}
             Content::Text(_) => return Err(DocumentError::Decode(FAIL_DECODE.to_owned())),
         }
     }

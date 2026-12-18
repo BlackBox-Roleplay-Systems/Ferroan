@@ -47,6 +47,17 @@
 //! [`the_repeated_elements_accumulate`] plans the document that tells the
 //! appending read and the replacing one apart.
 //!
+//! One predicate decides every text-child skip `plan_document` makes, and two
+//! cases below pin it at the two arms this row did not write: the pin's
+//! `XmlDocument` drops only the XML whitespace production at load, so
+//! [`the_variables_text_child_the_loader_keeps_fails_the_document`] and
+//! [`the_list_text_child_the_loader_keeps_fails_the_document`] hold a U+00A0
+//! child of `<Variables>` and of a `type="list"` element each refusing the
+//! whole document the way the pin's null attribute read refuses it, beside the
+//! newline control that still plans.
+//! [`the_unprotected_reads_fail_the_whole_document`] holds the same three at
+//! the `<Queue>`, `<Params>` and `<Detected>` levels.
+//!
 //! The delivery of the queue — the run loop taking the events off, the
 //! `dequeued` and `queue` counts, and the `said` lines the recording's running
 //! section carries — is the engine row's half this plan stage hands over: the
@@ -669,6 +680,107 @@ fn the_unprotected_reads_fail_the_whole_document() {
     fail(
         STOPPED_DOC.replace("<Detected>", "<Detected>\u{a0}"),
         "the U+00A0 text child of Detected",
+    );
+}
+
+/// The `<Variables>` case hands every child to `ReadXTypedValue`, which reads
+/// the `name` attribute (`XMRInstCtor.cs` 890-893, 1166-1168), and the pin's
+/// loader drops only the XML whitespace production — measured 2026-12-18 at
+/// this host's .NET, where a U+00A0 node survives and each of #x20, #x9, #xD
+/// and #xA drops. The two cases are what the arm's predicate decides: the
+/// document's own newlines are the whitespace the load drops and the plan
+/// carries the queue, while a U+00A0 child is significant content whose null
+/// attribute read fails the whole document. A `trim` skip answers both alike —
+/// it drops the U+00A0 child and accepts the document the pin refuses — which
+/// is the divergence the first-pass review's check 7 named on this arm and on
+/// `read_list`'s, and the loader's measurement is
+/// [found](../../../docs/found/Q248.md).
+#[test]
+fn the_variables_text_child_the_loader_keeps_fails_the_document() {
+    let (globals, names) = tables();
+    let plan_with_variables = |variables: &str| {
+        let document = STOPPED_DOC.replace(
+            "<Variables/>",
+            &format!("<Variables>{variables}</Variables>"),
+        );
+        assert_ne!(
+            document, STOPPED_DOC,
+            "the substitution's target must be the document's own"
+        );
+        plan_document(document.as_bytes(), &globals, &names)
+    };
+
+    // The control: the newlines are the production the pin's load drops, the
+    // element carries no entry, and the fixture's queue still rides the plan.
+    let plan = plan_with_variables("\n  \n").expect("the dropped whitespace plans");
+    assert!(
+        plan.outcomes.is_empty(),
+        "the control's whitespace children are not entries: {:?}",
+        plan.outcomes
+    );
+    assert_eq!(
+        plan.queue.len(),
+        5,
+        "the control plans the fixture's five events"
+    );
+
+    // U+00A0 is not in that production: the pin's loader keeps the node, its
+    // `name` attribute read is the null dereference, and the bare catch fails
+    // the whole document.
+    let error = plan_with_variables("\u{a0}").expect_err("the kept text child fails the document");
+    assert!(
+        matches!(&error, DocumentError::Decode(text) if text == "Xstate fail decode"),
+        "the document failed as {error:?}, not the fail decode"
+    );
+}
+
+/// The same predicate on the list arm: `ReadXList` takes every child of a
+/// `type="list"` element as one item and `ReadXTypedValue` reads the item's
+/// `type` attribute (`XMRInstCtor.cs` 1155-1163, 1188-1193), so a text child
+/// the pin's loader keeps fails the document there as it does at the
+/// `<Variables>` level, and the newlines are still dropped with the entry read.
+#[test]
+fn the_list_text_child_the_loader_keeps_fails_the_document() {
+    let (globals, names) = tables();
+    let integer = "<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">1</Item>";
+    let string = "<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString\">two</Item>";
+    let plan_with_tail = |tail: &str| {
+        let variables = format!(
+            "<Variables><Variable name=\"gl\" type=\"list\">{integer}{string}{tail}</Variable></Variables>"
+        );
+        let document = STOPPED_DOC.replace("<Variables/>", &variables);
+        assert_ne!(
+            document, STOPPED_DOC,
+            "the substitution's target must be the document's own"
+        );
+        plan_document(document.as_bytes(), &globals, &names)
+    };
+
+    // The control: the list's own newlines are dropped, its two items read
+    // through the same walk, and the fixture's queue still rides the plan.
+    let plan = plan_with_tail("\n  \n").expect("the dropped whitespace plans");
+    let outcome_names: Vec<&str> = plan
+        .outcomes
+        .iter()
+        .map(|outcome| outcome.name.as_str())
+        .collect();
+    assert_eq!(
+        outcome_names,
+        vec!["gl"],
+        "the control reads the one list entry and nothing else"
+    );
+    assert_eq!(
+        plan.queue.len(),
+        5,
+        "the control plans the fixture's five events"
+    );
+
+    // U+00A0 is one item to this loop: its `type` attribute read is the null
+    // dereference, and the whole document fails.
+    let error = plan_with_tail("\u{a0}").expect_err("the kept text child fails the document");
+    assert!(
+        matches!(&error, DocumentError::Decode(text) if text == "Xstate fail decode"),
+        "the document failed as {error:?}, not the fail decode"
     );
 }
 
