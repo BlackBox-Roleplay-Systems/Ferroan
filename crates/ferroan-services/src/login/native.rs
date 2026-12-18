@@ -2396,9 +2396,9 @@ mod tests {
             let reply = if fails {
                 Err(launch::LaunchError::Transport)
             } else {
-                Ok(launch::LaunchReply {
-                    body: reply.clone(),
-                })
+                // The programmed reply answers through the seam's bound
+                // check, the way the production send's streaming read does.
+                launch::settle(reply.clone())
             };
             Box::pin(std::future::ready(reply))
         }

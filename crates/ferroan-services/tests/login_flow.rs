@@ -53,7 +53,8 @@ use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
     GodKillSender, GridUserInfoRow, LLLoginService, LaunchError, LaunchMethod, LaunchReply,
     LaunchSender, LoginFuture, LoginRequest, LoginStores, RegionRow, Session, TELEPORT_GODLIKE,
-    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill, god_kill_body, god_kill_fields, startup,
+    TELEPORT_VIA_HOME, TELEPORT_VIA_LOGIN, god_kill, god_kill_body, god_kill_fields, settle,
+    startup,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -825,9 +826,11 @@ impl LaunchSender for LaunchRecorder {
             LaunchMethod::QueryAccess => self.query_access,
             LaunchMethod::Post => self.create_agent,
         };
-        Box::pin(std::future::ready(Ok(LaunchReply {
-            body: format!(r#"{{"success": {success}, "reason": ""}}"#).into_bytes(),
-        })))
+        // The programmed reply answers through the seam's bound check, the
+        // way the production send's streaming read does.
+        Box::pin(std::future::ready(settle(
+            format!(r#"{{"success": {success}, "reason": ""}}"#).into_bytes(),
+        )))
     }
 }
 

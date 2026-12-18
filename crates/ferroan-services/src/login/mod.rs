@@ -143,7 +143,7 @@ pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_o
 pub use launch::{
     AgentCircuit, Attachment, CreateOutcome, LaunchAttempt, LaunchContext, LaunchError,
     LaunchMethod, LaunchQuery, LaunchReply, LaunchSender, QueryOutcome, ServiceUrls,
-    WireAppearance, make_agent, random_circuit_code, set_service_urls,
+    WireAppearance, make_agent, random_circuit_code, set_service_urls, settle,
 };
 pub use native::{
     AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Decision, Failure, GridUserInfoRow,

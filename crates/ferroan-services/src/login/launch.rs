@@ -2097,4 +2097,152 @@ mod tests {
         assert!(none.account.is_empty());
         assert!(!none.write_back);
     }
+
+    /// How many times a limit id has refused in this process, read from
+    /// `ferroan_diag::metrics()` — the same shape as the groups tests'
+    /// helper (`crates/ferroan-region/src/groups.rs`).
+    fn limit_hits(id: &str) -> u64 {
+        ferroan_diag::metrics()
+            .lines()
+            .find(|line| {
+                line.contains(&format!("limit=\"{id}\"")) && line.contains("action=\"refuse\"")
+            })
+            .and_then(|line| line.rsplit_once(' '))
+            .and_then(|(_, count)| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The two tests below are the only ones in this crate that move the
+    /// `login.launch-reply-bytes` counter, and libtest runs their bodies in
+    /// parallel against one process-global diagnostics state, so they share
+    /// this mutex: a refusal from one landing between another's `before`
+    /// snapshot and its re-read would satisfy the counter delta even when
+    /// that read never reported. Each holds the guard for its whole body.
+    static REPLY_CAP_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+        std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+    /// A loopback region answering `/big` with a body one byte past
+    /// `login.launch-reply-bytes` and `/small` with one byte under it, so the
+    /// streaming read's bound is measured from both sides. The task is
+    /// aborted when the test ends, so nothing is left listening behind it.
+    async fn cap_region() -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the loopback listener");
+        let port = listener.local_addr().expect("its address").port();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut head = Vec::new();
+                let mut buffer = [0u8; 1024];
+                // The request head only: the bound is over the reply, and a
+                // client that stopped reading would hang the test.
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match tokio::io::AsyncReadExt::read(&mut socket, &mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        // Only the n bytes that arrived — the buffer's rest is
+                        // NULs or the previous chunk's, and a split head must
+                        // not fuse the request line's tokens.
+                        Ok(n) => head.extend_from_slice(&buffer[..n]),
+                    }
+                    if head.len() > 8192 {
+                        break;
+                    }
+                }
+                let request = String::from_utf8_lossy(&head).to_string();
+                let size = if request.contains("/big") {
+                    LAUNCH_REPLY_CAP + 1
+                } else {
+                    LAUNCH_REPLY_CAP - 1
+                };
+                let body = vec![b'x'; size];
+                let mut response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .into_bytes();
+                response.extend_from_slice(&body);
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &response).await;
+                let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
+            }
+        });
+        (port, handle)
+    }
+
+    /// `login.launch-reply-bytes` measured over the production send's
+    /// streaming read: one byte past the cap is the refusal the report
+    /// counts, and one byte under it parses, so a cap of one byte — or of
+    /// the body's own length — would not answer this pair.
+    #[tokio::test]
+    async fn the_streaming_read_refuses_one_byte_past_the_cap_and_parses_one_under_it() {
+        let _serial = REPLY_CAP_SERIAL.lock().await;
+        let (port, handle) = cap_region().await;
+        let client = reqwest::Client::new();
+        // A reference, because the closure runs twice and each run's future
+        // would otherwise move the client out of its environment.
+        let http = &client;
+        let send_to = |path: &'static str| {
+            let url = format!("http://127.0.0.1:{port}{path}");
+            async move { send(http, LaunchMethod::Post, &url, b"{}", false, false).await }
+        };
+        let before = limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES);
+        assert!(matches!(
+            send_to("/big").await,
+            Err(LaunchError::ReplyLimit)
+        ));
+        // The refusal is reported once, under the row's own id.
+        assert_eq!(
+            limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
+            before + 1
+        );
+        let small = send_to("/small")
+            .await
+            .expect("the reply one byte under the cap");
+        assert_eq!(small.body.len(), LAUNCH_REPLY_CAP - 1);
+        // The parse reports nothing.
+        assert_eq!(
+            limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
+            before + 1
+        );
+        handle.abort();
+
+        // The bound and the id docs/limits' row names are the same pair, so
+        // neither can be dropped without the other.
+        assert_eq!(LAUNCH_REPLY_CAP, 64 * 1024);
+        assert_eq!(
+            ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES,
+            "login.launch-reply-bytes"
+        );
+    }
+
+    /// The recording seam's bound check: `settle` answers a programmed reply
+    /// the way the streaming read does — one byte past the cap refuses and
+    /// reports, and the cap itself parses, because the bound is `>` and not
+    /// `>=`.
+    #[tokio::test]
+    async fn settle_refuses_one_byte_past_the_cap_and_parses_the_cap_itself() {
+        let _serial = REPLY_CAP_SERIAL.lock().await;
+        let before = limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES);
+        assert!(matches!(
+            settle(vec![b'x'; LAUNCH_REPLY_CAP + 1]),
+            Err(LaunchError::ReplyLimit)
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
+            before + 1
+        );
+        assert_eq!(
+            settle(vec![b'x'; LAUNCH_REPLY_CAP])
+                .expect("the cap itself")
+                .body
+                .len(),
+            LAUNCH_REPLY_CAP
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::LOGIN_LAUNCH_REPLY_BYTES),
+            before + 1
+        );
+    }
 }
