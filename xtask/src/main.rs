@@ -141,8 +141,10 @@
 //! `regionstore mysql-writes` writes the Q75 object-write swap fixture: the
 //! raw cells the pin's own MySQL store path leaves for one region of the
 //! fixture group. `regionstore cross` re-runs that write, compares it with
-//! the committed cells, writes a second region through Ferroan and compares
-//! the cells, the pin's load of both regions and both removals.
+//! the committed cells, writes a second region through Ferroan in a second
+//! database on the same container — the schema keys `prims`, `primshapes`
+//! and `land` on the object UUID alone — and compares the cells, the pin's
+//! load of both regions and both removals.
 //! `regionstore cross` reloads SQLite and throwaway MySQL and PostgreSQL
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.

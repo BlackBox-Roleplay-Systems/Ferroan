@@ -955,17 +955,56 @@ fn postgres_tests(root: &Path, dll: &Path, connection: &str, ado: &str) -> bool 
 }
 
 fn mysql_urls(port: u16) -> (String, String) {
+    mysql_urls_in(port, "ferroan")
+}
+
+/// The same container's two connection strings for one database name. The
+/// swap's region B writes `ferroan_b`: the schema keys `prims`, `primshapes`
+/// and `land` on the object UUID alone and carries no region in the key, so
+/// one database cannot hold two regions of the fixture ids without the
+/// second write replacing the first's rows.
+fn mysql_urls_in(port: u16, database: &str) -> (String, String) {
     let csharp = format!(
-        "Server=127.0.0.1;Port={port};Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
+        "Server=127.0.0.1;Port={port};Database={database};User ID=ferroan;Password=ferroan;SslMode=None;Pooling=false"
     );
     let rust = format!(
-        "Server=127.0.0.1;Port={port};Database=ferroan;User ID=ferroan;Password=ferroan;SslMode=None"
+        "Server=127.0.0.1;Port={port};Database={database};User ID=ferroan;Password=ferroan;SslMode=None"
     );
     (csharp, rust)
 }
 
+/// Creates the swap's second database on the running container. The image
+/// creates only `ferroan`, and the `ferroan` user needs the grant to reach
+/// the new one; root over the container's own socket is the credential the
+/// readiness ping already uses.
+fn create_swap_database(name: &str) -> Result<(), String> {
+    let sql = "CREATE DATABASE IF NOT EXISTS ferroan_b; GRANT ALL PRIVILEGES ON ferroan_b.* TO 'ferroan'@'%';";
+    let status = Command::new("docker")
+        .args([
+            "exec",
+            name,
+            "mysql",
+            "--user=root",
+            "--password=ferroan",
+            "--execute",
+            sql,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|error| format!("could not run docker: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not create the swap database (docker exec exited with {status})"
+        ))
+    }
+}
+
 fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> ExitCode {
     let (csharp, rust_url) = mysql_urls(ports.mysql_port);
+    let (csharp_b, rust_url_b) = mysql_urls_in(ports.mysql_port, "ferroan_b");
     if run_oracle(dll, "mysql-seed", &["mysql-seed", &csharp]).is_none() {
         return ExitCode::FAILURE;
     }
@@ -987,7 +1026,16 @@ fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> Ex
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: MySQL oracle dump matches {MYSQL_DUMP}");
-    if !mysql_object_swap(root, dll, &csharp, &rust_url, pin) {
+    if !mysql_object_swap(
+        root,
+        dll,
+        &csharp,
+        &rust_url,
+        &csharp_b,
+        &rust_url_b,
+        pin,
+        &ports.mysql_name,
+    ) {
         return ExitCode::FAILURE;
     }
     if mysql_tests(root, dll, &rust_url, &csharp) {
@@ -1004,8 +1052,29 @@ fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> Ex
 /// `store_default_parcel_if_absent`. Four observations must agree: the pin's
 /// raw cells against the committed fixture, Ferroan's raw cells against the
 /// pin's (region text normalized), the pin's own load of both regions, and
-/// both removals.
-fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &str) -> bool {
+/// both removals. Region B lives in its own database on the same container:
+/// the schema keys `prims`, `primshapes` and `land` on the object UUID alone,
+/// so two regions of the fixture ids in one database would leave the second
+/// write's rows standing for the first, and each removal would delete the
+/// other side's.
+#[allow(clippy::too_many_arguments)]
+fn mysql_object_swap(
+    root: &Path,
+    dll: &Path,
+    ado: &str,
+    rust_url: &str,
+    ado_b: &str,
+    rust_url_b: &str,
+    pin: &str,
+    container: &str,
+) -> bool {
+    if let Err(error) = create_swap_database(container) {
+        eprintln!("{LABEL}: {error}");
+        return false;
+    }
+    if run_oracle(dll, "mysql-schema", &["mysql-schema", ado_b]).is_none() {
+        return false;
+    }
     if run_oracle(
         dll,
         "mysql-object-store",
@@ -1036,7 +1105,11 @@ fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &s
         return false;
     }
     println!("{LABEL}: the pin's object cells match {OBJECT_WRITES_DUMP}");
-    let root_part = match block_on(mysql_rewrite(rust_url)) {
+    let load_a = match run_oracle(dll, "mysql-load", &["mysql-load", ado, SWAP_REGION_A, pin]) {
+        Some(text) => text,
+        None => return false,
+    };
+    let root_part = match block_on(mysql_rewrite(rust_url, rust_url_b)) {
         Ok(uuid) => uuid,
         Err(error) => {
             eprintln!("{LABEL}: Ferroan's MySQL rewrite failed: {error}");
@@ -1046,7 +1119,7 @@ fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &s
     let dump_b = match run_oracle(
         dll,
         "mysql-raw-dump",
-        &["mysql-raw-dump", ado, SWAP_REGION_B, pin],
+        &["mysql-raw-dump", ado_b, SWAP_REGION_B, pin],
     ) {
         Some(text) => text,
         None => return false,
@@ -1057,11 +1130,11 @@ fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &s
         return false;
     }
     println!("{LABEL}: Ferroan's writes leave the pin's cells");
-    let load_a = match run_oracle(dll, "mysql-load", &["mysql-load", ado, SWAP_REGION_A, pin]) {
-        Some(text) => text,
-        None => return false,
-    };
-    let load_b = match run_oracle(dll, "mysql-load", &["mysql-load", ado, SWAP_REGION_B, pin]) {
+    let load_b = match run_oracle(
+        dll,
+        "mysql-load",
+        &["mysql-load", ado_b, SWAP_REGION_B, pin],
+    ) {
         Some(text) => text,
         None => return false,
     };
@@ -1080,7 +1153,7 @@ fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &s
     {
         return false;
     }
-    if let Err(error) = block_on(mysql_remove(rust_url, root_part)) {
+    if let Err(error) = block_on(mysql_remove(rust_url_b, root_part)) {
         eprintln!("{LABEL}: Ferroan's MySQL removal failed: {error}");
         return false;
     }
@@ -1095,7 +1168,7 @@ fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &s
     let removed_b = match run_oracle(
         dll,
         "mysql-raw-dump",
-        &["mysql-raw-dump", ado, SWAP_REGION_B, pin],
+        &["mysql-raw-dump", ado_b, SWAP_REGION_B, pin],
     ) {
         Some(text) => text,
         None => return false,
@@ -1114,9 +1187,10 @@ fn mysql_object_swap(root: &Path, dll: &Path, ado: &str, rust_url: &str, pin: &s
 }
 
 /// Loads region A through the public load path and writes region B through
-/// Ferroan's writers, the default parcel twice so the second call proves it
-/// adds no row. Returns the loaded root's id for the removal step.
-async fn mysql_rewrite(rust_url: &str) -> Result<Uuid, String> {
+/// Ferroan's writers in the swap's second database, the default parcel twice
+/// so the second call proves it adds no row. Returns the loaded root's id
+/// for the removal step.
+async fn mysql_rewrite(rust_url: &str, rust_url_b: &str) -> Result<Uuid, String> {
     let region_a = swap_uuid(SWAP_REGION_A)?;
     let region_b = swap_uuid(SWAP_REGION_B)?;
     let groups = open_objects(rust_url, region_a, ObjectStoreKind::Mysql)
@@ -1133,7 +1207,7 @@ async fn mysql_rewrite(rust_url: &str) -> Result<Uuid, String> {
         .and_then(|group| group.parts.first())
         .map(|part| part.uuid)
         .ok_or_else(|| "region A's linkset has no root".to_owned())?;
-    let pool = open_swap_pool(rust_url).await?;
+    let pool = open_swap_pool(rust_url_b).await?;
     save_groups(&pool, region_b, &groups)
         .await
         .map_err(|error| error.to_string())?;
