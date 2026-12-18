@@ -25089,15 +25089,18 @@ impl Scene {
                     );
                 }
                 // The corner, then the cell, then the remainder inside it —
-                // the pin's four lines in its own order, with its own cast and
-                // its own truncating division. `256 * gx` is `int * int` at the
-                // pin and wraps, so it is a wrapping multiply here; the two
-                // remainders are doubles again and cast back to the position's
-                // `f32`.
+                // the pin's four lines in its own order (4561-4567), with its
+                // own cast and its own truncating division: `(int)px / 256`
+                // casts first and divides as an `int`, so the division is
+                // integer and truncates toward zero, and the cell it answers is
+                // the world metres over 256 and not the double's quotient.
+                // `256 * gx` is `int * int` at the pin and wraps, so it is a
+                // wrapping multiply here; the two remainders are doubles again
+                // and cast back to the position's `f32`.
                 px += f64::from(self.sim_geo.world_loc.0);
                 py += f64::from(self.sim_geo.world_loc.1);
-                let gx = csharp_double_to_int(px);
-                let gy = csharp_double_to_int(py);
+                let gx = csharp_double_to_int(px) / 256;
+                let gy = csharp_double_to_int(py) / 256;
                 px -= f64::from(256i32.wrapping_mul(gx));
                 py -= f64::from(256i32.wrapping_mul(gy));
                 (
