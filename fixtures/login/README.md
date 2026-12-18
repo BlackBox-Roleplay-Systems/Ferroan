@@ -27,7 +27,7 @@ One hundred and two of the files are the oracle's. Forty-four are the Q36a recor
 
 - The reply's two key sets, the buddy list and both serializers over twenty fixed input sets (Q36f): `reply-keys-*.xml`, `reply-keys-*.llsd` and `request-keys.json`. Each case records the same object twice, as `BaseHttpServer` serializes `ToHashtable` (492–610) and through `OSDParser.SerializeLLSDXmlBytes` over `ToOSDMap` (612–732). The XML-RPC comparison is byte for byte, which is what makes the pin's `XmlTextWriter` spellings observable — a CLR null as `<value />` and not `<value><nil/>`, an empty `ArrayList` as `<array><data /></array>` — and the LLSD comparison folds every map ordinally, because `XmlRpcResponseSerializer` writes members in ordinal key order and `ArrayListToOSDArray` walks a real `Hashtable` (740) whose enumeration is a per-process one. Array order is not folded. `request-keys.json` carries each case's inputs, the `seconds_since_epoch` both serializers read from the wall clock (525, 631) and `osd_top_level_keys`, the live `OSDMap`'s insertion order per case. `SerializeLLSDXmlBytes` sorts every map before it writes one, so all twenty recorded files are in ordinal order and that sequence is a property of the recording rather than of the wire; the two forms test their conditionals in a different order (557–597 against 696–720), and the recording is where that shows. `tests/login_keys.rs` (13 tests) also drives every case through `LLLoginHandlers`' two registered handlers and compares the XML-RPC bytes with the fixture.
 
-## `flow/` — what the service decides (Q36b)
+## `flow/` — what the service decides (Q36b–Q36d)
 
 The files beside this one record the wire: what `LLLoginHandlers` and
 `LLLoginResponse` answer. [`flow/`](flow/) records the service behind them, and
@@ -64,7 +64,7 @@ cargo xtask login flow verify
   `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,
   which is what `Util.GetConfigVarFromSections` (2154–2174) does by carrying the
   running value as the next section's default.
-- `flow/admission.json` — thirty-seven cases, each carrying the config, the eleven
+- `flow/admission.json` — forty-five cases, each carrying the config, the eleven
   `Login` arguments, the reply, the three console commands the constructor
   registered, the ordered call log of every service call the admission made and
   every HTTP request it sent. The reply is named by the
@@ -88,10 +88,11 @@ cargo xtask login flow verify
   file held.
   Each case also carries the `stubs` block its stubs were configured with — the
   account's level, principal, scope and refusal, the token and real id, the
-  GridUser record, the region's shape and URI, the presence count and the
-  inventory skeleton — so a Rust test can be fed the pin's own inputs and
-  compared on its outputs alone; a recording of outputs only would leave such a
-  test comparing Ferroan against its own expectations. The call log carries the
+  GridUser record, the region's shape and URI, the presence count, the
+  inventory skeleton, the simulation service's and the avatar service's rows —
+  so a Rust test can be fed the pin's own inputs and compared on its outputs
+  alone; a recording of outputs only would leave such a test comparing Ferroan
+  against its own expectations. The call log carries the
   pin's own signature for every call, down to the `out realID` the
   four-argument `Authenticate` writes and the `(position)` and `(look)` the
   `LoggedOut` calls carry.
@@ -122,9 +123,27 @@ cargo xtask login flow verify
   `escape()` now carries and `every_posted_god_kill_body_is_the_pin_s` compares
   byte for byte. The response-side recording above says the same rule, so the
   two serializers of `xmlrpc.dll` agree.
+- `flow/destination.json` — fifteen destination decisions (Q36c), recorded by
+  driving the pin's own private `FindDestination` by reflection because no
+  `Login` reply carries it: each case's start location, the account, the record
+  and the home built the way the admission would, and the decision block the
+  method answered — the destination region, `where`, the position, the lookAt
+  and the flags — beside the call sequence it made.
+- `flow/launch.json` — the launch's wire (Q36d): the pin's real
+  `SimulationServiceConnector` installed as the local simulation service over a
+  loopback sink the case scripts, the `Login` driven to the launch-failure path
+  at 645–651 on purpose — the success path past 654 is the reply's row
+  (P1.13f) — and every exchange the connector made captured: the method, the
+  masked target, the four headers the connector's shape turns on, the body
+  folded over the three random members and the byte count where the body
+  carries none, beside the scripted answers, the failed reply's three members
+  read off the object the pin answered, the whole call sequence and the
+  stubs' configured inputs. The two cases: the create's member failure is the
+  attempt's, and the bare-`false` answer's retry order through the fallback
+  relaunch.
 - `flow/manifest.txt` — the revision and every member the recording fixes
   rather than captures.
 
-`flow/` holds exactly those five files and `flow verify` fails on a stray one.
+`flow/` holds exactly those seven files and `flow verify` fails on a stray one.
 
 The identities are fixed test values. No live grid or real account is involved.

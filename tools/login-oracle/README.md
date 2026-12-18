@@ -23,24 +23,26 @@ The tool references the pinned `OpenSim.Server.Handlers` and `OpenSim.Services.L
 
 Every reply is serialized as `BaseHttpServer` serializes it: `XmlRpcResponseSerializer` on an unformatted `XmlTextWriter` with UTF-8 and no byte-order mark. The writer's escapes are recorded by `fault-set-login-level-escapes.xml` and `fault-set-login-level-escapes-controls.xml`: the three entities, the controls XML 1.0 forbids in content as uppercase hex references (`&#xB;`), and everything else raw — the carriage return, tab, line feed and the no-break space included. Struct members are written in ordinal key order: a `Hashtable` of strings enumerates in a per-process order because .NET randomizes string hashes, so the live server's member order is not fixed either.
 
-## The flow mode (Q36b, Q36c)
+## The flow mode (Q36b–Q36d)
 
 `cargo xtask login flow generate` and `cargo xtask login flow verify` run the
 same tool in a second mode, which writes `fixtures/login/flow/` instead of
 `fixtures/login/`. The wire mode above records what the handler and the reply
 serializer answer; this one constructs the pin's real `LLLoginService` and
 records what the **service** decides — its constructor's reads, its admission's
-reply and the order it called its services in, its exception path, and, by
-driving its private `FindDestination` by reflection because no reply carries it,
-the destination decision the launch would consume.
+reply and the order it called its services in, its exception path, the
+destination decision the launch consumes, recorded by driving its private
+`FindDestination` by reflection because no reply carries it — and, in the two
+launch cases, the wire the pin's real `SimulationServiceConnector` speaks to a
+region.
 
 The constructor's plugin loads are pointed at this tool's own assembly, which
-holds no public type implementing any of the six service interfaces, so
+holds no public type implementing any of the service interfaces, so
 `ServerUtils.LoadPlugin` (`ServerUtils.cs` 186–292) answers `null` after logging
 and the constructor still completes: the two required keys are checked for
 *length* only (`LLLoginService.cs` 237–238), not for the objects loaded from
-them. The six services the admission reads are then installed over the pin's
-protected fields as `DispatchProxy` recorders, the shape
+them. The seven services the admission and the launch read are then installed over
+the pin's protected fields as `DispatchProxy` recorders, the shape
 `tools/creator-name-oracle`, `tools/parcel-props-oracle` and
 `tools/oar-parcels-oracle` use. That departs from the way Robust builds the
 service and `docs/found/Q36b.md` records it; the alternative — public stub
@@ -55,9 +57,10 @@ commands once per process.
 Every admission row also carries the `stubs` block its stubs were configured
 with — the account's level, principal, scope and refusal, the token and real
 id, the GridUser record, the region the grid service answers per lookup kind,
-the inventory service's state, the presence service's `LoginAgent` answer and
-the simulation service's — beside the config, the request, the reply, the call
-sequence, the HTTP exchanges and the console transcript. A recording of outputs
+the inventory service's state, the presence service's `LoginAgent` answer,
+the simulation service's and the avatar service's — beside the config, the
+request, the reply, the call sequence, the HTTP exchanges and the console
+transcript. A recording of outputs
 alone would leave a Rust test comparing Ferroan against its own expectations;
 with the inputs beside them the test feeds the pin the same inputs and compares
 only its outputs.
@@ -75,7 +78,10 @@ post to a region and `godlike-flag`. The inventory block carries `installed`
 the skeleton as `null`, `empty` or `populated` — the three arms of 540's
 precedence trap — and the folders a populated skeleton holds. The simulation
 block carries `installed`, `QueryAccess` and `CreateAgent`, and only
-`godlike-flag` installs it. The GridUser record's `null: true` is the one Q36b
+`godlike-flag` installs it; the launch cases carry `wire` and the `script`
+their sink answers from instead, and install no stub. The avatar block
+carries `installed` and the `rows` the pin's `GetAppearance` converts, and
+the first launch case installs it. The GridUser record's `null: true` is the one Q36b
 marker that survives, on the two cases whose fetch answers nothing: 502 and 511
 both open with `guinfo is not null`, so a null record skips the
 duplicate-presence branch whole and the home lookup fabricates the empty record
@@ -83,8 +89,9 @@ at 592–598, and the recording is the only place that route is compared against
 the pin rather than against Ferroan's own unit test.
 
 The destination decision is recorded beside the admissions, in
-`flow/destination.json`, because no `Login` reply carries it: the launch that
-would consume it is past the row's boundary at 628 and the reply is P1.13f's.
+`flow/destination.json`, because no `Login` reply carries it: Q36c recorded it
+while the launch sat past that row's boundary at 628, and Q36d moved the
+boundary to the launch's answer at 654 while the reply stayed P1.13f's.
 The tool drives the pin's own private `FindDestination` by reflection
 (`BindingFlags.NonPublic | Instance`) over fifteen start locations — the home,
 `last` and `uri:` forms with their found, unfound and fallback walks, the
@@ -100,7 +107,39 @@ is the only reading of the `Godlike` join (627–628) short of re-implementing i
 `CreateAgent` answers false, the launch fails and the reply is the
 launch-failure `LLFailedLoginResponse` P1.13d owns, so that case is the one
 admission whose reply carries no static name and the one the admission
-comparison skips.
+comparison skips; Q36d compares its whole launch in
+`the_godlike_launch_matches_the_recording` — the reply, the call sequence, the
+two call sites' gzip and keep-alive shapes and the joined flags off the
+`CreateAgent` line.
+
+The launch wire is recorded in `flow/launch.json` (Q36d), because the wire the
+connector speaks is the behaviour the row names: the two cases install the
+pin's real `SimulationServiceConnector` as the local simulation service
+(275, 982–983) instead of the `ISimulationService` stub and point the home and
+fallback region rows at the case's loopback sink, which answers each request
+from the case's `script` — status, content type and body — and a 500 past the
+script. `Login` is driven to the launch-failure path at 645–651 on purpose:
+everything past 654 is the reply's row (P1.13f). Each captured exchange
+records the method, the masked target, the four headers the connector's shape
+turns on (`Content-Type`, `X-Content-Encoding`, `Keep-Alive`, `Connection`),
+the body — gunzipped when the send compressed it and folded over the three
+members nothing outside fixes, the random circuit code (990), the random caps
+path (`CapsUtil.cs` 53–57) and the random session (367), each to its shape
+marker — and the body's byte count, recorded only where the body carries no
+random member: their digit counts leak into every raw length and the fold
+replaces the values but not the bytes, so consecutive generations carried
+three different byte counts on the create posts while the access questions'
+414 never moved, and the create posts answer null. The failed reply's three
+members (`m_key`, `m_value` and `m_login`, 47–49) are read off the object the
+pin answered by reflection. The cases: `launch-failure-wire`, the create's
+member failure is the attempt's and the reply carries its reason, with the
+avatar stub's rows converted by the pin's real `GetAppearance` and riding the
+packed circuit; and `launch-retry-order`, the bare-`false` answer earning the
+uncompressed retry, its member failure walking the loop to the fallback region
+at the `ViaRegionID` join and the reply carrying the empty text the 165
+`Message` ternary answers for a canonical map with no `Message` member. The
+pin also sends `opensim-request-id` (WebUtil.cs 649) and the recording does
+not carry it: Ferroan omits it and `docs/found/Q36d.md` names the departure.
 
 The god-kill's `grid_instant_message` and the `MessageUrl` welcome download are
 real HTTP sends, so both land on a loopback listener the tool runs and the
@@ -108,7 +147,9 @@ request the pin wrote is recorded from the wire. `fixtures/login/flow/manifest.t
 names every member the recording fixes rather than captures: the body's
 `timestamp`, the session id `UUID.Random()` makes at 367, a loopback port, this
 tool's own assembly path, a welcome message over 256 characters, and the member
-order inside a captured body.
+order inside a captured body; the launch paragraph names the recording's own
+folds beside them — the three random members' markers, the create posts' null
+byte counts and the omitted `opensim-request-id`.
 
 The POSTs are recorded twice, and the second recording is the one that fixes the
 writer's escaping. `flow/god-kill-request.xml` is a rendering: the tool parses
