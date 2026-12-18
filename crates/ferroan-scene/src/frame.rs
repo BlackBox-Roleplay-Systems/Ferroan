@@ -20131,9 +20131,11 @@ impl Scene {
     // part's stored item order. The pin walks its task-inventory dictionary's
     // own order — the distinction the animation inventory documents — and for
     // the two item searches the LSL sort that follows fixes the answer's order
-    // whatever the walk made; for the two link searches there is no sort, so a
-    // part holding two items of one name is a shape the recording does not
-    // carry and the order stays the stored one.
+    // whatever the walk made; for the two link searches there is no sort and
+    // the order stays the stored one. The remove section's two `card`s per
+    // child are the recording's only parts holding two items of one name, and
+    // the equal names answer the same text in either order, so the sort's
+    // stability stays unobservable beside it.
     //
     // A gone host answers as every scene read and write does (Q432c): the
     // empty list for the four searches, nothing for the remove. The pin's

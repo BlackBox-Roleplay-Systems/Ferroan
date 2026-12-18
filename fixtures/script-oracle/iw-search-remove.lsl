@@ -17,6 +17,8 @@ default
         llSay(0, "after_all " + L(iwSearchLinkInventory(LINK_SET, 7, "", -2)));
         llSay(0, "after_b " + L(iwSearchLinkInventory(3, 7, "", -2)));
         llSay(0, "root_own " + L(iwSearchInventory(7, "", -2)));
+        iwRemoveLinkInventory(LINK_SET, "card"); llSay(0, "remove_set_again []");
+        llSay(0, "after_set_again " + L(iwSearchLinkInventory(LINK_SET, 7, "", -2)));
         iwRemoveLinkInventory(LINK_SET, "Q558Nope"); llSay(0, "remove_missing []");
         llSay(0, "after_missing " + L(iwSearchLinkInventory(LINK_SET, 7, "", -2)));
         iwRemoveLinkInventory(9, "keep-a"); llSay(0, "remove_absent_link []");

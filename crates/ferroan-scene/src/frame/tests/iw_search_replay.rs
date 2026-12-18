@@ -520,12 +520,20 @@ const IWS_ITEM_5: u128 = 0x5580_0105;
 const IWS_ITEM_6: u128 = 0x5580_0106;
 const IWS_ITEM_TEX: u128 = 0x5580_0107;
 
-/// The remove section's item ids, the oracle's own.
+/// The remove section's item ids, the oracle's own. **Both** children hold two
+/// notecards named "card", so the section's removals witness the pin's `break`
+/// after the first hit in a part's inventory (`LSLSystemAPI.cs` 6050-6058) and
+/// Halcyon's one-removal-per-prim rule (5498-5503): `after_a` answers
+/// `[card,keep-a]` with the second copy still on the first child, `after_all`
+/// the second copy still on the second child, and `after_set_again` the list
+/// after a second `LINK_SET` removal took it.
 const IWS_CARD_A: u128 = 0x5580_0111;
 const IWS_CARD_B: u128 = 0x5580_0112;
 const IWS_KEEP_A: u128 = 0x5580_0113;
 const IWS_KEEP_B: u128 = 0x5580_0114;
 const IWS_KEEP_ROOT: u128 = 0x5580_0115;
+const IWS_CARD_A2: u128 = 0x5580_0116;
+const IWS_CARD_B2: u128 = 0x5580_0117;
 
 /// The child section's item ids, the oracle's own: the root's one notecard and
 /// the two on the first child.
@@ -674,10 +682,15 @@ fn the_links_section_matches_the_phlox_recording() {
 }
 
 /// The remove section: one link and then `LINK_SET`, the list after each, a name
-/// no prim holds and an absent link. A remove that took the root only, that took
-/// every prim whatever the link number named, that took more than one item per
-/// prim, or that answered the absent link as the whole selection fails the
-/// compare; so does a remove that touched a prim the selection did not name.
+/// no prim holds and an absent link. **Both** children hold two notecards named
+/// "card", which is what makes the one-removal-per-prim rule a witness and not
+/// a claim: a remove that took the root only, that took every prim whatever the
+/// link number named, that took more than one item per prim — the pin's `break`
+/// after the first hit in a part's inventory (`LSLSystemAPI.cs` 6050-6058) — or
+/// that answered the absent link as the whole selection fails the compare; so
+/// does a remove that touched a prim the selection did not name, and a remove
+/// that took one item per name or per prim per session instead of per call
+/// fails `after_all` or `after_set_again`.
 #[test]
 fn the_remove_section_matches_the_phlox_recording() {
     let recording = iws_recording();
@@ -698,6 +711,12 @@ fn the_remove_section_matches_the_phlox_recording() {
     child_a
         .items
         .push(iws_row(IWS_CARD_A, IWS_NOTECARD, "card"));
+    // The second "card" on each child, at the oracle's own second ids: the
+    // removals below take one per prim per call, so the post-removal searches
+    // answer with a copy still present.
+    child_a
+        .items
+        .push(iws_row(IWS_CARD_A2, IWS_NOTECARD, "card"));
     child_a
         .items
         .push(iws_row(IWS_KEEP_A, IWS_NOTECARD, "keep-a"));
@@ -710,6 +729,9 @@ fn the_remove_section_matches_the_phlox_recording() {
     child_b
         .items
         .push(iws_row(IWS_CARD_B, IWS_NOTECARD, "card"));
+    child_b
+        .items
+        .push(iws_row(IWS_CARD_B2, IWS_NOTECARD, "card"));
     child_b
         .items
         .push(iws_row(IWS_KEEP_B, IWS_NOTECARD, "keep-b"));

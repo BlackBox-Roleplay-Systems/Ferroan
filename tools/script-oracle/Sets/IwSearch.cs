@@ -45,13 +45,27 @@
 //   18515), so the pair records both texts and a type that is neither 3 nor 4
 //   but still refused, which the inventory searches answer silently.
 // - remove: iwRemoveLinkInventory from one link and then from LINK_SET, the
-//   list after each, a name no prim holds, and an absent link. Every removal is
-//   a notecard on a child, which holds no script: the pin's RemoveInventoryItem
-//   fires TriggerScriptChangedEvent(Changed.INVENTORY) only when the part it
-//   removes from still holds scripts (SceneObjectPartInventory.cs 1498-1499), and a
-//   script-holding part would post an event this row does not record. The pin's
-//   own test removes from two children the same way
-//   (LinkInventoryOrderTests.cs 81-83).
+//   list after each, a name no prim holds, and an absent link. **Both** children
+//   hold two notecards named "card", so every removal above has a name it
+//   cannot take all of: the pin's walk breaks after the first hit in a part's
+//   inventory (LSLSystemAPI.cs 6050-6058) and its comment carries Halcyon's
+//   one-removal-per-prim rule (5498-5503), so `after_a` shows the second copy
+//   still on the first child after `remove_link_a` took one, `after_all` shows
+//   the second copy still on the second child after `remove_set` took one per
+//   prim, and `remove_set_again` plus `after_set_again` show a second LINK_SET
+//   removal taking the last one — the rule is per call and not per name ever.
+//   The duplicate is reached by a rename, not by a second add: the add runs the
+//   name through `FindAvailableInventoryName` (SceneObjectPartInventory.cs
+//   1011-1028), which suffixes a name the part already holds ("card 1"), while
+//   `UpdateInventoryItem` (1400-1466) sets the name it is given with no such
+//   check — so the second "card" is added under a temporary name and renamed,
+//   which is the write that puts two items of one name on one part, the shape
+//   the `break` guards. Every removal is a notecard on a child, which holds no
+//   script: the pin's RemoveInventoryItem fires TriggerScriptChangedEvent(
+//   Changed.INVENTORY) only when the part it removes from still holds scripts
+//   (SceneObjectPartInventory.cs 1498-1499), and a script-holding part would
+//   post an event this row does not record. The pin's own test removes from two
+//   children the same way (LinkInventoryOrderTests.cs 81-83).
 //
 // The answers are the script's own text: one llSay line per case on channel 0,
 // the case name then the answer in brackets, and the debug-channel shouts in
@@ -126,18 +140,25 @@ internal static partial class Program
     private static readonly UUID IwSAsset6 = new("00000000-0000-0000-0000-000055800206");
     private static readonly UUID IwSAssetTex = new("00000000-0000-0000-0000-000055800207");
 
-    // The remove section's items: "card" on each child, one more item each, and
-    // the root's own.
+    // The remove section's items: two notecards named "card" on each child —
+    // the pin's `break` after the first hit (6050-6058) is witnessed only by a
+    // prim holding two of one name, and the second is reached by the rename
+    // below because the add suffixes a duplicate — one more item each, and the
+    // root's own.
     private static readonly UUID IwSCardA = new("00000000-0000-0000-0000-000055800111");
     private static readonly UUID IwSCardB = new("00000000-0000-0000-0000-000055800112");
     private static readonly UUID IwSKeepA = new("00000000-0000-0000-0000-000055800113");
     private static readonly UUID IwSKeepB = new("00000000-0000-0000-0000-000055800114");
     private static readonly UUID IwSKeepRoot = new("00000000-0000-0000-0000-000055800115");
+    private static readonly UUID IwSCardA2 = new("00000000-0000-0000-0000-000055800116");
+    private static readonly UUID IwSCardB2 = new("00000000-0000-0000-0000-000055800117");
     private static readonly UUID IwSCardAAsset = new("00000000-0000-0000-0000-000055800211");
     private static readonly UUID IwSCardBAsset = new("00000000-0000-0000-0000-000055800212");
     private static readonly UUID IwSKeepAAsset = new("00000000-0000-0000-0000-000055800213");
     private static readonly UUID IwSKeepBAsset = new("00000000-0000-0000-0000-000055800214");
     private static readonly UUID IwSKeepRootAsset = new("00000000-0000-0000-0000-000055800215");
+    private static readonly UUID IwSCardA2Asset = new("00000000-0000-0000-0000-000055800216");
+    private static readonly UUID IwSCardB2Asset = new("00000000-0000-0000-0000-000055800217");
 
     // The child section's items: one notecard on the root and two on the first
     // child. The root's is the one that tells the two answers apart — it is the
@@ -308,7 +329,8 @@ internal static partial class Program
         ("before_all", "llSay(0, \"before_all \" + L(iwSearchLinkInventory(LINK_SET, 7, \"\", -2)));"),
         ("before_a", "llSay(0, \"before_a \" + L(iwSearchLinkInventory(2, 7, \"\", -2)));"),
         ("before_b", "llSay(0, \"before_b \" + L(iwSearchLinkInventory(3, 7, \"\", -2)));"),
-        // One link: only that prim gives up the item, and the other keeps it.
+        // One link: only that prim gives up one of its two "card"s, and the
+        // other prim keeps its own.
         (
             "remove_link_a",
             "iwRemoveLinkInventory(2, \"card\"); llSay(0, \"remove_link_a []\");"),
@@ -322,6 +344,14 @@ internal static partial class Program
         ("after_b", "llSay(0, \"after_b \" + L(iwSearchLinkInventory(3, 7, \"\", -2)));"),
         // The root's own item is untouched by every removal above.
         ("root_own", "llSay(0, \"root_own \" + L(iwSearchInventory(7, \"\", -2)));"),
+        // The second child still holds its second "card" after `remove_set`
+        // took one per prim, so a second LINK_SET removal takes it and the list
+        // after it shows the name gone at last: the rule is one per prim per
+        // call, and not one per name ever.
+        (
+            "remove_set_again",
+            "iwRemoveLinkInventory(LINK_SET, \"card\"); llSay(0, \"remove_set_again []\");"),
+        ("after_set_again", "llSay(0, \"after_set_again \" + L(iwSearchLinkInventory(LINK_SET, 7, \"\", -2)));"),
         // A name no selected prim holds removes nothing.
         (
             "remove_missing",
@@ -443,8 +473,19 @@ internal static partial class Program
         var set = IwParts(h);
         IwAddItem(set.Root, "keep-root", IwSKeepRoot, IwSKeepRootAsset, OpenMetaverse.AssetType.Notecard);
         IwAddItem(set.A, "card", IwSCardA, IwSCardAAsset, OpenMetaverse.AssetType.Notecard);
+        // The second "card" on each child, at its own item and asset id: without
+        // them no prim in the section holds two items of one name, and a handler
+        // that removed every matching item from each selected prim would record
+        // every line the pin records. The add cannot name one "card" — it
+        // suffixes a duplicate (FindAvailableInventoryName 1011-1028) — so each
+        // is added under a temporary name and renamed, the write that puts two
+        // items of one name on one part (UpdateInventoryItem 1400-1466).
+        IwAddItem(set.A, "card-tmp-a", IwSCardA2, IwSCardA2Asset, OpenMetaverse.AssetType.Notecard);
+        IwRenameItem(set.A, IwSCardA2, "card");
         IwAddItem(set.A, "keep-a", IwSKeepA, IwSKeepAAsset, OpenMetaverse.AssetType.Notecard);
         IwAddItem(set.B, "card", IwSCardB, IwSCardBAsset, OpenMetaverse.AssetType.Notecard);
+        IwAddItem(set.B, "card-tmp-b", IwSCardB2, IwSCardB2Asset, OpenMetaverse.AssetType.Notecard);
+        IwRenameItem(set.B, IwSCardB2, "card");
         IwAddItem(set.B, "keep-b", IwSKeepB, IwSKeepBAsset, OpenMetaverse.AssetType.Notecard);
         IwLink(h, set);
         var script = RemoveScript;
@@ -541,11 +582,11 @@ internal static partial class Program
     /// do. Neither inventory write here is neutral. The add fires
     /// `TriggerScriptChangedEvent`, `Changed.ALLOWED_DROP` at `allowedDrop`
     /// true and `Changed.INVENTORY` at false (SceneObjectPartInventory.cs
-    /// 1101-1104), and `UpdateInventoryItem` — which this set never calls —
-    /// fires the latter and restores a zeroed asset id from the item it
-    /// replaces (1429-1430, 1440-1441). No part holds a script when the items
-    /// go in, the rez coming after the link, so neither write reaches a script
-    /// and the recording carries no changed event.
+    /// 1101-1104), and `UpdateInventoryItem` — which the remove section's
+    /// rename below calls — fires the latter and restores a zeroed asset id
+    /// from the item it replaces (1429-1430). No part holds a script when the
+    /// items go in, the rez coming after the link, so neither write reaches a
+    /// script and the recording carries no changed event.
     /// </summary>
     private static void IwAddItem(SceneObjectPart part, string name, UUID item, UUID asset, OpenMetaverse.AssetType type)
     {
@@ -558,6 +599,33 @@ internal static partial class Program
             InvType = IwInvType(type),
             CreationDate = IwSDate,
         }, true);
+    }
+
+    /// <summary>
+    /// Renames an item the part already holds, the remove section's route to a
+    /// part holding two items of one name. The add path will not give one: it
+    /// runs the name through `FindAvailableInventoryName`
+    /// (SceneObjectPartInventory.cs 1011-1028), which suffixes a name the part
+    /// holds ("card 1"), while `UpdateInventoryItem` (1400-1466) stores the
+    /// name it is given with no collision check — the write a viewer's rename
+    /// takes, and the one that leaves the dictionary holding two entries of a
+    /// name, which is the shape `iwRemoveLinkInventory`'s `break` after the
+    /// first hit (6050-6058) exists for. The item is fetched, renamed and
+    /// written back the way the Q447 and Q432d sets mutate an item they added
+    /// (Inventory.cs 429-431), its asset id carried so the update's zero-asset
+    /// restore (1429-1430) has nothing to restore, and the read-back is
+    /// required so a rename that did not take fails the run before the
+    /// recording is written. The event it fires reaches no script: no part
+    /// holds one at this point, the rez coming after the link.
+    /// </summary>
+    private static void IwRenameItem(SceneObjectPart part, UUID item, string name)
+    {
+        var stored = part.Inventory.GetInventoryItem(item);
+        Require(stored != null, $"the item {item} is not in the part's inventory before the rename");
+        stored.Name = name;
+        part.Inventory.UpdateInventoryItem(stored);
+        Require(part.Inventory.GetInventoryItem(item)?.Name == name,
+            $"the item {item} did not take the name '{name}'");
     }
 
     /// <summary>
