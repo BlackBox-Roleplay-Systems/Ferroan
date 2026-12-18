@@ -752,6 +752,14 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The characters `llRegionSay`'s message may carry (Q365): the pin's
+/// `MaxRegionSayCharacters` (`LSLSystemAPI.cs` 1564 at Pin10), which
+/// `CapCharacters` (1585-1591) cuts the text to before it speaks
+/// `ChatTypeEnum.Region`. That cut counts UTF-16 code units and not bytes, so
+/// it is a different bound from `script.chat-bytes` and a text of supplementary
+/// characters reaches a different length under each. Ferroan reports the
+/// truncate; the pin cuts silently.
+pub const SCRIPT_REGION_SAY_CHARACTERS: &str = "script.region-say-characters";
 /// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
 /// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
 /// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte

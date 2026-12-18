@@ -46,6 +46,12 @@
 //! when `maxDistSQ` stays negative. DEBUG_CHANNEL reaches every connected
 //! avatar with a scene pose as chat type 6. The caller provides positions from
 //! the scene. The production freeze set stays empty.
+//!
+//! Q365's three script chat calls do not all route through the chat module's
+//! broadcast: `llRegionSay` does, while `llRegionSayTo` on channel 0 and
+//! `llOwnerSay` are a direct `SendChatMessage` to one resolved avatar and carry
+//! no channel gate, no distance and no range cap. `deliver_object_chat`
+//! branches on the line's own `viewers` to say which it is.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -314,6 +320,20 @@ impl ChatAudience {
             }
         }
     }
+
+    /// One seat's chat packet, addressed to a single avatar (Q365): the pin's
+    /// `llRegionSayTo` on channel 0 to a present non-child avatar
+    /// (`LSLSystemAPI.cs` 1652-1659) and `llOwnerSay` (1597-1602) each call
+    /// `sp.ControllingClient.SendChatMessage` on the presence it resolved, and
+    /// that call takes no channel gate, no distance and no range cap — the
+    /// viewer's own `TrySendChatMessage` range tests (`ChatModule.cs`
+    /// 418-462) belong to the chat module's broadcast and never run here. The
+    /// seat queue is the same `client.chat-queue` both routes share.
+    pub(crate) fn publish_object_chat_to(&self, packet: &ChatFromSimulator, agent: Uuid) {
+        if let Some(seat) = self.0.get(&agent) {
+            seat.send(ViewerBound::Chat(packet.clone()));
+        }
+    }
 }
 
 /// Where a caller outside the circuit serves reads the region's chat
@@ -388,7 +408,7 @@ pub fn deliver_script_say(
 
 /// Deliver one computed script chat line (Q364): the viewer packet on channel
 /// 0 and `DEBUG_CHANNEL`, and the say to the region's listens on every
-/// channel. Returns the viewer packet when the channel is viewer-bound, and
+/// channel. Returns the viewer packet when the line is viewer-bound, and
 /// `None` otherwise — the say still reaches the listens.
 ///
 /// The packet's chat type and owner id carry the `DEBUG_CHANNEL` rewrite to
@@ -403,19 +423,53 @@ pub fn deliver_script_say(
 /// LIMITS rows `script.chat-name` and `script.chat-bytes`). A name past the
 /// field, or a message at the API cut's full length, therefore reaches the
 /// two forms differently; the test beside the ranges pins it.
+///
+/// Q365's three do not all take the chat module's route, and `chat.viewers`
+/// says which one they take. `Audience` is Q364's: `llRegionSay` speaks
+/// through `Scene.SimChat`, so the chat module answers it and the packet goes
+/// to the seats on channel 0 and `DEBUG_CHANNEL` alone, under the range caps
+/// and the owner-only rule. `Agent` is a direct `SendChatMessage` to one
+/// avatar and never a broadcast — `llRegionSayTo` on channel 0 to a present
+/// non-child avatar (`LSLSystemAPI.cs` 1652-1659) and `llOwnerSay`
+/// (1597-1602) — so no channel gate, no distance and no cap applies, and the
+/// packet's chat type is 9 or 8 as the pin passes it. `Nobody` is the same
+/// call with the avatar the pin resolved absent, or a child: `sp?.` answers
+/// nothing and the packet goes to no one, while the listens still hear the
+/// line.
 pub fn deliver_object_chat(
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
     router: &mut ferroan_scripting::ListenRouter,
     chat: &ferroan_scene::chat::ScriptChat,
 ) -> Option<ChatFromSimulator> {
-    let packet = if chat.channel == 0 || chat.channel == ferroan_scene::chat::DEBUG_CHANNEL {
-        let packet = ferroan_scene::object_chat_packet(chat);
-        audience.publish_object_chat(&packet, places);
-        Some(packet)
-    } else {
-        None
+    let packet = match chat.viewers {
+        // The chat module's broadcast: channel 0 and DEBUG_CHANNEL alone, under
+        // its range caps and its owner-only rule.
+        ferroan_scene::chat::ChatViewers::Audience
+            if chat.channel == 0 || chat.channel == ferroan_scene::chat::DEBUG_CHANNEL =>
+        {
+            let packet = ferroan_scene::object_chat_packet(chat);
+            audience.publish_object_chat(&packet, places);
+            Some(packet)
+        }
+        // The pin's direct send to one resolved presence: no channel gate, no
+        // distance and no cap, because `TrySendChatMessage` never runs.
+        ferroan_scene::chat::ChatViewers::Agent(agent) => {
+            let packet = ferroan_scene::object_chat_packet(chat);
+            audience.publish_object_chat_to(&packet, agent);
+            Some(packet)
+        }
+        // An audience line on any other channel, and a line whose avatar the
+        // pin resolved absent or a child: no packet, and the listens below hear
+        // the line all the same.
+        ferroan_scene::chat::ChatViewers::Audience | ferroan_scene::chat::ChatViewers::Nobody => {
+            None
+        }
     };
+    // The hosts resolver stays closed (D-Q365-the-addressed-chat-host-resolver):
+    // the pin's own `DestIdMatches` refuses a listen whose host it cannot
+    // resolve (`PhloxListenManager.cs` 553), so an unresolvable host hears
+    // nothing, and no production `llListen` registration exists until Q366.
     router.deliver_object_chat(
         chat.kind,
         chat.speaker,
@@ -423,7 +477,9 @@ pub fn deliver_object_chat(
         &chat.name,
         &chat.message,
         chat.position,
+        chat.destination,
         &|key| places.get(&key).copied(),
+        &|_| None,
     );
     packet
 }
@@ -1005,6 +1061,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // Channel 0 whisper: the whispered type's packet, both viewers hear it.
@@ -1065,6 +1123,133 @@ mod tests {
         );
     }
 
+    /// Q365: the pin's two direct sends are not the chat module's broadcast.
+    /// `llRegionSayTo` on channel 0 to a present non-child avatar and
+    /// `llOwnerSay` each call `sp.ControllingClient.SendChatMessage` on the
+    /// presence they resolved (`LSLSystemAPI.cs` 1652-1659, 1597-1602), so the
+    /// packet goes to that one seat whatever its distance and whatever the
+    /// channel, and to no other; and a line whose avatar the pin resolved
+    /// absent, or a child it refuses at 1652, goes to no seat at all. The
+    /// listens still hear the line on every channel — `deliver_object_chat`'s
+    /// own router call — and the destination matching is pinned in
+    /// `ferroan-scripting`'s listens tests beside it.
+    #[tokio::test]
+    async fn an_addressed_chat_reaches_its_one_seat_and_nobody_reaches_any() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let near_id = Uuid::from_u128(0x3333);
+        let far_id = Uuid::from_u128(0x3334);
+        let prim_at = [12.5, 40.0, 23.0];
+        let near_at = [12.5, 45.0, 23.0]; // 5 m from the prim
+        let far_at = [212.5, 240.0, 23.0]; // 200 m: past every chat range
+        let hub = RegionChat::new();
+        let mut owner_seat = hub.seat(owner, "Owner".to_owned());
+        let mut near_seat = hub.seat(near_id, "Near".to_owned());
+        let mut far_seat = hub.seat(far_id, "Far".to_owned());
+        // Every seat has a pose, so a route that fell through to the audience
+        // rule would deliver to all three and this test would catch it: types 8
+        // and 9 carry no range cap on either side (`ChatModule.cs` 418-462,
+        // `default: -1f`), so distance is the only thing an addressed send must
+        // ignore, and the map must not be able to supply it.
+        let here = places(&[
+            (source, prim_at),
+            (owner, near_at),
+            (near_id, near_at),
+            (far_id, far_at),
+        ]);
+        let audience = hub.audience();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let chat = |kind: u8,
+                    channel: i32,
+                    message: &str,
+                    viewers: ferroan_scene::chat::ChatViewers,
+                    destination: Uuid| ferroan_scene::chat::ScriptChat {
+            kind,
+            channel,
+            message: message.to_owned(),
+            speaker: source,
+            name: "Prim".to_owned(),
+            position: prim_at,
+            owner,
+            viewers,
+            destination,
+        };
+
+        // `llOwnerSay`: type 8, to the owner's seat alone. This layer passes the
+        // line's own `owner` through to the packet's owner field unchanged; that
+        // the frame sets it to the speaking prim and not the part's owner is
+        // TB174, and `ll_owner_say_reaches_its_owner_alone_even_as_a_child` in
+        // `ferroan-scene` pins it at the source.
+        let sent = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(
+                8,
+                0,
+                "owner",
+                ferroan_scene::chat::ChatViewers::Agent(owner),
+                Uuid::nil(),
+            ),
+        )
+        .expect("an addressed send builds a viewer packet");
+        // The literal is the pin's own (`ChatTypeEnum.cs` 30-42: Owner 8), not
+        // this crate's, for the reason the test above records.
+        assert_eq!(sent.chat_data.chat_type, 8);
+        assert_eq!(
+            sent.chat_data.owner_id, owner,
+            "the line's owner, unchanged"
+        );
+        assert_eq!(sent.chat_data.source_id, source);
+        assert_eq!(chat_of(&take(&mut owner_seat.rx)).len(), 1);
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut far_seat.rx)).is_empty());
+
+        // `llRegionSayTo` on a private channel: no viewer at all, because the
+        // pin's channel-0 test at 1652 is the only send it makes.
+        assert!(
+            deliver_object_chat(
+                &audience,
+                &here,
+                &mut router,
+                &chat(
+                    9,
+                    7,
+                    "prim",
+                    ferroan_scene::chat::ChatViewers::Nobody,
+                    near_id
+                ),
+            )
+            .is_none()
+        );
+        assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut far_seat.rx)).is_empty());
+
+        // The same call on channel 0 to an avatar 200 m out: served, where the
+        // audience route's say range would have refused it.
+        let far = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &chat(
+                9,
+                0,
+                "far",
+                ferroan_scene::chat::ChatViewers::Agent(far_id),
+                Uuid::nil(),
+            ),
+        )
+        .expect("an addressed send builds a viewer packet");
+        assert_eq!(far.chat_data.chat_type, 9);
+        assert_eq!(chat_of(&take(&mut far_seat.rx)), vec![&far]);
+        assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
+        assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
+    }
+
     /// Q364's self-review, round fifteen: the debug channel's two delivery
     /// forms disagree on the type by design, and the listen side's half had no
     /// test. The pin rewrites object chat on `DEBUG_CHANNEL` to `DebugChannel`
@@ -1118,6 +1303,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // The viewer side: the owner is served 200 m out, because the packet
@@ -1198,6 +1385,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // A whisper at 5 m is heard; one exactly at the 10 m range is not.
@@ -1296,6 +1485,8 @@ mod tests {
                 name: long_name.clone(),
                 position: prim_at,
                 owner,
+                viewers: ferroan_scene::chat::ChatViewers::Audience,
+                destination: Uuid::nil(),
             },
         )
         .expect("channel 0 builds a viewer packet");
@@ -1320,6 +1511,8 @@ mod tests {
                 name: "Prim".to_owned(),
                 position: prim_at,
                 owner,
+                viewers: ferroan_scene::chat::ChatViewers::Audience,
+                destination: Uuid::nil(),
             },
         )
         .expect("channel 0 builds a viewer packet");
@@ -1377,6 +1570,8 @@ mod tests {
             name: "Prim".to_owned(),
             position: prim_at,
             owner,
+            viewers: ferroan_scene::chat::ChatViewers::Audience,
+            destination: Uuid::nil(),
         };
 
         // A whisper on channel 0: the 9 m and the exactly-10 m viewers hear it,
@@ -2684,6 +2879,8 @@ mod tests {
                 name: "Prim".to_owned(),
                 position: prim_at,
                 owner,
+                viewers: ferroan_scene::chat::ChatViewers::Audience,
+                destination: Uuid::nil(),
             };
             let packet = deliver_object_chat(&audience, &here, &mut router, &chat)
                 .expect("channel 0 builds a viewer packet");
