@@ -51,7 +51,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
@@ -745,6 +745,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     fetch.bind_uploader_routes(caps.uploader_routes());
     bakes.bind_routes(caps.uploader_routes());
     fetch.bind_local_assets(Arc::clone(&bakes));
+    // The region's local dynamic-texture assets (Q604), bound through the
+    // helper the wiring's own test drives.
+    wire_dynamic_assets(&fetch, &terrain);
     // A full child share must leave room for queued roots as well as running ones.
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
@@ -2262,6 +2265,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     Ok(Some(Arc::new(frame)))
 }
 
+/// The region's local dynamic-texture assets (Q604): the frame's scene
+/// caches the pin's `iac.Cache` entries there, and the `GetTexture` cap
+/// reads them ahead of the asset service, as the pin's
+/// `FlotsamAssetCache` answers a cache hit before it asks the service and
+/// dynamic images never leave the region (`DynamicTextureModule.cs` 531,
+/// 534). `serve` makes this one call, and the region's cap-wiring test
+/// drives the cap through it, so a dropped bind reddens that test.
+fn wire_dynamic_assets(fetch: &FetchCaps, terrain: &Option<Arc<TerrainFrame>>) {
+    if let Some(terrain) = terrain {
+        fetch.bind_dynamic_assets(terrain.dynamic_assets());
+    }
+}
+
 /// Ferroan's lines for the cases `Scene.LoadWorldMap` logs.
 fn log_world_map(loaded: &ferroan_scene::WorldMap, initial: ferroan_scene::InitialTerrain) {
     use ferroan_scene::TerrainSource;
@@ -2694,6 +2710,66 @@ fn queue_terrain_writes(
         }
     }
     SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// The (260) `estatechangecovenantid` write (Q724): the gate, the stamp and
+/// the queue (`LLClientView.cs` 11137-11146,
+/// `EstateManagementModule.cs` 787-796). A gate failure is the pin's silent
+/// return at 11138, before the `foreach`: no alert, no write, and the
+/// connection lives. The stamp is the pin's `Util.UnixTimeSinceEpoch()`
+/// (`Util.cs` 1143-1147), taken once here — the instant the pin's walk would
+/// have run — because the worker's per-block saves all carry it (the pin's
+/// per-block stamps fall inside this one instant; docs/found/Q724.md). The
+/// ids are cut to `region.covenant-blocks` before the job is built, so one
+/// packet cannot put more than that many saves on this worker. A full queue
+/// drops the job as the pin's packet queue drops one when it is full
+/// (`JobEngine.cs` 206-214) and reports the bound under the id the region-info
+/// write already reports (`region.info-writes`, `docs/LIMITS.md`): the four
+/// jobs and the five paths share one queue and one worker, so one bound covers them.
+fn change_estate_covenant(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    agent: Uuid,
+    ids: Vec<Uuid>,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let ids = ferroan_region::region_info_write::cut_covenant_ids(ids);
+    let job = ferroan_region::region_info_write::RegionWriteJob::Covenant(
+        ferroan_region::region_info_write::CovenantWriteJob {
+            ids,
+            at: unix_seconds(),
+        },
+    );
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "covenant",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region write worker is gone; a covenant write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// `Util.UnixTimeSinceEpoch()` (`Util.cs` 1143-1147): `(int)` of the seconds
+/// past the Unix epoch, the stamp the covenant write carries. A clock before
+/// the epoch reads as 0, and the `as i32` narrows as C#'s unchecked cast does.
+fn unix_seconds() -> i32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i32
 }
 
 /// `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0`
@@ -3130,6 +3206,17 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // installed, and there is no write to answer.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::ChangeEstateCovenant(_) => {
+            // The same routing again (Q724): `estatechangecovenantid` goes
+            // through the region's write queue behind the estate gate, which
+            // the login-scene closure installs before the frame sees the call.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        // `HandleEstateCovenantRequest` (EstateManagementModule.cs
+        // 1922-1924) answers the (203) request with the reply the frame builds
+        // from the live model (Q724). No gate: the pin's case reads no
+        // permission.
+        SceneCall::EstateCovenantRequest => queued(frame.estate_covenant_request(agent)),
         SceneCall::SetRegionTerrain(_) => {
             // The same routing again for Q622's `setregionterrain`: the water
             // write mutates the one `RegionSettings` object the other three
@@ -3377,6 +3464,18 @@ async fn dispatch_circuits(
                     estate_gate.clone(),
                     agent,
                     heights,
+                );
+            }
+            // Q724: `estatechangecovenantid` joins the same queue and worker.
+            // The gate is the pin's `CanIssueEstateCommand` at 11138, before
+            // the `foreach`, and the stamp is the pin's
+            // `Util.UnixTimeSinceEpoch()` taken once for the packet.
+            if let SceneCall::ChangeEstateCovenant(ids) = call {
+                return change_estate_covenant(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    ids,
                 );
             }
             // Q622: `setregionterrain` joins the same queue and worker. The
@@ -4102,7 +4201,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
             ferroan_client::TaskBatch::accepts,
             |batch, update| match update {
                 ViewerUpdate::Terse(block) => batch.push_terse(&block),
-                ViewerUpdate::PrimTerse(block) => batch.push_terse(&block),
+                ViewerUpdate::PrimTerse {
+                    block,
+                    texture_entry,
+                } => batch.push_terse_with_texture(&block, &texture_entry),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
                 ViewerUpdate::Probe {
                     local_id,
@@ -4304,6 +4406,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // session is missing, and `take_avatar_packets` stamps it.
                 ferroan_scene::AvatarPacket::RegionInfo(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
+                }
+                // The frame already built this one from the live model too
+                // (Q724). It carries no `AgentData`, so unlike `RegionInfo`
+                // above there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::EstateCovenantReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateCovenantReply(packet));
                 }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
@@ -4602,6 +4710,38 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 mod tests {
     use super::*;
 
+    /// The `region.info-writes` `refuse` counter's serialization lock. The
+    /// three write helpers' full-queue sections each report it, and libtest
+    /// runs their bodies in parallel against one process-global diagnostics
+    /// state, so every test that snapshots the counter around a full-queue
+    /// call holds this mutex: an increment from one landing between another's
+    /// `before` snapshot and its re-read would satisfy the delta even when
+    /// that read's own call never reported. The hit's route is not a metrics
+    /// label — `ferroan_limit_hits_total` keys on limit and action alone —
+    /// so what the assertion proves is that the funnel's own `refuse` ran;
+    /// the route stays the readout's own text.
+    static INFO_WRITES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_info_writes_serial() -> std::sync::MutexGuard<'static, ()> {
+        INFO_WRITES_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The `region.info-writes` `refuse` count, read the way the crate's
+    /// other counter tests read theirs: the metrics text's one line per
+    /// (limit, action) pair.
+    fn info_writes_refuses() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::REGION_INFO_WRITES
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// A gate whose estate owner is the given agent, for the (260) write
     /// helper's tests: the shipped configuration enforces, so the owner is
     /// estate staff and nobody else is.
@@ -4731,7 +4871,9 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied.
+        // Applied. The counter is snapshotted around the call under the
+        // serialization lock, so a funnel that stopped reporting fails here
+        // instead of leaving the suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Info(RegionInfoWriteJob {
             write: ferroan_scene::RegionInfoWrite::default(),
@@ -4739,7 +4881,14 @@ mod tests {
             reply: None,
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -5133,7 +5282,9 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied, behind the gate.
+        // Applied, behind the gate. The counter is snapshotted around the
+        // call under the serialization lock, so a funnel that stopped
+        // reporting fails here instead of leaving the suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
             writes: vec![TerrainWrite::Heights {
@@ -5143,7 +5294,126 @@ mod tests {
             }],
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+    }
+
+    /// The (260) `estatechangecovenantid` helper (Q724): the gate's silent
+    /// return at `LLClientView.cs` 11138, the cut of the walk's prefix and
+    /// the queue with one stamp per packet. A refused agent queues nothing
+    /// and the circuit still gets its Applied — the pin's `if` leaves no
+    /// alert — and a full queue drops the job with the `region.info-writes`
+    /// readout under the `covenant` route, again behind an Applied, as the
+    /// pin's packet queue drops one (`JobEngine.cs` 206-214). The cut's own
+    /// readout is proven in `region_info_write.rs`; this one proves the
+    /// production funnel runs it and stamps once, where the pin's per-block
+    /// re-read (`EstateManagementModule.cs` 794) differs only when a second
+    /// boundary falls between blocks (docs/found/Q724.md).
+    #[test]
+    fn the_estate_covenant_write_helper_gates_cuts_and_queues() {
+        use ferroan_region::region_info_write::{
+            COVENANT_BLOCKS_PER_PACKET, CovenantWriteJob, RegionWriteJob,
+        };
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let gate = estate_gate(owner);
+        let first = Uuid::from_u128(0xd2);
+        let second = Uuid::from_u128(0xd3);
+        let ids = vec![first, second];
+
+        // The gate failure queues nothing. The helper takes its sender by
+        // value and drops it, so a clone keeps the channel open: an empty
+        // receive is then the proof, not the disconnected answer an empty
+        // buffer with no sender also gives.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let keep_alive = jobs.clone();
+        let answer = change_estate_covenant(jobs, gate.clone(), stranger, ids.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(keep_alive);
+
+        // The owner's packet queues the walk's prefix in the packet's own
+        // order under one stamp taken here, inside this call.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let before = unix_seconds();
+        let answer = change_estate_covenant(jobs, gate.clone(), owner, ids);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let after = unix_seconds();
+        let Ok(RegionWriteJob::Covenant(CovenantWriteJob { ids, at })) = inbox.try_recv() else {
+            panic!("the owner's packet queued");
+        };
+        assert_eq!(
+            ids,
+            vec![first, second],
+            "the packet's own prefix in its own order"
+        );
+        assert!(
+            (before..=after).contains(&at),
+            "one stamp taken inside the call, {at} not in {before}..={after}"
+        );
+
+        // A packet past the bound queues the bound's worth of ids in the
+        // packet's own order: a funnel that forgot the cut fails here.
+        let many: Vec<Uuid> = (0..(COVENANT_BLOCKS_PER_PACKET as u128 + 36))
+            .map(Uuid::from_u128)
+            .collect();
+        let (jobs, mut inbox) = mpsc::channel(4);
+        change_estate_covenant(jobs, gate.clone(), owner, many);
+        let Ok(RegionWriteJob::Covenant(CovenantWriteJob { ids, .. })) = inbox.try_recv() else {
+            panic!("the oversized packet queued");
+        };
+        assert_eq!(
+            ids.len(),
+            COVENANT_BLOCKS_PER_PACKET,
+            "the bound's ids, not the packet's"
+        );
+        assert_eq!(
+            ids,
+            (0..COVENANT_BLOCKS_PER_PACKET as u128)
+                .map(Uuid::from_u128)
+                .collect::<Vec<_>>(),
+            "the prefix in the packet's own order"
+        );
+
+        // A full queue drops the job with the readout; the answer is still
+        // Applied. The counter is snapshotted around the call under the
+        // serialization lock, so deleting the funnel's `refuse` — or its
+        // reporting under any other id — fails here instead of leaving the
+        // suite green.
+        let (jobs, _inbox) = mpsc::channel(1);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![first],
+            at: 0,
+        }))
+        .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
+        let answer = change_estate_covenant(jobs, gate, owner, vec![second]);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -9137,7 +9407,7 @@ mod tests {
         };
         let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(!packets.terse.is_empty());
-        assert_eq!(&packets.terse[0][0..4], &local_id.to_le_bytes());
+        assert_eq!(&packets.terse[0].0[0..4], &local_id.to_le_bytes());
     }
 
     /// The task drain sends a prim terse block. Emptying that arm leaves the batch without it.
@@ -9238,7 +9508,7 @@ mod tests {
         loop {
             if feed.has_updates() {
                 let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
-                found.extend(packets.terse.into_iter().filter(|block| {
+                found.extend(packets.terse.into_iter().filter(|(block, _)| {
                     block.len() == ferroan_scene::terse::PRIM_TERSE_LEN
                         && block[..4] == local_id.to_le_bytes()
                 }));
@@ -9253,6 +9523,350 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(found.len(), 1);
+    }
+
+    /// The end-to-end wire proof of Q604: a viewer attached to the
+    /// recording's part, one dynamic texture request through the frame's
+    /// real handle, and the terse block the drain sends is the pin's
+    /// recorded block — the 44-byte block and the texture-entry section
+    /// behind it — with the local id and the random asset id substituted
+    /// for the recording's. The texture section *is* the stored entry
+    /// behind its `u32` length, so this comparison is also the stored
+    /// entry's, and the asset the store holds is read back from the frame.
+    #[tokio::test]
+    async fn a_dynamic_texture_request_sends_the_pins_recorded_terse_block() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::dynamic_texture::{
+            DynamicTextureAnswer, DynamicTextureBody, DynamicTextureRequest,
+        };
+        use ferroan_scene::{AvatarLook, Presence, ViewerLink};
+
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/dynamic-texture/record.json"
+        ))
+        .expect("the dynamic texture recording parses");
+        let case = document["cases"]
+            .as_array()
+            .expect("the cases array")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("vector_data_all_sides"))
+            .expect("the recording carries the all-sides case");
+        let record_scene = &document["scene"];
+        let unhex = |text: &str| -> Vec<u8> {
+            assert!(
+                text.len().is_multiple_of(2),
+                "the recorded hex has a half byte"
+            );
+            (0..text.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex byte")
+                })
+                .collect()
+        };
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let token: Uuid = "00000000-0000-4000-8000-000000000001"
+            .parse()
+            .expect("the mask token parses");
+
+        let prim: Uuid = record_scene["part_uuid"]
+            .as_str()
+            .expect("the part uuid")
+            .parse()
+            .expect("the recorded part uuid parses");
+        let owner: Uuid = record_scene["owner"]
+            .as_str()
+            .expect("the owner")
+            .parse()
+            .expect("the recorded owner parses");
+        let position = record_scene["position"].as_array().expect("the position");
+        let at = [
+            position[0].as_f64().expect("x") as f32,
+            position[1].as_f64().expect("y") as f32,
+            position[2].as_f64().expect("z") as f32,
+        ];
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = prim;
+        part.name = record_scene["part_name"]
+            .as_str()
+            .expect("the name")
+            .to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.texture = unhex(
+            record_scene["initial_entry_hex"]
+                .as_str()
+                .expect("the entry"),
+        );
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .expect("the frame opens");
+        let local_id = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.uuid == prim)
+            .expect("the recorded root")
+            .local_id;
+
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Dynamic".into(),
+                last_name: "Texture".into(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame
+            .attach(owner, link)
+            .expect("the attach")
+            .wait()
+            .await
+            .expect("attached");
+        let pose = Presence {
+            position: [at[0] + 2.0, at[1] + 2.0, at[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(owner, pose, Uuid::nil())
+            .expect("the login")
+            .wait()
+            .await
+            .expect("logged in");
+        let scene = SceneFeed {
+            object_animations: Arc::new(AtomicBool::new(false)),
+            supports_pbr: Arc::new(AtomicBool::new(false)),
+            viewer: owner,
+            feed: Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+
+        // Drain the arrivals before the request: an offer merges into the
+        // queued word for the part (`merge_flags`), and a full word the
+        // arrival queued would carry the texture as a full update instead
+        // of the improved-terse block this test reads.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while feed.has_updates() {
+            let _ = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
+            if std::time::Instant::now() > deadline {
+                panic!("the arrival updates never drained");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let request = DynamicTextureRequest {
+            prim,
+            content_type: case["request"]["content_type"]
+                .as_str()
+                .expect("the content type")
+                .to_owned(),
+            body: DynamicTextureBody::Data,
+            extra_params: case["request"]["extra"]
+                .as_str()
+                .expect("the extras")
+                .to_owned(),
+            blend: case["request"]["blend"].as_bool().expect("the blend"),
+            alpha: case["request"]["alpha"].as_i64().expect("the alpha") as u8,
+            disp: case["request"]["disp"].as_i64().expect("the disp") as i32,
+            face: case["request"]["face"].as_i64().expect("the face") as i32,
+        };
+        let answer = frame
+            .dynamic_texture(request)
+            .expect("the request")
+            .wait()
+            .await
+            .expect("the answer");
+        let (asset, chat) = match answer {
+            DynamicTextureAnswer::Id { asset, chat } => (asset, chat),
+            other => panic!("the request answered {other:?}"),
+        };
+        assert!(chat.is_none(), "the data path wrote a chat");
+        assert_ne!(asset, Uuid::nil(), "the request answered the zero");
+        assert_eq!(asset.get_version_num(), 4, "the id is not version 4");
+
+        // The terse block the drain sends for the part.
+        let mut pair = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while pair.is_none() {
+            let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
+            for (block, texture) in packets.terse {
+                if block.len() == ferroan_scene::terse::PRIM_TERSE_LEN
+                    && block[..4] == local_id.to_le_bytes()
+                {
+                    pair = Some((block, texture));
+                    break;
+                }
+            }
+            if pair.is_none() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no dynamic texture terse block arrived"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let (block, texture) = pair.expect("the pair");
+
+        let wire = &case["wire"];
+        assert_eq!(wire["size_byte"].as_u64(), Some(44), "the pin's size byte");
+        let mut expected_block = unhex(wire["block_hex"].as_str().expect("the block"));
+        let pin_local_id = wire["local_id"].as_u64().expect("the local id") as u32;
+        assert_eq!(
+            u32::from_le_bytes(expected_block[0..4].try_into().expect("the id")),
+            pin_local_id,
+            "the recording's block does not carry its own local id"
+        );
+        expected_block[0..4].copy_from_slice(&local_id.to_le_bytes());
+        assert_eq!(block, expected_block, "the terse block");
+
+        // The texture section: the recording's token out for this run's id.
+        // The recorded section carries the packet's `u16` total length in
+        // front of the `u32`-lengthed payload the terse pair holds; the
+        // pair's own `u16` rides the `ObjectData` encode the client test
+        // compares.
+        let recorded_section = unhex(wire["texture_section_hex"].as_str().expect("the section"));
+        let (totlen, payload) = recorded_section.split_at(2);
+        assert_eq!(
+            u16::from_le_bytes(totlen.try_into().expect("the u16")),
+            payload.len() as u16,
+            "the recording's section length is not its own payload"
+        );
+        let expected_section = hex(payload).replace(&hex(token.as_bytes()), &hex(asset.as_bytes()));
+        assert_eq!(hex(&texture), expected_section, "the texture section");
+
+        // The asset the frame's store holds.
+        let held = frame.dynamic_assets().get(asset).expect("the cached asset");
+        assert_eq!(
+            held.type_code as i64,
+            case["asset"]["type"].as_i64().expect("the type"),
+            "the asset type"
+        );
+        assert!(held.local, "the asset is not local");
+        assert_eq!(
+            held.temporary,
+            case["asset"]["temporary"].as_bool().expect("temporary"),
+            "the temporary bit"
+        );
+        assert_eq!(
+            held.creator_id,
+            case["asset"]["creator"].as_str().expect("the creator"),
+            "the creator"
+        );
+        assert_eq!(
+            held.description,
+            case["asset"]["description"]
+                .as_str()
+                .expect("the description"),
+            "the description"
+        );
+        assert!(
+            held.name.starts_with("DynamicImage"),
+            "the asset name is {}",
+            held.name
+        );
+        assert!(
+            held.data.len() >= 4,
+            "the codestream is {} bytes",
+            held.data.len()
+        );
+        assert_eq!(
+            hex(&held.data[..4]),
+            case["asset"]["data_head_hex"].as_str().expect("the head"),
+            "the codestream markers"
+        );
+    }
+
+    /// Q604 round-three review (check 4): the fetch cap's dynamic arm had a
+    /// test that bound the store by hand, and the end-to-end test above reads
+    /// the frame's store directly, so dropping the bind from `serve` would
+    /// leave every check green while a viewer's fetch for a dynamic texture
+    /// fell through to the asset service and answered a miss. This drives the
+    /// wiring the way `serve` makes it — the same helper, on a frame
+    /// `load_terrain` built — and answers through the cap's public service,
+    /// the surface the listener exposes, so the bind the helper makes is what
+    /// puts the store where the cap reads it.
+    #[tokio::test]
+    async fn the_serve_wiring_answers_the_frames_cached_dynamic_asset_through_the_cap() {
+        use axum::http::StatusCode;
+
+        use ferroan_client::CapExchange;
+        use ferroan_services::Asset;
+
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\nWorldMapModule=None\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let fetch = Arc::new(FetchCaps::new(&config));
+        // The call `serve` makes, on a frame `load_terrain` built.
+        wire_dynamic_assets(&fetch, &Some(frame.clone()));
+        // An asset the request path would have cached, under an id of this
+        // row's own.
+        let id = Uuid::from_u128(0x6042);
+        frame.dynamic_assets().cache(Asset {
+            id,
+            name: "DynamicImage1".to_owned(),
+            description: "URL image : Local image".to_owned(),
+            type_code: 0,
+            local: true,
+            temporary: true,
+            creator_id: Uuid::from_u128(1).to_string(),
+            flags: 0,
+            data: b"serve-wired-body".to_vec(),
+            upload_attempts: 0,
+        });
+        let answer = fetch.service()(CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query: format!("texture_id={id}"),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        })
+        .await;
+        assert!(answer.handled, "the cap handled the exchange");
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, b"serve-wired-body");
+        assert_eq!(answer.content_type, "image/x-j2c");
     }
 
     /// A restored animesh root with one known animation sends that
@@ -13472,7 +14086,7 @@ mod tests {
         while let Some(update) = feed.take_update() {
             match update {
                 ferroan_scene::terse::ViewerUpdate::Terse(_)
-                | ferroan_scene::terse::ViewerUpdate::PrimTerse(_) => {}
+                | ferroan_scene::terse::ViewerUpdate::PrimTerse { .. } => {}
                 ferroan_scene::terse::ViewerUpdate::Full { part, queued, .. } => {
                     assert_eq!(queued.flags & ferroan_scene::MATERIAL_OVR, 0);
                     let empty = part

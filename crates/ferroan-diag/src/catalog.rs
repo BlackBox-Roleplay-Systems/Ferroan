@@ -223,6 +223,26 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Outfit entries one owner may hold in the region's bot session (Q515). The
+/// name bound above bounds each entry's text and not their number, and the pin
+/// reads no count cap at all: `BotManager.cs` 1611-1622 inserts under the owner's
+/// entry for the folded key with no test on how many it holds, so a script that
+/// varies the name grows both maps and a copy of the owner's look with every
+/// entry. 1024 is the class `region.bot-nav-points` keeps and is far past any
+/// avatar's wardrobe. An owner already holding the key is replacing an entry and
+/// is never refused. Charged before the write, under the route `bot.create` by
+/// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
+pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
+/// Bytes one stored outfit entry's copied look may carry at the two
+/// `os*SaveAppearance` doors (Q515). Every entry owns a copy of the owner's
+/// look — `BotManager.cs` 1610 copies the whole `AvatarAppearance` per entry
+/// and 1611-1622 keeps every copy — and the entry bound above counts entries
+/// and not their bytes, while the pin reads no cap on any of it. 1 MiB is the
+/// measurement and the value the NPC create door's `region.npc-appearance-bytes`
+/// keeps, the same the avatar service puts on stored appearance rows
+/// (`avatar.row-bytes`). Charged on the copied look's visual-parameter and
+/// baked-texture bytes before the write, under the route `bot.save-appearance`.
+pub const BOT_OUTFIT_APPEARANCE_BYTES: &str = "region.bot-outfit-appearance-bytes";
 /// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
 /// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
 /// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
@@ -442,6 +462,13 @@ pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// 681-683, 710-712), with no bound on the count beyond the wire. Ferroan
 /// keeps the packet's prefix and cuts the rest, reporting here.
 pub const REGION_TERRAIN_BLOCKS: &str = "region.terrain-blocks";
+/// Converted ids one (260) `estatechangecovenantid` packet may put on the
+/// write queue (`region.covenant-blocks`, Q724). The pin's `foreach` over the
+/// packet's parameter blocks (`LLClientView.cs` 11140-11144) fires one event
+/// per block and each handler stores the row (`EstateManagementModule.cs`
+/// 793-795), with no bound on the count beyond the wire. Ferroan keeps the
+/// packet's prefix and cuts the rest, reporting here (D257).
+pub const REGION_COVENANT_BLOCKS: &str = "region.covenant-blocks";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which
@@ -929,6 +956,13 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
 
+/// Local dynamic-texture assets one region keeps for its viewers' texture
+/// reads.
+pub const DYNAMIC_LOCAL_ASSETS: &str = "region.dynamic-assets";
+
+/// Dynamic-texture updaters one region keeps registered.
+pub const DYNAMIC_UPDATERS: &str = "region.dynamic-updaters";
+
 /// Samples in one bitmap a vector draw encodes to a JPEG 2000 codestream.
 pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
 
@@ -1013,3 +1047,22 @@ pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
 /// id; the rez itself and the consumed item's delete are not the bound's to
 /// refuse. Charged before the first fetch, under the route `rez-seeds`.
 pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";
+
+/// Bytes one Xfer upload's file name may carry (`xfer-upload.name-bytes`,
+/// Q736). The pin's `EstateTerrainXferHandler` takes whatever name the estate
+/// tool typed and puts the whole of it in the `RequestXfer` it asks with
+/// (`EstateTerrainXferHandler.cs` 62, 81 at Pin10), with no bound; the name
+/// is not charged against the upload's byte ceiling, it only decides how
+/// wide the ask's `Filename` field is — the field `Utils.StringToBytes`
+/// fills is at most the name's byte length plus one, and its one length
+/// byte cannot carry past 255.
+pub const XFER_UPLOAD_NAME_BYTES: &str = "xfer-upload.name-bytes";
+
+/// The largest file-size ceiling one Xfer upload may be begun with
+/// (`xfer-upload.max-bytes`, Q736). The pin bounds the file by the maximum
+/// its caller passes (`EstateTerrainXferHandler.cs` 51, 117, 122-123) and
+/// that caller's own figure comes from region settings, so a mis-read one
+/// would ask for an unbounded buffer with no ceiling over it. Ferroan puts
+/// a ceiling over the caller's figure; the bytes an upload assembles are
+/// then charged against it as the packets arrive (122-123).
+pub const XFER_UPLOAD_MAX_BYTES: &str = "xfer-upload.max-bytes";

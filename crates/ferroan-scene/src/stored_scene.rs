@@ -1892,6 +1892,11 @@ pub(crate) struct PartState {
     pub sit_name: Vec<u8>,
     pub click_action: u8,
     pub particles: Vec<u8>,
+    /// The part's texture-animation blob (Q432d's worked example, Q500's
+    /// row): the 16 bytes the pin's `AddTextureAnimation` stores, empty
+    /// when the mode is `ANIM_OFF` — the recording reads the pin's own
+    /// `TextureAnimation` property, the replay this.
+    pub texture_animation: Vec<u8>,
     pub allow_unsit: bool,
     pub scripted_sit_only: bool,
     pub sit_flags_stored: i32,
@@ -4950,6 +4955,105 @@ impl StoredScene {
         true
     }
 
+    /// One part's dynamic-texture face write (Q604):
+    /// [`crate::dynamic_texture::update_part`] runs against a clone of the
+    /// live part, and the clone replaces it with its revised update block
+    /// only when the pin's dirty gate let the stored entry change. A write
+    /// the gate refused leaves the part alone. Texture writes move no
+    /// physics, so this does not run the physical recount. `None` is the
+    /// hidden or gone part; the caller then answers without a write.
+    pub(crate) fn apply_dynamic_texture(
+        &self,
+        local_id: u32,
+        texture_id: Uuid,
+        face: i32,
+    ) -> Option<crate::dynamic_texture::PartTextureUpdate> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let update = crate::dynamic_texture::update_part(&mut part, texture_id, face);
+        if !update.changed {
+            return Some(update);
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            return None;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        Some(update)
+    }
+
+    /// Applies one part's texture-animation blob (Q432d's worked example,
+    /// Q500's row): the 16 bytes the pin's `AddTextureAnimation` writes —
+    /// empty when the mode is `ANIM_OFF` — onto the part, the update block
+    /// re-serialized from it (`TextureAnim` column, prim_update's own
+    /// clone). A hidden or gone part is left alone. The pin fires the part's
+    /// full update for every prim its selection wrote, even when the bytes
+    /// are the part already carried (`SceneObjectPart.cs` 7544-7546), so
+    /// this does not gate on equality: `true` when the part existed and the
+    /// write landed, and the caller offers the full update as the pin's
+    /// `ScheduleUpdate(PrimUpdateFlags.FullUpdate)` does. Texture animation
+    /// moves no physics, so this does not run the physical recount an
+    /// appearance edit does.
+    pub(crate) fn apply_texture_anim(&self, local_id: u32, blob: Vec<u8>) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let Some(view) = self.view(local_id) else {
+            return false;
+        };
+        let mut part = (*self.with_edits(Arc::clone(&view.part))).clone();
+        part.texture_animation = blob;
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root, self.is_attachment(root)),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            // The part left between the resolve and this write; the pin's
+            // request would have missed it too.
+            return false;
+        }
+        self.stamp_changed(&mut runtime, root, window);
+        true
+    }
+
     /// Flags, extra physics columns, a permission-mask edit, or a transfer.
     /// A missing part is left alone. A permission edit revises the root and
     /// stamps the cache clock even when no mask changes (`ScheduleFullUpdate`).
@@ -5338,7 +5442,7 @@ impl StoredScene {
     /// stored row answers for a part the runtime does not hold; a part
     /// nowhere answers `None`, which [`Self::link_parts`] sorts as the
     /// lowest — the position a group Ferroan builds never reaches.
-    fn part_link_num(&self, local_id: u32) -> Option<i32> {
+    pub(crate) fn part_link_num(&self, local_id: u32) -> Option<i32> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {
@@ -5401,6 +5505,7 @@ impl StoredScene {
             sit_name: part.sit_name.clone().into_bytes(),
             click_action: part.click_action,
             particles: part.particles.clone(),
+            texture_animation: part.texture_animation.clone(),
             allow_unsit: part.allow_unsit,
             scripted_sit_only: part.scripted_sit_only,
             sit_flags_stored: part.sit_flags_stored,
