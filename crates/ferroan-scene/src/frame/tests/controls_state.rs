@@ -8,19 +8,26 @@
 //! against a stored part carrying a granted script item and a logged-in root
 //! agent.
 //!
-//! These are the rules no recording can carry, tested beside the replay
-//! (`controls_replay.rs`, which drives a real script through the engine and
-//! compares the pin's recording): the refusal's shout over an empty mask, the
-//! three `SendTakeControls` packets a granted take writes and the two a
-//! release writes, the grant-bit end on the stored item, the key answer, and
-//! the control-word mapping an agent update leaves on the presence. The pin's
-//! bodies are `LSLSystemAPI.cs` 3406-3449 and `ScenePresence.cs`
-//! 6455-6741, `LLClientView.SendTakeControls` 2948-2964 at Pin10
-//! 7dbaf74dd6.
+//! The cases: the refusal's shout over an empty mask, the three
+//! `SendTakeControls` packets a granted take writes and the two a release
+//! writes, the grant-bit end on the stored item, the key answer, the
+//! control-word mapping an agent update leaves on the presence, and the
+//! `control` event end to end — a region-start script that takes the
+//! controls, an agent update, and the event the fan-out posts reaching the
+//! script's handler with the pin's held and changed words. The pin's bodies
+//! are `LSLSystemAPI.cs` 3406-3449 and `ScenePresence.cs` 6455-6741,
+//! `LLClientView.SendTakeControls` 2948-2964 at Pin10 7dbaf74dd6.
+//!
+//! The row's stated pass — this row's script-oracle recording at the pin,
+//! matched by Ferroan, and the live bot comparison — is a follow-on: the
+//! recording set drives a real Phlox engine and a replay compares it, which
+//! needs the oracle's generate run (docs/found/Q475.md). The end-to-end
+//! control case here observes the same delivery on the frame's own
+//! region-start path, the entry the production region start runs.
 
 use super::*;
 use crate::motion::{CONTROL_AT_POS, clock_ms};
-use ferroan_scripting::{SceneArgs, SessionId};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -341,8 +348,8 @@ fn the_permission_key_answers_the_granter() {
 
 /// An agent update maps the control words onto the presence and leaves them
 /// in `LastCommands`, the way `SendControlsToScripts` does (6679-6741). The
-/// post itself needs the script thread the replay drives; the mapping and the
-/// word the presence keeps are the frame's half.
+/// post itself the next test drives through a real session; the mapping and
+/// the word the presence keeps are the frame's half.
 #[test]
 fn the_agent_update_maps_the_control_words_onto_the_presence() {
     let frame = ctrl_frame(PERM_TAKE);
@@ -386,5 +393,118 @@ fn the_agent_update_maps_the_control_words_onto_the_presence() {
         ctrl_state(&frame, agent).expect("the state").last_commands,
         0,
         "a zero update clears the direction word"
+    );
+}
+
+/// Every note the sink has already handed over, the changed replay's read: a
+/// synchronous drive leaves its notes in the channel before its reply.
+fn drain_ready_notes(rx: &std::sync::mpsc::Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while let Ok(note) = rx.try_recv() {
+        match note {
+            RegionNote::Says(batch) => says.extend(batch),
+            RegionNote::Ran(_) => {}
+            other => panic!("the sink got {other:?}"),
+        }
+    }
+    says
+}
+
+/// The control event the registration delivers, observed end to end on the
+/// frame's region-start path — the entry the production region start runs. A
+/// hand-written script takes the controls inside `state_entry` (so the scene
+/// call routes through the bridge to `scene_take_controls` and the
+/// registration lands on the logged-in granter), an agent update carrying
+/// `AGENT_CONTROL_AT_POS` maps onto the registration's `CONTROL_FWD` event
+/// word, and the `control` event `SendControlsToScripts` fans out
+/// (`ScenePresence.cs` 6679-6741) posts through Q432d's
+/// `ScriptThread::post_control` to the session held by the item id, where the
+/// script's `control` handler says the held and changed words it was handed.
+/// This is the post the recording replay drives through the engine; the
+/// hand-written script and the hand-driven agent update observe the same
+/// delivery, with the pin's `held`/`changed`/agent fields the handler reads.
+#[test]
+fn the_control_event_reaches_the_taking_scripts_handler() {
+    let frame = ctrl_frame(PERM_TAKE);
+    let agent = agent_uuid();
+    rooted(&frame, agent);
+
+    // `llTakeControls(0x01, TRUE, FALSE)` is the wiki's default take: the
+    // (pass_on 0, accept 1) leg writes the ignore and the event word
+    // (6481-6485), so the forward bit is the event word the fan-out matches.
+    let source = concat!(
+        "default\n",
+        "{\n",
+        "    state_entry()\n",
+        "    {\n",
+        "        llTakeControls(0x00000001, TRUE, FALSE);\n",
+        "        llSay(0, \"took\");\n",
+        "    }\n",
+        "    control(key id, integer held, integer chg)\n",
+        "    {\n",
+        "        llSay(0, \"control \" + (string)held + \" \" + (string)chg);\n",
+        "    }\n",
+        "}\n",
+    );
+    let item = RegionScriptItem {
+        item_id: item_uuid(),
+        part_id: part_uuid(),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the script started");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the script did not start: {outcome:?}"
+    );
+
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the handle was read")
+        .expect("the frame's worker started no script thread");
+    let mut says = drain_ready_notes(&rx);
+    let report = thread.set_region_clock(None).expect("the clock was set");
+    assert!(!report.capped, "the drain hit a cap after the start");
+    says.extend(drain_ready_notes(&rx));
+
+    assert!(
+        says.iter()
+            .any(|say| say.channel == 0 && say.message == b"took"),
+        "the script never said it took the controls: {says:?}"
+    );
+
+    // The agent update the registration waits for. The frame posts the
+    // control event to the item's session; the script thread runs the
+    // handler, which says, and the pump hands the say over.
+    frame
+        .agent_update(
+            agent,
+            walking_update(clock_ms(Instant::now()), 2, CONTROL_AT_POS),
+        )
+        .expect("the frame is running");
+    wait_frames(&frame, 2);
+    let report = thread.set_region_clock(None).expect("the clock was set");
+    assert!(!report.capped, "the pump hit a cap after the update");
+    says.extend(drain_ready_notes(&rx));
+
+    let control = says
+        .iter()
+        .find(|say| {
+            say.channel == 0 && String::from_utf8_lossy(&say.message).starts_with("control ")
+        })
+        .unwrap_or_else(|| panic!("the control event never reached the handler: {says:?}"));
+    assert_eq!(
+        String::from_utf8_lossy(&control.message),
+        "control 1 1",
+        "the handler is handed the pin's held and changed words (6722-6735)"
     );
 }
