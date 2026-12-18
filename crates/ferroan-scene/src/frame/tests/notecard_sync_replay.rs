@@ -1205,3 +1205,82 @@ fn the_count_s_timeout_shout_is_posted_before_the_event_it_answers() {
         "the event's text is not the timeout's \"0\""
     );
 }
+
+/// Every one of the seven bindings is reachable from a single started
+/// script, and each call's miss answers the pin's own miss shape at the LSL
+/// surface. The frame tests above drive `Scene::call`'s dispatch ids with
+/// `scene_call_send`, which bypasses the Lua shim, the generated
+/// registration and the `lua_gettop` arity trampoline — the exact path a
+/// wrong `lsl=` name on a `tables=ll` marker breaks, the defect three of
+/// this row's markers carried until the recorded line replay caught it
+/// (`docs/found/Q376.md`), and only `llGetNotecardLineSync` and
+/// `llFindNotecardTextCount` started scripts of their own before this. One
+/// script covers all seven because a binding the engine cannot find refuses
+/// the start whole, and one whose arity the trampoline rejects kills the
+/// script mid-`state_entry`: either way the say list stops at the call that
+/// broke, and the full list below is the witness. Every name here misses, so
+/// nothing parks, no responder is needed and the inbox stays empty; the
+/// raised gate stance admits the three `os` reads where the shipped one
+/// would kill the script at the master switch. The says are the recording's
+/// own miss lines (`fixtures/script-oracle/notecard-sync.txt`, the miss rows
+/// of the five sections): the EOF, the -1, the NAK list's length of one
+/// (10406), the nil key, the two `ERROR!` strings (13975, 13984) and the -1
+/// count (13995), in the script's order.
+#[test]
+fn every_one_of_the_seven_bindings_is_reachable_from_a_started_script() {
+    let frame = Arc::new(notecard_frame(
+        notecard_config("\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n"),
+        vec![sync_frame_part()],
+    ));
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, SYNC_FRAME_ITEM);
+
+    let source = "key gQ;\ndefault\n{\n    state_entry()\n    {\n        llSay(0, \"miss-line=\" + llGetNotecardLineSync(\"nope\", 0));\n        llSay(0, \"miss-int=\" + (string)llFindNotecardTextSync(\"nope\", \"a\", 0, 0));\n        llSay(0, \"miss-list=\" + (string)llGetListLength(llFindNotecardTextSync(\"nope\", \"a\", 0, 0, [])));\n        gQ = llFindNotecardTextCount(\"nope\", \"a\", []);\n        if (gQ == NULL_KEY) llSay(0, \"miss-key=null\");\n        else llSay(0, \"miss-key=set\");\n        llSay(0, \"miss-os-line=\" + osGetNotecardLine(\"nope\", 0));\n        llSay(0, \"miss-os-all=\" + osGetNotecard(\"nope\"));\n        llSay(0, \"miss-os-count=\" + (string)osGetNumberOfNotecardLines(\"nope\"));\n        llSay(0, \"done\");\n    }\n}\n";
+
+    let outcome = run
+        .start_hold(
+            &frame,
+            script_item(SYNC_FRAME_ITEM, Uuid::from_u128(SYNC_FRAME_ROOT)),
+            source.as_bytes(),
+            tx,
+        )
+        .blocking_wait()
+        .expect("the start answers");
+
+    let RegionScriptOutcome::Started {
+        ran_state_entry, ..
+    } = &outcome
+    else {
+        panic!("the seven-binding script did not start: {outcome:?}");
+    };
+    assert!(
+        *ran_state_entry,
+        "the start's state_entry did not complete: {outcome:?}"
+    );
+
+    run.wait_say_prefix("done");
+    run.assert_quiet();
+
+    let said = run.says_on(0);
+    let wants = [
+        "miss-line=\n\n\n",
+        "miss-int=-1",
+        "miss-list=1",
+        "miss-key=null",
+        "miss-os-line=ERROR!",
+        "miss-os-all=ERROR!",
+        "miss-os-count=-1",
+        "done",
+    ];
+    assert_eq!(
+        said.as_slice(),
+        wants.as_slice(),
+        "the says are not the recording's miss shapes in order"
+    );
+
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    assert!(
+        inbox.try_recv().is_err(),
+        "a miss queued a job: nothing here resolves a card"
+    );
+}
