@@ -56,10 +56,10 @@
 //! restores the `frame.rs` from before the declarations landed -- the merge
 //! base's, still holding every item -- carries main's changes into it and
 //! re-runs `split all`. The formatter runs over the written files and only
-//! those, and a formatter failure puts every file back exactly as the run
-//! found it, so a failed run leaves no half-split tree. `--list` prints
-//! every top-level item with its range, which is how a new area's rows are
-//! chosen.
+//! those, and any failure after the pre-run images are captured -- a write or
+//! the formatter -- puts every file back exactly as the run found it, so a
+//! failed run leaves no half-split tree. `--list` prints every top-level item
+//! with its range, which is how a new area's rows are chosen.
 //!
 //! None of the four is part of `cargo xtask check`; the record names the
 //! commands and the window they were taken at.
@@ -2105,16 +2105,23 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
                 }
             }
             if let Err(error) = std::fs::write(&frame, &plan.frame_out) {
-                eprintln!(
-                    "frame-split split: cannot write {}: {error}",
-                    frame.display()
+                return fail_restored(
+                    &root,
+                    &frame,
+                    &original_frame,
+                    &original_children,
+                    &format!("cannot write {}: {error}", frame.display()),
                 );
-                return ExitCode::FAILURE;
             }
             for (path, text) in &plan.children {
                 if let Err(error) = std::fs::write(root.join(path), text) {
-                    eprintln!("frame-split split: cannot write {path}: {error}");
-                    return ExitCode::FAILURE;
+                    return fail_restored(
+                        &root,
+                        &frame,
+                        &original_frame,
+                        &original_children,
+                        &format!("cannot write {path}: {error}"),
+                    );
                 }
             }
             println!(
@@ -2165,30 +2172,22 @@ pub(crate) fn split(args: &[&str]) -> ExitCode {
             match status {
                 Ok(status) if status.success() => {}
                 Ok(status) => {
-                    let failures = restore_tree(&root, &frame, &original_frame, &original_children);
-                    eprintln!("frame-split split: rustfmt exited with {status}");
-                    if failures.is_empty() {
-                        eprintln!("frame-split split: every file is back as the run found it");
-                    } else {
-                        eprintln!("frame-split split: the restore failed for:");
-                        for failure in &failures {
-                            eprintln!("  {failure}");
-                        }
-                    }
-                    return ExitCode::FAILURE;
+                    return fail_restored(
+                        &root,
+                        &frame,
+                        &original_frame,
+                        &original_children,
+                        &format!("rustfmt exited with {status}"),
+                    );
                 }
                 Err(error) => {
-                    let failures = restore_tree(&root, &frame, &original_frame, &original_children);
-                    eprintln!("frame-split split: could not run rustfmt: {error}");
-                    if failures.is_empty() {
-                        eprintln!("frame-split split: every file is back as the run found it");
-                    } else {
-                        eprintln!("frame-split split: the restore failed for:");
-                        for failure in &failures {
-                            eprintln!("  {failure}");
-                        }
-                    }
-                    return ExitCode::FAILURE;
+                    return fail_restored(
+                        &root,
+                        &frame,
+                        &original_frame,
+                        &original_children,
+                        &format!("could not run rustfmt: {error}"),
+                    );
                 }
             }
             let mut changed = 0usize;
@@ -2302,13 +2301,42 @@ fn restore_tree(
         let target = root.join(path);
         let result = match before {
             Some(text) => std::fs::write(&target, text),
-            None => std::fs::remove_file(&target),
+            None => match std::fs::remove_file(&target) {
+                Ok(()) => Ok(()),
+                // The run never created it, so there is nothing to remove.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            },
         };
         if let Err(error) = result {
             failures.push(format!("{path}: {error}"));
         }
     }
     failures
+}
+
+/// Report a failed run and put the tree back: every failure after the pre-run
+/// images are captured -- a write that failed half way or outright, a formatter
+/// that failed or was missing -- returns the tree to its pre-run state, and
+/// names every file the restore itself could not write or remove.
+fn fail_restored(
+    root: &Path,
+    frame: &Path,
+    original_frame: &str,
+    children: &[(&'static str, Option<String>)],
+    problem: &str,
+) -> ExitCode {
+    eprintln!("frame-split split: {problem}");
+    let failures = restore_tree(root, frame, original_frame, children);
+    if failures.is_empty() {
+        eprintln!("frame-split split: every file is back as the run found it");
+    } else {
+        eprintln!("frame-split split: the restore failed for:");
+        for failure in &failures {
+            eprintln!("  {failure}");
+        }
+    }
+    ExitCode::FAILURE
 }
 
 /// One located item: the area it moves to and its range in `frame.rs`.
@@ -3891,6 +3919,9 @@ fn one() -> u32 {
                 Some("the stale child\n".to_string()),
             ),
             ("crates/ferroan-scene/src/frame/run.rs", None),
+            // A child the run never created and the tree never held: the
+            // restore has nothing to remove, and its absence is not a failure.
+            ("crates/ferroan-scene/src/frame/scene_state.rs", None),
         ];
         let failures = restore_tree(&dir, &frame, "the original frame\n", &children);
         assert!(failures.is_empty(), "{failures:?}");
@@ -3908,6 +3939,10 @@ fn one() -> u32 {
         assert!(
             !frame_dir.join("frame").join("run.rs").exists(),
             "the child the run created is removed again"
+        );
+        assert!(
+            !frame_dir.join("frame").join("scene_state.rs").exists(),
+            "the child the run never created is untouched"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
