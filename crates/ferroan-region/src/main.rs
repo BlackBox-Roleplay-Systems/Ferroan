@@ -760,6 +760,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut script_rez_drive = None;
     let mut give_drive = None;
     let mut remote_load_drive = None;
+    let mut response_drive = None;
     let mut notecard_drive = None;
     let mut region_write_drive = None;
     if let Some(frame) = &terrain {
@@ -1110,6 +1111,40 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the remote-load queue was already taken");
+            }
+        }
+        // The response worker (Q665). An admitted decline or task accept waits
+        // here for the inventory service's trash read and move; the frame holds
+        // the acceptor and the worker is the queue's one receiver. A closed
+        // queue — no response worker holds the receiver, a missing inventory
+        // URI, or an inbox already taken — is not the bound: the job drops with
+        // its own log line instead, and nothing moves or is sent. Only a full
+        // queue reports `region.response-jobs` (docs/LIMITS.md).
+        match frame.response_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let inventory = http.as_ref().and_then(|http| {
+                    InventoryClient::new(&config.inventory_server_uri, http.clone())
+                });
+                match inventory {
+                    Some(inventory) => {
+                        response_drive = Some(ferroan_region::response_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            inventory,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: inventory accepts and declines will not move; the inventory service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the response queue was already taken");
             }
         }
         // The notecard fetch worker (Q375). The frame's notecard reads queue
@@ -1549,6 +1584,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         // rez worker's does: the copied item stays in the destination's
         // task inventory.
         if let Some(task) = remote_load_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The response worker goes with it (Q665): a decline or task accept in
+        // flight is abandoned the way the give worker's is.
+        if let Some(task) = response_drive.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -3114,6 +3155,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             },
         )),
         SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
+        SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
