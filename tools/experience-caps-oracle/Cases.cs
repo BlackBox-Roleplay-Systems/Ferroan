@@ -285,6 +285,19 @@ static class Rows
             Three()));
         rows.Add(Find("find repeated page size", "query=Fixture&page=1&page_size=1&page_size=2",
             "Fixture", Three()));
+        // The two directions the page and page-size parse turns on, which the
+        // ordinary rows cannot show: `%00` reaches `int.TryParse` as a NUL,
+        // which .NET accepts at the end and after whitespace and `str::trim()`
+        // does not strip at all, and `%C2%85` reaches it as U+0085 NEL, which
+        // is Unicode whitespace and not one of the six .NET strips. 801-804's
+        // parse is the repository's pin-exact one for both, and the three rows
+        // answer three different windows.
+        rows.Add(Find("find page trailing nul", "query=Fixture&page=2%00&page_size=2", "Fixture",
+            Three()));
+        rows.Add(Find("find page unicode whitespace", "query=Fixture&page=2%C2%85&page_size=2",
+            "Fixture", Three()));
+        rows.Add(Find("find page size trailing nul", "query=Fixture&page=1&page_size=2%00",
+            "Fixture", Three()));
         rows.Add(Find("find escaped query", "query=a+b%26c%3Dd", "a b&c=d", [Markup()]));
         rows.Add(Find("find default page size", "query=Fixture", "Fixture", Three()));
 

@@ -108,16 +108,20 @@
 //! [tools/experience-caps-oracle](../../../tools/experience-caps-oracle/README.md):
 //! `cargo xtask experience caps-generate` writes
 //! [`fixtures/experience/caps.json`](../../../fixtures/experience/README.md) —
-//! 9 gate rows and 52 handler rows, and both halves of each the pin's own — and
+//! 9 gate rows and 55 handler rows, and both halves of each the pin's own — and
 //! `cargo xtask experience caps-verify` requires the same document, so a pin
 //! move moves the fixture instead of passing quietly.
 //! `every_recorded_cap_answers_the_pinned_bytes`, at the foot of this file,
-//! replays all 52 handler rows through the real path and compares the status,
+//! replays all 55 handler rows through the real path and compares the status,
 //! the content type, the whole body and its digest with the forms the client
 //! posted. Five rows sit on that test's `NOT_REPRODUCED` table and each names
 //! the deviation it stands for in `docs/found/Q643.md`; the deterministic core —
 //! the gate, the grant, the query parsing, the union, the escaping, the map's
-//! format and the bounds — has its own tests beside it.
+//! format and the bounds — has its own tests beside it. A rule the pin's own
+//! runtime carries is not transcribed here where the repository already has one:
+//! `FindExperienceByName`'s `int.TryParse` is `ferroan_services::parse_i32`'s
+//! strip — U+0009–U+000D and U+0020, and a trailing NUL — and not `str::trim()`,
+//! which takes the whole Unicode whitespace set and refuses that NUL.
 
 use std::sync::Arc;
 
@@ -126,6 +130,7 @@ use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget}
 use ferroan_config::Config;
 use ferroan_diag::{self, EXPERIENCE_LLSD, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind};
 use ferroan_services::experience::ExperienceInfo;
+use ferroan_services::parse_i32;
 use uuid::Uuid;
 
 use crate::experience::{ExperienceClient, ExperienceClientError, omv_parse_id, omv_try_parse_id};
@@ -536,16 +541,23 @@ impl ExperienceCaps {
         let search = query.get("query").unwrap_or_default();
         // `int.TryParse` 802–803: a value that does not parse leaves the out
         // parameter at 0, and `page_size` falls back to 30 when it does not
-        // parse or is not positive. The arithmetic below is the pin's unchecked
-        // `int` arithmetic; a crafted page or page_size wraps it, so the wraps
-        // are explicit and the loop is clamped to the result range rather than
-        // indexing where the pin would throw.
+        // parse or is not positive. The parse is the repository's pin-exact
+        // `ferroan_services::parse_i32`, not `str::trim()` and a digit scan:
+        // .NET's integer parsers strip U+0009–U+000D and U+0020 and nothing
+        // else, and accept trailing NULs, so a value padded with U+0085 or
+        // another character of the Unicode whitespace set fails to parse at the
+        // pin and parses here, and `"2\0"` is page 2 at the pin and a failed
+        // parse here. The capture's three padded rows record both directions.
+        // The arithmetic below is the pin's unchecked `int` arithmetic; a
+        // crafted page or page_size wraps it, so the wraps are explicit and the
+        // loop is clamped to the result range rather than indexing where the
+        // pin would throw.
         let page = query
             .get("page")
-            .and_then(|text| dotnet_i32(&text))
+            .and_then(|text| parse_i32(&text))
             .unwrap_or(0);
         let page = if page < 1 { 1 } else { page };
-        let parsed_size = query.get("page_size").and_then(|text| dotnet_i32(&text));
+        let parsed_size = query.get("page_size").and_then(|text| parse_i32(&text));
         let page_size = match parsed_size {
             Some(size) if size > 0 => size,
             _ => 30,
@@ -730,32 +742,6 @@ fn escape_data_string(text: &str) -> String {
         }
     }
     out
-}
-
-/// `int.TryParse` on a query value (802–803): leading and trailing whitespace
-/// and an optional sign, decimal digits only, and `None` where the pin's `out`
-/// parameter stays 0 and the caller's fallback takes over. The probe records
-/// `" 3 "` parsing to 3, `"3.0"`, `"2abc"` and `""` not parsing.
-fn dotnet_i32(text: &str) -> Option<i32> {
-    let trimmed = text.trim();
-    let (sign, digits) = match trimmed.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    // A value past `i32` does not parse at the pin either (`int.TryParse`
-    // refuses an overflow), and the digits are counted, not accumulated, so a
-    // long run of zeros cannot overflow here.
-    let mut value: i64 = 0;
-    for &byte in digits.as_bytes() {
-        value = value * 10 + i64::from(byte - b'0');
-        if value > i64::from(i32::MAX) + 1 {
-            return None;
-        }
-    }
-    i32::try_from(sign * value).ok()
 }
 
 /// `<?xml version="1.0" ?><llsd><map><key>status</key><boolean>…</boolean></map></llsd>`,
@@ -1195,24 +1181,35 @@ mod tests {
         assert_eq!(escape_data_string("é"), "%C3%A9");
     }
 
-    /// `int.TryParse` on a query value (802–803): leading and trailing
-    /// whitespace and an optional sign, decimal digits only, and `None` where
-    /// the pin's `out` parameter stays 0 or the value overflows `int`.
+    /// The two directions a query value's padding turns on (802–803), against
+    /// the parse this row now uses rather than a local one: .NET's integer
+    /// parsers strip U+0009–U+000D and U+0020 and accept trailing NULs, while
+    /// `str::trim()` takes the whole Unicode whitespace set and refuses a NUL.
+    /// The capture's three padded `FindExperienceByName` rows are the handler's
+    /// half of the same rule; this is the half that says which parse the row
+    /// rests on, so a swap back to `trim()` reddens here as well.
     #[test]
-    fn dotnet_i32_matches_int_tryparse() {
-        assert_eq!(dotnet_i32("3"), Some(3));
-        assert_eq!(dotnet_i32(" 3 "), Some(3));
-        assert_eq!(dotnet_i32("+3"), Some(3));
-        assert_eq!(dotnet_i32("-3"), Some(-3));
-        assert_eq!(dotnet_i32("0"), Some(0));
-        assert_eq!(dotnet_i32("2147483647"), Some(i32::MAX));
-        assert_eq!(dotnet_i32("-2147483648"), Some(i32::MIN));
-        assert_eq!(dotnet_i32("3.0"), None);
-        assert_eq!(dotnet_i32("2abc"), None);
-        assert_eq!(dotnet_i32(""), None);
-        assert_eq!(dotnet_i32("abc"), None);
-        assert_eq!(dotnet_i32("2147483648"), None);
-        assert_eq!(dotnet_i32("-2147483649"), None);
+    fn the_page_parse_strips_what_net_strips_and_nothing_else() {
+        assert_eq!(parse_i32("3"), Some(3));
+        assert_eq!(parse_i32(" 3 "), Some(3));
+        assert_eq!(parse_i32("\t3\r\n"), Some(3));
+        assert_eq!(parse_i32("+3"), Some(3));
+        assert_eq!(parse_i32("-3"), Some(-3));
+        assert_eq!(parse_i32("2147483647"), Some(i32::MAX));
+        assert_eq!(parse_i32("-2147483648"), Some(i32::MIN));
+        // The trailing NUL .NET takes, and the order it takes it in: a NUL
+        // before whitespace, or whitespace before a leading NUL, refuses.
+        assert_eq!(parse_i32("3\0"), Some(3));
+        assert_eq!(parse_i32("3 \0"), Some(3));
+        assert_eq!(parse_i32("3\0 "), None);
+        assert_eq!(parse_i32("\03"), None);
+        // Whitespace outside the six, which `str::trim()` would strip.
+        assert_eq!(parse_i32("3\u{0085}"), None);
+        assert_eq!(parse_i32("\u{00a0}3"), None);
+        assert_eq!(parse_i32("3.0"), None);
+        assert_eq!(parse_i32("2abc"), None);
+        assert_eq!(parse_i32(""), None);
+        assert_eq!(parse_i32("2147483648"), None);
     }
 
     #[test]
