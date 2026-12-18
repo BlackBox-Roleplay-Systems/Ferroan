@@ -53,8 +53,7 @@ const PERM_TAKE: i32 = 4;
 /// so the 1024-byte cut (`CapChatBytes`, 1570-1582) leaves it whole; the
 /// assertion is on the full prefixed string, not on the body alone, so a
 /// dropped prefix or a reworded body goes red.
-const REFUSAL_SHOUT: &str =
-    "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
+const REFUSAL_SHOUT: &str = "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.";
 
 /// `ScriptControlled.CONTROL_FWD` (49) — the direction word
 /// `AGENT_CONTROL_AT_POS` (1 << 0) maps onto unchanged.
@@ -739,7 +738,8 @@ fn a_region_script_refusal_shouts_the_exact_line_on_the_debug_channel() {
         "the one DEBUG_CHANNEL shout is the pin's exact prefixed line, got {says:?}"
     );
     assert!(
-        says.iter().any(|say| say.channel == 0 && say.message == b"after"),
+        says.iter()
+            .any(|say| say.channel == 0 && say.message == b"after"),
         "the script ran past the refusal on channel 0: {says:?}"
     );
     assert!(

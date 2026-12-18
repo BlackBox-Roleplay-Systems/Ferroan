@@ -462,11 +462,13 @@ mod tests {
             .collect();
         assert_eq!(order, vec![1, 2, 3], "the re-take kept item 1's place");
         assert_eq!(
-            state.registrations()[0].1.ignore_controls, 8,
+            state.registrations()[0].1.ignore_controls,
+            8,
             "the accept 0 / pass_on 0 re-take replaces the ignore word with 0x0000_0008"
         );
         assert_eq!(
-            state.registrations()[0].1.event_controls, CONTROL_ZERO,
+            state.registrations()[0].1.event_controls,
+            CONTROL_ZERO,
             "the accept 0 / pass_on 0 re-take clears the event word the first (accept 1) take left at 1"
         );
     }
