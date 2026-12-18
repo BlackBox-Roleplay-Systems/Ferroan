@@ -420,13 +420,16 @@ const TARGETED_EXTERNAL: i64 = 2;
 /// would (Q370).
 ///
 /// A byte that is not UTF-8 decodes to one U+FFFD per invalid sequence, the
-/// replacement the .NET conversion the pin's own strings came through writes;
-/// the cap sits at 4096 units and only the boundary case can tell the two
-/// counts apart, and it is the same divergence `email_next`'s sender and
-/// subject carry (`docs/found/Q273a.md`).
+/// replacement the .NET conversion the pin's own strings came through writes, so
+/// the count is taken **lossily**: a text that cannot be decoded counts its
+/// replacements rather than nothing, and an arbitrarily long invalid subject or
+/// message cannot pass the cap by being unreadable. The cap sits at 4096 units
+/// and only the boundary case can tell the two counts apart, and it is the same
+/// divergence `email_next`'s sender and subject carry
+/// (`docs/found/Q273a.md`).
 fn targeted_units(subject: &[u8], message: &[u8]) -> usize {
-    let subject = std::str::from_utf8(subject).map_or(0, |text| text.encode_utf16().count());
-    let message = std::str::from_utf8(message).map_or(0, |text| text.encode_utf16().count());
+    let subject = String::from_utf8_lossy(subject).encode_utf16().count();
+    let message = String::from_utf8_lossy(message).encode_utf16().count();
     subject + message
 }
 
@@ -1157,6 +1160,39 @@ mod tests {
         assert_eq!(door.asked_accounts(), vec![facts().group_owner], "21598");
     }
 
+    /// Target 1 of the three-argument form mails the root part's creator when
+    /// the script's own item carries the same creator (21590-21594) and is still
+    /// charged to `parent.OwnerID` (21602). The fixture's two are different
+    /// people — `0x370_0005` to mail and `0x370_0004` to charge — so a body that
+    /// mailed the owner instead would answer the lookup with another id and fail
+    /// here, which the send count alone would not: both rules send once.
+    #[test]
+    fn the_three_argument_form_mails_the_root_creator_when_the_item_matches() {
+        let door = SendDoor::new(true);
+        let outcome = run(
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
+            &[LaneArg::Int(1), text("sub"), text("msg")],
+        );
+        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
+        assert_ne!(
+            facts().root_creator,
+            facts().group_owner,
+            "the fixture's two rules read two different people"
+        );
+        assert_eq!(door.asked_accounts(), vec![facts().root_creator], "21598");
+        let sends = door.taken();
+        assert_eq!(sends.len(), 1);
+        assert_eq!(
+            sends[0].owner_id,
+            facts().group_owner,
+            "still charged to parent.OwnerID (21602)"
+        );
+        assert_eq!(sends[0].object_id, door.host.prim, "m_host.UUID (21602)");
+    }
+
     /// The three-argument form's four returns before the send, each carrying
     /// 20000 ms: a group-owned target 2 (21587), target 1 whose item's creator
     /// is not the root creator's (21593), a target neither 1 nor 2 (21596), and
@@ -1301,6 +1337,22 @@ mod tests {
             wide.taken().is_empty(),
             "4095 + 2 units is over the cap, and the pin counts a surrogate pair as two"
         );
+
+        // A text that is not UTF-8 counts its replacement characters and so
+        // cannot pass the cap by being unreadable: 5000 invalid bytes are 5000
+        // units, and the cap refuses them before the frame is asked. Counting a
+        // non-UTF-8 text as nothing, which is what this function did when the
+        // row first shipped, let exactly this through.
+        let invalid = SendDoor::new(true);
+        let outcome = run(
+            &targeted_email_body(
+                Arc::clone(&invalid) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(CountingAsk)),
+            ),
+            &[LaneArg::Int(2), LaneArg::String(vec![0xff; 5000]), text("")],
+        );
+        assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS, "21580 still sleeps");
+        assert!(invalid.taken().is_empty(), "and nothing is sent");
     }
 
     /// The four-argument form: type 2 calls `llEmail` and carries 40000 ms
@@ -1649,8 +1701,24 @@ mod tests {
             } else {
                 targeted_email_body(Arc::clone(&door) as Arc<dyn ServiceDoor>, Some(ask))
             };
+            // The recipient the section's own rule picks. The send count does
+            // not pin it: `targeted-1-creator-match` mails the root's creator
+            // and is charged to the owner, so a body that mailed the owner would
+            // still record one send under the right owner and pass. The pin asks
+            // for the account before it asks for the module (21598-21602), so a
+            // section with no module still asks.
+            let recipient: Option<Uuid> = match name.as_str() {
+                "targeted-2-owner" | "targeted-no-module" => Some(owner),
+                "targeted-1-creator-match" => Some(id("root-creator ")),
+                _ => None,
+            };
             let outcome = run(&body, &args);
             assert_eq!(outcome.delay_ms, wake, "section {name}: the wake");
+            assert_eq!(
+                door.asked_accounts(),
+                recipient.into_iter().collect::<Vec<_>>(),
+                "section {name}: the account the recipient rule asked for"
+            );
             assert!(
                 outcome.event.is_none() && outcome.email.is_none(),
                 "section {name}: none of the three calls posts an event"
