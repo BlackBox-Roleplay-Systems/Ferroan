@@ -7,9 +7,11 @@ samples must match, and a difference blocks the row. No tolerance is applied, so
 a stream that differs is recorded `divergent` with its counts and its maximum as
 the blocking evidence it is, and the summary ends `verdict blocked`;
 [D-Q140](../../docs/decisions/D-Q140-the-lossy-sculpt-tolerance.md) records why
-this item grants no tolerance and what a separate item would need. Both files
-are recordings and not inputs — no command reads anything here to produce a
-measurement, so a fixture cannot be regenerated against bytes the run invented.
+this item grants no tolerance and what a separate item would need. The two files
+above are recordings and not inputs — no command reads anything there to produce
+a measurement, so a fixture cannot be regenerated against bytes the run
+invented. `probe-cases/` is the one part of this directory that is an input, and
+it is described below.
 
 Regenerate with:
 
@@ -61,6 +63,30 @@ stock totals with their denominators, the strict-parse, warning and reach counts
 over all 54 streams, the criterion the row states and the absence of any
 tolerance, the divergent-stream count, and the verdict, which is `blocked` for as
 long as any stream diverges and `exact` only when none does.
+
+## probe-cases/
+
+The witness for the canvas ceiling the oracle enforces before it decodes, and
+the one part of this directory a command reads as an input. Five streams, 100
+bytes between them, each declaring a canvas in its SIZ marker segment and nothing
+else, so the only thing the probe can do is read the declaration and refuse or
+pass: `huge-bare.j2k` and `huge-jp2.jp2` declare 8192×8192, four times the
+ceiling, the first as a bare codestream and the second inside a JP2 container so
+the box walk is exercised too; `max-bare.j2k` declares 4294967295 on both sides,
+whose product overflows a signed 64-bit integer, so the per-dimension test has to
+fire before the multiply; `zero-width.j2k` declares a zero canvas; and
+`under-ceiling.j2k` declares 64×64 and must be let through, which is what shows
+the probe refuses an over-ceiling declaration and not every declaration.
+
+`expected.txt` is the recording: one tab-separated line per case,
+`name`, then `refused` with the exception type and message or `passed` with the
+canvas the probe accepted. `cargo xtask sculpt-j2k generate` and `verify` both
+run the oracle's `refusals` step over these files, which calls the same
+`RequireDeclaredCanvas` the decode path calls rather than a copy of it, and
+require the report to match `expected.txt` byte for byte. So a probe that stopped
+refusing, one that started refusing everything, or one that refused a case for
+the wrong reason fails the run, and the refusal path is witnessed in the tree
+rather than in a scratch directory.
 
 ## What is not here
 

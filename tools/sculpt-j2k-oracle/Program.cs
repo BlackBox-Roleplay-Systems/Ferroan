@@ -66,11 +66,14 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length < 2 || (args[0] != "presets" && args[0] != "decode"))
+        if (args.Length < 2
+            || (args[0] != "presets" && args[0] != "decode" && args[0] != "refusals"))
         {
             Console.Error.WriteLine("usage: SculptJ2kOracle presets <output-directory>");
             Console.Error.WriteLine(
                 "       SculptJ2kOracle decode <output-directory> <codestream-file>...");
+            Console.Error.WriteLine(
+                "       SculptJ2kOracle refusals <output-directory> <case-file>...");
             return 2;
         }
 
@@ -78,7 +81,12 @@ internal static class Program
         try
         {
             Directory.CreateDirectory(outDir);
-            return args[0] == "presets" ? Presets(outDir) : Decode(outDir, args[2..]);
+            return args[0] switch
+            {
+                "presets" => Presets(outDir),
+                "decode" => Decode(outDir, args[2..]),
+                _ => Refusals(outDir, args[2..]),
+            };
         }
         catch (Exception e)
         {
@@ -215,6 +223,52 @@ internal static class Program
     }
 
     /// <summary>
+    /// Run the canvas probe over each input and record what it answered, decoding
+    /// nothing. The committed cases under `fixtures/sculpt-j2k/probe-cases/` are
+    /// the witness that the refusal path is reached and the accept path is not:
+    /// four declare a canvas over the ceiling or a zero canvas, and one declares a
+    /// 64x64 canvas the probe must let through. `xtask/src/sculpt_j2k.rs` compares
+    /// the report this writes with the committed expectation, so a probe that
+    /// stopped refusing, or one that started refusing everything, fails the run
+    /// instead of passing quietly.
+    /// </summary>
+    private static int Refusals(string outDir, string[] inputs)
+    {
+        StringBuilder report = new();
+        foreach (string path in inputs)
+        {
+            string name = Path.GetFileName(path);
+            string outcome;
+            try
+            {
+                FileInfo info = new(path);
+                if (info.Length > MaxInputBytes)
+                {
+                    throw new InvalidDataException(
+                        $"{name}: {info.Length} bytes is over the {MaxInputBytes} byte ceiling (sculpt-j2k.codestream-bytes)");
+                }
+
+                byte[] encoded = File.ReadAllBytes(path);
+                (long width, long height) = RequireDeclaredCanvas(encoded, name);
+                outcome = $"passed\t{width}x{height}";
+            }
+            catch (Exception e)
+            {
+                // Every refusal is recorded with its type and its message, so the
+                // committed expectation pins which refusal each case earns and a
+                // case refused for the wrong reason does not match it.
+                outcome = $"refused\t{e.GetType().Name}: {e.Message}";
+            }
+
+            report.Append(name).Append('\t').Append(outcome).Append('\n');
+        }
+
+        File.WriteAllText(Path.Combine(outDir, "refusals.txt"), report.ToString());
+        Console.Write(report.ToString());
+        return 0;
+    }
+
+    /// <summary>
     /// The decode Meshmerizer.cs 669-684 performs on a cold cache and the pixel
     /// read SculptMap.cs 108-116 performs on the result: one RGBA plane, row
     /// major. It also reads the decoder's own interleaved samples from a second
@@ -225,37 +279,10 @@ internal static class Program
         J2KDecoderConfiguration decoderConfig,
         string name)
     {
-        // The declared canvas is bounded before anything decodes it. The check
-        // below the decode bounds the tool's own two planes, but by then CoreJ2K
-        // has already allocated whatever the codestream declared, and a stream
-        // inside the 64 MiB input ceiling can declare a canvas far larger than
-        // that ceiling suggests: JPEG 2000 dimensions are 32-bit, so a few
-        // hundred bytes of header can declare a gigapixel image. The Rust side of
-        // the same run probes and checks before it parses; this puts the C# side
-        // in the same order, so the ceiling limits the decoder's allocation and
-        // not only the planes this program holds.
-        (long declaredWidth, long declaredHeight) = DeclaredCanvas(encoded, name);
-        // Two tests, in this order, and the split is about overflow: a dimension
-        // is 32-bit unsigned, so two of them can multiply past a long, and the
-        // product is only taken out once both dimensions are known to sit under
-        // the ceiling, where it cannot. The first branch therefore refuses a zero
-        // canvas and an over-long dimension without multiplying, and the second
-        // refuses a canvas whose area is over the ceiling with a true count.
-        if (declaredWidth == 0
-            || declaredHeight == 0
-            || declaredWidth > MaxCanvasSamples
-            || declaredHeight > MaxCanvasSamples)
-        {
-            throw new InvalidDataException(
-                $"{name}: the codestream declares {declaredWidth}x{declaredHeight}, a zero canvas or one side over the {MaxCanvasSamples} samples a plane may declare (sculpt-j2k.canvas-samples)");
-        }
-
-        long declaredSamples = declaredWidth * declaredHeight;
-        if (declaredSamples > MaxCanvasSamples)
-        {
-            throw new InvalidDataException(
-                $"{name}: the codestream declares {declaredWidth}x{declaredHeight} ({declaredSamples} samples), over the {MaxCanvasSamples} a plane may declare (sculpt-j2k.canvas-samples)");
-        }
+        // The declared canvas is bounded before anything decodes it. The bound
+        // lives in one method the `refusals` step runs as well, so the committed
+        // cases witness this path and not a copy of it.
+        RequireDeclaredCanvas(encoded, name);
 
         // Meshmerizer.cs 679 writes `var j2k = J2kImage.FromBytes(...)`; the
         // static type it infers is InterleavedImage, which is what carries
@@ -426,6 +453,47 @@ internal static class Program
             rgb[i] = interleaved[i / 3 * 4 + i % 3];
         }
         return rgb;
+    }
+
+    /// <summary>
+    /// The canvas a codestream declares, against its ceiling, refused before any
+    /// decoder allocates. The check below the decode bounds the tool's own two
+    /// planes, but by then CoreJ2K has already allocated whatever the codestream
+    /// declared, and a stream inside the 64 MiB input ceiling can declare a
+    /// canvas far larger than that ceiling suggests: JPEG 2000 dimensions are
+    /// 32-bit, so a few hundred bytes of header can declare a gigapixel image.
+    /// The Rust side of the same run probes and checks before it parses; this
+    /// puts the C# side in the same order, so the ceiling limits the decoder's
+    /// allocation and not only the planes this program holds.
+    /// </summary>
+    /// <remarks>
+    /// Two tests, in this order, and the split is about overflow: a dimension is
+    /// 32-bit unsigned, so two of them can multiply past a long, and the product
+    /// is only taken out once both dimensions are known to sit under the ceiling,
+    /// where it cannot. The first branch therefore refuses a zero canvas and an
+    /// over-long dimension without multiplying, and the second refuses a canvas
+    /// whose area is over the ceiling with a true count.
+    /// </remarks>
+    private static (long Width, long Height) RequireDeclaredCanvas(byte[] data, string name)
+    {
+        (long declaredWidth, long declaredHeight) = DeclaredCanvas(data, name);
+        if (declaredWidth == 0
+            || declaredHeight == 0
+            || declaredWidth > MaxCanvasSamples
+            || declaredHeight > MaxCanvasSamples)
+        {
+            throw new InvalidDataException(
+                $"{name}: the codestream declares {declaredWidth}x{declaredHeight}, a zero canvas or one side over the {MaxCanvasSamples} samples a plane may declare (sculpt-j2k.canvas-samples)");
+        }
+
+        long declaredSamples = declaredWidth * declaredHeight;
+        if (declaredSamples > MaxCanvasSamples)
+        {
+            throw new InvalidDataException(
+                $"{name}: the codestream declares {declaredWidth}x{declaredHeight} ({declaredSamples} samples), over the {MaxCanvasSamples} a plane may declare (sculpt-j2k.canvas-samples)");
+        }
+
+        return (declaredWidth, declaredHeight);
     }
 
     /// <summary>

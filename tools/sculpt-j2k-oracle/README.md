@@ -81,11 +81,12 @@ two full RGB planes sample for sample. `generate` writes
 the same measurement and requires both files byte for byte, so a package bump, a
 pin move or a decoder change fails it until the recording moves with it.
 
-The two oracle steps on their own, for reading what the C# side answers:
+The three oracle steps on their own, for reading what the C# side answers:
 
 ```sh
 dotnet run -c Release --project tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj -- presets <output-directory>
 dotnet run -c Release --project tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj -- decode <output-directory> <codestream-file>...
+dotnet run -c Release --project tools/sculpt-j2k-oracle/SculptJ2kOracle.csproj -- refusals <output-directory> <case-file>...
 ```
 
 `presets` writes the three `.jp2` codestreams, one `<name>.cs.rgba.hex` plane per
@@ -94,14 +95,25 @@ the bitmap conversion changes no sample and whose `diff_from_source` line is how
 far each preset sits from the pattern it was encoded from. `decode` writes one
 RGBA hex plane per input and records a per-file failure instead of stopping the
 run; a file over 64 MiB is refused before it is read, and a codestream declaring
-a canvas over 16,777,216 samples (4096x4096) is refused before either plane is
-allocated, both dimensions coming from the codestream's own declaration and
-their product overflowing `int` silently. Both refusals name the limit id the
-Rust side of the same run holds for them — `sculpt-j2k.codestream-bytes` and
-`sculpt-j2k.canvas-samples`, each with its own entry under `docs/limits/` —
-which is as far as this side goes: `ferroan_diag` is a Rust crate, so a C#
-process cannot report a hit through it, and no limit entry is held by a `.cs`
-file.
+a canvas over 16,777,216 samples (4096x4096) is refused before the decoder is
+called at all, both dimensions coming from the SIZ marker the probe reads out of
+the codestream header and their product overflowing `int` silently.
+
+`refusals` runs that same canvas bound over the committed cases under
+`fixtures/sculpt-j2k/probe-cases/` and writes `refusals.txt`, one tab-separated
+line per case recording whether the probe refused it — with the exception type
+and message — or passed it, with the canvas it accepted. It calls the same
+`RequireDeclaredCanvas` the decode path calls rather than a copy of it, and it
+decodes nothing. `xtask/src/sculpt_j2k.rs` runs that step in both `generate` and
+`verify` and requires the report to match `expected.txt` beside the cases byte
+for byte, so the refusal path has a witness in the tree and not only in a scratch
+directory.
+
+Both refusals name the limit id the Rust side of the same run holds for them —
+`sculpt-j2k.codestream-bytes` and `sculpt-j2k.canvas-samples`, each with its own
+entry under `docs/limits/` — which is as far as this side goes: `ferroan_diag` is
+a Rust crate, so a C# process cannot report a hit through it, and no limit entry
+is held by a `.cs` file.
 
 ## The verdict
 
