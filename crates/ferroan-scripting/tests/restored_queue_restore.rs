@@ -547,6 +547,14 @@ fn the_document_order_tells_sort_and_filter_apart() {
         .filter_map(|line| line.strip_prefix("said\t"))
         .map(|rest| rest.split(' ').next().unwrap_or_default().to_owned())
         .collect();
+    // The recording's ten said lines, their payload the event name first and
+    // space-separated after the `said` tab, so a line for `timer` would be
+    // named here; the guard is what keeps the absence below from passing on a
+    // parse that examined nothing.
+    assert!(
+        !said_names.is_empty(),
+        "the running section's said lines parsed to nothing"
+    );
     assert!(
         !said_names.iter().any(|name| name == "timer"),
         "the running section says a line for the event the script has no \
