@@ -16,11 +16,11 @@
 // crates/ferroan-scene/src/frame.rs running the pin's walk over the stored
 // parts and `StoredScene::remove_task_items` per part that holds the name —
 // the removal the region's buy worker and a script rez already take
-// (crates/ferroan-scene/src/stored_scene.rs 5716). The pin's further removal
+// (crates/ferroan-scene/src/stored_scene.rs 5773). The pin's further removal
 // effects have no Ferroan counterpart and are recorded in docs/found/Q558.md:
 // the `PrimFlags.Scripted` reclaim when the last script leaves
 // (SceneObjectPartInventory.cs 1487), `InvalidateDeepEffectivePerms` (1489)
-// and `TriggerRemoveScript` for an LSL item (1502-1509).
+// and `TriggerRemoveScript` for an LSL item (1496-1497).
 //
 // The entry lives on the `iw` table under the full name the patched LSL
 // compiler imports (D167: every `iw*` call comes from `iw` under its full
