@@ -340,6 +340,21 @@ fn the_engine_answers_every_recorded_case() {
     let recording = recording();
     let source = read("codec-binding.lsl");
     let run = run(&source, "the codec binding script");
+    // The review's FIX named the host's shout and its 15 ms pause as the two
+    // effects only a bound call can show, and the pause has a capture of its
+    // own: every shouting case of `stringcodec.txt` records `sleep 15`, case 24
+    // the unknown codec's and case 27 the one where a 1000-unit input arms a
+    // length sleep and the shout's pause replaces it. This script's own drive
+    // records no sleep — the pin stops it at case 15 — so the number is read
+    // off the run: case 14 `two-pair-last-wins` shouts and writes the pause,
+    // and case 15's exception leaves the call without writing one, so what the
+    // run carries is the pin's `ChatSleep` (`LSLSystemAPI.cs` 275-279,
+    // 258-261) and not a length sleep, no input of the fifteen being long
+    // enough to arm one.
+    assert_eq!(
+        run.sleep_ms, 15,
+        "the engine did not carry the pin's 15 ms chat pause after the last shout"
+    );
 
     // The pin's drive ends with the kill shout, which the pin's scheduler makes
     // when the exception stops the script. Ferroan's default-script run reports

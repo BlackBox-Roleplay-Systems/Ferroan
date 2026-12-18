@@ -339,9 +339,14 @@ internal static partial class Program
         // before the script loads, as stringcodec.txt's drive freezes it, so the
         // sleep the codec writes is the only wake the script can have and
         // `NextWakeup` minus the frozen value is that sleep exactly. The script
-        // says "done" after the call, so a port that wrote no sleep reaches
-        // Waiting and this drive's assertion fails on the state, not on a
-        // number read from a script that never slept.
+        // says nothing after the call, which is why this is its own drive and
+        // not a case of the other: a pin's `ScriptSleep` replaces an earlier
+        // wake (`LSLSystemAPI.cs` 241-250), so any second sleep the drive made
+        // — the chat pause a say takes with the throttle on — would overwrite
+        // the codec's and this drive would read the wrong number from a script
+        // that did sleep. A port that wrote no sleep never reaches Sleeping, so
+        // the `PumpUntil` below fails on the state and not on a number read
+        // from a script that never slept.
         bool frozen = true;
         ulong now = (ulong)Environment.TickCount64;
         InWorldz.Phlox.Util.Clock.SetSourceForTesting(() => frozen ? now : (ulong)Environment.TickCount64);
