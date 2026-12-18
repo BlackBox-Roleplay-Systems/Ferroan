@@ -65717,6 +65717,39 @@ mod tests {
         }
     }
 
+    /// The bounded window for the item's "sends nothing" observations on a
+    /// feed the region's own traffic may reach: a missing gate's send would
+    /// land within the frame's first turns, so the window — not a fixed
+    /// sleep — is the proof, and the only packet the coarse tick may drop on
+    /// an attached feed inside it is the record's one-shot empty `Coarse`
+    /// (this file's found doc, 18 December 2026: one empty packet at the
+    /// first tick, ≈ 4.5 s after the viewers attach, and nothing else). Every
+    /// other kind reddens the window, so a wrong send of any kind fails here
+    /// whether the tick has fired or not — the emptiness the fixed sleep
+    /// observed, watched for the whole window and tolerant only of the
+    /// measured background.
+    fn feed_takes_no_packet(what: &str, feed: &ViewerFeed) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let landed = feed.take_avatar_packets(64);
+            assert!(
+                landed.iter().all(|p| matches!(
+                    p,
+                    AvatarPacket::Coarse(c)
+                        if c.locations.is_empty()
+                            && c.you == -1
+                            && c.prey == -1
+                            && c.agents.is_empty()
+                )),
+                "{what} — but the bounded window took a packet that is not the region's one-shot empty coarse update: {landed:?}"
+            );
+            if std::time::Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Q625: the whole give path at the frame — the queue slot the circuit's
     /// post fills, the job the worker reads and answers, the copy's
     /// bulk-update element on the recipient's own event queue and the rewritten
@@ -66624,11 +66657,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(
-            giver_feed.take_avatar_packets(64).is_empty(),
-            "the zero accept is not forwarded"
-        );
+        feed_takes_no_packet("the zero accept is not forwarded", &giver_feed);
 
         // 344-401: the decline queues the job that carries the forward (387),
         // and the worker's answer seats the create-update on the acceptor's
@@ -66743,11 +66772,7 @@ mod tests {
                 },
             )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(
-            giver_feed.take_avatar_packets(64).is_empty(),
-            "the task decline sends no message"
-        );
+        feed_takes_no_packet("the task decline sends no message", &giver_feed);
 
         // 356-360: the alert ends the arm — the acceptor is told, the giver
         // is not.
@@ -66781,10 +66806,9 @@ mod tests {
                 })
         });
         assert_eq!(alert, ITEM_OR_FOLDER_NOT_FOUND);
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(
-            giver_feed.take_avatar_packets(64).is_empty(),
-            "the alert ends the arm before the forward (359)"
+        feed_takes_no_packet(
+            "the alert ends the arm before the forward (359)",
+            &giver_feed,
         );
 
         // 384-399's throw: the folder branch's move ran and its bulk walk
@@ -66810,15 +66834,11 @@ mod tests {
         frame
             .response_done(job, inventory_transfer::ResponseOutcome::Stopped)
             .unwrap();
-        std::thread::sleep(Duration::from_millis(100));
-        assert!(
-            acceptor_feed.take_avatar_packets(64).is_empty(),
-            "the stopped walk sends the acceptor no packet: 2738's throw skips 384"
+        feed_takes_no_packet(
+            "the stopped walk sends the acceptor no packet: 2738's throw skips 384",
+            &acceptor_feed,
         );
-        assert!(
-            giver_feed.take_avatar_packets(64).is_empty(),
-            "the pin's throw skips 387's forward too"
-        );
+        feed_takes_no_packet("the pin's throw skips 387's forward too", &giver_feed);
 
         // The giver outside the region: the move's packets still arrive and
         // the forward's presence gate (392-400) drops it. The absent giver
