@@ -1340,11 +1340,13 @@ static class Program
             });
         }
 
-        // The 290 test is strict: `DistanceSquared(...) < radius`. The three
+        // The 290 test is strict: `DistanceSquared(...) < radius`. The five
         // boundaries are a squared distance exactly at the limit (not served),
-        // one float step inside (served) and a NaN limit (never served, C#'s
-        // `<` being false against it). The distances are real `Vector3` pairs
-        // so the squared values are the pinned library's own.
+        // one float step inside (served), one float step outside (not served),
+        // a NaN limit (never served, C#'s `<` being false against it) and a
+        // pair at a non-zero position with the squared distance at zero
+        // (served). The distances are real `Vector3` pairs so the squared
+        // values are the pinned library's own.
         var boundaries = new JsonArray();
         boundaries.Add(PreloadBoundary("exact-limit",
             new Vector3(0, 0, 0), new Vector3(100, 0, 0), 50.0f));
@@ -1356,6 +1358,29 @@ static class Program
             new Vector3(0, 0, 0), new Vector3(0, 0, 0), float.NaN));
         boundaries.Add(PreloadBoundary("at-the-origin",
             new Vector3(12.5f, -3.25f, 7f), new Vector3(12.5f, -3.25f, 7f), 50.0f));
+
+        // The strictness this section exists for needs its witness in the
+        // recording: a boundary must sit exactly at its limit, or a
+        // regenerated array could carry none that puts `<` at 290 against
+        // equality and still verify clean. Only `exact-limit` can match —
+        // the steps miss by one float each, the NaN pair compares unequal
+        // bits, and the origin pair sits far inside its limit.
+        bool exact = false;
+        for (int i = 0; i < boundaries.Count; i++)
+        {
+            JsonObject boundary = (JsonObject)boundaries[i]!;
+            if (boundary["limit_bits"]!.ToString() == boundary["squared_bits"]!.ToString())
+            {
+                exact = true;
+                break;
+            }
+        }
+        if (!exact)
+        {
+            throw new InvalidOperationException(
+                "no boundary sits exactly at its limit; the strict '<' at 290 would be unproved");
+        }
+
         return new JsonObject
         {
             ["cases"] = recorded,
