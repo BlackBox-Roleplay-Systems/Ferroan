@@ -29606,6 +29606,7 @@ mod tests {
     mod iw_inventory_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod link_inventory_getters_replay;
     mod link_replay;
     mod lookat_replay;
     mod make_notecard_replay;
