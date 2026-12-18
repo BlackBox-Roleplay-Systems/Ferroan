@@ -975,6 +975,62 @@ fn the_guarded_block_cascades_and_degrades() {
     );
     assert_eq!(bad_rotation.kind, 1, "the block continued");
 
+    // The component texts the pin's parse answers, which the self-review's
+    // second finding asked for and which measure the other way from its
+    // prescription: both span constructors read every component with
+    // `double.TryParse(slice, NumberStyles.Float, Utils.EnUsCulture)`
+    // (`LSL_Types.cs` 129, 146, 160 and 527, 548, 569, 586), and en-US's own
+    // symbols are `NaN`, `∞` and `-∞` — measured at this host's .NET, where
+    // the two symbols parse and the words `Infinity`, `infinity` and `inf`
+    // throw `FormatException`. So a NaN or a U+221E component is **carried**
+    // and the word is a component failure: the identity for the quaternion,
+    // the zero vector for the vector. A reader that refused the two symbols
+    // — the refusal this finding prescribed — would answer the degraded shape
+    // where the pin carries the value, and one that took every text would
+    // carry the word; the battery's symbol-refusal mutation is that first
+    // reader, applied on purpose.
+    let nan_rotation = plan_of(&FULL.replace(
+        " rotation=\"&lt;0, 0, 0.382683, 0.92388&gt;\"",
+        " rotation=\"&lt;0, 0, 0, NaN&gt;\"",
+    ));
+    assert!(
+        nan_rotation.rotation[3].is_nan(),
+        "the pin's NaNSymbol carries: {:?}",
+        nan_rotation.rotation
+    );
+    assert_eq!(&nan_rotation.rotation[..3], &[0.0, 0.0, 0.0]);
+    let symbol_rotation = plan_of(&FULL.replace(
+        " rotation=\"&lt;0, 0, 0.382683, 0.92388&gt;\"",
+        " rotation=\"&lt;0, 0, 0, \u{221e}&gt;\"",
+    ));
+    assert_eq!(
+        symbol_rotation.rotation[3],
+        f64::INFINITY,
+        "en-US's PositiveInfinitySymbol is U+221E, not the word"
+    );
+    let word_rotation = plan_of(&FULL.replace(
+        " rotation=\"&lt;0, 0, 0.382683, 0.92388&gt;\"",
+        " rotation=\"&lt;0, 0, 0, Infinity&gt;\"",
+    ));
+    assert_eq!(
+        word_rotation.rotation, identity,
+        "the word is no symbol of en-US: the component's failure arm"
+    );
+    let nan_pos = plan_of(&FULL.replace(
+        "pos=\"&lt;1.25, 2.5, 3.75&gt;\"",
+        "pos=\"&lt;NaN, 0, 0&gt;\"",
+    ));
+    assert!(
+        nan_pos.offset_pos[0].is_nan(),
+        "the unguarded read carries what the pin's parse answers: {:?}",
+        nan_pos.offset_pos
+    );
+    let word_pos = plan_of(&FULL.replace(
+        "pos=\"&lt;1.25, 2.5, 3.75&gt;\"",
+        "pos=\"&lt;Infinity, 0, 0&gt;\"",
+    ));
+    assert_eq!(word_pos.offset_pos, [0.0; 3], "the vector's failure arm");
+
     // The trailing separator — the one shape that throws — costs the
     // attribute and every later one as an absent one does: `position` with
     // it leaves four fields at their defaults, `rotation` three, `velocity`
