@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 //! Q469's status, volume-detect, materials and collision-filter replay:
 //! `fixtures/script-oracle/status.txt` — the recording `tools/script-oracle`
 //! takes at the pin — run on the Ferroan frame and compared line for line.
