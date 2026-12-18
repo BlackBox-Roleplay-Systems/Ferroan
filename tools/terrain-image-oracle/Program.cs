@@ -37,9 +37,9 @@
 // `alpha-body.png`, `defaultstripe.png`, `gif-body.gif` and
 // `bmp-ferroan-save.bmp` are **inputs**, committed and read in both modes, so
 // a fixture cannot be regenerated against bytes this run invented.
-// `bmp-ferroan-save.bmp` is the one input that is library output rather than a
-// body — the paragraph at its read says what it is and where its bytes come
-// from — and every other file besides the six is a recording of the run.
+// `bmp-ferroan-save.bmp` is the one input that is a writer's output rather
+// than a body — the paragraph at its read says what it is and where its bytes
+// come from — and every other file besides the six is a recording of the run.
 
 using System.Globalization;
 using System.Reflection;
@@ -161,12 +161,15 @@ byte[] gifBody = File.ReadAllBytes(gifPath);
 // measured on, and it is Ferroan's, not the pin's: the pin's own
 // `BMP.SaveStream` throws `NullReferenceException` (the `save BMP ladder` line
 // below measures it), so no pin-written BMP body exists to load. These bytes
-// are `save_terrain_bmp` over the ladder map, committed once, and
-// `a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them`
-// in `crates/ferroan-scene/src/terrain_image.rs` holds that function to them
-// byte for byte. The pin's BMP loader reads them here, which is what makes the
-// file the Ferroan encoder wrote a BMP the pin's decoder consumes, and the
-// channel both sides make from it the row's heightmap match.
+// are the standalone generator `cargo xtask terrain-image write-bmp`
+// (`xtask/src/terrain_image_bmp.rs`) writes over the ladder map — not
+// `save_terrain_bmp`, the function under test, so the byte-for-byte comparison
+// in `a_bmp_save_writes_the_bytes_committed_once_and_the_pins_loader_reads_them`
+// in `crates/ferroan-scene/src/terrain_image.rs`, which holds that function to
+// them byte for byte, has an independent reference (the first-pass review's
+// finding: the body used to be that function's own output). The pin's BMP
+// loader reads them here, which is what makes the file a BMP the pin's decoder
+// consumes, and the channel both sides make from it the row's heightmap match.
 string bmpFerroanPath = Path.Combine(directory, "bmp-ferroan-save.bmp");
 if (!File.Exists(bmpFerroanPath))
 {

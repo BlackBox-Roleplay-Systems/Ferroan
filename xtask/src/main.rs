@@ -236,6 +236,17 @@
 //! `tools/terrain-image-oracle/README.md` says how to arrange. It does not
 //! start the live harness.
 //!
+//! `terrain-image write-bmp` is not the oracle: it is the standalone writer
+//! for `fixtures/terrain-image/bmp-ferroan-save.bmp`, the BMP body the Q729
+//! row's load and read-back are measured on. The first-pass review found the
+//! committed body to be `save_terrain_bmp`'s own output, so the test holding
+//! the function to it could only detect change; the writer in
+//! `xtask/src/terrain_image_bmp.rs` shares no code with the function or the
+//! `image` crate and rebuilds the body from the recording's ladder values and
+//! the pin's grayscale rule, so the byte comparison has an independent
+//! reference. It checks the committed body by default and rewrites it only
+//! under `--write`; its own tests run inside `cargo test --workspace`.
+//!
 //! `terrain-terragen generate` and `verify` rebuild the terrain Terragen
 //! oracle at the pin (P5.18p, Q732). It calls the pinned `Terragen` loader
 //! over eleven hand-built `.ter` bodies and over the bytes the pin's own saver
@@ -367,6 +378,7 @@ mod regionstore;
 mod schema;
 mod session_zone;
 mod signal;
+mod terrain_image_bmp;
 mod trailing_fixtures;
 mod twice;
 mod xasset_live;
@@ -514,6 +526,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask terrain-brush generate|verify   (the terrain point brush's pin observations, Q624)
        cargo xtask maptile generate|verify   (pre-encode map tile bitmaps, Q672)
        cargo xtask terrain-image generate|verify   (terrain image loaders: JPEG, TIFF, BMP, PNG, GIF, Q730/Q729)
+       cargo xtask terrain-image write-bmp [--write]   (the BMP body's standalone writer; checks the committed body, rewrites it under --write, Q729)
        cargo xtask terrain-terragen generate|verify   (the terrain Terragen loader, Q732)
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -1168,6 +1181,8 @@ fn main() -> ExitCode {
         ["terrain-image", "verify"] => {
             access_oracle::run("terrain-image", "TerrainImageOracle", false)
         }
+        ["terrain-image", "write-bmp"] => terrain_image_bmp::write(false),
+        ["terrain-image", "write-bmp", "--write"] => terrain_image_bmp::write(true),
         ["terrain-terragen", "generate"] => {
             access_oracle::run("terrain-terragen", "TerrainTerragenOracle", true)
         }

@@ -119,7 +119,10 @@
 //!   so `BMP.SaveStream` throws `NullReferenceException` for every map
 //!   ([TB393](../../../docs/TRANQUILLITY_BUGS.md)) and Ferroan writes the BMP
 //!   instead, the bytes committed once as `fixtures/terrain-image/bmp-ferroan-save.bmp`
-//!   and read back by the pin's own BMP decoder to the channel the pin's loaders
+//!   — written by the standalone generator `cargo xtask terrain-image
+//!   write-bmp` (`xtask/src/terrain_image_bmp.rs`), not by the encoder under
+//!   test, so the byte comparison has an independent reference — and read back
+//!   by the pin's own BMP decoder to the channel the pin's loaders
 //!   make from its PNG save ([D267](../../../docs/DECISIONS.md)). The GIF and
 //!   PNG bytes are not the pin's for the reason D263 gives; the BMP body has no
 //!   pin bytes to differ from, and what is compared is the bitmap
@@ -386,7 +389,14 @@ pub fn save_terrain_png(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
 /// as `fixtures/terrain-image/bmp-ferroan-save.bmp`, and the comparison with
 /// the pin is that the pin's own BMP decoder — which exists although its
 /// encoder does not — reads those bytes back to the recorded channel and the
-/// pixel digest the pin's loaders make from its PNG save.
+/// pixel digest the pin's loaders make from its PNG save. The committed body
+/// is not this function's output: the first-pass review of the row found that
+/// presentation circular — the expected bytes coming from the code under test —
+/// and the body is written by the standalone generator
+/// `cargo xtask terrain-image write-bmp` (`xtask/src/terrain_image_bmp.rs`),
+/// which shares no code with this function or the `image` crate's encoder, so
+/// the byte-for-byte comparison is the encoder against an independent writer
+/// of the same format rather than a snapshot of itself.
 pub fn save_terrain_bmp(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
     let (width, height, rgba) = grayscale_rgba(map)?;
     // The bitmap every cell of which is opaque (`CreateGrayscaleBitmapFromMap`
@@ -1037,10 +1047,14 @@ mod tests {
     // `cargo xtask terrain-image generate`, and `tiff-save.png`, `tiff-body.bin`,
     // `translucent-body.png`, `defaultstripe.png`, `gif-body.gif` and
     // `bmp-ferroan-save.bmp` are its inputs. Every assertion below compares
-    // Ferroan with that recording, with two Ferroan snapshots as change
-    // detectors, each anchored by the pin's recorded answer in the same test:
-    // the BMP save's bytes against the committed body the pin's BMP decoder
-    // reads back to the recorded channel, and the GIF saver's equality with
+    // Ferroan with that recording, with one comparison held against an
+    // independent body and one a Ferroan change detector, each anchored by the
+    // pin's recorded answer in the same test: the BMP save's bytes against the
+    // committed body, which the standalone generator
+    // `cargo xtask terrain-image write-bmp` writes without this module's code
+    // — the first-pass review's finding, the body having been the encoder's
+    // own output, a change detector of itself — and the pin's BMP decoder
+    // reads back to the recorded channel; and the GIF saver's equality with
     // the PNG saver's, mirroring the pin's three savers writing one body.
     // -----------------------------------------------------------------------
 
@@ -2008,10 +2022,14 @@ mod tests {
         let cases = cases();
         let map = ladder_map(&cases);
         let bytes = save_terrain_bmp(&map).unwrap_or_else(|error| panic!("the save: {error}"));
-        // The committed body is `save_terrain_bmp` over the ladder map, and
-        // the function is held to it byte for byte: a change to the encoder's
-        // header, row order or padding reddens this, and the fixture README
-        // names the recipe for regenerating it on purpose.
+        // The committed body is the standalone generator's, not this
+        // function's: `cargo xtask terrain-image write-bmp`
+        // (`xtask/src/terrain_image_bmp.rs`) writes it from the recording's
+        // ladder values and the pin's grayscale rule, sharing no code with the
+        // encoder under test, so the byte-for-byte comparison below is the
+        // encoder against an independent writer of the same format — a change
+        // to the encoder's header, row order or padding reddens this, and the
+        // fixture README names the recipe for adjudicating one on purpose.
         let committed = input("bmp-ferroan-save.bmp");
         assert_eq!(bytes, committed, "the save is the committed body");
         let head = recorded(&cases, "bmp-ferroan-save ");
