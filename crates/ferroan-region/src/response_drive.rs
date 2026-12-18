@@ -170,7 +170,7 @@ async fn decline(job: &ResponseJob, inventory: &InventoryClient) -> ResponseOutc
         Ok(None) => return ResponseOutcome::Alert(TRASH_NOT_FOUND.to_owned()),
         Err(error) => {
             tracing::warn!(
-                "ferroan-region: the trash-folder read failed for {}: {error}; the pin's connector answers null",
+                "ferroan-region: the trash-folder read failed for {}: {error}; the pin's connector rethrows here, so this alert is Ferroan's folding of the outage (docs/found/Q665.md)",
                 job.actor
             );
             return ResponseOutcome::Alert(TRASH_NOT_FOUND.to_owned());
@@ -1226,7 +1226,9 @@ mod tests {
     /// alert on its own logged road (`docs/found/Q665.md`'s outage entry). A
     /// 500 drives that arm; an unparseable body does not, because the XML
     /// reader folds a bad document into the empty map `check_return` reads as
-    /// false and the arm takes the null road above.
+    /// false and the arm takes the null road above. The logged line's wording
+    /// is pinned too: it names the pin's rethrow on this read and never claims
+    /// the null answer the caught reads beside it answer.
     #[tokio::test]
     async fn an_out_during_the_trash_read_alerts_on_the_logged_outage_road() {
         let mock = MockResponse::new();
@@ -1251,6 +1253,14 @@ mod tests {
         assert!(
             out.contains(&ACTOR.to_string()),
             "the line names the acceptor whose read failed: {out}"
+        );
+        assert!(
+            out.contains("the pin's connector rethrows here"),
+            "the line names the pin's truth for this read - the connector catches nothing here, so the outage throws out of the pin's module and the alert is Ferroan's folding: {out}"
+        );
+        assert!(
+            !out.contains("answers null"),
+            "the pin's connector does not catch this read, so the logged line must never claim it answers null: {out}"
         );
     }
 
