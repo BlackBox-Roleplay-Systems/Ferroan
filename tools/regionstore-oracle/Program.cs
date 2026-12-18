@@ -1787,20 +1787,27 @@ static void RawDumpMysql(string ado, string regionText, string pin)
     Console.WriteLine("# pin " + pin);
     using MySqlConnection db = new MySqlConnection(ado);
     db.Open();
-    DumpTable(db, "prims", "SELECT * FROM prims WHERE RegionUUID = @region ORDER BY UUID", "@region", regionText);
-    DumpTable(db, "primshapes", "SELECT * FROM primshapes WHERE UUID IN (SELECT UUID FROM prims WHERE RegionUUID = @region) ORDER BY UUID", "@region", regionText);
-    DumpTable(db, "primitems", "SELECT * FROM primitems WHERE primID IN (SELECT UUID FROM prims WHERE RegionUUID = @region) ORDER BY itemID", "@region", regionText);
-    DumpTable(db, "land", "SELECT * FROM land WHERE RegionUUID = @region ORDER BY UUID", "@region", regionText);
+    DumpTable(db, "prims", "SELECT * FROM prims WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
+    // The two child tables key on the parts rather than on the region's
+    // prims: once the prims rows are deleted, a child row a broken removal
+    // left standing would be invisible to a prims-scoped subquery, and the
+    // removals comparison could never see the orphan. The fixture names
+    // both parts in every store it writes, the way the access list names
+    // its parcel.
+    DumpTable(db, "primshapes", "SELECT * FROM primshapes WHERE UUID IN (@root, @child) ORDER BY UUID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "primitems", "SELECT * FROM primitems WHERE primID IN (@root, @child) ORDER BY itemID", ("@root", SwapRoot), ("@child", SwapChild));
+    DumpTable(db, "land", "SELECT * FROM land WHERE RegionUUID = @region ORDER BY UUID", ("@region", regionText));
     // The access list keys on the parcel, which the fixture names in both
     // regions; an empty list must leave no rows in either.
-    DumpTable(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE LandUUID = @parcel ORDER BY AccessUUID, Flags", "@parcel", SwapParcel);
+    DumpTable(db, "landaccesslist", "SELECT * FROM landaccesslist WHERE LandUUID = @parcel ORDER BY AccessUUID, Flags", ("@parcel", SwapParcel));
 }
 
-static void DumpTable(MySqlConnection db, string table, string sql, string parameterName, string parameterValue)
+static void DumpTable(MySqlConnection db, string table, string sql, params (string Name, string Value)[] parameters)
 {
     using MySqlCommand command = db.CreateCommand();
     command.CommandText = sql;
-    command.Parameters.AddWithValue(parameterName, parameterValue);
+    foreach ((string name, string value) in parameters)
+        command.Parameters.AddWithValue(name, value);
     using MySqlDataReader reader = command.ExecuteReader();
     string[] columns = new string[reader.FieldCount];
     for (int index = 0; index < columns.Length; index++)
