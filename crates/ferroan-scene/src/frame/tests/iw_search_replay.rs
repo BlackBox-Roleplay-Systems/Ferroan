@@ -8,7 +8,7 @@
 //! state, and the script thread blocks for the answer while this frame thread
 //! answers its own request loop).
 //!
-//! The recording holds three sections, each on its own linkset of a root and two
+//! The recording holds four sections, each on its own linkset of a root and two
 //! children:
 //!
 //! - search: `iwSearchLinkInventory` over the whole selection and over one
@@ -16,6 +16,11 @@
 //!   two accept, a pattern that matches nothing, the asset-type filter, a link
 //!   past the prim count, and the three refused match types — two of them
 //!   shouting and one silent.
+//! - child: `iwSearchInventory` from a script rezzed into the first child rather
+//!   than the root, which is the only place the forward of `m_host.LinkNum` and
+//!   a hard-coded root selection answer differently — the root's link number 1
+//!   is `LINK_ROOT`, so every case above agrees with a constant and this section
+//!   does not.
 //! - links: `iwSearchLinksByName` and `iwSearchLinksByDesc` over the same
 //!   three prims — the interleaved link-number-and-text answer, `linksOnly` 0
 //!   against 1, a pattern that matches nothing, and a refused type from each
@@ -30,7 +35,7 @@
 //! script posts nothing (`SceneObjectPartInventory.cs` 1498-1499), and the four
 //! searches post nothing either.
 //!
-//! Each section carries its own script and case list — the three `-cases.txt`
+//! Each section carries its own script and case list — the four `-cases.txt`
 //! files name and express every case — and the recording's own `script` line
 //! ties each section to its script's hash; `iw-search.sha256` covers the
 //! recording.
@@ -88,6 +93,7 @@ const IWS_CHILD_B_DESC: &str = "gamma leaf";
 const IWS_ITEM_SEARCH: u128 = 0x5580_0011;
 const IWS_ITEM_LINKS: u128 = 0x5580_0012;
 const IWS_ITEM_REMOVE: u128 = 0x5580_0013;
+const IWS_ITEM_CHILD: u128 = 0x5580_0014;
 
 /// AssetType.LSLText, the type the script's own row carries. Spelled here
 /// rather than borrowed from the frame's constant, the way Q432d's replay does,
@@ -237,7 +243,7 @@ struct IwsScript {
     hash: String,
 }
 
-/// The recording and its six input files, every tie checked: the digest over the
+/// The recording and its eight input files, every tie checked: the digest over the
 /// recording, the pin, the engine, each section's script hash, the per-section
 /// case and shout counts, and the queues empty everywhere.
 struct IwsRecording {
@@ -297,7 +303,7 @@ fn iws_recording() -> IwsRecording {
         "the digest does not cover the recording"
     );
 
-    // The three scripts and case lists, each hashed against its section's
+    // The four scripts and case lists, each hashed against its section's
     // `script` line below.
     let mut scripts: Vec<IwsScript> = Vec::new();
     for (name, source, cases_text) in [
@@ -305,6 +311,11 @@ fn iws_recording() -> IwsRecording {
             "search",
             include_str!("../../../../../fixtures/script-oracle/iw-search-search.lsl"),
             include_str!("../../../../../fixtures/script-oracle/iw-search-search-cases.txt"),
+        ),
+        (
+            "child",
+            include_str!("../../../../../fixtures/script-oracle/iw-search-child.lsl"),
+            include_str!("../../../../../fixtures/script-oracle/iw-search-child-cases.txt"),
         ),
         (
             "links",
@@ -403,8 +414,8 @@ fn iws_recording() -> IwsRecording {
     let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         names,
-        ["search", "links", "remove"],
-        "the recording's sections are not the three iw-search facts"
+        ["search", "child", "links", "remove"],
+        "the recording's sections are not the four iw-search facts"
     );
     for section in &sections {
         assert_eq!(
@@ -423,9 +434,11 @@ fn iws_recording() -> IwsRecording {
         );
         // The section's shout count: the search section's two LSLError refusals
         // (3 and 4; 5 is silent), the link section's three (3 and 5 from the
-        // name search, 4 from the description search), and the remove's none.
+        // name search, 4 from the description search), and the child's and the
+        // remove's none — neither of them carries a refused type or a miss.
         let expected_debug = match section.name.as_str() {
             "search" => 2,
+            "child" => 0,
             "links" => 3,
             "remove" => 0,
             other => panic!("the recording holds an unexpected {other} section"),
@@ -514,6 +527,12 @@ const IWS_KEEP_A: u128 = 0x5580_0113;
 const IWS_KEEP_B: u128 = 0x5580_0114;
 const IWS_KEEP_ROOT: u128 = 0x5580_0115;
 
+/// The child section's item ids, the oracle's own: the root's one notecard and
+/// the two on the first child.
+const IWS_ROOT_CARD: u128 = 0x5580_0121;
+const IWS_A_ONE: u128 = 0x5580_0122;
+const IWS_A_TWO: u128 = 0x5580_0123;
+
 /// The search section: the LSL order across three prims, the two selections, the
 /// forward `iwSearchInventory` is, the type filter, a link past the count, the
 /// five match types, a pattern that matches nothing and the three refused types.
@@ -557,6 +576,60 @@ fn the_search_section_matches_the_phlox_recording() {
     assert!(
         notes.starts_with(&says),
         "the search section's first drive said {} lines and the sink's notes do not open with them, the whole run having said {}",
+        says.len(),
+        notes.len()
+    );
+}
+
+/// The child section, and the reason it is a section of its own: `iwSearchInventory`
+/// from a script rezzed into the **first child** rather than the root. Every
+/// other `iwSearchInventory` case in the recording runs from the root, whose link
+/// number 1 is exactly `LINK_ROOT`, so the pin's forward of `m_host.LinkNum`
+/// (5956) and a handler that hard-coded the root selection answer every one of
+/// those lines identically and only this section tells them apart. A handler that
+/// read the root's link number instead of its host's answers `[root-card]` to the
+/// first case and to the second, where the pin answers the child's own two and
+/// the empty list; one that took the group's first part answers the same; and one
+/// that searched the whole selection answers `[root-card,a-one,a-two]` to the
+/// first, which is what the third case records for `LINK_SET` from the same host.
+#[test]
+fn the_child_section_matches_the_phlox_recording() {
+    let recording = iws_recording();
+    let section = recording.section("child");
+    let script = recording.script("child");
+    let child_a_uuid = Uuid::from_u128(IWS_CHILD_A_UUID);
+    let mut root = iws_part(
+        Uuid::from_u128(IWS_ROOT_UUID),
+        IWS_LINK_ROOT,
+        IWS_ROOT_NAME,
+        IWS_ROOT_DESC,
+    );
+    root.items
+        .push(iws_row(IWS_ROOT_CARD, IWS_NOTECARD, "root-card"));
+    let mut child_a = iws_part(child_a_uuid, IWS_LINK_A, IWS_CHILD_A_NAME, IWS_CHILD_A_DESC);
+    child_a
+        .items
+        .push(iws_row(IWS_A_ONE, IWS_NOTECARD, "a-one"));
+    child_a
+        .items
+        .push(iws_row(IWS_A_TWO, IWS_NOTECARD, "a-two"));
+    // The script goes in the child, not the root: that is this section's whole
+    // point, and the row's asset type keeps it out of every type-7 answer.
+    child_a
+        .items
+        .push(iws_script_row(IWS_ITEM_CHILD, "q558script"));
+    let child_b = iws_part(
+        Uuid::from_u128(IWS_CHILD_B_UUID),
+        IWS_LINK_B,
+        IWS_CHILD_B_NAME,
+        IWS_CHILD_B_DESC,
+    );
+    let frame = iws_frame(vec![root, child_a, child_b]);
+    let (says, notes) = start_iws_script(&frame, child_a_uuid, IWS_ITEM_CHILD, script.source);
+    assert_said("child section", &section.says, &notes);
+    assert!(
+        notes.starts_with(&says),
+        "the child section's first drive said {} lines and the sink's notes do not open with them, the whole run having said {}",
         says.len(),
         notes.len()
     );

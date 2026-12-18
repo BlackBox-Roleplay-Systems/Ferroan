@@ -5,7 +5,7 @@
 // iwSearchLinkInventory, iwSearchLinksByName, iwSearchLinksByDesc and
 // iwRemoveLinkInventory — recorded on the pin's Phlox engine
 // (LSLSystemAPI.cs 5954-5957, 5958-5971, 6043-6063, 18492-18511 and
-// 18512-18531 at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a), three
+// 18512-18531 at Pin10 7dbaf74dd6d4c520d31875b7e37a31fade29323a), four
 // sections, each on its own harness and its own linkset of a root and two
 // children:
 //
@@ -29,6 +29,14 @@
 //   `SearchesAndLinkNamesAreInLslOrderAcrossEveryPrim` (46-61) is the same shape
 //   at one level less: `LINK_SET` over four names answers them in LSL order and
 //   `iwSearchInventory` answers the two on the calling prim alone.
+// - child: `iwSearchInventory` from a script rezzed into the **first child**
+//   instead of the root, which is the only way to tell the pin's forward of
+//   `m_host.LinkNum` (5956) from a hard-coded root selection — the root's link
+//   number 1 is exactly `LINK_ROOT`, so every case above runs from a part where
+//   the two agree. Here the child's own two notecards come back, the root's
+//   `root-card` comes back only to `LINK_SET` from the same script, and a
+//   pattern that matches the root's name alone answers empty where a hard-coded
+//   root would answer `[root-card]`.
 // - links: iwSearchLinksByName and iwSearchLinksByDesc over the same linkset's
 //   three prims — the whole group in LinkNum order, the two texts each
 //   searches, the interleaved link-number-and-text answer, linksOnly 0 against
@@ -56,7 +64,7 @@
 // which are the asset types the items carry; no case searches every type, so
 // the script item the rez names from the harness's own counter cannot reach an
 // answer. The Rust compare in
-// crates/ferroan-scene/src/frame/tests/iw_search_replay.rs replays the three
+// crates/ferroan-scene/src/frame/tests/iw_search_replay.rs replays the four
 // sections on the Ferroan frame through the region-start path.
 
 namespace Ferroan.ScriptOracle;
@@ -73,6 +81,8 @@ internal static partial class Program
             new[] {
                 ("iw-search-search.lsl", SearchScript),
                 ("iw-search-search-cases.txt", CasesText(SearchCases)),
+                ("iw-search-child.lsl", ChildScript),
+                ("iw-search-child-cases.txt", CasesText(ChildCases)),
                 ("iw-search-links.lsl", LinksScript),
                 ("iw-search-links-cases.txt", CasesText(LinksCases)),
                 ("iw-search-remove.lsl", RemoveScript),
@@ -128,6 +138,17 @@ internal static partial class Program
     private static readonly UUID IwSKeepAAsset = new("00000000-0000-0000-0000-000055800213");
     private static readonly UUID IwSKeepBAsset = new("00000000-0000-0000-0000-000055800214");
     private static readonly UUID IwSKeepRootAsset = new("00000000-0000-0000-0000-000055800215");
+
+    // The child section's items: one notecard on the root and two on the first
+    // child. The root's is the one that tells the two answers apart — it is the
+    // item a hard-coded root selection would return and the child's own search
+    // must not.
+    private static readonly UUID IwSItemRootCard = new("00000000-0000-0000-0000-000055800121");
+    private static readonly UUID IwSItemAOne = new("00000000-0000-0000-0000-000055800122");
+    private static readonly UUID IwSItemATwo = new("00000000-0000-0000-0000-000055800123");
+    private static readonly UUID IwSAssetRootCard = new("00000000-0000-0000-0000-000055800221");
+    private static readonly UUID IwSAssetAOne = new("00000000-0000-0000-0000-000055800222");
+    private static readonly UUID IwSAssetATwo = new("00000000-0000-0000-0000-000055800223");
 
     // The creation date every item of this set carries. `TaskInventoryItem`'s
     // constructor stamps the wall clock (TaskInventoryItem.cs 172-176 at Pin10)
@@ -206,6 +227,28 @@ internal static partial class Program
         // runs (5968-5969). `refused_above` above cannot show the difference —
         // "a" matches no name at any type, so both answers are the empty list.
         ("refused_above_empty", "L(iwSearchLinkInventory(LINK_SET, 7, \"\", 5))"),
+    };
+
+    // The child section's cases, and the reason the section exists. Every other
+    // `iwSearchInventory` case in this set runs from a script rezzed into the
+    // root, whose link number 1 is exactly `LINK_ROOT`, so a handler that
+    // hard-coded the root selection would record every one of those lines
+    // unchanged: the forward of `m_host.LinkNum` (5956) and a constant are the
+    // same answer there, and `root_forward` above cannot tell them apart. This
+    // section rezzes its script into the first child, where the two differ. The
+    // three cases are the pair that matters and the pattern that pins it: the
+    // child's own two notecards in LSL order, the root's name answered empty
+    // from the child and `[root-card]` only from the root, and `LINK_SET` from
+    // the same script answering all three — so the two functions read two
+    // different selections off one host, which is the whole of what the forward
+    // means. Under a hard-coded root the first answers `[root-card]` and so does
+    // the second, while the third — which reads no host at all — is the one case
+    // that still matches.
+    private static readonly (string Name, string Expr)[] ChildCases =
+    {
+        ("child_forward", "L(iwSearchInventory(7, \"\", -2))"),
+        ("child_forward_root_pattern", "L(iwSearchInventory(7, \"root\", -2))"),
+        ("child_forward_set", "L(iwSearchLinkInventory(LINK_SET, 7, \"\", -2))"),
     };
 
     // The link section's cases: the two functions, each over its own text, each
@@ -293,6 +336,8 @@ internal static partial class Program
 
     private static string SearchScript => IwBuild(SearchCases);
 
+    private static string ChildScript => IwBuild(ChildCases);
+
     private static string LinksScript => IwBuild(LinksCases);
 
     // The remove section's script: the bodies are statements, not expressions.
@@ -328,13 +373,14 @@ internal static partial class Program
     // ── The runs ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The three sections, each on its own harness.
+    /// The four sections, each on its own harness.
     /// </summary>
     private static string RunIwSearch(string revision, bool yengine)
     {
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
         RunIwSearchSection(sb, yengine);
+        RunIwChildSection(sb, yengine);
         RunIwLinksSection(sb, yengine);
         RunIwRemoveSection(sb, yengine);
         return sb.ToString();
@@ -358,6 +404,24 @@ internal static partial class Program
         // answers the empty list in silence.
         var (said, queue) = IwPump(h, item, "search", SearchCases.Length, 2);
         IwSection(sb, "search", h, script, said, queue);
+    }
+
+    private static void RunIwChildSection(StringBuilder sb, bool yengine)
+    {
+        using var h = IwHarness(yengine);
+        var set = IwParts(h);
+        IwAddItem(set.Root, "root-card", IwSItemRootCard, IwSAssetRootCard, OpenMetaverse.AssetType.Notecard);
+        IwAddItem(set.A, "a-one", IwSItemAOne, IwSAssetAOne, OpenMetaverse.AssetType.Notecard);
+        IwAddItem(set.A, "a-two", IwSItemATwo, IwSAssetATwo, OpenMetaverse.AssetType.Notecard);
+        IwLink(h, set);
+        var script = ChildScript;
+        // The rez goes into the first child and not the root, which is the whole
+        // of this section: the forward reads the host's own link number, and the
+        // root is the one part where that number and LINK_ROOT are the same.
+        var item = IwRez(h, set.A, "child", script);
+        // Nothing shouts here: no refused type, no miss and no timeout.
+        var (said, queue) = IwPump(h, item, "child", ChildCases.Length, 0);
+        IwSection(sb, "child", h, script, said, queue);
     }
 
     private static void RunIwLinksSection(StringBuilder sb, bool yengine)
