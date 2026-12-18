@@ -72713,8 +72713,13 @@ mod tests {
     /// The loop sound first puts a flag word on the part that 130 replaces and
     /// a `Sound` the attached call must leave alone; the frame queues, so the
     /// packet's word carries the `QUEUE` bit the part's stored flag ORs in at
-    /// 132–133 beside the crossed master bits; and the part's radius starts at
-    /// 0, so 128–129's write-back is observable in the part afterwards.
+    /// 132–133 beside the crossed master bits. The part's radius starts at 0,
+    /// but the loop's own 341–342 write-back widens it to `MaxDistance` before
+    /// the attached call runs, so the radius the part holds afterwards is the
+    /// loop's: 128–129 sees a non-zero one and lets it stand, as the pin's
+    /// `if (part.SoundRadius == 0)` does. 128–129's write-back on a zero-radius
+    /// part is proved in `a_marked_attachment_sends_nothing_but_still_writes_the_two_fields`,
+    /// which runs the attached call with no loop before it.
     #[test]
     fn a_play_attached_sound_serves_every_root_and_rewrites_the_part() {
         let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_000du64, true, 0.0);
@@ -72771,9 +72776,10 @@ mod tests {
             );
         }
 
-        // The part's own state: the flags replaced by 0 (130), the radius
-        // written back widened (128–129) and `Sound` untouched — 122–160 never
-        // write it, the row's own words.
+        // The part's own state: the flags replaced by 0 (130), the radius the
+        // loop's 341–342 write-back widened — the attached call's 128–129 sees
+        // the non-zero one and lets it stand — and `Sound` untouched, 122–160
+        // never writing it, the row's own words.
         let (part, _root) = frame.objects.parts_of(local_id).expect("the part");
         assert_eq!(
             part.sound_flags, 0,
@@ -72781,7 +72787,7 @@ mod tests {
         );
         assert_eq!(
             part.sound_radius, 100.0,
-            "128–129: the zero radius became MaxDistance"
+            "341–342 widened it before the call; 128–129 lets the non-zero radius stand"
         );
         assert_eq!(
             part.sound,
