@@ -696,11 +696,21 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
         BindPolicy::Off | BindPolicy::Refused(_) => None,
     };
+    // The region the P5.75b bodies read (Q691). The pin's plugin reaches its
+    // scene through `m_application.SceneManager`; a Ferroan region process
+    // hosts one, so the identity and the frame behind it are attached here.
+    let admin_region = || ferroan_region::remote_admin::AdminRegion {
+        id: config.id,
+        name: config.name.clone(),
+        frame: terrain.clone(),
+    };
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
         // goes on that server's root and no socket of its own is bound.
         BindPolicy::Shared => Some(Arc::new(
-            RemoteAdmin::new(&config.remote_admin)?.with_create_context(create_context.clone()),
+            RemoteAdmin::new(&config.remote_admin)?
+                .with_create_context(create_context.clone())
+                .with_region(admin_region()),
         )),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
@@ -716,7 +726,8 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             dedicated_admin_mount(
                 Arc::new(
                     RemoteAdmin::new(&config.remote_admin)?
-                        .with_create_context(create_context.clone()),
+                        .with_create_context(create_context.clone())
+                        .with_region(admin_region()),
                 ),
                 *address,
                 *port,
