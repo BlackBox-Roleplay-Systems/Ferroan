@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! The estate handler's answers against the pin's own, recorded by
