@@ -191,17 +191,54 @@ using Luau::Executor::kDefaultMemoryLimit;
 // contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
+/// One element of a scene list, mirroring `FerroanSceneElement` in
+/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
+/// element's children are the `child_span` slots that follow it in preorder,
+/// `child_count` of them. The text pointers are the VM's for the duration of
+/// the call, as the pure path's string slots are.
+///
+/// The definition lives up here rather than with the scene section that
+/// mostly uses it (Q432d): the pure block's list slots point at the same
+/// elements — the pure path's list arguments ride the scene walk — and the
+/// pure block sits outside the anonymous namespace the scene section is in,
+/// so a type both blocks share cannot be declared inside it.
+struct FerroanSceneElement {
+    int32_t kind;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *text;
+    size_t text_len;
+    size_t child_count;
+    size_t child_span;
+};
+
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
-/// four string arguments and up to two integer arguments, in call order
-/// within each kind; the function id says which slots the call uses. Q344
-/// raised the string count from three to four for `llVerifyRSA`, which takes
-/// `(data, signature, publicKeyPem, algorithm)`.
+/// four string arguments, four integer arguments, two floats, one vector
+/// and two lists, in call order within each kind; the function id says
+/// which slots the call uses. Q344 raised the string count from three to
+/// four for `llVerifyRSA`, which takes `(data, signature, publicKeyPem,
+/// algorithm)`. A list argument is the flat preorder the scene walk
+/// builds, charged against the scene budgets, and its elements point
+/// into the trampoline's own arena for the duration of the call
+/// (Q432d's widened grammar: Q522's draw calls and Q523's pen, font and
+/// transform calls take the three kinds).
 struct FerroanPureArgs {
     const uint8_t *str[4];
     size_t str_len[4];
     int32_t str_count;
-    int32_t ints[2];
+    int32_t ints[4];
     int32_t int_count;
+    float floats[2];
+    int32_t float_count;
+    float vectors[1][3];
+    int32_t vector_count;
+    const FerroanSceneElement *lists[2];
+    /// The flat slots each list argument's array holds.
+    size_t list_slots[2];
+    /// The top-level child count each list argument carries.
+    size_t list_tops[2];
+    int32_t list_count;
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -1935,6 +1972,23 @@ void say_on_debug_channel(lua_State *L, const char *text) {
 // here because `pure_invoke` sets it, ahead of `handler_killed`'s definition.
 thread_local std::string t_host_kill;
 
+// The arena registry's drain, defined with the scene section below (D181's
+// guard, settled by Q505): a pure call that carries a list argument (Q432d)
+// holds its walk's arena registered while this runs, and every raise below
+// longjmps across it, so each raise the shim controls drains the registry
+// first. On the pure path that is now every entry check — the list reader's
+// two, this row's earlier fix, and the float and vector readers' two, which
+// the branch's first-pass review found bare. On the scene path the list
+// reader's two drain and the other four readers' entry checks (float,
+// vector, rotation, key) still raise bare; that gap is main's, recorded in
+// docs/found/Q432d.md for a main-side row rather than widened here. An
+// engine reader's own raise — `luaL_checkvector`, `luaSL_checkquaternion`,
+// the walk's element checks — cannot be drained before it at all, because
+// the drain would run on a call that usually succeeds and free the arenas an
+// earlier argument built while this block's list slot still points into
+// them; `scene_list_refuse`'s note names that exception.
+void scene_arena_drain();
+
 // Calls one Rust entry and pushes the result. A throw, an internal error, a
 // shout or a kill each leave their own way: a throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
@@ -1943,8 +1997,18 @@ thread_local std::string t_host_kill;
 // string block is freed after the push copied its bytes - on the push's
 // success and on the VM's refusal of it both - so the Lua string owns its
 // own copy and nothing Rust-owned outlives the call; a block is never even
-// allocated before the protected call is in place.
+// allocated before the protected call is in place. Every raise below also
+// drains the arena registry when the call carries a list argument: the
+// trampoline's arena is registered until this returns, and the raise's
+// longjmp crosses it (the registry's notes in the scene section).
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    // A call that carries a list argument holds its trampoline's arenas in
+    // the registry; every raise below drains them before the longjmp.
+    const auto drain_arenas = [&args]() {
+        if (args.list_count > 0) {
+            scene_arena_drain();
+        }
+    };
     int32_t int_result = 0;
     uint8_t *out = nullptr;
     size_t out_len = 0;
@@ -2002,6 +2066,7 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         }
         lua_settop(L, top);
         ferroan_pure_free_string(out, out_len, out_cap);
+        drain_arenas();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
         return 0;
     }
@@ -2030,9 +2095,11 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
             script->setFault(Luau::Executor::FaultKind::Unknown, err);
         }
         t_host_kill.assign(err);
+        drain_arenas();
         luaL_error(L, "%s", err);
         return 0;
     }
+    drain_arenas();
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
     return 0;
 }
@@ -2054,21 +2121,9 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 // call contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
-/// One element of a scene list, mirroring `FerroanSceneElement` in
-/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
-/// element's children are the `child_span` slots that follow it in preorder,
-/// `child_count` of them. The text pointers are the VM's for the duration of
-/// the call, as the pure path's string slots are.
-struct FerroanSceneElement {
-    int32_t kind;
-    int32_t int_value;
-    float float_value;
-    float components[4];
-    const uint8_t *text;
-    size_t text_len;
-    size_t child_count;
-    size_t child_span;
-};
+// `FerroanSceneElement` itself is defined above the pure section: the pure
+// block's list slots point at the same elements (Q432d), and the pure block
+// sits outside this anonymous namespace.
 
 /// The list block a scene answer carries, mirroring `FerroanSceneList` in
 /// executor.rs. The shim reads the elements, pushes them and frees the whole
@@ -2091,7 +2146,7 @@ struct FerroanSceneArgs {
     const uint8_t *text[4];
     size_t text_len[4];
     int32_t text_count;
-    int32_t ints[4];
+    int32_t ints[5];
     int32_t int_count;
     float floats[3];
     int32_t float_count;
@@ -2351,13 +2406,42 @@ const uint8_t *scene_key(lua_State *L, int idx, size_t *len, char *buf, size_t c
     return reinterpret_cast<const uint8_t *>(text);
 }
 
+// The engine's double narrowed to the float the argument block holds. The
+// pin narrows the same value through `Convert.ToSingle`, the fall-through arm
+// of both of its `ConvToFloat`s — `InWorldz.Phlox/Glue/SyscallShim.cs` 66-73
+// and `InWorldz.Phlox/VM/Interpreter.Actions.cs` 51-58, the two a builtin's
+// declared `float` parameter reaches — and that conversion answers an
+// infinity for a value outside the float range instead of refusing it:
+// measured on .NET 10.0.15, `Convert.ToSingle(1e300)` is `Infinity` while
+// `Convert.ToInt32(1e300)` throws `OverflowException`, which is the
+// asymmetry that makes `check_int`'s finite refusal below pin-faithful and a
+// refusal here not. The C++ cast of the same double is undefined
+// (`[conv.float]`), and undefined lets an optimiser assume the value is
+// inside the range — an `std::isinf` on the result could fold away — so the
+// two edges are taken here by hand and the cast only ever sees a value the
+// destination holds. Every other double narrows through the cast unchanged,
+// subnormals and rounding included, so the answer is the one the cast gives
+// on every target the CI builds (x86-64 `cvtsd2ss`, ARM64 `fcvt`, MSVC x64)
+// and the one the pin crosses. Both of the bridge's number readers use it:
+// `scene_float` and its pure twin `pure_float`.
+float narrow_to_float(double value) {
+    constexpr double kFloatMax = static_cast<double>(std::numeric_limits<float>::max());
+    if (value > kFloatMax) {
+        return std::numeric_limits<float>::infinity();
+    }
+    if (value < -kFloatMax) {
+        return -std::numeric_limits<float>::infinity();
+    }
+    return static_cast<float>(value);
+}
+
 float scene_float(lua_State *L, int idx) {
     int is_number = 0;
     double value = lua_tonumberx(L, idx, &is_number);
     if (is_number == 0) {
         luaL_error(L, "scene function: argument %d is not a number", idx);
     }
-    return static_cast<float>(value);
+    return narrow_to_float(value);
 }
 
 // The vector and rotation readers take the engine's own type checks
@@ -2454,11 +2538,18 @@ void scene_int(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // Every arena is heap-owned and registered here, which is what makes the
 // guard safe on both sides:
 //
-// - the raises this file controls — `scene_list_refuse`, `scene_invoke`'s
-//   push-refusal re-raise and its throw/internal raise — drain the registry
-//   before raising, freeing every registered arena's buffer. A later
-//   argument's refusal therefore frees an earlier argument's built arena
-//   too (D181's first surface).
+// - the raises this file controls — `scene_list_refuse`, the two list
+//   readers' own entry checks (`scene_list`'s and `pure_list`'s slot and
+//   type refusals, whose drains the second review round added: a reader
+//   raise after an earlier argument's walk stranded that arena for the next
+//   list call's entry, and the readers' checks are raises the shim
+//   controls), `scene_invoke`'s push-refusal re-raise and its throw/internal
+//   raise, and `pure_invoke`'s three raises for a call that carries a list
+//   argument (Q432d widened the pure grammar to the list kind, and the
+//   guard covers the pure path's half) — drain the registry before raising,
+//   freeing every registered arena's buffer. A later argument's refusal
+//   therefore frees an earlier argument's built arena too (D181's first
+//   surface).
 // - the raises the shim cannot intercept — an engine reader's raise
 //   mid-walk, the VM's refusal of the closure push — leave the arena
 //   registered and alive. A heap arena outlives its dead frame, so the next
@@ -2547,6 +2638,16 @@ void scene_list_refuse(lua_State *L, const char *msg) {
     luaL_error(L, "%s", msg);
 }
 
+// The walk's refusal, with the path's own name in it: the walk is shared by
+// the scene and the pure list readers (Q432d), and a refusal names the path
+// the call came from — "scene" or "pure". `detail` is one of the walk's own
+// fixed strings, every one of them far under the buffer.
+void scene_list_refuse_what(lua_State *L, const char *what, const char *detail) {
+    char msg[192];
+    std::snprintf(msg, sizeof(msg), "%s function: %s", what, detail);
+    scene_list_refuse(L, msg);
+}
+
 // The key reader (Q496, the arena shape; Q443's remote-data trampolines take
 // the reader above with a buffer of their own). It fills the block's text slot
 // the way `scene_vector` fills a vector slot,
@@ -2603,15 +2704,15 @@ void scene_key(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
     args.text_count = slot + 1;
 }
 
-size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
+size_t walk_scene_list(lua_State *L, int idx, const char *what, SceneArena &arena,
                        uint64_t *entries, uint64_t *text, int depth) {
     std::vector<FerroanSceneElement> &out = arena.elements;
     int len = lua_objlen(L, idx);
     if (len < 0) {
-        scene_list_refuse(L, "scene function: the list argument is past the index cap");
+        scene_list_refuse_what(L, what, "the list argument is past the index cap");
     }
     if (lua_checkstack(L, 4) == 0) {
-        scene_list_refuse(L, "scene function: the list argument is past the stack");
+        scene_list_refuse_what(L, what, "the list argument is past the stack");
     }
     size_t span = 0;
     for (int i = 0; i < len; i++) {
@@ -2620,7 +2721,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
         *entries += 1;
         if (!ferroan_scene_charge(*entries, *text, depth)) {
             lua_pop(L, 1);
-            scene_list_refuse(L, "scene function: the list argument is past its budget");
+            scene_list_refuse_what(L, what, "the list argument is past its budget");
         }
         size_t at = out.size();
         out.push_back(FerroanSceneElement{});
@@ -2644,7 +2745,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_STRING;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -2681,7 +2782,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             if (compressed) {
                 arena.texts.emplace_back(rendered, crossed_len);
@@ -2713,15 +2814,16 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             // bounded even for an empty nested list.
             if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             int child_count = lua_objlen(L, -1);
             if (child_count < 0) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past the index cap");
+                scene_list_refuse_what(L, what, "the list argument is past the index cap");
             }
             int top = lua_gettop(L);
-            child_span = static_cast<int>(walk_scene_list(L, top, arena, entries, text, depth + 1));
+            child_span =
+                static_cast<int>(walk_scene_list(L, top, what, arena, entries, text, depth + 1));
             out[at].kind = FERROAN_SCENE_KIND_LIST;
             out[at].child_count = static_cast<size_t>(child_count);
             out[at].child_span = static_cast<size_t>(child_span);
@@ -2732,7 +2834,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             break;
         default:
             lua_pop(L, 1);
-            scene_list_refuse(L, "scene function: the list argument carries a value with no LSL type");
+            scene_list_refuse_what(L, what, "the list argument carries a value with no LSL type");
         }
         lua_pop(L, 1);
         span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
@@ -2742,19 +2844,119 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
 
 void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
+        // A raise the shim controls drains first: an earlier argument's
+        // walk may have registered its arena, and the longjmp would strand
+        // it for the next list call's entry drain — the discipline the
+        // registry's note names, on the reader's own checks.
+        scene_arena_drain();
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
     if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arena_drain();
         luaL_error(L, "scene function: argument %d is not a list", idx);
     }
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, arena, &entries, &text, 0);
+    size_t slots = walk_scene_list(L, idx, "scene", arena, &entries, &text, 0);
     if (slots != arena.elements.size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
         scene_list_refuse(L, "scene function: the list argument is malformed");
+    }
+    args.lists[slot] = arena.elements.data();
+    args.list_slots[slot] = slots;
+    args.list_tops[slot] = tops;
+    args.list_count = slot + 1;
+}
+
+// ── The pure argument readers of Q432d's widened grammar ──────────────────
+//
+// The pure block grew the three kinds the scene block already carries —
+// float, vector and list — for the calls with no scene owner: Q522's draw
+// calls (the five-argument `osDrawLine` and the list-taking polygon calls)
+// and Q523's pen, font and transform calls (the pen colour's vector and
+// alpha, the transforms' two floats). The readers below are the scene
+// readers' twins with the pure path's own refusal texts; the list reader
+// shares the scene walk whole — its charging, its arena, its limits
+// (`script.scene-list-bytes`, `script.scene-list-depth`) — so a list
+// argument costs the same budget on either path, and the walk names the
+// path in its refusals. The charging is per list argument on both paths,
+// the scene path's own two-list shape (`llSetKeyframedMotion`'s frames and
+// options) included: a marker carrying two lists — the polygon rows' x and
+// y — charges each against its own budget, and the block's two list slots
+// bound one call's aggregate at twice the budget, as the
+// `script.scene-list-bytes` row in docs/LIMITS.md states.
+//
+// The list reader's arena discipline is the scene reader's, down to the
+// registry: the trampoline drains at its entry, owns the arena and frees it
+// after the invoke, and `pure_invoke` drains before its raises (the guard
+// above `pure_invoke`). The float and vector readers take the engine's own
+// type checks (`lua_tonumberx`'s flag, `luaL_checkvector`), as the scene
+// readers' do; the slots are the trampolines' own, the markers cap the
+// kinds at the block's arrays, and the guards below are the shape's
+// defense. The float reader narrows through `narrow_to_float`, so the
+// double an SLua script supplies past the float range answers the infinity
+// the pin's `Convert.ToSingle` answers instead of casting a value the
+// destination cannot hold; the two raises the shim controls — the number
+// test's and the vector slot guard's — drain the arena registry first, as
+// the list reader's do, and the engine's own vector check cannot be drained
+// before it (the registry's note names why).
+
+float pure_float(lua_State *L, int idx) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, idx, &is_number);
+    if (is_number == 0) {
+        // A raise the shim controls drains first, as the list reader's two
+        // do: an earlier argument's walk may have registered its arena, and
+        // the longjmp would strand it for the next list call's entry drain.
+        scene_arena_drain();
+        luaL_error(L, "pure function: argument %d is not a number", idx);
+    }
+    return narrow_to_float(value);
+}
+
+void pure_vector(lua_State *L, int idx, FerroanPureArgs &args, int slot) {
+    if (slot < 0 || slot >= 1) {
+        // The list reader's twin, drains and all: the slot guard is a raise
+        // the shim controls, and an earlier argument's walk may have
+        // registered its arena (the registry's note). The engine's own
+        // `luaL_checkvector` below cannot be drained before it — a drain on
+        // a call that usually succeeds would free the arenas an earlier
+        // argument built and leave this block's list slot pointing into
+        // freed memory for the invoke that follows — so its raise stays the
+        // exception the note names, and no shipped marker puts a list
+        // argument before a vector for one to cross.
+        scene_arena_drain();
+        luaL_error(L, "pure function: vector slot %d is past the block", slot);
+    }
+    const float *vector = luaL_checkvector(L, idx);
+    args.vectors[slot][0] = vector[0];
+    args.vectors[slot][1] = vector[1];
+    args.vectors[slot][2] = vector[2];
+    args.vector_count = slot + 1;
+}
+
+void pure_list(lua_State *L, int idx, FerroanPureArgs &args, int slot, SceneArena &arena) {
+    if (slot < 0 || slot >= 2) {
+        // The scene reader's twin, drains and all: the entry checks are
+        // raises the shim controls, and an earlier argument's walk may have
+        // registered its arena (the registry's note).
+        scene_arena_drain();
+        luaL_error(L, "pure function: list slot %d is past the block", slot);
+    }
+    if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arena_drain();
+        luaL_error(L, "pure function: argument %d is not a list", idx);
+    }
+    uint64_t entries = 0;
+    uint64_t text = 0;
+    size_t tops = static_cast<size_t>(lua_objlen(L, idx));
+    size_t slots = walk_scene_list(L, idx, "pure", arena, &entries, &text, 0);
+    if (slots != arena.elements.size()) {
+        // The walk consumed every slot it appended: a mismatch is the
+        // shape its charging cannot produce.
+        scene_list_refuse(L, "pure function: the list argument is malformed");
     }
     args.lists[slot] = arena.elements.data();
     args.list_slots[slot] = slots;
@@ -3411,7 +3613,13 @@ void register_intconv(lua_State *L, const char *table) {
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
 // `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
-// `register_numeric` carries their two keys. Q375's four notecard readers
+// `register_numeric` carries their two keys. Q432d's need 4 adds the two
+// scene reads of P4.G27.1 and P4.G27.2 — `iwGetLinkInventoryKey` (Q557) and
+// `iwGetLinkInventoryCreator` (Q558) (D181: scene calls the frame answers) —
+// each under the same two-key pair, through `scene_set` lines beside the pure
+// entries; the `ll` table carries the generated registration's copies of the
+// two names as well.
+// Q375's four notecard readers
 // carry their full names in the generated `register_scene(L, "iw")` — which
 // runs after this function, the table it fills being the one made here — and
 // bind their cut names in the block below.
@@ -3439,6 +3647,13 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwFormatTime", ll_format_time);
     pure_set(L, "VerifyType", iw_verify_type);
     pure_set(L, "iwVerifyType", iw_verify_type);
+    // Q432d's need 4: the two `iwGetLinkInventory*` reads are scene calls,
+    // so their keys go in through `scene_set` — the same cut and full name
+    // pairs, the frame answering.
+    scene_set(L, "GetLinkInventoryKey", iw_get_link_inventory_key);
+    scene_set(L, "GetLinkInventoryCreator", iw_get_link_inventory_creator);
+    scene_set(L, "iwGetLinkInventoryKey", iw_get_link_inventory_key);
+    scene_set(L, "iwGetLinkInventoryCreator", iw_get_link_inventory_creator);
     // Q375's notecard readers' cut names, the scene counterparts of the pure
     // entries above: the frame's scene handlers answer them (D39), and the
     // generated `register_scene(L, "iw")` — which the populate sites call
@@ -9517,6 +9732,7 @@ int ran_code(int event) {
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
     case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
     case Luau::LSLEvent::TouchStart: return FERROAN_RAN_TOUCH_START;
+    case Luau::LSLEvent::Control: return FERROAN_RAN_CONTROL;
     case Luau::LSLEvent::Touch: return FERROAN_RAN_TOUCH;
     case Luau::LSLEvent::TouchEnd: return FERROAN_RAN_TOUCH_END;
     case Luau::LSLEvent::CollisionStart: return FERROAN_RAN_COLLISION_START;
@@ -10467,7 +10683,9 @@ void populate_start(IEnvironment &environment, lua_State *L) {
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
-// functions use (llsl.cpp 1374-1385).
+// functions use (llsl.cpp 1374-1385). The context is the mask's address —
+// `session.change` for the start's own post, `head.change` for a changed
+// head (Q507); both are `int32_t`, and the drive picks the source.
 void push_start_change(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, *static_cast<const int32_t *>(ctx));
 }
@@ -10606,6 +10824,20 @@ struct HeadEvent {
     const uint8_t *ds_key = nullptr; // 16 bytes
     const uint8_t *ds_data = nullptr;
     size_t ds_data_len = 0;
+    // The `changed` event's mask (Q507): the part's `Changed` flag word the
+    // frame posted, the one integer the handler reads. The start-posted
+    // changed rides `session.change`; this one rides the head, and the
+    // delivery arm pushes whichever the event came from.
+    int32_t change = 0;
+    // The `control` event's values (Q475): the agent's 16 key bytes and the
+    // two flag words the pin's `SendControlsToScripts` posts per registered
+    // script (`ScenePresence.cs` 6679-6740 at Pin10) — the held word and the
+    // edge word, which the handler reads as `level` and `edge`
+    // (`builtins.txt` 1629). The entry refuses a head without the full 16
+    // bytes, so the pusher reads them whole.
+    const uint8_t *ctrl_agent = nullptr; // 16 bytes
+    int32_t ctrl_held = 0;
+    int32_t ctrl_change = 0;
     // The `email` event's packed mail (Q273a): four [u32 little-endian
     // length][bytes] runs in the event's own order — time, sender, subject,
     // message — then one i32 little-endian `numLeft`. The Rust side packs it
@@ -10723,6 +10955,23 @@ void push_dataserver_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     luaSL_pushuuidbytes(handler, head->ds_key);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->ds_data), head->ds_data_len);
+}
+
+// The `control()` handler's three arguments (key agent, integer held,
+// integer changed), pushed from the head the drive was handed (Q475): the
+// pin's `SendControlsToScripts` posts the agent's key and the two flag words
+// per registered script (`ScenePresence.cs` 6679-6740 at Pin10), and both
+// the engine's event table (`builtins.txt` 1629, `control(key id, integer
+// level, integer edge)`) and the pin's (`SupportedEventList.cs` 124-131)
+// declare the handler in this order. The key rides the same interned push
+// the listen event's does (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247) — the
+// 16 bytes are the engine's compact form, and the entry refuses a head whose
+// agent is not the full 16, so the push reads them whole.
+void push_control_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->ctrl_agent);
+    luaSL_pushnativeinteger(handler, head->ctrl_held);
+    luaSL_pushnativeinteger(handler, head->ctrl_change);
 }
 
 // The `email` event's packed mail (Q273a): four [u32 little-endian
@@ -10876,6 +11125,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
+    // then pushes the head's mask, where a start-posted changed pushes
+    // `session.change`. Set once at the delivery and read once by the arm —
+    // a resumed handler does not re-run the arm, and a start-posted changed
+    // always runs before any head, so the flag cannot misattribute.
+    bool head_changed = false;
     // A kill marker from an earlier drive does not carry over: this drive's
     // `handler_killed` reads only a kill this drive raised (Q353).
     t_host_kill.clear();
@@ -10967,9 +11222,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // own channel — or a touch or collision OBJECT_EVENT
                 // (Q272), whose event index names one of the nine — or the
                 // fetch answer's DATASERVER (Q375), the query key and the
-                // answer's text the region's notecard fan-out posted — or the
-                // prim's EMAIL (Q273a), the mail one script took off the
-                // queue every script of the prim shares — or the region's
+                // answer's text the region's notecard fan-out posted — or
+                // the part's CHANGED (Q507), the viewer's CONTROL (Q475), the
+                // prim's EMAIL (Q273a), the mail one script took off the queue
+                // every script of the prim shares, or the region's
                 // LINK_MESSAGE (Q243), which every script of the targeted prim
                 // is posted. A timer request recorded during this drive
                 // already removed a TIMER — SetTimer's RemovePendingTimerEvent
@@ -10986,52 +11242,90 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
+                // The kind's bit and event in one switch: a kind outside the
+                // eight carries no bit, and the check below drops it there as
+                // a state without the handler does — the entry's whitelist
+                // refuses such a head before the drive, so this is the second
+                // line, not the first.
                 uint64_t bit = 0;
+                int kind_event = Luau::LSLEvent::None;
                 switch (head.kind) {
                 case FERROAN_HEAD_TIMER:
                     bit = Luau::LSLEventBit::Timer;
-                    event = Luau::LSLEvent::Timer;
+                    kind_event = Luau::LSLEvent::Timer;
                     break;
                 case FERROAN_HEAD_LISTEN:
                     bit = Luau::LSLEventBit::Listen;
-                    event = Luau::LSLEvent::Listen;
+                    kind_event = Luau::LSLEvent::Listen;
                     break;
                 case FERROAN_HEAD_REMOTE_DATA:
                     bit = Luau::LSLEventBit::RemoteData;
-                    event = Luau::LSLEvent::RemoteData;
+                    kind_event = Luau::LSLEvent::RemoteData;
                     break;
                 case FERROAN_HEAD_OBJECT_EVENT:
                     // The entry validated the index (touch_start through
                     // land_collision_end) at the boundary; the mask bit is
                     // the engine's own (LSLBuiltins.h lslEventBit).
                     bit = Luau::lslEventBit(head.event);
-                    event = head.event;
+                    kind_event = head.event;
                     break;
                 case FERROAN_HEAD_DATASERVER:
                     // The fetch answer the region's notecard fan-out posted
                     // (Q375): the query key and the answer's text ride the
                     // head, as the dispatch below reads them.
                     bit = Luau::LSLEventBit::Dataserver;
-                    event = Luau::LSLEvent::Dataserver;
+                    kind_event = Luau::LSLEvent::Dataserver;
+                    break;
+                case FERROAN_HEAD_CHANGED:
+                    bit = Luau::LSLEventBit::Changed;
+                    kind_event = Luau::LSLEvent::Changed;
+                    break;
+                case FERROAN_HEAD_CONTROL:
+                    bit = Luau::LSLEventBit::Control;
+                    kind_event = Luau::LSLEvent::Control;
+                    break;
+                case FERROAN_HEAD_EMAIL:
+                    // The prim's mail (Q273a): the packed runs the boundary
+                    // validated above ride the head, as `push_email_args`
+                    // below reads them. The entry's whitelist refused every
+                    // other kind before the drive, so this is the last head
+                    // the switch can take.
+                    bit = Luau::LSLEventBit::Email;
+                    kind_event = Luau::LSLEvent::Email;
                     break;
                 case FERROAN_HEAD_LINK_MESSAGE:
                     // The link message's mask bit is the engine's own too
                     // (Q243), and the entry validated the kind at the
-                    // boundary, as the object case's index is.
+                    // boundary, as the object case's index is. Main's case
+                    // assigns `event` itself, main's switch carrying one
+                    // assignment per case; this row's switch carries the kind
+                    // in `kind_event` and assigns `event` once, after the
+                    // handler-mask check below. Main's line is therefore
+                    // re-applied here as `kind_event`, which keeps its
+                    // delivery; writing `event` in this case would be
+                    // overwritten by that one assignment with the `None` the
+                    // variable was initialised to, and the drive would hand
+                    // the engine no event at all.
                     bit = Luau::LSLEventBit::LinkMessage;
-                    event = Luau::LSLEvent::LinkMessage;
+                    kind_event = Luau::LSLEvent::LinkMessage;
                     break;
                 default:
-                    // FERROAN_HEAD_EMAIL: the boundary above refused every
-                    // other kind, so this is the email head.
-                    bit = Luau::LSLEventBit::Email;
-                    event = Luau::LSLEvent::Email;
                     break;
                 }
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
+                }
+                event = kind_event;
+                if (head.kind == FERROAN_HEAD_CHANGED) {
+                    // The delivery arm pushes the mask this head carries,
+                    // not the start-posted one (Q507). A start-posted changed
+                    // runs before any head — the chain above prefers it — and
+                    // once it has run `changed_owed` is false for the rest of
+                    // the drive, so the flag cannot misattribute a later arm;
+                    // a resumed handler does not re-run the arm at all.
+                    head_changed = true;
                 }
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
                 // This slice delivers the head's dataserver, not a lane
@@ -11095,7 +11389,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // PostTouchEvent's `new object[] { 1 }`) or the changed mask.
             result = script->callEventHandler(event, push_start_change, &session.posted_arg);
         } else if (event == Luau::LSLEvent::Changed) {
-            result = script->callEventHandler(event, push_start_change, &session.change);
+            // The mask comes from whichever source posted this changed (Q507):
+            // the head the drive was handed, or the start's own post.
+            result = script->callEventHandler(event, push_start_change,
+                                              head_changed ? static_cast<void *>(&head.change)
+                                                           : static_cast<void *>(&session.change));
         } else if (event == Luau::LSLEvent::OnRez) {
             // The rez's on_rez (Q450b): the handler reads the one integer
             // the pin posts with it — the request's `StartParam`
@@ -11142,6 +11440,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_object_pos_args, &head);
         } else if (event == Luau::LSLEvent::LinkMessage) {
             result = script->callEventHandler(event, push_link_message_args, &head);
+        } else if (event == Luau::LSLEvent::Control) {
+            // The viewer's control event: the agent's key and the two flag
+            // words the head carries (Q475), in the order the handler
+            // declares them.
+            result = script->callEventHandler(event, push_control_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             if (head_dataserver) {
                 // The fetch answer the region's notecard fan-out posted
@@ -13327,6 +13630,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 const uint8_t *head_ds_key,
                                                 const uint8_t *head_ds_data,
                                                 size_t head_ds_data_len,
+                                                int32_t head_change,
+                                                const uint8_t *head_ctrl_agent,
+                                                int32_t head_ctrl_held,
+                                                int32_t head_ctrl_change,
                                                 const uint8_t *head_email, size_t head_email_len,
                                                 int32_t head_lm_sender, int32_t head_lm_num,
                                                 const uint8_t *head_lm_text,
@@ -13415,6 +13722,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.ds_key = head_ds_key;
     head.ds_data = head_ds_data;
     head.ds_data_len = head_ds_data_len;
+    head.change = head_change;
+    head.ctrl_agent = head_ctrl_agent;
+    head.ctrl_held = head_ctrl_held;
+    head.ctrl_change = head_ctrl_change;
     head.email = head_email;
     head.email_len = head_email_len;
     head.lm_sender = head_lm_sender;
@@ -13425,6 +13736,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
         head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER &&
+        head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL &&
         head_kind != FERROAN_HEAD_EMAIL && head_kind != FERROAN_HEAD_LINK_MESSAGE) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
@@ -13456,6 +13768,14 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         (head_ds_key == nullptr || head_ds_data == nullptr ||
          head_ds_data_len > FERROAN_EXECUTOR_POST_DATASERVER_BYTES)) {
         write_cstr(err, err_cap, "posted dataserver event is not valid");
+        return 1;
+    }
+    // A control head's agent is the fixed 16 bytes the pusher reads whole
+    // (Q475): a null pointer is the only invalid shape — the length is the
+    // type, not a parameter — and a changed head carries nothing but the
+    // mask integer, which needs no check.
+    if (head_kind == FERROAN_HEAD_CONTROL && head_ctrl_agent == nullptr) {
+        write_cstr(err, err_cap, "posted control event is not valid");
         return 1;
     }
     if (head_kind == FERROAN_HEAD_EMAIL && !email_wire_fits(head_email, head_email_len)) {
