@@ -1729,26 +1729,66 @@ mod tests {
         // the miss is proved through a door that answers none, the same `None`
         // the pin's `account == null || string.IsNullOrEmpty(account.Email)`
         // reads (21599).
-        struct NoAccount;
+        //
+        // The door carries a **live** host, not the nil one `ServiceHost::nil()`
+        // gives. With a nil prim the body returns at 21579's `m_host == null`
+        // guard before it reaches the lookup, the sleep below is the guard's and
+        // not the miss's, and the `panic!` in `email_send` is never reached — so
+        // the case proved nothing about 21599 and the pin's account refusal had
+        // no coverage anywhere in the row. The nil host has its own test above,
+        // `the_three_argument_form_answers_a_nil_host_without_asking_the_frame`,
+        // which is where its coverage lives.
+        struct NoAccount(std::sync::Mutex<Vec<Uuid>>);
+
+        impl NoAccount {
+            fn asked(&self) -> Vec<Uuid> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone()
+            }
+        }
+
         impl ServiceDoor for NoAccount {
             fn host(&self) -> ServiceHost {
-                ServiceHost::nil()
+                ServiceHost {
+                    prim: Uuid::from_u128(0x370_0001),
+                    owner: Uuid::from_u128(0x370_0002),
+                    item: Uuid::from_u128(0x370_0003),
+                }
             }
             fn email_next(&self, _: &[u8], _: &[u8]) -> Option<ServiceMail> {
                 None
             }
-            fn account_email(&self, _: Uuid) -> Option<Vec<u8>> {
+            fn account_email(&self, id: Uuid) -> Option<Vec<u8>> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(id);
                 None
             }
             fn email_send(&self, _: &EmailSend) -> Option<&'static str> {
                 panic!("a door with no account must not reach the send (21599)")
             }
         }
+        let door: Arc<NoAccount> = Arc::new(NoAccount(std::sync::Mutex::new(Vec::new())));
         let outcome = run(
-            &targeted_email_body(Arc::new(NoAccount), Some(Arc::new(FixedAsk(Some(facts()))))),
+            &targeted_email_body(
+                Arc::clone(&door) as Arc<dyn ServiceDoor>,
+                Some(Arc::new(FixedAsk(Some(facts())))),
+            ),
             &[LaneArg::Int(2), text("s"), text("m")],
         );
         assert_eq!(outcome.delay_ms, EMAIL_SLEEP_MS);
+        // The lookup happened, and for the recipient target 2 picks, so the body
+        // ran past the nil-host guard, past the 4096 cap and past the group rule
+        // to reach 21599 — and the `panic!` above is what proves the send was
+        // not reached, since a door that answered an account would have sent.
+        assert_eq!(
+            door.asked(),
+            [facts().group_owner],
+            "21599's lookup is not the one the nil-host guard or the cap short-circuited"
+        );
     }
 
     /// The 4096-unit cap is checked before the group and creator rules and
