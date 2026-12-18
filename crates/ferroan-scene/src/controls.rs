@@ -443,10 +443,15 @@ mod tests {
 
     /// The dictionary's enumeration order: a re-registration keeps its place
     /// and a new item goes behind, as the indexer and the add do (6514-6527).
+    /// The re-take replaces both words, so item 1 first takes with `accept 1`
+    /// and leaves a non-zero `event_controls` behind: a re-take that failed to
+    /// replace the word would leave it at 1, and the separate assertions below
+    /// — not an OR of the two words, which 8 alone satisfies whether the event
+    /// word is 0, 8 or any subset — are what sees it.
     #[test]
     fn the_registrations_keep_the_pins_enumeration_order() {
         let mut state = ControlState::default();
-        state.register(1, 0, 0, group(), item(1));
+        state.register(1, 1, 0, group(), item(1));
         state.register(2, 0, 0, group(), item(2));
         state.register(4, 0, 0, group(), item(3));
         state.register(8, 0, 0, group(), item(1));
@@ -457,9 +462,12 @@ mod tests {
             .collect();
         assert_eq!(order, vec![1, 2, 3], "the re-take kept item 1's place");
         assert_eq!(
-            state.registrations()[0].1.event_controls | state.registrations()[0].1.ignore_controls,
-            8 | 8,
-            "the re-take replaced the words (0x0000_0008 with accept 0 ignores them)"
+            state.registrations()[0].1.ignore_controls, 8,
+            "the accept 0 / pass_on 0 re-take replaces the ignore word with 0x0000_0008"
+        );
+        assert_eq!(
+            state.registrations()[0].1.event_controls, CONTROL_ZERO,
+            "the accept 0 / pass_on 0 re-take clears the event word the first (accept 1) take left at 1"
         );
     }
 
