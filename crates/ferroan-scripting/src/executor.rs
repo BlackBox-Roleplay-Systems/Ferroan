@@ -6289,7 +6289,16 @@ pub unsafe extern "C" fn ferroan_list_vector_text(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::vector_fixed_six;
-    unsafe { list_text_block(vector_fixed_six([x, y, z]), out, out_len, out_cap, err, err_cap) }
+    unsafe {
+        list_text_block(
+            vector_fixed_six([x, y, z]),
+            out,
+            out_len,
+            out_cap,
+            err,
+            err_cap,
+        )
+    }
 }
 
 /// `Encoding.QuaternionToStringWith6FractionalDigits` (`Encoding.cs`
@@ -6311,7 +6320,14 @@ pub unsafe extern "C" fn ferroan_list_quaternion_text(
 ) -> c_int {
     use crate::functions::quaternion_fixed_six;
     unsafe {
-        list_text_block(quaternion_fixed_six([x, y, z, w]), out, out_len, out_cap, err, err_cap)
+        list_text_block(
+            quaternion_fixed_six([x, y, z, w]),
+            out,
+            out_len,
+            out_cap,
+            err,
+            err_cap,
+        )
     }
 }
 
