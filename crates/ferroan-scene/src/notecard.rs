@@ -315,11 +315,16 @@ impl Card {
     }
 
     /// The card's stored lines, each exactly as `SplitLines` cut it and
-    /// **without** the trailing `'\r'`s [`Self::line`] strips. Three of the
-    /// pin's readers answer from the stripped line ([`Self::line`]) and one —
-    /// the integer `llFindNotecardTextSync`, `LSLSystemAPI.cs` 5871-5874 at
-    /// Pin10 — searches the stored line as it is, so a `'\r'` at the end of a
-    /// line is part of the text its `IndexOf` reads (Q376).
+    /// **without** the trailing `'\r'`s [`Self::line`] strips. Exactly one of
+    /// the row's readers searches a stored line as it is — the integer
+    /// `llFindNotecardTextSync`, whose `IndexOf` reads what the card holds
+    /// (`LSLSystemAPI.cs` 5871-5874 at Pin10), so a `'\r'` at the end of a line
+    /// is part of the text it searches — and every reader that answers text
+    /// answers from the stripped line: the line answer (5856), both pattern
+    /// walks (`NotecardMatches` 10369-10381 matches `card.Line(line)`, which is
+    /// `PhloxNotecardCache.cs` 94's `TrimEnd('\r')`, and the count body reaches
+    /// the same helper through it at 10449) and the `os` join (13985-13986).
+    /// [`Self::line`] is that stripped text (Q376).
     #[must_use]
     pub fn lines(&self) -> &[String] {
         &self.lines
@@ -595,9 +600,10 @@ pub fn notecard_sync_line(card: &Card, line: i32) -> String {
 /// `case_sensitive` is the pin's `caseSensitive != 0` — false searches under
 /// `StringComparison.OrdinalIgnoreCase`, true under `StringComparison.Ordinal`
 /// — and the search reads the **stored** line, trailing `'\r'`s included, as
-/// [`Card::lines`] gives it; that is the one of the four readers that does not
-/// answer from [`Card::line`]'s stripped text. A `from` past the last line
-/// answers -1, as `Math.Max(0, line)` running off the end does.
+/// [`Card::lines`] gives it. It is the one reader of the row that does not: the
+/// two pattern walks match [`Card::line`]'s stripped text, as `NotecardMatches`
+/// does at 10374. A `from` past the last line answers -1, as `Math.Max(0, line)`
+/// running off the end does.
 #[must_use]
 pub fn notecard_find_line(card: &Card, text: &str, from: i32, case_sensitive: bool) -> i32 {
     let needle: Vec<u16> = text.encode_utf16().collect();
@@ -662,6 +668,12 @@ const WALK_BOUND: ferroan_regex::MatchBound = ferroan_regex::MatchBound {
 /// `Match.Index` and `Match.Length` report. A card with embedded items holds no
 /// lines ([`Card::from_asset`]), so it yields nothing, as the pin's does.
 ///
+/// The subject of every match is `card.Line(line)` (10374) — the stored line
+/// with its trailing `'\r'`s cut, `PhloxNotecardCache.cs` 94 — so the column and
+/// the length are measured on the trimmed text: a pattern anchored at `$` sees
+/// the line without its `'\r'`s and one that consumes a trailing `'\r'` never
+/// matches, while the integer find keeps the stored line (Q376's review FIX).
+///
 /// The walk is `Regex.Matches` per line — a search from the previous match's
 /// end, one unit past an empty match — run by
 /// `ferroan_regex::MatchClock::match_spans` under `WALK_BOUND`: the pattern is
@@ -690,10 +702,13 @@ pub fn notecard_matches(
     let max = i64::from(max);
     let mut seen: i64 = 0;
     let mut taken: i64 = 0;
-    for (line, text) in card.lines().iter().enumerate() {
+    for (line, stored) in card.lines().iter().enumerate() {
         if taken >= max {
             break;
         }
+        // `rx.Matches(card.Line(line))` (10374): the trimmed text, not the
+        // stored line the integer find searches.
+        let text = stored.trim_end_matches('\r');
         for (start, end) in clock.match_spans(&prepared, text)? {
             seen = seen.saturating_add(1);
             if seen <= skip {
@@ -719,7 +734,8 @@ pub fn notecard_matches(
 /// `WALK_BOUND`, the list walk without the list's record bound, which is the
 /// wider of the two and the one the pin's own unbounded `max` reads: one
 /// pattern prepared for the call and one 250 ms deadline carried across every
-/// line, as in [`notecard_matches`].
+/// line, as in [`notecard_matches`]. The count body reaches the same helper, so
+/// it counts the matches of the **trimmed** line too (10449 over 10374).
 ///
 /// # Errors
 ///
@@ -731,7 +747,10 @@ pub fn notecard_match_count(
     let prepared = ferroan_regex::prepare_match(pattern)?;
     let mut clock = ferroan_regex::MatchClock::new(WALK_BOUND);
     let mut total = 0usize;
-    for text in card.lines() {
+    for stored in card.lines() {
+        // As in [`notecard_matches`]: `Card.Line`, the stored line without its
+        // trailing `'\r'`s, is the subject the pin counts on.
+        let text = stored.trim_end_matches('\r');
         total = total.saturating_add(clock.match_count(&prepared, text)?);
     }
     Ok(total.to_string())
@@ -1701,6 +1720,51 @@ mod tests {
         assert_eq!(ossl_notecard_text(&card), "a\nb\n");
     }
 
+    /// The two pattern walks match `Card.Line` — the stored line without its
+    /// trailing `'\r'`s (`PhloxNotecardCache.cs` 94, read at
+    /// `LSLSystemAPI.cs` 10374 and through it by the count body at 10449) —
+    /// where the integer find keeps the stored line. A walk over the stored
+    /// lines answers differently in three ways at once on a `'\r'` card: a
+    /// pattern anchored at `$` matches nothing and the pin matches, a pattern
+    /// that consumes a trailing `'\r'` matches and the pin never does, and a
+    /// pattern whose length the tail changes measures the tail (Q376's review
+    /// FIX). Every card the recording holds is `'\n'`-only, so these three are
+    /// the only place the two texts are told apart.
+    #[test]
+    fn the_pattern_walks_match_the_trimmed_line_and_the_integer_find_the_stored() {
+        let card = Card::new("a\r\nb\r\r\n");
+        // `a$`: the trimmed lines are "a" and "b", so line 0 matches at column
+        // 0 with length 1. The stored "a\r" has no end anchor after its 'a' —
+        // both engines' `$` end at the text, or before a final '\n' only — so a
+        // stored-line walk answers the empty list.
+        assert_eq!(
+            notecard_matches(&card, "a$", 0, NOTECARD_MATCH_CAP).unwrap(),
+            vec![0, 0, 1]
+        );
+        // `\r$`: the trimmed text holds no carriage return, so the pin answers
+        // the empty list. The stored lines end in one, and a stored walk would
+        // answer line 0's at column 1 — and nothing for line 1, whose second
+        // `'\r'` is not at the end of "b\r\r".
+        assert_eq!(
+            notecard_matches(&card, "\\r$", 0, NOTECARD_MATCH_CAP).unwrap(),
+            Vec::<i32>::new()
+        );
+        // `.+`: `.` stops at '\n' and takes a `'\r'`, so a stored walk would
+        // measure the tail — lengths 2 and 3 — where the pin measures 1 and 1.
+        assert_eq!(
+            notecard_matches(&card, ".+", 0, NOTECARD_MATCH_CAP).unwrap(),
+            vec![0, 0, 1, 1, 0, 1]
+        );
+        // The count body over the same card counts the same three walks.
+        assert_eq!(notecard_match_count(&card, "a$").unwrap(), "1");
+        assert_eq!(notecard_match_count(&card, ".+").unwrap(), "2");
+        assert_eq!(notecard_match_count(&card, "\\r$").unwrap(), "0");
+        // And the integer find is still the stored-line reader: the needle only
+        // the stored text holds answers line 1 (5875).
+        assert_eq!(notecard_find_line(&card, "b\r\r", 0, true), 1);
+        assert_eq!(notecard_find_line(&card, "b", 0, true), 1);
+    }
+
     #[test]
     fn a_multibyte_line_counts_bytes_not_characters() {
         // A line of an astral character (4 UTF-8 bytes, 2 UTF-16 units) and
@@ -2217,7 +2281,11 @@ mod tests {
     fn the_walk_agrees_with_the_free_walk_and_times_out_under_its_own_id() {
         let card = Card::new("ab\nabc\n");
         let mut want: Vec<i32> = Vec::new();
-        for (line, text) in card.lines().iter().enumerate() {
+        for (line, stored) in card.lines().iter().enumerate() {
+            // The walk's subject is `Card.Line` (10374), the stored line without
+            // its trailing `'\r'`s. This card holds none, so the trim is the
+            // walk's own and not a difference here.
+            let text = stored.trim_end_matches('\r');
             for (start, end) in ferroan_regex::match_spans("[abc]", text).unwrap() {
                 want.push(i32::try_from(line).unwrap());
                 want.push(i32::try_from(start).unwrap());
@@ -2228,7 +2296,9 @@ mod tests {
         let counted: usize = card
             .lines()
             .iter()
-            .map(|text| ferroan_regex::match_count("[abc]", text).unwrap())
+            .map(|stored| {
+                ferroan_regex::match_count("[abc]", stored.trim_end_matches('\r')).unwrap()
+            })
             .sum();
         assert_eq!(
             notecard_match_count(&card, "[abc]").unwrap(),
