@@ -44,7 +44,11 @@ pub async fn load_stored_objects(
     })
 }
 
-/// One ordered writer. The frame queues batches. This task runs the SQL.
+/// One ordered writer. The frame queues batches. This task runs the SQL. The
+/// region's startup spawns this only for a store that writes
+/// ([`writes_object_backup`]); for a refusing store the region queues nothing
+/// and starts no writer, so the refuse branch below guards a direct caller of
+/// this API rather than the region's wiring.
 pub fn spawn_backup_writer(
     rx: tokio::sync::mpsc::Receiver<QueuedBackup>,
     store: ObjectStore,
