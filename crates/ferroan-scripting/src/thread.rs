@@ -772,6 +772,15 @@ enum Command {
         event: RegionEvent,
         reply: Sender<Result<(), ScheduleError>>,
     },
+    /// Test-only injection seam (Q630a): write `seconds` as the held
+    /// session's engine sleep without the host-glue mark, between drives.
+    /// The command loop runs only between execute calls, so the write
+    /// lands where no drive is in flight.
+    InjectUnmarkedSleep {
+        item: Uuid,
+        seconds: f32,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
     /// The minimum event delay state of the region-start session `item`
     /// keeps, if it is held (P4.10).
     RegionDelayState {
@@ -2958,6 +2967,28 @@ fn sync_delay_from(
     // only folds the floor and deadline.
 }
 
+/// The test-only injection seam's thread half (Q630a): write the held
+/// session `item`'s engine sleep without the host-glue mark, between this
+/// command and the next. The command loop runs only between execute calls,
+/// so no drive is in flight here; the sleep stands until the next drive
+/// that does not clear it first — the posted-event entry — meets it at the
+/// top of its first slice, where the drive's discrimination drops it as
+/// the engine's and never reports or serves it as the script's own park.
+/// An item the thread does not hold is an error, as every held-session
+/// command's is.
+fn inject_unmarked_sleep(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    item: Uuid,
+    seconds: f32,
+) -> Result<(), ScheduleError> {
+    let Some(held) = started.get_mut(&item) else {
+        return Err(ScheduleError::Engine(
+            "the item is not held on the script thread".to_owned(),
+        ));
+    };
+    executor::region_inject_unmarked_sleep(&held.session, seconds).map_err(from_exec)
+}
+
 /// Deliver one held event through the session's own post entry (P4.10):
 /// the pin's `StartEvent` for a queued event, with the floor exempted when
 /// the wake's delivery runs it (TB258). The event leaves the window before
@@ -4822,6 +4853,29 @@ impl ScriptThread {
     pub fn region_post(&self, item: Uuid, event: RegionEvent) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.submit(Command::RegionPost { item, event, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Test-only injection seam (Q630a): write `seconds` as the held
+    /// session's engine sleep without the host-glue mark — the shape the
+    /// engine's slowness punishment has at the engine's `getSleep()`.
+    /// Under the drive's work clock nothing natural writes an unmarked
+    /// sleep (`docs/found/Q630a.md`), so this is the seam the committed
+    /// test feeds the drive's drop path with: the command runs between
+    /// drives, and the next drive that does not clear the sleep first
+    /// (the posted-event entry) must drop it at the top of its first
+    /// slice, never reporting or serving it as the script's own park.
+    /// Production never calls this; it exists so the discrimination has a
+    /// test that fails when the gate is deleted. A duration that is not
+    /// finite and positive, or an item the thread does not hold, is an
+    /// error and changes nothing.
+    pub fn inject_unmarked_sleep(&self, item: Uuid, seconds: f32) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::InjectUnmarkedSleep {
+            item,
+            seconds,
+            reply,
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -6824,6 +6878,18 @@ fn script_main(
                     event,
                     &runtime,
                 ));
+            }
+            Command::InjectUnmarkedSleep {
+                item,
+                seconds,
+                reply,
+            } => {
+                // The test-only injection seam (Q630a): the command loop
+                // runs only between execute calls, so the write lands with
+                // no drive in flight — between the session's drives, the
+                // one place a sleep the host did not write can stand until
+                // the next drive that does not clear it first meets it.
+                let _ = reply.send(inject_unmarked_sleep(&mut started, item, seconds));
             }
             Command::RegionDelayState { item, reply } => {
                 let _ = reply.send(region_delay_state(&started, &region_host, item));

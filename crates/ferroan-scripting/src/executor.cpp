@@ -14254,6 +14254,48 @@ extern "C" int ferroan_executor_region_handler_active(const FerroanRegion *handl
     return session->script->isHandlerActive() ? 1 : 0;
 }
 
+// The test-only injection seam (Q630a): the drive's discrimination between
+// the script's own park and the engine's sleep had no committed test that
+// could feed it, because under the work clock nothing natural writes an
+// unmarked sleep (docs/found/Q630a.md). This entry writes one — a sleep
+// the host glue did not write, in the shape the engine's slowness
+// punishment has at getSleep() — so a committed test can set it between
+// drives and watch the next drive that does not clear the sleep first (the
+// posted-event entry) drop it at the top of its first slice. Production
+// never calls it. The script thread is the caller, as it is of every
+// region entry, and the thread's command loop runs only between execute
+// calls; the executing guard below is the second line, the same shape the
+// save entry takes. setSleep is a plain field write between drives
+// (Script.cpp 319-324: it installs an interrupt only with a run window
+// open, and no window stands between drives).
+extern "C" int ferroan_executor_region_inject_unmarked_sleep(FerroanRegion *handle, float seconds,
+                                                             char *err, size_t err_cap) {
+    if (handle == nullptr) {
+        write_cstr(err, err_cap, "missing region start");
+        return 1;
+    }
+    if (!std::isfinite(seconds) || seconds <= 0.0f) {
+        write_cstr(err, err_cap, "the injected sleep is not a positive duration");
+        return 1;
+    }
+    auto *session = reinterpret_cast<RegionSession *>(handle);
+    if (!session->script) {
+        write_cstr(err, err_cap, "the session holds no script");
+        return 1;
+    }
+    if (session->executing) {
+        write_cstr(err, err_cap, "the session is inside an execute call");
+        return 1;
+    }
+    // The write itself, and the only one: the sleep stands unmarked, the
+    // mark (HostRecord.host_sleep) being what tells the drive's
+    // getSleep() reads the script's own park from the engine's. A marked
+    // write here would be served as the park — the behavior under test,
+    // not the injection — so this entry never calls mark_host_sleep.
+    session->script->setSleep(seconds);
+    return 0;
+}
+
 extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
                                             size_t *out_len, size_t *big_len, char *err,
                                             size_t err_cap) {
