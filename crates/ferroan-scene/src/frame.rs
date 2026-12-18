@@ -1692,6 +1692,18 @@ pub(crate) enum Request {
         mode: Option<PermissionMode>,
         reply: oneshot::Sender<PermissionMode>,
     },
+    /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
+    /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
+    /// message, false))` (`DialogModule.cs` 189-195 at Pin10
+    /// `7dbaf74dd6`) — the estate message text as a non-modal alert to every
+    /// root client. The two from-fields are never read (finding recorded in
+    /// [docs/found/Q663.md](../../../docs/found/Q663.md)), so the text alone
+    /// crosses. The reply counts the roots offered, as
+    /// [`Request::SendRegionInfo`] counts.
+    EstateAlert {
+        message: String,
+        reply: oneshot::Sender<usize>,
+    },
     /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499)
     /// (Q715): the estate floater's `estateupdateinfo` packet and the four
     /// `setaccess` lists to **one** client — the one that opened the floater,
@@ -1713,45 +1725,6 @@ pub(crate) enum Request {
     EstateHomeTargets {
         prey: Option<Uuid>,
         reply: oneshot::Sender<Vec<Uuid>>,
-    },
-    /// `Scene.ReloadEstateData`'s one assignment (Q663):
-    /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
-    /// `7dbaf74dd6`), the estate half of the live model replaced in place.
-    /// The `RegionSettings` half keeps whatever a later write moved, as the
-    /// pin's separate objects do; the caller reads the store between the
-    /// estate filter and this request, and the pin's filter and assignment
-    /// carry the same window.
-    SwapEstate {
-        estate: crate::region_info::EstateInfo,
-        reply: oneshot::Sender<()>,
-    },
-    /// `EstateModule.SetLocalCovenant` (Q663): the filter at
-    /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
-    /// estateID` continues) and the one assignment at 199
-    /// (`RegionSettings.Covenant = covenant`), in the source's order, on the
-    /// frame thread. The estate id arrives already cast — the handler's
-    /// `(uint)EstateID` at `EstateRequestHandler.cs` 260 — and the reply
-    /// says whether this region's estate matched and the write ran. There is
-    /// no `Save()`, no `CovenantChangedDateTime` stamp, no trigger and no
-    /// fan-out: the pin's update is memory-only (190-204), and the
-    /// `m_knownCovenants` record beside it (200-201) is connector bookkeeping
-    /// that belongs to the row the connector is (P5.17c).
-    SetLocalCovenant {
-        estate_id: u32,
-        covenant: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
-    /// `IDialogModule.SendNotificationToUsersInRegion` (Q663):
-    /// `m_scene.ForEachRootClient(client => client.SendAgentAlertMessage(
-    /// message, false))` (`DialogModule.cs` 189-195 at Pin10
-    /// `7dbaf74dd6`) — the estate message text as a non-modal alert to every
-    /// root client. The two from-fields are never read (finding recorded in
-    /// [docs/found/Q663.md](../../../docs/found/Q663.md)), so the text alone
-    /// crosses. The reply counts the roots offered, as
-    /// [`Request::SendRegionInfo`] counts.
-    EstateAlert {
-        message: String,
-        reply: oneshot::Sender<usize>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -2376,6 +2349,22 @@ pub(crate) enum Request {
         builder: crate::terrain_handshake::HandshakeBuilder,
         reply: oneshot::Sender<()>,
     },
+    /// `EstateModule.SetLocalCovenant` (Q663): the filter at
+    /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
+    /// estateID` continues) and the one assignment at 199
+    /// (`RegionSettings.Covenant = covenant`), in the source's order, on the
+    /// frame thread. The estate id arrives already cast — the handler's
+    /// `(uint)EstateID` at `EstateRequestHandler.cs` 260 — and the reply
+    /// says whether this region's estate matched and the write ran. There is
+    /// no `Save()`, no `CovenantChangedDateTime` stamp, no trigger and no
+    /// fan-out: the pin's update is memory-only (190-204), and the
+    /// `m_knownCovenants` record beside it (200-201) is connector bookkeeping
+    /// that belongs to the row the connector is (P5.17c).
+    SetLocalCovenant {
+        estate_id: u32,
+        covenant: Uuid,
+        reply: oneshot::Sender<bool>,
+    },
     /// `NPCModule.SetNPCAppearance` (`NPCModule.cs` 121–149) for one NPC
     /// (Q628): the attachments door, the replaced look, the door's rez and
     /// `SendAppearance`. The answer is whether the appearance changed.
@@ -2482,6 +2471,17 @@ pub(crate) enum Request {
         reply: oneshot::Sender<u32>,
     },
     Stop,
+    /// `Scene.ReloadEstateData`'s one assignment (Q663):
+    /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
+    /// `7dbaf74dd6`), the estate half of the live model replaced in place.
+    /// The `RegionSettings` half keeps whatever a later write moved, as the
+    /// pin's separate objects do; the caller reads the store between the
+    /// estate filter and this request, and the pin's filter and assignment
+    /// carry the same window.
+    SwapEstate {
+        estate: crate::region_info::EstateInfo,
+        reply: oneshot::Sender<()>,
+    },
     /// Tests only: write one cell of the frame's own heightmap through the
     /// frame thread, the way a terrain edit will when P5.18k (Q624) lands —
     /// no production path taints the running map yet, and the terrain check
@@ -8399,6 +8399,9 @@ fn answer(
             }
             let _ = reply.send(scene.permission_mode);
         }
+        Request::EstateAlert { message, reply } => {
+            let _ = reply.send(scene.estate_alert(&message));
+        }
         Request::EstateFloater {
             agent,
             invoice,
@@ -8408,30 +8411,6 @@ fn answer(
         }
         Request::EstateHomeTargets { prey, reply } => {
             let _ = reply.send(scene.estate_home_targets(prey));
-        }
-        Request::SwapEstate { estate, reply } => {
-            // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
-            // estate half alone; the settings half keeps its live values.
-            scene.region_info.estate = estate;
-            let _ = reply.send(());
-        }
-        Request::SetLocalCovenant {
-            estate_id,
-            covenant,
-            reply,
-        } => {
-            // `EstateModule.SetLocalCovenant` (`EstateModule.cs` 190-204,
-            // Q663): the filter at 196, then the one assignment at 199. No
-            // Save, no stamp, no trigger, no fan-out — memory-only, as the
-            // pin's is.
-            let wrote = scene.region_info.estate.estate_id == estate_id;
-            if wrote {
-                scene.region_info.settings.covenant = covenant;
-            }
-            let _ = reply.send(wrote);
-        }
-        Request::EstateAlert { message, reply } => {
-            let _ = reply.send(scene.estate_alert(&message));
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -9132,6 +9111,21 @@ fn answer(
             scene.handshake_builder = Some(builder);
             let _ = reply.send(());
         }
+        Request::SetLocalCovenant {
+            estate_id,
+            covenant,
+            reply,
+        } => {
+            // `EstateModule.SetLocalCovenant` (`EstateModule.cs` 190-204,
+            // Q663): the filter at 196, then the one assignment at 199. No
+            // Save, no stamp, no trigger, no fan-out — memory-only, as the
+            // pin's is.
+            let wrote = scene.region_info.estate.estate_id == estate_id;
+            if wrote {
+                scene.region_info.settings.covenant = covenant;
+            }
+            let _ = reply.send(wrote);
+        }
         Request::SetNpcAppearance {
             agent,
             appearance,
@@ -9306,6 +9300,12 @@ fn answer(
             let _ = reply.send(scene.stats_region_flags);
         }
         Request::Stop => return false,
+        Request::SwapEstate { estate, reply } => {
+            // `RegionInfo.EstateSettings = es` (`Scene.cs` 6327, Q663): the
+            // estate half alone; the settings half keeps its live values.
+            scene.region_info.estate = estate;
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::TaintTerrain { reply, .. } => {
             // The frame loop answers this with the map it owns, before this
@@ -45580,11 +45580,11 @@ mod tests {
     /// holds it and it is not a child, empty when nothing holds it — the
     /// gate is the presence's, and an attached viewer that has not arrived
     /// has no presence. `None` is `TeleportHomeAllUsers`' walk (159-165):
-    /// every root in viewer order, which leaves the attached stranger out.
-    /// The child leg of the gate (`!p.IsChildAgent`) is the same
-    /// `body.is_child()` the root fan-outs read, and seating a child is the
-    /// child rows' business, so these tests drive the present/absent
-    /// distinction only.
+    /// every root in viewer order, which leaves the attached stranger and
+    /// the child out. The child leg (`!p.IsChildAgent`) is the same
+    /// `body.is_child()` the root fan-outs read: a `post_login` presence
+    /// that has not arrived holds `!actor`, which is `is_child()`, so the
+    /// gate refuses it with the presence in hand.
     #[test]
     fn the_estate_home_targets_answer_the_pins_presence_gate() {
         let frame = TerrainFrame::start_without_map().unwrap();
@@ -45646,6 +45646,28 @@ mod tests {
             "an unknown id is not a target"
         );
 
+        // A presence that is a child by the gate's own reading: seated by
+        // `post_login` and never arrived, so `body.is_child()` holds through
+        // `!actor` exactly as a `set_child(true)` child does. The pin's gate
+        // (`p != null && !p.IsChildAgent`, 193-194) refuses it with the
+        // presence in hand, which is the leg the two rows above cannot
+        // reach: dropping `!is_child()` from the gate reddens this assert.
+        let child = Uuid::from_u128(6635);
+        frame
+            .post_login(child, pose_at([150.0, 128.0, 25.0]), Uuid::nil())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            frame
+                .estate_home_targets(Some(child))
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .is_empty(),
+            "a child presence is refused with the presence in hand"
+        );
+
         attach(&frame, seated_later);
         frame
             .arrive(seated_later, pose_at([140.0, 128.0, 25.0]), EAST)
@@ -45659,7 +45681,7 @@ mod tests {
                 .blocking_wait()
                 .unwrap(),
             vec![root, seated_later],
-            "the roots in viewer order, the attached stranger left out"
+            "the roots in viewer order, the attached stranger and the child left out"
         );
     }
 
