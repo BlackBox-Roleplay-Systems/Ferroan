@@ -1,31 +1,47 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The grid service suite: the pinned `GridService` and
-// `GridServerPostHandler` on a loopback BaseHttpServer over the Null provider
+// The grid service suite: the pinned `GridService`, `GridServerPostHandler`
+// and `GridInfoHandlers` on a loopback BaseHttpServer over the Null provider
 // or MySQL. Every observation is what the pin answers, including where the two
 // providers disagree — a hand-built row the Null provider keeps and MySQL
 // refuses, and the read-back each provider's cells then answer — so a port
 // that answers one provider's shape fails here.
 //
-// The eight methods this build serves are the only ones recorded; the region
-// lists, the flags and the extra features are a later part of P1.6 and belong
-// to their own recording. The `uri` steps are not handler observations: each
-// one records the pinned `RegionURI` parse of a `NAME` form field by field,
-// because over the wire a name the parser refuses and one it accepts with no
-// matching row answer the same `result = "null"` document. The clock never
-// reaches a reply: `last_seen` is a stored cell the wire does not show, so no
-// step needs the friends suite's stamp normalisation.
+// The methods this build serves are the only ones recorded; the `uri` steps
+// are not handler observations: each one records the pinned `RegionURI` parse
+// of a `NAME` form field by field, because over the wire a name the parser
+// refuses and one it accepts with no matching row answer the same
+// `result = "null"` document. The clock never reaches a reply: `last_seen` is
+// a stored cell the wire does not show, so no step needs the friends suite's
+// stamp normalisation.
+//
+// Q29e added three surfaces to this run. The region lists, the flags and the
+// extra features post to `/grid` like every method and land in the per-backend
+// fixtures. The six console commands register onto the capturing console
+// installed before the service (`CaptureConsole.cs`), and their steps land in
+// the per-backend fixtures too — a row the Null provider keeps and MySQL
+// refuses throws inside a pin handler there and not here. The grid info
+// surface (`/get_grid_info`, `/json_grid_info`, `/get_grid_stats` and the
+// root XML-RPC `get_grid_info`) reads config only and answers the same on both
+// providers, so its steps land in the backend-independent `gridinfo.json`
+// beside them, and both runs write it with the same bytes.
 
 #nullable enable
 
+using System.Collections;
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml;
 using MySqlConnector;
 using Nini.Config;
+using Nwc.XmlRpc;
 using OpenMetaverse;
 using OpenSim.Data;
 using OpenSim.Framework;
@@ -36,6 +52,21 @@ using OpenSim.Services.Interfaces;
 
 /// One POST per step, and the reply the pin gave.
 delegate void PostStep(string label, string body, bool shard = false);
+
+/// One console command line, invoked through the delegate the pinned service
+/// registered and recorded as the `Output` calls it wrote.
+delegate void ConsoleStep(string label, string[] cmd);
+
+/// One request to the grid info surface (`GridInfoServerInConnector.cs`
+/// 44–56's routes), recorded as the pin's server answered it.
+delegate void HttpStep(string label, string method, string path);
+
+/// One XML-RPC call posted to the root, recorded canonically: the live
+/// server's struct member order changes every process, so the reply is
+/// recorded with its members in ordinal key order, the canonicalization
+/// `tools/xmlrpc-oracle` and `tools/login-oracle` carry. The body travels as
+/// bytes because the gzip steps compress one.
+delegate void XmlRpcStep(string label, byte[] body, string contentType, bool gzip);
 
 /// One row the fixture seeds through the store the service holds. The register
 /// flow cannot write these rows: a flags cell that is missing or not an
@@ -141,11 +172,106 @@ static class ServiceMode
         // name has no line, so the pin falls through to this one.
         section.Set("Region_" + Id(31).ToString(), "FallbackRegion");
 
+        // The Q29e sections. `SetExtraServiceURLs` (GridService.cs 144–231)
+        // reads them at construction into the static extra-features dictionary
+        // the `get_grid_extra_features` step answers, and `GridInfoHandlers`
+        // reads `[GridInfoService]`, `[Startup]` and `[Hypergrid]` the same way
+        // (GridInfoHandlers.cs 92–186). The two runs differ in two places so
+        // each fixture records one arm of a two-arm read: `ExportSupported` is
+        // set empty here and left absent on MySQL (the pin's `"true"` default),
+        // and `[GatekeeperService]`'s alias line exists only on MySQL (the
+        // later section overwrites the Hypergrid one). Everything the
+        // backend-independent `gridinfo.json` carries is identical across the
+        // two.
+        //
+        // The key order inside each section is the recording's: Nini keeps
+        // insertion order, `[GridInfoService]`'s keys enumerate into the grid
+        // info document in it, and the ini dump travels in it. The values stay
+        // ASCII and quote-free — Nini's own quoting rules are not what these
+        // steps measure — but they do carry the characters the REST reply's
+        // `SecurityElement.Escape` has a rule for: `<`, `>`, `&`, `"` and `'`.
+        IConfig login = config.AddConfig("LoginService");
+        login.Set("SearchURL", "http://search.example.com/viewer/search");
+        // No trailing slash: the pin trims and appends one (158–166).
+        login.Set("MapTileURL", "http://map.example.com/tiles");
+        login.Set("DestinationGuide", "http://guide.example.com/");
+        login.Set("SRV_HomeURI", "http://login-home.example.com/");
+
+        IConfig startup = config.AddConfig("Startup");
+        // Overwritten by the Hypergrid line below: the later section wins.
+        startup.Set("GatekeeperURI", "http://startup-gate.example.com:8001/");
+
+        IConfig hypergrid = config.AddConfig("Hypergrid");
+        hypergrid.Set("GatekeeperURI", "http://hypergate.example.com:8002/");
+        // Three entries: a bare host (port 80), a host with a port, and one
+        // `Uri.CheckHostName` refuses (the space makes it Unknown). The split
+        // carries no trimming, so an entry with a space reaches the host check
+        // as it stands.
+        hypergrid.Set("GatekeeperURIAlias", "gate-one.example.com,gate-two.example.com:8080,bad host");
+        hypergrid.Set("HomeURI", "http://hg-home.example.com/");
+        // The later section wins over the Const line below. The GridNick
+        // fall-through needs no Const line, so only GridName carries the first
+        // read of the two.
+        hypergrid.Set("GridName", "Hypergrid Grid Name");
+
+        IConfig consts = config.AddConfig("Const");
+        consts.Set("GridName", "Const Grid Name");
+
+        IConfig gridInfoSection = config.AddConfig("GridInfo");
+        // Overwritten by the GridInfoService line below.
+        gridInfoSection.Set("gridnick", "Info Grid Nick");
+        gridInfoSection.Set("GridStatus", "http://info.example.com/status");
+
+        IConfig gridInfoService = config.AddConfig("GridInfoService");
+        // No `DisableStatsEndpoint`: the stats path runs, finds no
+        // `[DatabaseService]` section, warns and stays unavailable, which is
+        // the 405 `/get_grid_stats` records and the reason the connector still
+        // registers the route.
+        gridInfoService.Set("login", "http://127.0.0.1:9014/");
+        gridInfoService.Set("gridname", "Ferroan <Test> & \"Grid\"");
+        gridInfoService.Set("gridnick", "Ferroan's Nick");
+        gridInfoService.Set("GridStatus", "http://service.example.com/status");
+        gridInfoService.Set("GridStatusRSS", "http://service.example.com/rss");
+
+        if (mysql)
+        {
+            // The last section of the alias read wins over the Hypergrid one.
+            IConfig gatekeeper = config.AddConfig("GatekeeperService");
+            gatekeeper.Set("GatekeeperURIAlias", "kg-alias.example.com");
+            // The empty `ExportSupported` writes the empty value: this key has
+            // no IsNullOrEmpty test above it (203).
+            section.Set("ExportSupported", "");
+        }
+
+        // The capturing console the pin's constructor registers onto
+        // (GridService.cs 92–135), installed before the service so the six
+        // commands register into it. `MainConsole.Instance` is a static
+        // property defaulting to null, and the registration is gated on it.
+        var console = new CaptureConsole();
+        MainConsole.Instance = console;
+
         var service = new ProbeService(config);
         var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
         server.AddStreamHandler(new GridServerPostHandler(service, ServiceAuth.Create(config, "GridService")));
 
+        // The grid info connector's own registrations
+        // (GridInfoServerInConnector.cs 44–56), on the same server: the three
+        // REST routes and the XML-RPC method the root dispatch finds.
+        // `GridInfoHandlers` is built after the service above, so the second
+        // `GridService` its stats path LoadPlugins sees `m_RootInstance` set
+        // and registers nothing twice; whether that LoadPlugin resolves the
+        // simple type name or answers null, the stats stay unavailable and the
+        // recordings below are the same.
+        var gridInfo = new GridInfoHandlers(config);
+        bool statsDisabled = config.Configs["GridInfoService"].GetBoolean("DisableStatsEndpoint", false);
+        server.AddSimpleStreamHandler(new SimpleStreamHandler("/get_grid_info", gridInfo.RestGetGridInfoMethod));
+        server.AddSimpleStreamHandler(new SimpleStreamHandler("/json_grid_info", gridInfo.JsonGetGridInfoMethod));
+        server.AddXmlRPCHandler("get_grid_info", gridInfo.XmlRpcGridInfoMethod, false);
+        if (!statsDisabled)
+            server.AddSimpleStreamHandler(new SimpleStreamHandler("/get_grid_stats", gridInfo.RestGridStatsHandler));
+
         var steps = new List<JsonObject>();
+        var gridSteps = new List<JsonObject>();
         using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
 
         void Post(string label, string body, bool shard = false)
@@ -237,6 +363,163 @@ static class ServiceMode
             steps.Add(step);
         }
 
+        void ConsoleCmd(string label, string[] cmd)
+        {
+            int before = console.Outputs.Count;
+            string? threw = null;
+            try
+            {
+                console.Invoke(cmd);
+            }
+            catch (Exception error)
+            {
+                // The pin's dispatcher does not catch a handler's exception
+                // (CommandConsole.cs 489–493, RemoteConsole.cs 317): it escapes
+                // to the HTTP layer. The recording names it and keeps the
+                // output written before it — Ferroan's console closure cannot
+                // throw, and answers exactly those rows (docs/found/Q29e.md).
+                threw = error.GetType().Name;
+            }
+            var step = new JsonObject
+            {
+                ["label"] = label,
+                ["kind"] = "console",
+                ["cmd"] = new JsonArray(cmd.Select(word => JsonValue.Create(word)).ToArray()),
+            };
+            step["outputs"] = new JsonArray(
+                console.Outputs.Skip(before).Select(text => JsonValue.Create(text)).ToArray());
+            if (threw != null)
+                step["threw"] = threw;
+            steps.Add(step);
+        }
+
+        // The grid info surface records over a raw socket, not `HttpClient`: a
+        // .NET client re-renders every header it parses, and
+        // `MediaTypeHeaderValue.ToString()` writes `text/html; charset=UTF-8`
+        // with a space the server never sent. The pin's own server writes
+        // `Content-Type: {m_contentType ?? DefaultContentType}`
+        // (`OSHttpServer/HttpResponse.cs` 262) with `DefaultContentType` of
+        // `text/html;charset=UTF-8` (10), no space, and the replay in
+        // `crates/ferroan-robust/tests/grid_info.rs` exchanges over a raw
+        // socket too, so both sides of the comparison carry the wire bytes.
+        // Every response here carries `Connection: close` — the REST handlers
+        // set `KeepAlive = false` (`GridInfoHandlers.cs` 208, 252, 332) and
+        // the root dispatch answers the same — so the exchange ends at end of
+        // stream, with the receive timeout as the guard if one ever does not.
+        (int status, string contentType, string connection, string cors, byte[] body) RawExchange(
+            string method, string path, (string Name, string Value)[] requestHeaders, byte[] requestBody)
+        {
+            var request = new StringBuilder();
+            request.Append(method).Append(' ').Append(path).Append(" HTTP/1.1\r\n");
+            request.Append("Host: 127.0.0.1:").Append(port).Append("\r\n");
+            request.Append("Connection: close\r\n");
+            foreach (var (name, value) in requestHeaders)
+                request.Append(name).Append(": ").Append(value).Append("\r\n");
+            if (requestBody.Length > 0)
+                request.Append("Content-Length: ").Append(requestBody.Length).Append("\r\n");
+            request.Append("\r\n");
+
+            using var socket = new TcpClient();
+            socket.SendTimeout = 15000;
+            socket.ReceiveTimeout = 15000;
+            socket.Connect("127.0.0.1", (int)port);
+            using var stream = socket.GetStream();
+            stream.Write(Encoding.UTF8.GetBytes(request.ToString()));
+            if (requestBody.Length > 0)
+                stream.Write(requestBody);
+            using var raw = new MemoryStream();
+            stream.CopyTo(raw);
+
+            // Split the head from the body and read the headers the fixture
+            // carries, each value trimmed the way the replay trims it.
+            byte[] buffer = raw.GetBuffer();
+            int length = (int)raw.Length;
+            int split = -1;
+            for (var i = 0; i + 3 < length; i++)
+            {
+                if (buffer[i] == (byte)'\r' && buffer[i + 1] == (byte)'\n'
+                    && buffer[i + 2] == (byte)'\r' && buffer[i + 3] == (byte)'\n')
+                {
+                    split = i;
+                    break;
+                }
+            }
+            if (split < 0)
+                throw new InvalidDataException("the reply carried no head");
+            string head = Encoding.ASCII.GetString(buffer, 0, split);
+            byte[] body = buffer[(split + 4)..length];
+            string[] lines = head.Split("\r\n");
+            string[] statusLine = lines[0].Split(' ');
+            if (statusLine.Length < 2 || !int.TryParse(statusLine[1], out int status))
+                throw new InvalidDataException("the reply carried no status line: " + lines[0]);
+            string Header(string name) => lines
+                .Skip(1)
+                .Select(line => line.Split(':', 2))
+                .Where(parts => parts.Length == 2
+                    && string.Equals(parts[0].Trim(), name, StringComparison.OrdinalIgnoreCase))
+                .Select(parts => parts[1].Trim())
+                .FirstOrDefault() ?? "";
+            return (status, Header("Content-Type"), Header("Connection"),
+                Header("Access-Control-Allow-Origin"), body);
+        }
+
+        void Http(string label, string method, string path)
+        {
+            var (status, contentType, connection, _, reply) =
+                RawExchange(method, path, Array.Empty<(string, string)>(), Array.Empty<byte>());
+            gridSteps.Add(new JsonObject
+            {
+                ["label"] = label,
+                ["kind"] = "http",
+                ["method"] = method,
+                ["path"] = path,
+                ["status"] = status,
+                ["contentType"] = contentType,
+                ["connection"] = connection,
+                ["reply"] = Convert.ToHexStringLower(reply),
+            });
+        }
+
+        void XmlRpc(string label, byte[] body, string contentType, bool gzip)
+        {
+            var requestHeaders = new List<(string, string)> { ("Content-Type", contentType) };
+            if (gzip)
+                requestHeaders.Add(("Content-Encoding", "gzip"));
+            var (status, responseContentType, connection, cors, reply) =
+                RawExchange("POST", "/", requestHeaders.ToArray(), body);
+            var step = new JsonObject
+            {
+                ["label"] = label,
+                ["kind"] = "xmlrpc",
+                ["path"] = "/",
+                ["body"] = Convert.ToHexStringLower(body),
+                ["requestContentType"] = contentType,
+                ["gzip"] = gzip,
+                ["status"] = status,
+                ["contentType"] = responseContentType,
+                ["connection"] = connection,
+                ["cors"] = cors,
+            };
+            // The reply's struct members arrive in the runtime's per-process
+            // order, so what the fixture carries is the canonicalization:
+            // members in ordinal key order through the pin's own serializer.
+            // A body that does not deserialize — the 404s — is recorded as
+            // sent, and the step says which of the two it carries.
+            step["normalized"] = false;
+            byte[] recorded = reply;
+            try
+            {
+                recorded = CanonicalResponse(reply);
+                step["normalized"] = true;
+            }
+            catch (Exception)
+            {
+                // left raw
+            }
+            step["reply"] = Convert.ToHexStringLower(recorded);
+            gridSteps.Add(step);
+        }
+
         if (mysql)
         {
             // The service constructor above ran the pin's `GridStore`
@@ -264,7 +547,8 @@ static class ServiceMode
         server.Start(false, false);
         try
         {
-            Steps(Post, Seed, Form, service);
+            Steps(Post, Seed, Form, ConsoleCmd, service);
+            GridInfoSteps(Http, XmlRpc);
         }
         finally
         {
@@ -284,6 +568,31 @@ static class ServiceMode
             ["Region_Ferroan"] = section.Get("Region_Ferroan", ""),
             ["Region_" + Id(31).ToString()] = section.Get("Region_" + Id(31).ToString(), ""),
         };
+        // Every (section, key, value) the run read, in Nini's insertion order,
+        // so the replay builds the same `Config` the extra-features builder ran
+        // on. The connection string stays out: it carries the MySQL password,
+        // and no fixture may (AGENTS.md section 4). Nothing the replay builds
+        // from the dump reads it.
+        var ini = DumpIni(config, null);
+        // The six console registrations the pin's constructor made
+        // (GridService.cs 92–135), in registration order: the words, the
+        // module, the shared flag and the three help strings. The replay
+        // compares the build's command table against these rather than
+        // against a copy of itself, and the help XML it rebuilds from them
+        // is the shape CommandConsole.ProcessTreeLevel renders.
+        var consoleCommands = new List<JsonObject>();
+        foreach (CaptureCommand registration in console.Registrations)
+        {
+            consoleCommands.Add(new JsonObject
+            {
+                ["module"] = registration.Module,
+                ["shared"] = registration.Shared,
+                ["command"] = registration.Command,
+                ["help"] = registration.Help,
+                ["longHelp"] = registration.LongHelp,
+                ["description"] = registration.DescriptiveHelp,
+            });
+        }
         var json = JsonSerializer.Serialize(
             new
             {
@@ -292,6 +601,8 @@ static class ServiceMode
                 suite = "grid",
                 realm = mysql ? Realm : "regions",
                 config = configLines,
+                ini,
+                consoleCommands,
                 steps,
             },
             new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
@@ -305,11 +616,63 @@ static class ServiceMode
             Console.Error.WriteLine("grid service observations differ");
             return 1;
         }
-        Console.WriteLine("grid service: " + steps.Count + " steps recorded on " + (mysql ? "MySQL" : "Null"));
+
+        // The grid info fixture: backend-independent, so both runs write the
+        // same bytes and either one's verify compares against the other's
+        // generation. Its ini dump carries the three sections the surface
+        // reads — the mode-dependent sections would make the two files differ.
+        var gridInfoPath = Path.Combine(Path.GetDirectoryName(path)!, "gridinfo.json");
+        var gridInfoJson = JsonSerializer.Serialize(
+            new
+            {
+                pin,
+                suite = "grid-info",
+                ini = DumpIni(config, ["GridInfoService", "Startup", "Hypergrid"]),
+                steps = gridSteps,
+            },
+            new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
+        if (action == "generate")
+        {
+            File.WriteAllText(gridInfoPath, gridInfoJson);
+        }
+        else if (File.ReadAllText(gridInfoPath) != gridInfoJson)
+        {
+            Console.Error.WriteLine("grid info observations differ");
+            return 1;
+        }
+
+        Console.WriteLine("grid service: " + steps.Count + " steps recorded on " + (mysql ? "MySQL" : "Null")
+            + ", grid info: " + gridSteps.Count + " steps");
         return 0;
     }
 
-    static void Steps(PostStep post, SeedStep seed, UriStep form, ProbeService service)
+    /// Every (section, key, value) triple of the config in Nini's insertion
+    /// order, as JSON arrays of three strings, or — when `only` names sections
+    /// — only those, in the order `only` lists them.
+    static JsonArray DumpIni(IConfigSource config, string[]? only)
+    {
+        var ini = new JsonArray();
+        var sections = only is null
+            ? config.Configs.Cast<IConfig>().ToList()
+            : only.Select(name => config.Configs[name]).Where(cfg => cfg is not null).Cast<IConfig>().ToList();
+        foreach (IConfig cfg in sections)
+        {
+            foreach (string key in cfg.GetKeys())
+            {
+                if (key == "ConnectionString")
+                    continue;
+                ini.Add(new JsonArray
+                {
+                    JsonValue.Create(cfg.Name),
+                    JsonValue.Create(key),
+                    JsonValue.Create(cfg.Get(key, "")),
+                });
+            }
+        }
+        return ini;
+    }
+
+    static void Steps(PostStep post, SeedStep seed, UriStep form, ConsoleStep console, ProbeService service)
     {
         var ferroan = Id(1);
         var east = Id(2);
@@ -681,6 +1044,262 @@ static class ServiceMode
 
         // An empty body.
         post("empty body", "");
+
+        // ---- Q29e: the region lists, the flags and the extra features ----
+        //
+        // The list estate, seeded so every read below has rows the register
+        // flow cannot write: each flag combination the lists filter on, and
+        // distinct positions along one axis so no two rows tie on distance
+        // from the query point — the pin sorts with .NET's unstable
+        // `List.Sort` and a tie's order is undefined there
+        // (docs/found/Q29e.md). The names are single words because the console
+        // steps below pass word arrays: a name with a space is two words, and
+        // the syntax line is the pin's answer for those.
+        seed("seed the list default online", Row(Id(32), "ListDefault", 1024, 1024, "5"));
+        seed("seed the list default offline", Row(Id(33), "ListDefaultOff", 1280, 1024, "1"));
+        seed("seed the list hypergrid default", Row(Id(34), "ListHgDefault", 1536, 1024, "1028"));
+        seed("seed the list hypergrid default offline", Row(Id(35), "ListHgOff", 1792, 1024, "1024"));
+        seed("seed the list fallback near", Row(Id(36), "ListFallbackNear", 2048, 1024, "6"));
+        seed("seed the list fallback far", Row(Id(37), "ListFallbackFar", 8192, 1024, "6"));
+        seed("seed the list fallback offline", Row(Id(38), "ListFallbackOff", 2304, 1024, "2"));
+        seed("seed the list fallback hyperlink", Row(Id(39), "ListFallbackLink", 2560, 1024, "514"));
+        seed("seed the list hyperlink", Row(Id(40), "ListHyperlink", 2816, 1024, "516"));
+        seed("seed the list online one", Row(Id(41), "ListOnlineOne", 3072, 1024, "4"));
+        seed("seed the list online two", Row(Id(42), "ListOnlineTwo", 3328, 1024, "4"));
+        // The detail-row exception: a row whose `serverURI` cell is missing on
+        // Null and NULL on MySQL, so `OutputRegionToConsole`'s
+        // `AddRow("URI", ...)` throws on both providers for different reasons
+        // (KeyNotFoundException, then NullReferenceException in the value).
+        seed("seed the row without a server URI", Row(Id(44), "Uriless", 3584, 1024, "4", ("serverURI", null)));
+
+        // The range read: the box over the list estate, the same box reached
+        // through unaligned coordinates (the snap at GridService.cs 728–731
+        // truncates toward zero), a negative corner (the snap of -300 is
+        // -256), junk coordinates (a refused parse leaves the zero), an
+        // inverted box and no fields at all. No step carries a box past the
+        // area bound Ferroan refuses (`grid.range-area`, docs/LIMITS.md): the
+        // pin answers those, and the refusal test in
+        // `crates/ferroan-services/tests/grid_service.rs` covers it the way
+        // the `MAX`/`NAME` bound test does.
+        post("the region range of the list estate", "METHOD=get_region_range&SCOPEID=" + Nil + "&XMIN=0&XMAX=4096&YMIN=0&YMAX=2048");
+        post("the region range snapped", "METHOD=get_region_range&SCOPEID=" + Nil + "&XMIN=100&XMAX=4100&YMIN=50&YMAX=2100");
+        post("the region range from a negative corner", "METHOD=get_region_range&SCOPEID=" + Nil + "&XMIN=-300&XMAX=4096&YMIN=-1&YMAX=2048");
+        post("the region range with junk coordinates", "METHOD=get_region_range&SCOPEID=" + Nil + "&XMIN=abc&XMAX=99999999999&YMIN=&YMAX=2048");
+        post("the region range inverted", "METHOD=get_region_range&SCOPEID=" + Nil + "&XMIN=4096&XMAX=0&YMIN=2048&YMAX=0");
+        post("the region range with no fields", "METHOD=get_region_range");
+
+        // The default lists: `DefaultRegion` rows with `RegionOnline`, and the
+        // hypergrid list with the simple defaults appended behind it. The
+        // other-scope step records what the providers do with a scope the
+        // zero scope reads and another does not: Null's flag lists never read
+        // the scope, MySQL appends `and ScopeID = ?` for a non-zero one.
+        post("the default regions", "METHOD=get_default_regions&SCOPEID=" + Nil);
+        post("the default regions under another scope", "METHOD=get_default_regions&SCOPEID=" + OtherScope);
+        post("the default hypergrid regions", "METHOD=get_default_hypergrid_regions&SCOPEID=" + Nil);
+
+        // The fallback and online lists: sorted by distance ahead of the
+        // filter, Hyperlink rows skipped, the online list cut at `MC`. The
+        // far-side queries answer a different order from the near ones, so a
+        // port that dropped the sort fails here.
+        post("the fallback regions near the list estate", "METHOD=get_fallback_regions&SCOPEID=" + Nil + "&X=1024&Y=1024");
+        post("the fallback regions from the far side", "METHOD=get_fallback_regions&SCOPEID=" + Nil + "&X=8192&Y=1024");
+        post("the fallback regions with junk coordinates", "METHOD=get_fallback_regions&SCOPEID=" + Nil + "&X=abc&Y=99999999999");
+        post("the online regions", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024&MC=100");
+        post("the online regions cut at three", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024&MC=3");
+        post("the online regions cut at one", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024&MC=1");
+        post("the online regions from the far side", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=32768&Y=8192&MC=3");
+        // The handler calls the service only above zero (589–590); the rest
+        // answer the `result = "null"` document without reaching the store.
+        post("the online regions with no max", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024");
+        post("the online regions with a zero max", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024&MC=0");
+        post("the online regions with a negative max", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024&MC=-5");
+        post("the online regions with a junk max", "METHOD=get_online_regions&SCOPEID=" + Nil + "&X=1024&Y=1024&MC=x");
+
+        post("the hyperlinks", "METHOD=get_hyperlinks&SCOPEID=" + Nil);
+        post("the hyperlinks under another scope", "METHOD=get_hyperlinks&SCOPEID=" + OtherScope);
+
+        // The flags scalar, and the two rows whose `flags` cell the pin's
+        // `Convert.ToInt32` refuses: on Null the rows exist and the handler
+        // answers the communication failure past the throw; on MySQL the seed
+        // steps above were refused by the int column and the rows answer -1.
+        post("the region flags of the list default", "METHOD=get_region_flags&SCOPEID=" + Nil + "&REGIONID=" + Id(32));
+        post("the region flags of a row the store does not have", "METHOD=get_region_flags&SCOPEID=" + Nil + "&REGIONID=" + Id(245));
+        post("the region flags with no region id", "METHOD=get_region_flags&SCOPEID=" + Nil);
+        post("the region flags of the row without a flags cell", "METHOD=get_region_flags&SCOPEID=" + Nil + "&REGIONID=" + Id(15));
+        post("the region flags of the row with bad flags", "METHOD=get_region_flags&SCOPEID=" + Nil + "&REGIONID=" + Id(16));
+
+        // The extra features: the dictionary `SetExtraServiceURLs` built at
+        // construction, copied key for key. The handler reads no field, so the
+        // second step carries fields anyway to record that.
+        post("the grid extra features", "METHOD=get_grid_extra_features");
+        post("the grid extra features with fields", "METHOD=get_grid_extra_features&SCOPEID=" + Nil + "&X=1&REGIONID=" + Id(32));
+
+        // The six commands as the pin's constructor registered them, invoked
+        // through the captured delegates with the whole word array the way
+        // `CommandConsole.Resolve` passes it (CommandConsole.cs 489–493). Reads
+        // first, then the mutations, then the reads again: the tables and the
+        // size answer different bytes before and after, so a port that dropped
+        // a filter or sorted wrong cannot hide between two identical
+        // recordings. A step whose handler throws records the exception's type
+        // and the output written before it; Ferroan's closure cannot throw and
+        // answers exactly those rows.
+        console("show regions before the mutations", new[] { "show", "regions" });
+        console("show regions with a trailing word", new[] { "show", "regions", "extra" });
+        console("show grid size before the mutations", new[] { "show", "grid", "size" });
+        console("show region name Ferroan", new[] { "show", "region", "name", "Ferroan" });
+        console("show region name with two words", new[] { "show", "region", "name", "Nobody", "Here" });
+        console("show region name nobody", new[] { "show", "region", "name", "NoSuchRegion" });
+        console("show region name with no name", new[] { "show", "region", "name" });
+        console("show region name of the row without a URI", new[] { "show", "region", "name", "Uriless" });
+        console("show region at the list default", new[] { "show", "region", "at", "4", "4" });
+        console("show region at nobody", new[] { "show", "region", "at", "200", "200" });
+        console("show region at a junk x", new[] { "show", "region", "at", "x", "4" });
+        console("show region at a junk y", new[] { "show", "region", "at", "4", "y" });
+        console("show region at a negative x", new[] { "show", "region", "at", "-1", "4" });
+        console("show region at with no coordinates", new[] { "show", "region", "at" });
+        // `RegionToWorldLoc` shifts left by eight as a `uint` (Util.cs 450):
+        // 2^24 wraps to zero, and the position read answers the zero corner.
+        console("show region at a wrapping x", new[] { "show", "region", "at", "16777216", "4" });
+        // The flag spec walks (GridService.cs 1074–1112): a sign parses
+        // case-insensitively and a bare name does not, a bad part writes its
+        // own line ahead of the row's, and an empty spec leaves the value.
+        console("set region flags adds a bit", new[] { "set", "region", "flags", "ListDefault", "+NoMove" });
+        console("show region name after the add", new[] { "show", "region", "name", "ListDefault" });
+        console("set region flags clears a bit", new[] { "set", "region", "flags", "ListDefault", "-DefaultRegion" });
+        console("set region flags sets a bare name", new[] { "set", "region", "flags", "ListDefault", "Persistent" });
+        console("set region flags sets a bare number", new[] { "set", "region", "flags", "ListDefault", "1024" });
+        console("set region flags a lower-case bare name", new[] { "set", "region", "flags", "ListDefault", "persistent" });
+        console("set region flags a lower-case signed name", new[] { "set", "region", "flags", "ListDefault", "+lockedout" });
+        console("set region flags an unknown bit", new[] { "set", "region", "flags", "ListDefault", "+NoSuchBit" });
+        console("set region flags two parts one bad", new[] { "set", "region", "flags", "ListDefault", "+LockedOut, bogus" });
+        console("set region flags with an empty spec", new[] { "set", "region", "flags", "ListDefault", "" });
+        console("set region flags with no spec", new[] { "set", "region", "flags", "ListDefault" });
+        console("set region flags a name nobody has", new[] { "set", "region", "flags", "NoSuchRegion", "Persistent" });
+        // The wire sees what the console stored: the flags cell of the row the
+        // steps above mutated.
+        post("read back the console-set flags", "METHOD=get_region_by_uuid&REGIONID=" + Id(32));
+        console("deregister with no region id", new[] { "deregister", "region", "id" });
+        console("deregister a junk uuid", new[] { "deregister", "region", "id", "not-a-uuid" });
+        console("deregister a uuid nobody has", new[] { "deregister", "region", "id", "dddddddd-dddd-4000-8000-0000000000f9" });
+        // The persistent row takes the clear-and-store branch (426–441) the
+        // delete branch does not; its `last_seen` rewrite stays off the wire.
+        console("deregister the persistent row", new[] { "deregister", "region", "id", Id(14).ToString() });
+        console("deregister the hyperlink", new[] { "deregister", "region", "id", Id(17).ToString() });
+        console("deregister two regions", new[] { "deregister", "region", "id", Id(41).ToString(), Id(42).ToString() });
+        console("deregister a uuid already deregistered", new[] { "deregister", "region", "id", Id(41).ToString() });
+        post("read back a console-deregistered region", "METHOD=get_region_by_uuid&REGIONID=" + Id(41));
+        console("show regions after the mutations", new[] { "show", "regions" });
+        console("show grid size after the mutations", new[] { "show", "grid", "size" });
+        // The undefined-bit arm of the [Flags] rendering — the first-pass
+        // review's FIX: .NET's Enum.ToString() drops every member name when
+        // the value carries a bit no member defines, so the rendered line
+        // carries the whole number on all three console paths — the
+        // `Set region ... to ...` format (GridService.cs 1136), the display
+        // list's Flags row (1040) and the summary table (1068). The bare
+        // number ORs onto the row's accumulated value (ParseFlags
+        // 1074–1112), and 66560's 65536 bit is one no member defines.
+        console("set region flags a number with an undefined bit", new[] { "set", "region", "flags", "ListDefault", "66560" });
+        console("show region name after the undefined bit", new[] { "show", "region", "name", "ListDefault" });
+        console("show regions after the undefined bit", new[] { "show", "regions" });
+    }
+
+    /// The grid info surface's steps: the three REST routes on both methods
+    /// and the root XML-RPC dispatch. The surface reads config only, so both
+    /// providers answer the same bytes and both runs record these into the
+    /// same `gridinfo.json`.
+    static void GridInfoSteps(HttpStep http, XmlRpcStep xmlRpc)
+    {
+        http("get the grid info", "GET", "/get_grid_info");
+        http("post the grid info route", "POST", "/get_grid_info");
+        http("get the grid json", "GET", "/json_grid_info");
+        http("post the grid json route", "POST", "/json_grid_info");
+        http("get the grid stats", "GET", "/get_grid_stats");
+        http("post the grid stats route", "POST", "/get_grid_stats");
+
+        byte[] call = Encoding.UTF8.GetBytes(MethodCall("get_grid_info"));
+        xmlRpc("the grid info call", call, "text/xml", false);
+        xmlRpc("an unknown method", Encoding.UTF8.GetBytes(MethodCall("no_such_method")), "text/xml", false);
+        xmlRpc("an empty body", Array.Empty<byte>(), "text/xml", false);
+        xmlRpc("a body that is not xml rpc", Encoding.UTF8.GetBytes("<not-a-methodCall>"), "text/xml", false);
+        xmlRpc(
+            "a blank method name",
+            Encoding.UTF8.GetBytes(
+                "<?xml version=\"1.0\"?><methodCall><methodName>   </methodName><params></params></methodCall>"),
+            "text/xml",
+            false);
+        // The gzip branch of the dispatch (BaseHttpServer.cs 1156–1173): a
+        // compressed call answers like the plain one, and a body the decoder
+        // cannot read is the logged 404 the plain decode failure answers.
+        xmlRpc("a gzipped grid info call", Gzip(call), "text/xml", true);
+        xmlRpc("a gzip body that is not gzip", Encoding.UTF8.GetBytes("<not-gzip>"), "text/xml", true);
+    }
+
+    /// The body under a `Content-Encoding: gzip` header.
+    static byte[] Gzip(byte[] body)
+    {
+        using var outs = new MemoryStream();
+        using (var gzip = new GZipStream(outs, CompressionMode.Compress, true))
+            gzip.Write(body, 0, body.Length);
+        return outs.ToArray();
+    }
+
+    /// The `methodCall` text a real client sends for one method, serialized
+    /// with the pin's own `XmlRpcRequestSerializer`.
+    static string MethodCall(string method)
+    {
+        var request = new XmlRpcRequest(method, new ArrayList());
+        using var outs = new MemoryStream();
+        using (var writer = new XmlTextWriter(outs, new UTF8Encoding(false)))
+        {
+            writer.Formatting = Formatting.None;
+            new XmlRpcRequestSerializer().Serialize(writer, request);
+            writer.Flush();
+        }
+        return Encoding.UTF8.GetString(outs.ToArray());
+    }
+
+    /// The recorded reply: deserialized and re-serialized with the struct's
+    /// members in ordinal key order — the canonicalization
+    /// `tools/xmlrpc-oracle/Program.cs` (1148–1183) carries, because the live
+    /// server's member order changes every process (.NET randomizes string
+    /// hashes). A body that does not deserialize throws here and the step
+    /// records it raw.
+    static byte[] CanonicalResponse(byte[] body)
+    {
+        XmlRpcResponse response;
+        using (var stream = new MemoryStream(body))
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+            response = (XmlRpcResponse)new XmlRpcResponseDeserializer().Deserialize(reader);
+        response.Value = Ordered(response.Value);
+        using var outs = new MemoryStream(64 * 1024);
+        using (var writer = new XmlTextWriter(outs, new UTF8Encoding(false)))
+        {
+            writer.Formatting = Formatting.None;
+            new XmlRpcResponseSerializer().Serialize(writer, response);
+            writer.Flush();
+        }
+        return outs.ToArray();
+    }
+
+    /// A value with every hashtable inside it replaced by an
+    /// [`OrderedTable`], which enumerates its keys in ordinal order.
+    static object? Ordered(object? value)
+    {
+        switch (value)
+        {
+            case Hashtable table:
+                var ordered = new OrderedTable();
+                foreach (DictionaryEntry entry in table)
+                    ordered[entry.Key] = Ordered(entry.Value);
+                return ordered;
+            case ArrayList list:
+                var copy = new ArrayList();
+                foreach (var item in list)
+                    copy.Add(Ordered(item));
+                return copy;
+            default:
+                return value;
+        }
     }
 
     /// Splice one spelling into a registration body, and refuse the splice when
@@ -762,5 +1381,45 @@ static class ServiceMode
             : base(config) { }
 
         public IRegionData Regions => m_Database;
+    }
+}
+
+/// A Hashtable that enumerates its keys in ordinal order, so a reply's
+/// recorded member order does not depend on the runtime's per-process string
+/// hashing. Carried from `tools/xmlrpc-oracle/Program.cs` (1195–1231), which
+/// carries it from `tools/login-oracle`.
+sealed class OrderedTable : Hashtable
+{
+    List<DictionaryEntry> Entries()
+    {
+        var entries = new List<DictionaryEntry>();
+        var keys = new List<string>();
+        foreach (var key in base.Keys)
+            keys.Add((string)key);
+        keys.Sort(StringComparer.Ordinal);
+        foreach (var key in keys)
+            entries.Add(new DictionaryEntry(key, base[key]));
+        return entries;
+    }
+
+    public override ICollection Keys => Entries().Select(entry => entry.Key).ToList();
+
+    public override ICollection Values => Entries().Select(entry => entry.Value).ToList();
+
+    public override IDictionaryEnumerator GetEnumerator() => new Enumerator(Entries());
+
+    sealed class Enumerator : IDictionaryEnumerator
+    {
+        readonly List<DictionaryEntry> m_entries;
+        int m_index = -1;
+
+        public Enumerator(List<DictionaryEntry> entries) => m_entries = entries;
+
+        public DictionaryEntry Entry => m_entries[m_index];
+        public object Key => Entry.Key;
+        public object Value => Entry.Value;
+        public object Current => Entry;
+        public bool MoveNext() => ++m_index < m_entries.Count;
+        public void Reset() => m_index = -1;
     }
 }

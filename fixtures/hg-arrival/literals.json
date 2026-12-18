@@ -1,0 +1,36 @@
+{
+  "cases": [
+    {
+      "id": "open-two",
+      "line": "ARRIVAL open-two scene=yes npc=no circuit=1073741824 offline=yes messaging=yes answer=set:2 fetched=yes consumed=yes forwarded=2 (aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb,0,1,alpha) (aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb,19,1,beta)"
+    },
+    {
+      "id": "npc",
+      "line": "ARRIVAL npc scene=yes npc=yes circuit=1073741824 offline=yes messaging=yes answer=set:1 fetched=no consumed=no forwarded=0"
+    },
+    {
+      "id": "null-circuit",
+      "line": "ARRIVAL null-circuit scene=yes npc=no circuit=none offline=yes messaging=yes answer=set:1 fetched=no consumed=no forwarded=0"
+    },
+    {
+      "id": "other-bit",
+      "line": "ARRIVAL other-bit scene=yes npc=no circuit=536870912 offline=yes messaging=yes answer=set:1 fetched=no consumed=no forwarded=0"
+    },
+    {
+      "id": "bit-and-via-login",
+      "line": "ARRIVAL bit-and-via-login scene=yes npc=no circuit=1073741952 offline=yes messaging=yes answer=set:1 fetched=yes consumed=yes forwarded=1 (aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb,0,1,alpha)"
+    },
+    {
+      "id": "open-null-list",
+      "line": "ARRIVAL open-null-list scene=yes npc=no circuit=1073741824 offline=yes messaging=yes answer=null fetched=yes consumed=no forwarded=0"
+    },
+    {
+      "id": "open-empty-list",
+      "line": "ARRIVAL open-empty-list scene=yes npc=no circuit=1073741824 offline=yes messaging=yes answer=empty fetched=yes consumed=no forwarded=0"
+    },
+    {
+      "id": "closed-with-set",
+      "line": "ARRIVAL closed-with-set scene=yes npc=yes circuit=1073741824 offline=yes messaging=yes answer=set:2 fetched=no consumed=no forwarded=0"
+    }
+  ]
+}

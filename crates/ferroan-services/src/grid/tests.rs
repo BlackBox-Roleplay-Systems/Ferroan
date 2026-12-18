@@ -30,6 +30,7 @@ fn service() -> GridService<NullRegionData, SystemClock> {
         Arc::new(NullRegionData::local()),
         Arc::new(SystemClock),
         GridSettings::default(),
+        Vec::new(),
     )
 }
 

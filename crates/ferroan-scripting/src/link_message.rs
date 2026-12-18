@@ -28,11 +28,18 @@
 //! here, and leaves the full Rust match against the file to P4.9.
 //!
 //! The run-side compare — the same linkset run on Ferroan's engine, with the
-//! run compared to this file — is the pass of Q243 (P4.9), the row that
-//! implements the delivery: link messages are not implemented in Ferroan's
-//! engine environment yet, so the linkset has no run to compare until Q243
-//! lands. The 50 ms back-pressure the call can raise is P4.19o's recording;
-//! both receivers' queues are empty here, so the run does not sleep.
+//! run compared to this file — is the pass of Q243 (P4.9), and Q243 lands it:
+//! `crates/ferroan-scene/src/frame/tests/link_replay.rs` runs the recording's
+//! three scripts through the real path and matches the file, adding the
+//! root-prim post the file cannot carry and a prim of two handler-carrying
+//! scripts so a fan-out that reached only one of them cannot pass. The
+//! recording's touch — the sender's `touch_start` and its "sender sent" say —
+//! is the one line the compare cannot reproduce: Q272 (P4.20) has landed the
+//! posts and their delivery on the script thread, and no scene path posts one
+//! yet, the region's grab path and the collision triggers being later wiring
+//! rows, and that test subtracts the line by assertion.
+//! The 50 ms back-pressure the call can raise is P4.19o's recording; both
+//! receivers' queues are empty here, so the run does not sleep.
 
 #![cfg(test)]
 

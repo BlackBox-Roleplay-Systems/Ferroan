@@ -61,10 +61,11 @@ use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionDat
 use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
     CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
-    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
-    avatar_animation, kill_object,
+    ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, ParcelAccessListReply,
+    ParcelDwellReply, PayPriceReply, SoundTrigger, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
+use glam::Vec3;
 use tokio::sync::Notify;
 
 /// The avatar `ObjectData.Data` length (`CreateAvatartImprovedTerseBlock`).
@@ -150,6 +151,25 @@ pub enum AvatarPacket {
     /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
     /// session, which is what `SessionId` is.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateCovenantInformation` (Q724): the `EstateCovenantReply` (204)
+    /// the (203) request answers, already built by the frame from the live
+    /// model. C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6688), so it is reliable and, as the template marks
+    /// 204 `Unencoded` and the packet class leaves `Zerocoded` off, plain.
+    /// Unlike `RegionInfo` it carries no `AgentData`, so there is no session
+    /// for the circuit to stamp.
+    EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
+    /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
+    /// write resends to every open client, built by the region's installed
+    /// builder for this viewer and carrying that viewer's post-write terrain.
+    /// C# writes it with `SendUDPPacket` on the `Unknown` category
+    /// (`LLClientView.cs` 1049), a category this circuit does not model, so
+    /// the task outbox carries it as it carries `CreateUpdate` above
+    /// (docs/found/Q213.md, docs/found/Q683.md). The packet class is reliable
+    /// and the template marks it zero-coded, so `encode_payload` gives the
+    /// same bytes the login send writes. Unlike `RegionInfo` it carries no
+    /// `AgentData`, so there is no session for the circuit to stamp.
+    RegionHandshake(Box<ferroan_protocol::msgs::RegionHandshake>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
@@ -173,6 +193,85 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendParcelDwellReply` (Q654): the frame's dwell answer to this
+    /// viewer's `ParcelDwellRequest`, built with the recipient's own agent
+    /// id. C# writes it on the land category as a reliable, not zero-coded
+    /// `ParcelDwellReply` (`LLClientView.cs` 4437-4450, template 219
+    /// `Trusted Unencoded`); the circuit encodes it from the land bucket.
+    ParcelDwellReply(ParcelDwellReply),
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the frame's
+    /// `ParcelInfoRequest` handler answers with, already built. C# writes it
+    /// on the land category as a reliable, zero-coded packet; the circuit
+    /// carries it on the task outbox the way `ParcelOverlay` does.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
+    /// parcel selection forces onto this viewer, `LLClientView.cs`
+    /// 6920-6962. C# writes it on the task category, reliable: the pin sets
+    /// only `ResetList`, `Data` and `Header.Zerocoded` (6959) and never clears
+    /// the reliable bit the constructed header carries. The circuit zero-codes
+    /// it and `build_raw` clears the flag when coding does not help, as
+    /// `SendPacketData` does (`LLUDPServer.cs` 774-783).
+    ForceObjectSelect {
+        reset_list: bool,
+        local_ids: Vec<u32>,
+    },
+    /// `SendTriggeredSound` (`LLClientView.cs` 3327–3339): `OutPacket` on the
+    /// task category. The generated `SoundTriggerPacket` sets
+    /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
+    /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
+    TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// access or the ban bucket, built by the frame for the requesting viewer.
+    /// C# writes it reliable on the task category (`OutPacket`,
+    /// `LLClientView.cs` 6917) and zero-codes it (`Header.Zerocoded`, 6916;
+    /// the packet class defaults the reliable flag), as the template marks 216.
+    AccessListReply(ParcelAccessListReply),
+    /// `SendAttachedSoundGainChange` (`LLClientView.cs` 3341–3348): `OutPacket`
+    /// on the task category, like the trigger above. The generated packet class
+    /// sets `Header.Reliable` and leaves `Zerocoded` clear, and the template
+    /// marks packet 14 `Medium 14 Trusted Unencoded`, so this is reliable and
+    /// not zero-coded.
+    AttachedSoundGainChange(ferroan_protocol::msgs::AttachedSoundGainChange),
+    /// `ClientSendDetailedEstateData` (Q715): one packet of the estate
+    /// floater's reply to this client — the `estateupdateinfo` packet or one
+    /// `setaccess` list, built by the scene's `estate_floater`. C# writes both
+    /// through `LLClientView.OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6563 and 6724), so this is reliable and zero-coded
+    /// as the template marks 260. The `setaccess` packets carry the viewer's
+    /// agent id and leave `SessionID` for this side to stamp (6518-6519); the
+    /// `estateupdateinfo` packet carries neither id (6698-6701) and must not
+    /// be stamped, so `take_avatar_packets` tells the two apart on the
+    /// method name.
+    EstateOwnerMessage(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+}
+
+/// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348): the part's UUID and the clamped gain into `DataBlock`, in the
+/// order the template carries them. The method touches no header field, so the
+/// generated packet's own defaults are the wire's.
+pub fn attached_sound_gain_change(
+    change: &ferroan_scene::avatars::AttachedSoundGainChange,
+) -> ferroan_protocol::msgs::AttachedSoundGainChange {
+    let mut packet = ferroan_protocol::msgs::AttachedSoundGainChange::default();
+    packet.data_block.object_id = change.object_id;
+    packet.data_block.gain = change.gain;
+    packet
+}
+
+/// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
+/// fields into `SoundData`, in the order the template carries them. `SendTriggeredSound`
+/// is `OutPacket` on the task category, and the generated packet class sets
+/// `Header.Reliable` while leaving `Zerocoded` clear.
+pub fn triggered_sound(sound: &ferroan_scene::avatars::TriggeredSound) -> SoundTrigger {
+    let mut packet = SoundTrigger::default();
+    packet.sound_data.sound_id = sound.sound_id;
+    packet.sound_data.owner_id = sound.owner_id;
+    packet.sound_data.object_id = sound.object_id;
+    packet.sound_data.parent_id = sound.parent_id;
+    packet.sound_data.handle = sound.handle;
+    packet.sound_data.position = Vec3::from(sound.position);
+    packet.sound_data.gain = sound.gain;
+    packet
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
@@ -375,6 +474,17 @@ pub trait EntityUpdates: Send + Sync {
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         None
     }
+    /// At most `max` of the terrain `LayerData` patches the frame's terrain
+    /// check produced for this viewer since the last take, oldest first. The
+    /// pin's legacy `SendToClients` (`TerrainModule.cs` 1126-1165) sends one
+    /// patch per tainted patch to every client at once; a feed that never
+    /// reaches the terrain gate leaves this empty. The circuit asks for the
+    /// room the land bucket's reliable window leaves and the rest wait in the
+    /// feed, bounded by `region.terrain-patches`, as
+    /// [`Self::take_avatar_packets`] does for the avatar queue.
+    fn take_terrain_patches(&self, _max: usize) -> Vec<ferroan_scene::TerrainLayer> {
+        Vec::new()
+    }
     /// `ProcessEntityPropertyRequests` with a fresh task budget.
     fn take_properties(&self, _budget: i32) -> PropertySend {
         PropertySend::default()
@@ -404,20 +514,21 @@ impl std::fmt::Debug for EntityFeed {
 /// past `MAXPAYLOAD` starts the next packet. C# keeps the last such block in
 /// the packet without counting it, so the viewer never reads it (TB85); here
 /// it starts a packet like the others (D69).
-pub(crate) fn terse_packets<T: AsRef<[u8]>>(
+pub(crate) fn terse_packets<T: AsRef<[u8]>, U: AsRef<[u8]>>(
     region_handle: u64,
-    blocks: &[T],
+    blocks: &[(T, U)],
     time_dilation: f32,
 ) -> Vec<ImprovedTerseObjectUpdate> {
     let mut packets = Vec::new();
     let mut current: Vec<ObjectData> = Vec::new();
     let mut end = FIRST_BLOCK_AT;
-    for block in blocks {
+    for (block, texture) in blocks {
         let bytes = block.as_ref();
+        let texture = texture.as_ref();
         let block_bytes = if bytes.len() == AVATAR_TERSE_LEN {
             AVATAR_BLOCK_BYTES
         } else {
-            1 + bytes.len() + 2
+            1 + bytes.len() + 2 + texture.len()
         };
         end += block_bytes;
         if end >= MAX_PAYLOAD && !current.is_empty() {
@@ -430,7 +541,7 @@ pub(crate) fn terse_packets<T: AsRef<[u8]>>(
         }
         current.push(ObjectData {
             data: bytes.to_vec(),
-            texture_entry: Vec::new(),
+            texture_entry: texture.to_vec(),
         });
     }
     if !current.is_empty() {
@@ -458,10 +569,10 @@ fn packet(
 mod tests {
     use super::*;
 
-    fn block(id: u32) -> [u8; AVATAR_TERSE_LEN] {
+    fn block(id: u32) -> ([u8; AVATAR_TERSE_LEN], Vec<u8>) {
         let mut out = [0u8; AVATAR_TERSE_LEN];
         out[0..4].copy_from_slice(&id.to_le_bytes());
-        out
+        (out, Vec::new())
     }
 
     /// The list keeps its order, `You` and `Prey`, and an empty list still
@@ -643,7 +754,123 @@ mod tests {
             .map(|object| u32::from_le_bytes(object.data[0..4].try_into().unwrap()))
             .collect();
         assert_eq!(ids, (0..40).collect::<Vec<_>>());
-        assert!(terse_packets::<[u8; AVATAR_TERSE_LEN]>(7, &[], 1.0).is_empty());
+        assert!(terse_packets::<[u8; AVATAR_TERSE_LEN], Vec<u8>>(7, &[], 1.0).is_empty());
+    }
+
+    /// The last hop that puts a texture section on the wire (Q604): a prim
+    /// block paired with a section emits that section in its own `ObjectData`,
+    /// and the section's bytes are counted in the `MAX_PAYLOAD` split, so the
+    /// boundary lands where the charged bytes put it. Nothing else in the
+    /// crate reaches either half. Every other `terse_packets` call in this file
+    /// is given `block(id)`, a 60-byte avatar block whose texture half is
+    /// empty, which takes the `AVATAR_BLOCK_BYTES` arm and never reads
+    /// `texture.len()`, and the region's end-to-end test stops at
+    /// `TaskPackets.terse`, which is this function's input rather than its
+    /// output. Reverting the copy to `Vec::new()`, or the charge to
+    /// `1 + bytes.len() + 2`, leaves the whole suite green.
+    ///
+    /// The arithmetic: `MAX_PAYLOAD` is 1200 and `FIRST_BLOCK_AT` is 18, so a
+    /// 44-byte block behind a 64-byte section is charged 1 + 44 + 2 + 64 = 111
+    /// and the eleventh crosses the limit, leaving ten in the first packet. The
+    /// flat 47 that dropping the section's bytes would charge reaches only 582
+    /// by the twelfth and keeps all twelve in one packet, so the split below is
+    /// what tells the two apart.
+    #[test]
+    fn a_textured_prim_block_carries_its_section_and_is_charged_for_it() {
+        let section = vec![5u8; 64];
+        let blocks: Vec<([u8; 44], Vec<u8>)> = (0..12u32)
+            .map(|id| {
+                let mut data = [9u8; 44];
+                data[0..4].copy_from_slice(&id.to_le_bytes());
+                (data, section.clone())
+            })
+            .collect();
+
+        let packets = terse_packets(7, &blocks, 1.0);
+        assert_eq!(
+            packets
+                .iter()
+                .map(|packet| packet.object_data.len())
+                .collect::<Vec<_>>(),
+            [10, 2],
+            "the section's bytes are charged, so the boundary moves"
+        );
+        // The ids keep their order across the boundary, and both packets carry
+        // the section into the emitted `ObjectData`.
+        let ids: Vec<u32> = packets
+            .iter()
+            .flat_map(|packet| &packet.object_data)
+            .map(|object| u32::from_le_bytes(object.data[0..4].try_into().unwrap()))
+            .collect();
+        assert_eq!(ids, (0..12).collect::<Vec<_>>());
+        assert_eq!(packets[0].object_data[0].texture_entry, section);
+        assert_eq!(packets[0].object_data[9].texture_entry, section);
+        assert_eq!(packets[1].object_data[0].texture_entry, section);
+        assert_eq!(packets[1].object_data[1].texture_entry, section);
+    }
+
+    /// The pin's improved-terse block for the recorded textured prim, written
+    /// the way the template writes it, is byte for byte the recording's
+    /// (Q604): the `Data` variable writes the size byte and the 44-byte
+    /// block, and the `TextureEntry` variable writes the section behind its
+    /// `u16` count. The random asset id is the recording's token on both
+    /// sides, so what is compared here is the encoder against the pin's
+    /// `CreatePartImprovedTerseBlock`.
+    #[test]
+    fn the_recorded_improved_terse_texture_block_encodes_byte_for_byte() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/dynamic-texture/record.json"
+        ))
+        .expect("the dynamic texture recording parses");
+        let case = document["cases"]
+            .as_array()
+            .expect("the cases array")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("vector_data_all_sides"))
+            .expect("the recording carries the wire case");
+        let wire = &case["wire"];
+        let hex = |text: &str| -> Vec<u8> {
+            assert!(
+                text.len().is_multiple_of(2),
+                "the recorded hex has a half byte"
+            );
+            (0..text.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex byte")
+                })
+                .collect()
+        };
+        let block = hex(wire["block_hex"].as_str().expect("the block hex"));
+        let section = hex(wire["texture_section_hex"]
+            .as_str()
+            .expect("the section hex"));
+        assert_eq!(block.len(), 44, "the block is the pin's 44 bytes");
+        assert_eq!(wire["size_byte"].as_u64(), Some(44), "the size byte");
+        // The section: the u16 total length, the u32 length, the entry.
+        let totlen = u16::from_le_bytes(section[0..2].try_into().expect("totlen"));
+        let len = u32::from_le_bytes(section[2..6].try_into().expect("len"));
+        assert_eq!(totlen as usize, len as usize + 4, "the pin's totlen");
+        assert_eq!(section.len(), 6 + len as usize, "the section's length");
+        let payload = section[6..].to_vec();
+
+        // The template's write of the same block: variable 1 behind its u8
+        // count, variable 2 behind its u16 count.
+        let mut expected = vec![44u8];
+        expected.extend_from_slice(&block);
+        expected.extend_from_slice(&section);
+
+        let data = ObjectData {
+            data: block,
+            texture_entry: {
+                let mut out = Vec::with_capacity(4 + payload.len());
+                out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                out.extend_from_slice(&payload);
+                out
+            },
+        };
+        let mut writer = ferroan_protocol::Writer::new();
+        data.encode(&mut writer);
+        assert_eq!(writer.buf, expected);
     }
 
     /// Each stored ratio's region word is `FloatZeroOneToushort` of that ratio.

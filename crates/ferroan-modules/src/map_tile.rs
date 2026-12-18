@@ -30,13 +30,14 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `MapImageModule.CreateMapTile`'s terrain half: size the bitmap to the
-//! heightmap, pick the renderer from `TextureOnMapTile`, and draw.
+//! `MapImageModule.CreateMapTile`: size the bitmap to the heightmap, pick the
+//! renderer from `TextureOnMapTile`, draw, and run the prim pass at 130-132
+//! whenever the scene has entities.
 //!
-//! Two parts of `CreateMapTile` are not here and are not missing. The prim pass
-//! at 130-132 (`DrawObjectVolume`, whenever the scene has entities) is P5.57a,
-//! Q673. The JPEG 2000 encode at 146-154 belongs to `WriteJpeg2000Image`, which
-//! no caller in `Source/` invokes, and storing a tile as a texture asset is
+//! The prim pass is [`prim_pass::draw_object_volume`](crate::prim_pass),
+//! P5.57a, Q673. One part of `CreateMapTile` is not here and is not missing:
+//! the JPEG 2000 encode at 146-154 belongs to `WriteJpeg2000Image`, which no
+//! caller in `Source/` invokes, and storing a tile as a texture asset is
 //! P5.58, Q674.
 
 use std::borrow::Cow;
@@ -46,7 +47,8 @@ use uuid::Uuid;
 
 use crate::bitmap::Bitmap;
 use crate::colour::{ColourError, Rgba, html_to_rgba};
-use crate::{shaded, textured};
+use crate::prim_pass::Prim;
+use crate::{prim_pass, shaded, textured};
 
 /// The terrain a tile is drawn from.
 ///
@@ -82,7 +84,8 @@ impl Terrain<'_> {
     /// a sane region, and the tile comes out water where the heightmap was never
     /// short: a wrong answer with no error, and the reason every public entry
     /// point that draws refuses the mismatch instead. That is `create_map_tile`,
-    /// `shaded::render` and `textured::Renderer::render`, each of which answers
+    /// `shaded::render`, `textured::Renderer::render` and
+    /// `prim_pass::draw_object_volume`, each of which answers
     /// `TileFailure::Dimensions` carrying the grid it was asked for. A grid of no
     /// cells at all is not a mismatch and is left to the renderers, which refuse
     /// it in their own words.
@@ -187,7 +190,7 @@ impl MapColours {
 /// Why a tile was not drawn. Each variant is a thing the pin does at the same
 /// point: it throws, and `MapImageModule.CreateMapTile`'s `catch (Exception)` at
 /// 137-141 turns the throw into a null tile with one log line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TileFailure {
     /// A colour key that is `#` plus seven characters but not six hex digits.
     /// `ShadedMapTileRenderer.cs` 66-68 and `TexturedMapTileRenderer.cs` 181-183.
@@ -195,8 +198,11 @@ pub enum TileFailure {
     /// The heightmap cannot size a bitmap: a side that is not positive or is
     /// past `MAX_EDGE`, a one-cell map where the textured renderer's
     /// `x / (hm.Width - 1)` would divide by zero
-    /// (`TexturedMapTileRenderer.cs` 338 and 341), or a `Terrain` whose buffer
-    /// does not hold the grid its dimensions name.
+    /// (`TexturedMapTileRenderer.cs` 338 and 341), a `Terrain` whose buffer
+    /// does not hold the grid its dimensions name, or a `map` handed to
+    /// `prim_pass::draw_object_volume` whose sides are not the terrain's —
+    /// the pin's surface is the terrain bitmap itself, so there the two
+    /// cannot disagree.
     Dimensions { width: i32, height: i32 },
     /// `m_scene.AssetService` threw. That call sits outside `fetchTexture`'s try
     /// (`TexturedMapTileRenderer.cs` 199), so the throw leaves the renderer.
@@ -204,6 +210,40 @@ pub enum TileFailure {
     /// A terrain texture decodes to more samples than `maptile.texture-samples`
     /// allows. The pin has no bound here; see `docs/LIMITS.md`.
     TextureSamples { configured: u64, observed: u64 },
+    /// The scene holds more prims than `maptile.prim-count` allows. The pin
+    /// walks the list as it comes and caps nothing; this is Ferroan's memory
+    /// guard on the caller's list, refused before the loop spends it. See
+    /// `docs/LIMITS.md`.
+    PrimCount { configured: u64, observed: u64 },
+    /// Two prims share a `LocalId`. The pin's `z_sort.Add`
+    /// (`MapImageModule.cs` 557) throws `ArgumentException` there, the throw
+    /// leaves `DrawObjectVolume` and `CreateMapTile`'s `catch (Exception)`
+    /// (137–141) turns it into a null tile. A real scene's parts have unique
+    /// ids, so this is the caller's data, not the scene's.
+    DuplicatePrim { local_id: u32 },
+    /// A texture channel this port refuses: `MapImageModule.cs` 335–354 casts
+    /// `channel * 255`, and C#'s cast throws nothing — the file carries no
+    /// checked context, and .NET 9 on x64 saturates the cast in both
+    /// directions, which is Rust's own cast: a NaN channel's product
+    /// saturates to 0 and inverts to 255, and the pin draws the tile with the
+    /// wrapped dot. This port refuses a NaN channel or one whose product
+    /// leaves `int32` before its cast instead, reported through
+    /// `maptile.texture-channel`: Ferroan's own guard on caller-supplied
+    /// texture data, in the style of `PrimCount`, and a texture the pin's own
+    /// byte round trip produced cannot reach it.
+    TextureChannel { value: f32 },
+    /// An edge bound this port refuses: `MapImageModule.cs` 406–409 casts the
+    /// four `mapdraw` bounds, `pos.X/Y ± scale.X/Y`, where the pin's `scale`
+    /// is `lscale * rot` made absolute at 398–403 — this port's `extent`.
+    /// C#'s cast throws nothing: .NET 9 on x64 saturates a NaN bound to 0,
+    /// which passes the pin's edge check at 411–424 and draws the prim with a
+    /// NaN extent, and an infinite or huge bound to an `int32` end, where the
+    /// edge check skips the prim and the tile still draws. This port refuses
+    /// the tile on a bound outside `int32` instead, before the cast, reported
+    /// through `maptile.edge-bound`: Ferroan's own guard, in the style of
+    /// `PrimCount`. A NaN or infinite scale, a NaN rotation, or a scale huge
+    /// enough to push a bound past `int32` reaches it.
+    EdgeBound { value: f32 },
 }
 
 impl fmt::Display for TileFailure {
@@ -227,6 +267,30 @@ impl fmt::Display for TileFailure {
                     "terrain texture decodes to {observed} samples past the {configured} cap"
                 )
             }
+            TileFailure::PrimCount {
+                configured,
+                observed,
+            } => {
+                write!(
+                    formatter,
+                    "the scene holds {observed} prims past the {configured} cap"
+                )
+            }
+            TileFailure::DuplicatePrim { local_id } => {
+                write!(formatter, "two prims share the local id {local_id}")
+            }
+            TileFailure::TextureChannel { value } => {
+                write!(
+                    formatter,
+                    "the texture channel {value} is past what Ferroan casts to int"
+                )
+            }
+            TileFailure::EdgeBound { value } => {
+                write!(
+                    formatter,
+                    "the map edge bound {value} is past what Ferroan casts to int"
+                )
+            }
         }
     }
 }
@@ -238,13 +302,22 @@ impl std::error::Error for TileFailure {}
 /// `fetchTexture` answers with a log line and the renderer's default colour.
 pub type Fetch<'f> = &'f (dyn Fn(Uuid) -> Result<Option<Vec<u8>>, TileFailure> + 'f);
 
-/// `MapImageModule.CreateMapTile`, 104-142, minus the prim pass at 130-132.
+/// `MapImageModule.CreateMapTile`, 104-142.
 ///
 /// `texture_on_map_tile` is the `TextureOnMapTile` key read at 120-121 with the
 /// code default false: false selects `ShadedMapTileRenderer`, true selects
 /// `TexturedMapTileRenderer`. The pin builds a new renderer on every call
 /// (122-126), so the textured one's texture-to-colour mapping starts empty each
 /// time and `fetch` is called once per distinct texture id per tile.
+///
+/// `prims` are the scene's `SceneObjectGroup` parts and `region` is
+/// `RegionInfo.RegionSizeX` and `RegionSizeY`, the two the prim pass at
+/// 130-132 reads. The pin gates the pass on `m_scene?.Entities != null &&
+/// m_scene.Entities.Count > 0`; an empty `prims` is the same condition for the
+/// bitmap, because a scene whose entities are none of them a
+/// `SceneObjectGroup` reaches `DrawObjectVolume` with nothing to draw and the
+/// surface round trip changes no pixel. See
+/// [`prim_pass::draw_object_volume`](crate::prim_pass::draw_object_volume).
 ///
 /// There is no size check here, because each renderer already answers one.
 /// `Bitmap::new` refuses a side that is not positive or is past `MAX_EDGE`, and
@@ -256,6 +329,8 @@ pub fn create_map_tile(
     texture_on_map_tile: bool,
     colours: &MapColours,
     fetch: Fetch<'_>,
+    prims: &[Prim],
+    region: [i32; 2],
 ) -> Result<Bitmap, TileFailure> {
     // `cells`, `width` and `height` are three public fields and nothing ties
     // them together. A buffer shorter than the grid would draw the cells it
@@ -272,10 +347,17 @@ pub fn create_map_tile(
             height: terrain.height,
         });
     }
-    if texture_on_map_tile {
-        textured::Renderer::new(colours, fetch).render(terrain)
+    let map = if texture_on_map_tile {
+        textured::Renderer::new(colours, fetch).render(terrain)?
     } else {
-        shaded::render(terrain, colours.water)
+        shaded::render(terrain, colours.water)?
+    };
+    // 130-132: the legacy generator draws prims whenever the scene has
+    // entities, and the drawn bitmap replaces the terrain one.
+    if prims.is_empty() {
+        Ok(map)
+    } else {
+        prim_pass::draw_object_volume(terrain, &map, prims, region)
     }
 }
 
@@ -388,12 +470,28 @@ mod tests {
             height: 2,
         });
         assert_eq!(
-            create_map_tile(&short, false, &MapColours::defaults(), &fetch).err(),
+            create_map_tile(
+                &short,
+                false,
+                &MapColours::defaults(),
+                &fetch,
+                &[],
+                [256, 256]
+            )
+            .err(),
             expected,
             "the shaded renderer's path"
         );
         assert_eq!(
-            create_map_tile(&short, true, &MapColours::defaults(), &fetch).err(),
+            create_map_tile(
+                &short,
+                true,
+                &MapColours::defaults(),
+                &fetch,
+                &[],
+                [256, 256]
+            )
+            .err(),
             expected,
             "the textured renderer's path"
         );
@@ -446,7 +544,15 @@ mod tests {
             terrain_textures: [Uuid::nil(); 4],
         };
         let fetch = |_: Uuid| -> Result<Option<Vec<u8>>, TileFailure> { Ok(None) };
-        let map = create_map_tile(&terrain, false, &MapColours::defaults(), &fetch).unwrap();
+        let map = create_map_tile(
+            &terrain,
+            false,
+            &MapColours::defaults(),
+            &fetch,
+            &[],
+            [256, 256],
+        )
+        .unwrap();
         assert_eq!((map.width(), map.height()), (2, 2));
         assert_eq!(map.get_pixel(0, 0), Some(Rgba::rgb(30, 100, 30)));
 
@@ -465,7 +571,15 @@ mod tests {
             terrain_textures: [Uuid::nil(); 4],
         };
         assert_eq!(
-            create_map_tile(&empty, false, &MapColours::defaults(), &fetch).err(),
+            create_map_tile(
+                &empty,
+                false,
+                &MapColours::defaults(),
+                &fetch,
+                &[],
+                [256, 256]
+            )
+            .err(),
             Some(TileFailure::Dimensions {
                 width: 0,
                 height: 0

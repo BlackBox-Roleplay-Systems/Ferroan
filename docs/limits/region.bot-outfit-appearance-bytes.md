@@ -1,0 +1,5 @@
+# `region.bot-outfit-appearance-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.bot-outfit-appearance-bytes` | 1 MiB of visual-parameter and baked-texture bytes in the look one stored outfit entry copies, at the two `os*SaveAppearance` doors | `crates/ferroan-scene/src/bot.rs` (the bound), `crates/ferroan-scene/src/frame.rs` (`save_outfit`) | hard | no | No matching cap: the pin reads none at all — `BotManager.cs` 1610 copies the owner's whole `AvatarAppearance` per entry and 1611–1622 keeps every copy — so the entry bound's own row names this growth ("a copy of the owner's look with every entry") and counts entries and not their bytes. The measurement is the NPC create door's (`region.npc-appearance-bytes`, the same 1 MiB the avatar service puts on stored appearance rows at `avatar.row-bytes`). Charged on the copied look before the write, under route `bot.save-appearance`; an entry past it answers the all-zeros key the pin answers on its own `out reason`, and nothing is stored, so the entry count is untouched. |

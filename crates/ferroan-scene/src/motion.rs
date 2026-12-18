@@ -818,6 +818,47 @@ impl Body {
         self.motion.always_run = always_run;
     }
 
+    /// `ScenePresence.SetAlwaysRun`'s getter (`ScenePresence.cs` 736–755):
+    /// the actor's flag when it has one, the stored flag when it does not.
+    /// The follow path reads it off its target to decide running
+    /// (`BotManager.cs` 1238, Q634); Ferroan's stand-in keeps the flag the
+    /// movement wrote.
+    pub(crate) fn always_run(&self) -> bool {
+        self.motion.always_run
+    }
+
+    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–341): the actor's
+    /// contact. Ferroan's stand-in keeps the last kinematic step's contact and
+    /// a fresh presence has none, so a bot that never stepped and one that
+    /// stepped off the ground both answer false; a seated presence keeps its
+    /// last contact here where the pin's null actor answers false
+    /// (docs/found/Q629.md), which the follow path's jump gate is the only
+    /// reader of and the jump impulse is a no-op on the stand-in
+    /// (docs/found/Q634.md).
+    pub(crate) fn is_colliding(&self) -> bool {
+        self.colliding
+    }
+
+    /// `ScenePresence.SpeedModifier = value` (`ScenePresence.cs`
+    /// 1149-1153), the plain field write the pin's property is: no guard and
+    /// no clamp, so a NaN and every value the script hands it land as they
+    /// are. The writers are the script calls Q533 (P4.G18.4) owns —
+    /// `osSetSpeed` uncapped and `osSetOwnerSpeed` capped at 4 by its own
+    /// body — and the reader is [`Motion::speed_modifier`]'s product in
+    /// [`Body::add_new_movement`] (4022), which scales the next walk or run
+    /// intent by it.
+    pub(crate) fn set_speed_modifier(&mut self, value: f32) {
+        self.motion.speed_modifier = value;
+    }
+
+    /// The presence's `m_speedModifier` read (1147–1151), which the
+    /// move-to-target door forms its speed product from
+    /// (`ScenePresence.cs` 3296, `AgentControlNormalVel * m_speedModifier`;
+    /// Q635's `SetBotSpeed` is the bot module's writer).
+    pub(crate) fn speed_modifier(&self) -> f32 {
+        self.motion.speed_modifier
+    }
+
     /// `sp.Velocity = Vector3.Zero` and a new physics actor at rest. The fly
     /// and sit flags, the angular velocity and a pending delayed stop stay:
     /// neither `TeleportAgentWithinRegion` nor `MakeRootAgent` clears them.

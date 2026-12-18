@@ -1,0 +1,5 @@
+# `region.experience-llsd`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.experience-llsd` | 2 MiB | `crates/ferroan-region/src/experience_caps.rs` | hard | no | The ten experience read caps (Q643) write their LLSD by hand — `ExperienceModule.cs`'s handlers format each reply with `string.Format` and cap nothing — and two of them grow with the service's rows: `FindExperienceByName` pages over every match `FindExperiencesByName` returns and `GetExperienceInfo` writes one map per requested `public_id`. C# caps nothing here. Ferroan refuses a larger body and reports this limit, on the serialised reply as `region.object-media-llsd` and `inventory.fetch-llsd` bound theirs; a refusal answers the pin's bad request. The service reply each body is built from is already inside the connector's 1 MiB (`http.response-bytes`); this covers the markup one experience adds. |

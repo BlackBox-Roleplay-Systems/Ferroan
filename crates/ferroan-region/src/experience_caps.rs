@@ -509,7 +509,8 @@ impl ExperienceCaps {
     /// empty array for any request. Ferroan reproduces that: the array is
     /// always empty and `GetGroupExperiences` is never reached.
     /// [docs/found/Q643.md](../../../docs/found/Q643.md) records the reading and
-    /// [docs/TRANQUILLITY_BUGS.md](../../../docs/TRANQUILLITY_BUGS.md) the defect.
+    /// [TB392](../../../docs/tranquillity-bugs/tb392-the-cap-answers-the-empty-array.md)
+    /// the defect.
     async fn group_experiences(&self, _exchange: &CapExchange) -> CapAnswer {
         let body = String::from("<llsd><map><key>experience_ids</key><array></array></map></llsd>");
         llsd_reply(GROUP_EXPERIENCES, body)
@@ -1219,7 +1220,7 @@ mod tests {
     /// and `default` the empty uuid, which is what the pin writes for an estate
     /// that stores none, and the group cap the always-empty array whatever the
     /// query carries, because the group id is read from a `Query` key
-    /// `BuildQueryHashtable` never populates (TB349).
+    /// `BuildQueryHashtable` never populates (TB392).
     #[tokio::test]
     async fn the_two_caps_that_read_no_service_answer_their_whole_body() {
         let caps = off_caps();
