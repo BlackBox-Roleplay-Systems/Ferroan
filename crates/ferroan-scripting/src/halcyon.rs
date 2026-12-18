@@ -67,12 +67,16 @@
 //! are embedded in the tests below and the recording comparison runs against
 //! `fixtures/script-oracle/stringcodec.txt`.
 
+use std::cell::Cell;
+
 use ferroan_diag::{
     Kind, SCRIPT_CODEC_DECODE_UNITS, SCRIPT_CODEC_LIST_ENTRIES, SCRIPT_CODEC_NAME_UNITS,
     SCRIPT_CODEC_RESULT_UNITS, SCRIPT_CODEC_SOURCE_UNITS, refuse,
 };
 
 use crate::framework_text::{self, UriEscapeError};
+use crate::functions::{lsl_float_text, lsl_rotation_text, lsl_vector_text};
+use crate::scene::ListValue;
 
 /// The bounds (the docs/LIMITS.md rows `script.codec-*`). The default script heap
 /// is 1024 KiB (`XMREngine.cs` 219) and a heap string costs 2 bytes per UTF-16 unit
@@ -123,16 +127,39 @@ pub trait CodecHost {
     fn script_sleep(&mut self, delay: i32);
 }
 
-/// One item of the `extraParams` list, read with `GetLSLStringItem` (HalcyonStringCodec.cs
-/// 109-110): a string is its own text, a number is its decimal text, and an index past
-/// the end is the empty string. The recording and the vectors carry strings and integers;
-/// the engine row that wires the `iw` surface (P4.S27) owns the full LSL list conversion.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One item of the `extraParams` list, as the engine's list walk hands it over and
+/// `GetLSLStringItem` renders it: the six item types the pin's own branch list names
+/// (`InWorldz.Phlox/Types/LSLList.cs` 437-464 at Pin10 `7dbaf74dd6`) — a string is its
+/// own text, a float, a vector and a rotation go through the three fixed-six-digit
+/// wrappers, a key is its canonical UUID text, an integer is its decimal text — and an
+/// index past the end is the empty string.
+///
+/// The pin's last arm is `_members[index].ToString()`, which for a nested list reaches
+/// `LSLList.ToString` (the same file at 212-224) and so renders each member with .NET's
+/// own `object` formatting rather than with the six rules above. That grammar is not
+/// ported here and the recording does not carry it: `list_item_param` refuses a nested
+/// list and a null element instead, the shape `ossl_draw.rs`'s point walk refuses the
+/// same way. An LSL list holds no null (`scene.rs`'s `RawElement::Null` says so itself),
+/// so only a nested list reaches that refusal from a script.
+#[derive(Clone, Debug, PartialEq)]
 pub enum CodecParam {
     /// A string item, as UTF-16 code units.
     Str(Vec<u16>),
     /// An integer item, rendered as its decimal text.
     Int(i64),
+    /// A float item, rendered through `FloatToStringWith6FractionalDigits`
+    /// (`InWorldz.Phlox/Util/Encoding.cs` 162-165, the port `functions/ossl_draw.rs`
+    /// keeps at 240).
+    Float(f32),
+    /// A key item, as the canonical UUID text's bytes. The pin stores an LSL key as its
+    /// own text, so this arm is the `else` branch's `ToString()` and not a wrapper.
+    Key(Vec<u8>),
+    /// A vector item, rendered through `Vector3ToStringWith6FractionalDigits`
+    /// (`Encoding.cs` 151-154): `<x, y, z>`.
+    Vector([f32; 3]),
+    /// A rotation item, rendered through `QuaternionToStringWith6FractionalDigits`
+    /// (`Encoding.cs` 156-159): `<x, y, z, w>`.
+    Rotation([f32; 4]),
 }
 
 impl CodecParam {
@@ -141,6 +168,10 @@ impl CodecParam {
         match self {
             Self::Str(units) => units.clone(),
             Self::Int(n) => n.to_string().encode_utf16().collect(),
+            Self::Float(value) => lsl_float_text(*value).encode_utf16().collect(),
+            Self::Key(bytes) => strict_units(bytes),
+            Self::Vector(components) => lsl_vector_text(components).encode_utf16().collect(),
+            Self::Rotation(components) => lsl_rotation_text(components).encode_utf16().collect(),
         }
     }
 
@@ -148,12 +179,32 @@ impl CodecParam {
     /// copy, without copying it. The `script.codec-name-units` bound is charged on the
     /// resident item through this, so an over-cap entry is refused before the clone the
     /// bound exists to prevent.
+    ///
+    /// The three wrapper arms render to count. That costs no work the bound exists to
+    /// prevent: a float, a vector and a rotation each render to a text whose length is
+    /// fixed by the format and not by anything the script supplied, so the count is the
+    /// same O(1) work the render is, and the text it builds is dropped. The string, key
+    /// and integer arms keep counting without rendering, as they did before.
     fn text_len(&self) -> u64 {
         match self {
             Self::Str(units) => units.len() as u64,
             Self::Int(n) => decimal_units(*n),
+            Self::Key(bytes) => strict_units(bytes).len() as u64,
+            Self::Float(value) => lsl_float_text(*value).encode_utf16().count() as u64,
+            Self::Vector(components) => lsl_vector_text(components).encode_utf16().count() as u64,
+            Self::Rotation(components) => {
+                lsl_rotation_text(components).encode_utf16().count() as u64
+            }
         }
     }
+}
+
+/// The UTF-16 units a key's bytes hold. The walk carries a key as its canonical UUID
+/// text, which is ASCII, so the two counts agree; the conversion is the same one the
+/// string arms take, so a key that is not ASCII is read the way an LSL string of those
+/// bytes is and not silently shortened.
+fn strict_units(bytes: &[u8]) -> Vec<u16> {
+    String::from_utf8_lossy(bytes).encode_utf16().collect()
 }
 
 /// The UTF-16 units `n.to_string()` holds: the decimal digits, plus one for a minus sign.
@@ -185,8 +236,9 @@ fn param_text_len(extra: &[CodecParam], i: usize) -> u64 {
 
 /// A throw that leaves `iwStringCodec`, or a Ferroan refusal. Each variant's `Display`
 /// is the .NET Framework 4.x message text the script owner saw when the call stopped the
-/// script (the golden vectors record that text), except [`CodecError::OverBudget`], which
-/// is Ferroan's own refusal and carries no Framework message.
+/// script (the golden vectors record that text), except [`CodecError::OverBudget`] and
+/// [`CodecError::Untranscodable`], which are Ferroan's own refusals and carry no
+/// Framework message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodecError {
     /// `Convert.ToByte` on a pair whose first character is a minus sign, base 16.
@@ -213,6 +265,12 @@ pub enum CodecError {
     UriBadString,
     /// A Ferroan refusal: the id from docs/LIMITS.md and the observed count.
     OverBudget { id: &'static str, observed: u64 },
+    /// A Ferroan refusal: the engine handed the binding bytes that are neither
+    /// valid UTF-8 nor the surrogate three-byte form its string conversions
+    /// produce. The pin never sees the shape — its side holds UTF-16
+    /// throughout — so no Framework message names it, as for
+    /// [`Self::OverBudget`], and the binding answers it as its own throw.
+    Untranscodable,
 }
 
 impl std::fmt::Display for CodecError {
@@ -254,6 +312,7 @@ impl std::fmt::Display for CodecError {
             Self::OverBudget { id, observed } => {
                 write!(f, "the call was refused: {id} observed {observed}")
             }
+            Self::Untranscodable => write!(f, "{}", CODEC_UNTRANSCODABLE),
         }
     }
 }
@@ -1394,6 +1453,286 @@ pub fn iw_string_codec(
         }
     }
 }
+// ── The engine binding (Q349's review FIX) ───────────────────────────────────
+//
+// The port above is the codec; this is the call a script makes. The review's
+// FIX named four things and they are the four pieces below: the entry the
+// generated dispatch calls, the host that answers the pin's shout and sleep,
+// the list conversion `GetLSLStringItem` gives, and the crossing the engine's
+// string boundary needs in both directions.
+
+/// No sleep written: what [`codec_sleep_take`] answers when the call wrote none.
+const CODEC_NO_SLEEP: i32 = -1;
+
+/// The pin's `ChatSleep`: 15 ms after a shout on DEBUG_CHANNEL, and only while
+/// the engine's chat throttle is on (`LSLSystemAPI.cs` 258-262 at Pin10
+/// `7dbaf74dd6`). The recording runs with the throttle on, as the pin's own
+/// golden tests do, so the number is the one a region records.
+const CHAT_SLEEP_MS: i32 = 15;
+
+/// The text of [`CodecError::Untranscodable`], the one refusal the binding
+/// raises that names no Framework message.
+const CODEC_UNTRANSCODABLE: &str = "Cannot transcode the script's text to UTF-8.";
+
+/// The text the binding refuses an `extraParams` item it does not convert with.
+const CODEC_ITEM_UNSUPPORTED: &str =
+    "iwStringCodec was handed an extraParams item this port does not convert";
+
+// The milliseconds the last `iwStringCodec` call wrote, or `CODEC_NO_SLEEP`.
+// A line comment and not a doc comment: rustdoc generates no documentation for
+// an item a macro produces, so a doc comment here is an unused one.
+//
+// The pure path's contract carries a result, a shout and a kill and no sleep,
+// so the sleep travels the way `llXorBase64Strings`'s 300 ms travels
+// (`bindings/xor_base64_strings.cpp`): the trampoline reads it off this thread
+// and writes it onto the run's record, and the wake itself is P4.23's table.
+// A thread local and not a field of the host, because the host is a value the
+// call owns and the trampoline is C++ on the same thread; the script thread is
+// the only writer and the only reader.
+thread_local! {
+    static LAST_SLEEP_MS: Cell<i32> = const { Cell::new(CODEC_NO_SLEEP) };
+}
+
+/// Clear the sleep the last call wrote.
+///
+/// The trampoline calls this before the call, so a call the generated arm
+/// refuses on its argument count — one that never reaches the body — cannot
+/// leave the previous call's number for this one to read.
+pub(crate) fn codec_sleep_clear() {
+    LAST_SLEEP_MS.with(|cell| cell.set(CODEC_NO_SLEEP));
+}
+
+/// The sleep the last call wrote in milliseconds, or [`CODEC_NO_SLEEP`], and
+/// clear it for the next call.
+pub(crate) fn codec_sleep_take() -> i32 {
+    LAST_SLEEP_MS.with(|cell| cell.replace(CODEC_NO_SLEEP))
+}
+
+/// The engine's host for one call, mirroring `LSLSystemAPI`'s `CodecHost`
+/// (`LSLSystemAPI.cs` 15776-15782 at Pin10).
+///
+/// `ls_error` is Halcyon's `LSLError`, which the pin answers with
+/// `ScriptShoutError("LSL Runtime Error: " + msg)` (275-279): the text on
+/// DEBUG_CHANNEL behind `Script error: ` (`ShoutError` 658-662) and then
+/// `ChatSleep`'s 15 ms (258-261). `script_sleep` is the pin's `ScriptSleep`
+/// (241-250), which ignores a delay of 0 or less and whose later call replaces
+/// an earlier one, so the number left here is the one the run records.
+///
+/// The codec shouts at most once per call: each of the four `ls_error` sites in
+/// [`iw_string_codec`] is the last thing its arm does, the `ascii` decode error
+/// falling out of its catch to the arm's empty return rather than returning from
+/// the site itself. One shout is therefore all the answer carries, and
+/// `crates/ferroan-scripting/tests/codec_binding.rs` holds that over the
+/// recording's own cases — it compares every DEBUG_CHANNEL line the engine
+/// produced against the one the pin recorded for each shouting case, and counts
+/// them — rather than this comment asserting it from reading.
+#[derive(Default)]
+struct EngineHost {
+    shout: Option<Vec<u16>>,
+}
+
+impl CodecHost for EngineHost {
+    fn ls_error(&mut self, message: &[u16]) {
+        if self.shout.is_none() {
+            let mut full = ascii_units("Script error: LSL Runtime Error: ");
+            full.extend_from_slice(message);
+            self.shout = Some(full);
+        }
+        self.script_sleep(CHAT_SLEEP_MS);
+    }
+
+    fn script_sleep(&mut self, delay: i32) {
+        if delay <= 0 {
+            return;
+        }
+        LAST_SLEEP_MS.with(|cell| cell.set(delay));
+    }
+}
+
+/// One `extraParams` item as the engine's list walk hands it, through
+/// `GetLSLStringItem`'s six branches (`InWorldz.Phlox/Types/LSLList.cs`
+/// 437-464 at Pin10): the string as itself, the float and the two composites
+/// through the three fixed-six-digit wrappers `functions/ossl_draw.rs` keeps,
+/// the key as its canonical UUID text and the integer as its decimal.
+///
+/// `Ok(None)` is the pin's last arm, `_members[index].ToString()`, over a
+/// member this row does not render: a nested list, whose text is
+/// `LSLList.ToString`'s (212-224) and so each member's own .NET `object`
+/// formatting rather than the six rules above, and the null an LSL list cannot
+/// hold (`scene.rs`'s `RawElement::Null` says so itself). The pin answers both;
+/// Ferroan refuses both, the way `ossl_draw.rs`'s point walk refuses a nested
+/// list, and `docs/found/Q349.md` records the departure with its pin lines.
+fn list_item_param(value: &ListValue) -> Result<Option<CodecParam>, CodecError> {
+    Ok(match value {
+        ListValue::Text(bytes) => Some(CodecParam::Str(engine_units(bytes)?)),
+        ListValue::Int(int) => Some(CodecParam::Int(i64::from(*int))),
+        ListValue::Float(float) => Some(CodecParam::Float(*float)),
+        ListValue::Key(key) => Some(CodecParam::Key(key.clone())),
+        ListValue::Vector(components) => Some(CodecParam::Vector(*components)),
+        ListValue::Rotation(components) => Some(CodecParam::Rotation(*components)),
+        ListValue::List(_) | ListValue::Null => None,
+    })
+}
+
+/// The engine's bytes back to the UTF-16 units the pin's string holds.
+///
+/// The shim crosses an LSL string as UTF-8 and writes a lone unit as the
+/// surrogate three-byte sequence `ED [A0-BF] [80-BF]`, the way the pure string
+/// functions hand one on. The codec counts, lowers and rewrites units, so the
+/// crossing is undone unit for unit and not through `String::from_utf8_lossy`,
+/// which would answer U+FFFD for a lone unit and so change both the length the
+/// pin's length sleeps read and the text the alphabets answer. Bytes that are
+/// neither valid UTF-8 nor that form are [`CodecError::Untranscodable`]: the
+/// pin never sees them, its side holding UTF-16 throughout.
+fn engine_units(bytes: &[u8]) -> Result<Vec<u16>, CodecError> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok(text.encode_utf16().collect());
+    }
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let (width, surrogate) =
+            crate::json::sequence_at(bytes, index).map_err(|_| CodecError::Untranscodable)?;
+        match surrogate {
+            Some(unit) => units.push(unit),
+            None => {
+                let slice = bytes
+                    .get(index..index + width)
+                    .ok_or(CodecError::Untranscodable)?;
+                let text = std::str::from_utf8(slice).map_err(|_| CodecError::Untranscodable)?;
+                units.extend(text.encode_utf16());
+            }
+        }
+        index += width;
+    }
+    Ok(units)
+}
+
+/// The units back to the bytes the shim hands the VM, the inverse of
+/// [`engine_units`]: a surrogate pair becomes its astral code point's four
+/// bytes and a lone unit stays the three-byte sequence the pin's own string
+/// holds, not the U+FFFD `Encoding.UTF8.GetBytes` writes. The strict-UTF-8
+/// interfaces — the say and print records, the chat cut, the digest inputs —
+/// are where that replacement happens, and a pure function's answer is not one
+/// of them.
+fn engine_bytes(units: &[u16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xD800..0xDC00).contains(&unit)
+            && index + 1 < units.len()
+            && (0xDC00..0xE000).contains(&units[index + 1])
+        {
+            let point = 0x10000
+                + ((u32::from(unit) - 0xD800) << 10)
+                + (u32::from(units[index + 1]) - 0xDC00);
+            push_utf8(&mut out, point);
+            index += 2;
+        } else {
+            push_utf8(&mut out, u32::from(unit));
+            index += 1;
+        }
+    }
+    out
+}
+
+/// Standard UTF-8 of one code point, the encoder [`engine_bytes`] needs and
+/// `framework_text.rs`'s `utf8_encode` does not carry, that one being
+/// `Encoding.UTF8.GetBytes`, which replaces a lone surrogate.
+fn push_utf8(out: &mut Vec<u8>, point: u32) {
+    if point < 0x80 {
+        out.push(point as u8);
+    } else if point < 0x800 {
+        out.push(0xC0 | (point >> 6) as u8);
+        out.push(0x80 | (point & 0x3F) as u8);
+    } else if point < 0x10000 {
+        out.push(0xE0 | (point >> 12) as u8);
+        out.push(0x80 | ((point >> 6) & 0x3F) as u8);
+        out.push(0x80 | (point & 0x3F) as u8);
+    } else {
+        out.push(0xF0 | (point >> 18) as u8);
+        out.push(0x80 | ((point >> 12) & 0x3F) as u8);
+        out.push(0x80 | ((point >> 6) & 0x3F) as u8);
+        out.push(0x80 | (point & 0x3F) as u8);
+    }
+}
+
+/// The `iwStringCodec` binding entry the generated dispatch calls (Q432b):
+/// [`iw_string_codec`] mapped onto the pin's outcome, with the host effects and
+/// the list conversion above.
+///
+/// The answer is the pin's own, branch by branch. A shout carries the text the
+/// shim speaks on DEBUG_CHANNEL and pushes the empty string, as `Outcome::Shout`
+/// does; an exception that leaves the codec is the pin's `TerminateWithError`
+/// and so a kill carrying the Framework message; the two refusals this row adds
+/// — a bound and the untranscodable bytes — are Ferroan's own and stop the
+/// script as a throw, their readouts already reported inside [`iw_string_codec`].
+pub(crate) fn string_codec_entry(
+    input: &[u8],
+    codec: &[u8],
+    operation: i32,
+    extra: &[ListValue],
+) -> crate::executor::Outcome {
+    let mut params = Vec::with_capacity(extra.len());
+    for value in extra {
+        match list_item_param(value) {
+            Ok(Some(param)) => params.push(param),
+            Ok(None) => return crate::executor::Outcome::Throw(CODEC_ITEM_UNSUPPORTED.into()),
+            Err(error) => return throw(error),
+        }
+    }
+    let input = match engine_units(input) {
+        Ok(units) => units,
+        Err(error) => return throw(error),
+    };
+    let codec = match engine_units(codec) {
+        Ok(units) => units,
+        Err(error) => return throw(error),
+    };
+    let mut host = EngineHost::default();
+    match iw_string_codec(&mut host, &input, &codec, operation, &params) {
+        Ok(result) => match host.shout {
+            // Every shout site in the codec returns the empty string, so the
+            // shout and the empty answer are one outcome and not two.
+            Some(text) => crate::executor::Outcome::Shout(shout_text(&text)),
+            None => crate::executor::Outcome::Str(engine_bytes(&result)),
+        },
+        Err(error) => {
+            let text: std::borrow::Cow<'static, str> = error.to_string().into();
+            match error {
+                CodecError::OverBudget { .. } | CodecError::Untranscodable => {
+                    crate::executor::Outcome::Throw(text)
+                }
+                _ => crate::executor::Outcome::Kill(text),
+            }
+        }
+    }
+}
+
+/// A Ferroan refusal stops the script as a throw: it is not a Framework
+/// exception, so it is not the pin's kill, and the readout it reported inside
+/// [`iw_string_codec`] is what leaves the trail.
+fn throw(error: CodecError) -> crate::executor::Outcome {
+    crate::executor::Outcome::Throw(error.to_string().into())
+}
+
+/// A shout's text as the `Outcome` carries it: the units encoded the way the
+/// engine's own crossing writes them, then read as UTF-8 with the replacement
+/// the chat path applies.
+///
+/// The shout is a say, and a say is one of the strict-UTF-8 interfaces: the
+/// shim's `strict_utf8_text` turns a lone unit into U+FFFD and joins a surrogate
+/// pair into the one code point .NET's encoder writes, so the bytes the record
+/// and the wire carry are those and not the three-byte form a pure function's
+/// *answer* keeps. Encoding here and replacing on the read gives the same text
+/// the pin's chat path gives for every unit, including the two surrogate cases.
+fn shout_text(units: &[u16]) -> std::borrow::Cow<'static, str> {
+    String::from_utf8_lossy(&engine_bytes(units))
+        .into_owned()
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1490,7 +1829,7 @@ mod tests {
             }
             CodecError::NullReference => "System.NullReferenceException",
             CodecError::UriTooLong | CodecError::UriBadString => "System.UriFormatException",
-            CodecError::OverBudget { .. } => "Ferroan refusal",
+            CodecError::OverBudget { .. } | CodecError::Untranscodable => "Ferroan refusal",
         }
     }
 
@@ -2115,9 +2454,10 @@ mod tests {
     /// a literal input and no `extraParams`, which is all of the enc, b16, uuid, uuidv, b64,
     /// b64v, b4k and ascii groups — runs through the walk and is compared with the pin's own
     /// capture. The vectors are read from `FERROAN_CODEC_VECTORS`, a UTF-16LE-hex
-    /// preprocessing of the pin's `iwStringCodec-vectors.jsonl` that the step in Q349.md names,
-    /// and the test returns without comparing when that variable is unset, so it never runs
-    /// where the pin and the preprocessing are absent. The length-sleep and input-codec groups
+    /// preprocessing of the pin's `iwStringCodec-vectors.jsonl` whose format
+    /// `docs/found/Q349.md`'s 2026-12-18 bullet writes down; no step in the tree produces
+    /// the file, and the test returns without comparing when that variable is unset, so it
+    /// never runs where the pin and the preprocessing are absent. The length-sleep and input-codec groups
     /// need a generated input or a parameter list and `the_codec_cases_match_the_phlox_recording`
     /// covers those instead.
     #[test]

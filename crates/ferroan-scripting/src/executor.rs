@@ -5793,6 +5793,39 @@ fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
 }
 
+/// The milliseconds the last `iwStringCodec` call wrote, or -1 for none, and
+/// clear the channel for the next call.
+///
+/// The pure path's status codes carry a result, a shout and a kill and no
+/// sleep, and no binding adds one, so Q349's codec sleep travels the way
+/// `llXorBase64Strings`'s 300 ms travels — onto the run's record — with the
+/// number itself coming from Rust instead of being a constant the trampoline
+/// knows. The codec computes it from the input's length and from whether it
+/// shouted, and the trampoline in `bindings/string_codec.cpp` is the only reader.
+///
+/// # Safety
+///
+/// The shim calls this on the script thread inside a run, and the script thread
+/// is the only writer and the only reader of the thread local behind it. It
+/// returns a plain integer: no pointer crosses the boundary and nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_sleep_take() -> c_int {
+    crate::halcyon::codec_sleep_take()
+}
+
+/// Clear the sleep channel, so a call the generated arm refuses on its argument
+/// count — one that never reaches the Rust body — cannot leave the previous
+/// call's number for the next one to read.
+///
+/// # Safety
+///
+/// As [`ferroan_codec_sleep_take`]: the script thread only, no pointer crosses
+/// the boundary, nothing is kept.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_codec_sleep_clear() {
+    crate::halcyon::codec_sleep_clear();
+}
+
 /// Reports a Ferroan bound the shim refused from inside a running script, so
 /// the crossing leaves a readout the way every other bound does (Q345). The
 /// shim hands the id as text because the catalog is Rust's; an id this build
