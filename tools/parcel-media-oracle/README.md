@@ -86,9 +86,16 @@ inbound path over four viewers and assert who receives the packet.
 `crates/ferroan-client/src/circuit_tests.rs`,
 `the_parcel_media_packets_match_the_pinned_sender`: it rebuilds every case with
 `ferroan_scene::parcel_media::parcel_media_update` and
-`parcel_media_command` from the recorded input, frames it with the circuit's
-own `wire`, and compares the whole datagram with the capture and each field
-with the pin's decode of it.
+`parcel_media_command` from the recorded input, frames it with a test helper
+that calls `ferroan_protocol::build_packet` with the reliable flag hardcoded,
+and compares the whole datagram with the capture and each field with the pin's
+decode of it. The same file's
+`the_parcel_media_packets_leave_on_the_task_outbox_as_the_pinned_sender_frames_them`
+then pushes the same 25 cases through the circuit's real send path — the feed,
+`take_avatar_packets`' two arms, the task outbox and `drain_task` — and
+compares every framed datagram with the capture, with the circuit's own
+monotonic sequence in the recording's place, so a change to either encode arm
+or to the outbox routing reddens it.
 
 ## Regenerating the fixture
 
