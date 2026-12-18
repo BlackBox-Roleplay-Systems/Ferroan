@@ -2037,22 +2037,6 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartLookAtState>>,
     },
-    /// The status, volume-detect, material, collision-filter and
-    /// pass-collisions state one part carries, for the Q469 recording's
-    /// replay. Test-only.
-    #[cfg(test)]
-    PartStatusState {
-        local_id: u32,
-        reply: oneshot::Sender<Option<PartStatusState>>,
-    },
-    /// The collision door's answer for one destination prim, for the Q469
-    /// recording's replay. Test-only.
-    #[cfg(test)]
-    ScriptCollision {
-        target: Uuid,
-        records: Vec<DetectRecord>,
-        reply: oneshot::Sender<Vec<CollisionNotify>>,
-    },
     /// The stored render-material state of one part, for the scene-call
     /// replay test (Q505). Test-only.
     #[cfg(test)]
@@ -2080,6 +2064,14 @@ pub(crate) enum Request {
     PartState {
         local_id: u32,
         reply: oneshot::Sender<Option<crate::stored_scene::PartState>>,
+    },
+    /// The status, volume-detect, material, collision-filter and
+    /// pass-collisions state one part carries, for the Q469 recording's
+    /// replay. Test-only.
+    #[cfg(test)]
+    PartStatusState {
+        local_id: u32,
+        reply: oneshot::Sender<Option<PartStatusState>>,
     },
     /// The rays still waiting. Tests only.
     #[cfg(test)]
@@ -2247,6 +2239,14 @@ pub(crate) enum Request {
     /// The pair the last frame posted to the script thread.
     ScriptClock {
         reply: oneshot::Sender<RegionClock>,
+    },
+    /// The collision door's answer for one destination prim, for the Q469
+    /// recording's replay. Test-only.
+    #[cfg(test)]
+    ScriptCollision {
+        target: Uuid,
+        records: Vec<DetectRecord>,
+        reply: oneshot::Sender<Vec<CollisionNotify>>,
     },
     /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
     /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
@@ -8737,20 +8737,6 @@ fn answer(
             let _ = reply.send(state);
         }
         #[cfg(test)]
-        Request::PartStatusState { local_id, reply } => {
-            let state = scene.objects.part_status_state(local_id);
-            let _ = reply.send(state);
-        }
-        #[cfg(test)]
-        Request::ScriptCollision {
-            target,
-            records,
-            reply,
-        } => {
-            let notifies = collision_notifies(scene, target, &records);
-            let _ = reply.send(notifies);
-        }
-        #[cfg(test)]
         Request::PartMaterials { local_id, reply } => {
             let materials = scene
                 .objects
@@ -8786,6 +8772,11 @@ fn answer(
         #[cfg(test)]
         Request::PartState { local_id, reply } => {
             let state = scene.objects.part_state(local_id);
+            let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::PartStatusState { local_id, reply } => {
+            let state = scene.objects.part_status_state(local_id);
             let _ = reply.send(state);
         }
         #[cfg(test)]
@@ -9095,6 +9086,15 @@ fn answer(
                     }
                 }
             }
+        }
+        #[cfg(test)]
+        Request::ScriptCollision {
+            target,
+            records,
+            reply,
+        } => {
+            let notifies = collision_notifies(scene, target, &records);
+            let _ = reply.send(notifies);
         }
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
