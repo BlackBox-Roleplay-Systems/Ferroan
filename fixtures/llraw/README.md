@@ -51,6 +51,19 @@ appends `0xA5 0x2B`, making the length 851,970, whose integer division by 13
 is still 65,536, so the square is 256 and the two trailing bytes are never
 read.
 
+Three short-read cases are derived from the committed body in both modes too,
+and each one's length and SHA-256 are recorded beside the committed inputs'
+lines as `cut1`, `cut11` and `cut12`, so the derivation is pinned by the run's
+own output and not only by the oracle's code. They measure the one place
+`LoadStream` does not throw on a file shorter than the square its length
+implies: `bs.ReadBytes(11)` (173) answers the bytes a stream has instead of
+throwing, so at 851,967 bytes — one under the full square, where ten of the
+last cell's eleven skip bytes remain — and at 851,957 — eleven under, where
+none remain — the pin answers a complete 256×256 channel, the bytes the stream
+ran out of being skip bytes that carry no height. At 851,956, one byte below
+that window, the last cell's second `ReadByte` (172) is past the end and the
+`EndOfStreamException` follows.
+
 ## The recordings
 
 * `cases.txt` — the run's own output, one measurement per line (below), and
@@ -66,6 +79,7 @@ What each measurement is for:
 | --- | --- | --- |
 | `load body`, `load trim`, `load tail` | `LLRAW.LoadStream` 152–179 | The channel a load answers: its size, the digest of every cell's float bits in `Heightmap` order, and eight literal cells — the height arithmetic, the row flip and the dimension guess, each of which a wrong port moves instead of passing. |
 | `load short`, `load empty` | the same over a short body | The refusal: the pin's `EndOfStreamException`, which Ferroan answers `TerrainError::Llraw`. |
+| `cut1`, `cut11`, `cut12` and their `load` lines | `LoadStream` 172–173 over a body one, eleven and twelve bytes under the full square | The short-read window: `ReadBytes(11)` answers the bytes a stream has, so the pin loads the first two lengths as a complete channel and throws at the third. Ferroan's `skip` short-reads the same way, and a loader that refused all three, or that loaded all three, fails here. |
 | `loader LLRAW` | the class's identity facts | What the loader table (`TerrainModule.cs` 738) registers: extension `.raw`, `SupportedHeight` 4096, `ToString` "LL/SL RAW", both tile-save flags false. |
 | `table built`, `arrangement`, `blocks` | `BuildLookupHeightTable` 60–72 with `Array.Sort`, read back through reflection after the pin's own method ran | The sorted lookup table: 65,536 entries, every encoding `(i, j)` of every product under 256 by 256. `Array.Sort` is not stable, and the arrangement it leaves is part of the format's observable output — which of several equal-height entries the save lands on decides the bytes it writes. The digest of the whole arrangement is what Ferroan's port of the runtime's introsort is compared against. |
 | `outcomes` | `SaveStream`'s binary search 213–217 over that table | Every outcome class of the search: the index it picks for each of the 17,578 block values (found), each value plus one 256th (gap), and 1000 (above the table). The digest covers all 35,157 choices, so a port that resolves a tie the other way fails. |

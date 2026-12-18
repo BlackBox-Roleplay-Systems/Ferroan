@@ -25,7 +25,10 @@
 // `fixtures/llraw/body.raw`, `trim.raw`, `short.raw` and `empty.raw` are
 // **inputs**, committed and read in both modes, so a fixture cannot be
 // regenerated against bytes this run invented. Every other file is a
-// recording.
+// recording. The tail case and the three short-read cases are derived from the
+// committed body in both modes, and each derived input's length and SHA-256 go
+// into the recording beside the committed inputs' lines, so the derivation is
+// pinned by the run's own output and not only by the code below.
 
 using System.Buffers.Binary;
 using System.Globalization;
@@ -107,12 +110,33 @@ body.CopyTo(tail, 0);
 tail[^2] = 0xA5;
 tail[^1] = 0x2B;
 
+// The short-read cases are derived from the committed body in both modes too,
+// and they measure the one place `LoadStream` does not throw on a file shorter
+// than the square its length implies. `bs.ReadBytes(11)` (173) answers the
+// bytes a stream has instead of throwing, so the last cell's skip short-reads
+// while both of that cell's `ReadByte`s (172) are still in range: at 851,967
+// bytes — one under the full square — and at 851,957 — eleven under, where the
+// skip has nothing left to read — the pin answers a complete 256x256 channel,
+// because the bytes the stream runs out of are skip bytes and carry no height.
+// At 851,956, one byte below that window, the last cell's second `ReadByte` is
+// past the end and the `EndOfStreamException` follows, the exception
+// `short.raw` and `empty.raw` already record. The three lengths are recorded
+// with their own size and SHA-256 beside the committed inputs' lines, so the
+// window's two ends and the refusal below it are each pinned by the recording
+// and not by this comment's arithmetic.
+byte[] cut1 = Oracle.Cut(body, 1);
+byte[] cut11 = Oracle.Cut(body, 11);
+byte[] cut12 = Oracle.Cut(body, 12);
+
 var lines = new StringBuilder();
 lines.Append("pin ").Append(revision).Append('\n');
 lines.Append("body ").Append(body.Length).Append(' ').Append(Oracle.Sha(body)).Append('\n');
 lines.Append("trim ").Append(trim.Length).Append(' ').Append(Oracle.Sha(trim)).Append('\n');
 lines.Append("short ").Append(shortIn.Length).Append(' ').Append(Oracle.Sha(shortIn)).Append('\n');
 lines.Append("empty ").Append(empty.Length).Append(' ').Append(Oracle.Sha(empty)).Append('\n');
+lines.Append("cut1 ").Append(cut1.Length).Append(' ').Append(Oracle.Sha(cut1)).Append('\n');
+lines.Append("cut11 ").Append(cut11.Length).Append(' ').Append(Oracle.Sha(cut11)).Append('\n');
+lines.Append("cut12 ").Append(cut12.Length).Append(' ').Append(Oracle.Sha(cut12)).Append('\n');
 
 // ---------------------------------------------------------------------------
 // The loader's identity, as the loader table (TerrainModule.cs 738) registers
@@ -243,6 +267,12 @@ lines.Append("load trim ").Append(Oracle.Load(llraw, trim)).Append('\n');
 lines.Append("load tail ").Append(Oracle.Load(llraw, tail)).Append('\n');
 lines.Append("load short ").Append(Oracle.Load(llraw, shortIn)).Append('\n');
 lines.Append("load empty ").Append(Oracle.Load(llraw, empty)).Append('\n');
+// The short-read window and the byte below it: what `ReadBytes(11)` (173)
+// answers instead of throwing, and where the last cell's `ReadByte` (172)
+// still throws.
+lines.Append("load cut1 ").Append(Oracle.Load(llraw, cut1)).Append('\n');
+lines.Append("load cut11 ").Append(Oracle.Load(llraw, cut11)).Append('\n');
+lines.Append("load cut12 ").Append(Oracle.Load(llraw, cut12)).Append('\n');
 
 // ---------------------------------------------------------------------------
 // The saves, straight at the loader. `ladder` tiles twenty values over the
@@ -525,6 +555,21 @@ static class Oracle
             for (int y = 0; y < height; y++)
                 channel[x, y] = values[(x + 2 * y) % values.Length];
         return channel;
+    }
+
+    /// The committed body minus its last `count` bytes, one of the three
+    /// derived short-read inputs. The count is bounded by the body's own length
+    /// because a negative or larger count would name a length the derivation
+    /// never meant to record.
+    public static byte[] Cut(byte[] body, int count)
+    {
+        if (count < 0 || count > body.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(count), count, "not a tail length of the body");
+        }
+        byte[] cut = new byte[body.Length - count];
+        body.AsSpan(0, cut.Length).CopyTo(cut);
+        return cut;
     }
 
     public static string Describe(Exception error) =>

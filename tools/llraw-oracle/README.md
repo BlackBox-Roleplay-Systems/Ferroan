@@ -31,7 +31,13 @@ prediction matches them.
 The four files under [fixtures/llraw](../../fixtures/llraw/README.md) that are
 inputs — `body.raw`, `trim.raw`, `short.raw`, `empty.raw` — are committed and
 read in both modes, so a fixture cannot be regenerated against bytes the run
-invented. The tail case is derived from the committed body in both modes.
+invented. The tail case and the three short-read cases (`cut1`, `cut11`,
+`cut12`) are derived from the committed body in both modes, and each derived
+input's length and SHA-256 go into the recording beside the committed inputs'
+lines. The short-read cases measure the one place `LoadStream` does not throw
+on a file shorter than the square its length implies: `ReadBytes(11)` (173)
+answers the bytes a stream has, so the body one and eleven bytes under the full
+square load as a complete channel and the body twelve bytes under it throws.
 Every other file is a recording: `cases.txt` is the run's own output,
 `digest.txt` its SHA-256, and `save-ladder.raw` the pin's save bytes.
 

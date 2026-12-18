@@ -3,6 +3,9 @@ body 851968 28cb0c3c101a01edcf9127a05d7be6e3887449c020ae88479b17d9cd9fe06b68
 trim 858637 ef3ac7e62b54b319eb831186e2f46a74c29fda61f04dd19c428803ff7d4cfbd5
 short 100 5e498f40183fa6673a92397f6a8ff071fb0ee8175c8e326727668aa02ff43838
 empty 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+cut1 851967 12b55d97d447bec98d4e8ad77ba0427f847afbb6c8e7e8d500932721b15d8897
+cut11 851957 28163aeacfe905955fe1daffedd097def6bf4bbe1ea1ce6a590c64fb727ba93b
+cut12 851956 dd08a541a14437ba255fada8bceb869970c929159a002893f0377e11d23913b2
 loader LLRAW type LLRAW extension .raw supported-height 4096 tile-save false extended-tile-save false tostring LL/SL RAW
 table built 65536 sorted true
 arrangement 65536 6792370d8bc0e2b03806f41d6f20543f9ccd800943d9d1487c89afea08ac4565
@@ -21,6 +24,9 @@ load trim channel 256x256 eba5dbd8fab2dec1d0fd49cf35541737d3054146520830a0e6b5e2
 load tail channel 256x256 eba5dbd8fab2dec1d0fd49cf35541737d3054146520830a0e6b5e2190cea8bdc cells (0,0)=0 (1,0)=0.0078125 (2,0)=1 (3,0)=1 (10,0)=63.5 (255,0)=508.0078 (128,64)=129.49219 (64,128)=350.4922
 load short EndOfStreamException: Unable to read beyond the end of the stream.
 load empty EndOfStreamException: Unable to read beyond the end of the stream.
+load cut1 channel 256x256 eba5dbd8fab2dec1d0fd49cf35541737d3054146520830a0e6b5e2190cea8bdc cells (0,0)=0 (1,0)=0.0078125 (2,0)=1 (3,0)=1 (10,0)=63.5 (255,0)=508.0078 (128,64)=129.49219 (64,128)=350.4922
+load cut11 channel 256x256 eba5dbd8fab2dec1d0fd49cf35541737d3054146520830a0e6b5e2190cea8bdc cells (0,0)=0 (1,0)=0.0078125 (2,0)=1 (3,0)=1 (10,0)=63.5 (255,0)=508.0078 (128,64)=129.49219 (64,128)=350.4922
+load cut12 EndOfStreamException: Unable to read beyond the end of the stream.
 ladder-values 0:-1:-100:0.0078125:0.25:0.5:1:63.5:64:100:127.5:128:200:255:300.5:508:508.0078:511:1000:0.3
 map ladder 16 16 815e058f70a5050bf4ac25c10029b4d95286635b99df1757d7556ff881d03d9a
 save ladder wrote 3328 bytes 1724cd9a733ea96bd3dd42b4ca98445c2507c556d804b3e3b4b681142e52e127
