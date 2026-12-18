@@ -104,6 +104,11 @@ const REDIRECT_ASSET: u128 = 0x372_0027;
 const CAP_PART: u128 = PRIM_UUID;
 const CAP_ITEM: u128 = 0x372_0018;
 const CAP_ASSET: u128 = 0x372_0028;
+/// The cap section's wake probe: a second running item on the section's part,
+/// so the probe's one call groups with the section's ten outstanding requests
+/// under the per-object cap.
+const CAP_PROBE_ITEM: u128 = 0x372_001A;
+const CAP_PROBE_ASSET: u128 = 0x372_002A;
 const NOMODULE_PART: u128 = PRIM_UUID;
 const NOMODULE_ITEM: u128 = 0x372_0019;
 const NOMODULE_ASSET: u128 = 0x372_0029;
@@ -486,7 +491,14 @@ fn replay_part(part_id: u128, item: u128, asset: u128) -> ObjectPart {
     part.group_position = PRIM_AT;
     part.velocity = [0.0; 3];
     part.rotation = [0.0, 0.0, 0.0, 1.0];
-    part.items.push(InventoryItem {
+    part.items.push(lsl_item(item, asset));
+    part
+}
+
+/// One running LSL item in the harness's shape, as `replay_part` carries it and
+/// the cap section's wake probe carries beside the section's own item.
+fn lsl_item(item: u128, asset: u128) -> InventoryItem {
+    InventoryItem {
         item_id: Uuid::from_u128(item),
         parent_part_id: Uuid::nil(),
         asset_id: Uuid::from_u128(asset),
@@ -511,8 +523,7 @@ fn replay_part(part_id: u128, item: u128, asset: u128) -> ObjectPart {
         running: true,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
-    });
-    part
+    }
 }
 
 /// The frame: one group holding the part, the harness's region name and its
@@ -1325,6 +1336,18 @@ struct ReleaseGate(mpsc::SyncSender<()>);
 /// `cap`: the per-object in-flight cap — ten requests to a server that holds
 /// every response, the eleventh answered with the all-zeros key and the 80 ms
 /// behind it, and the twelve marks the script says once it wakes.
+///
+/// The recording's wake figure rides a probe rather than the section's own
+/// answer: the region-start drive splits into eight wall-clock slices, so a
+/// slow host ends the section's first drive early and parks it on the engine's
+/// slowness punishment instead of the cap's 80 ms — the loaded-host family
+/// this file's sections and `frame/tests/colour_replay.rs` converged on by
+/// waiting for the run instead of the first drive. The probe is one call on
+/// the section's part under a second running item, started while the section's
+/// ten sends are still held: the cap counts per object, so the call is the
+/// eleventh in flight, and a single-call script's first drive is that call and
+/// its park — the shape `frame/tests/http_throttle.rs`'s `the_pin_s_capped_park`
+/// drives and the family has kept green.
 #[test]
 fn the_cap_section_matches_the_pin_recording() {
     let recording = http_request_recording();
@@ -1344,7 +1367,17 @@ fn the_cap_section_matches_the_pin_recording() {
     let seen = transport.seen_handle();
     let door = replay_door(CAP_PORT, transport);
 
-    let (frame, item) = replay_section(CAP_PART, CAP_ITEM, CAP_ASSET);
+    // The part carries the section's item and the probe's: the cap counts per
+    // object, so the probe's call groups with the section's ten outstanding
+    // requests by starting on the same part under a second running item.
+    let mut part = replay_part(CAP_PART, CAP_ITEM, CAP_ASSET);
+    part.items.push(lsl_item(CAP_PROBE_ITEM, CAP_PROBE_ASSET));
+    let frame = replay_frame(part);
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(CAP_ITEM),
+        part_id: Uuid::from_u128(CAP_PART),
+        asset_id: Uuid::from_u128(CAP_ASSET),
+    };
     let release = ReleaseGate(release_tx);
     let mut run = run_section(&frame, item, Some(as_door(door)), &source, |notes| {
         notes.says.is_empty()
@@ -1355,19 +1388,24 @@ fn the_cap_section_matches_the_pin_recording() {
     //
     // The pin freezes the engine clock for this section, so the script is asleep
     // at the mark and says nothing until it thaws. The replay runs on a live
-    // clock and cannot reproduce that state, so it reads the same fact from the
-    // call's park and checks the recording still carries the state; a
-    // regeneration that moved it fails here rather than in a comparison nobody
-    // makes.
+    // clock and cannot reproduce that state, so it checks the recording still
+    // carries it and reads the same park off the probe below; a regeneration
+    // that moved the state or the wake fails here rather than in a comparison
+    // nobody makes.
     assert_eq!(
         section.cap_state.as_deref(),
         Some("Sleeping"),
         "the cap section's script was not asleep at the mark"
     );
-    let wake = match &run.outcome {
-        RegionScriptOutcome::Started { sleep, .. } => *sleep,
+    // The section's run answers `Started` however its drive split: fast enough,
+    // the first drive carries all eleven calls and ends parked behind the cap's
+    // 80 ms; on a slow host the split drive ends early and the engine's
+    // slowness punishment parks it longer. The answer's sleep is the drive's,
+    // not the cap's, so the recording's wake figure rides the probe below.
+    match &run.outcome {
+        RegionScriptOutcome::Started { .. } => {}
         other => panic!("the cap section did not start parked: {other:?}"),
-    };
+    }
     // The recording's own figure, required and not defaulted: a cap section
     // that lost its `wake` line or carries one that is not a figure reddens
     // here rather than comparing the park against a silent zero, the shape
@@ -1381,21 +1419,53 @@ fn the_cap_section_matches_the_pin_recording() {
         .trim()
         .parse::<u32>()
         .unwrap_or_else(|error| panic!("the cap section's wake is a figure, not none: {error}"));
+    // The section's first say is the witness that its eleven calls ran: the
+    // script says its marks only after the loop, so any say means the
+    // eleventh call fired and parked, the ten sends are still held and the
+    // object sits at its cap. Waiting on the say is what keeps the release and
+    // the probe below from racing a drive that has not reached the cap yet.
+    collect_into(&run.rx, &mut run.notes, |got| !got.says.is_empty());
+    // The probe: one call on the same part while the section's ten sends are
+    // still held — the call is the eleventh in flight and answers the
+    // all-zeros key with the park the recording carries. A single-call script's
+    // first drive is that call and its park, so the answer's sleep is the cap's
+    // and compares against the recording's figure.
+    let probe_source = format!(
+        "default {{\n    state_entry() {{\n        llHTTPRequest(\"http://127.0.0.1:{CAP_PORT}/cap\", [], \"\");\n    }}\n}}\n"
+    );
+    let probe = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: Uuid::from_u128(CAP_PROBE_ITEM),
+                part_id: Uuid::from_u128(CAP_PART),
+                asset_id: Uuid::from_u128(CAP_PROBE_ASSET),
+            },
+            probe_source.as_bytes(),
+            true,
+            Box::new(|_| {}),
+            EngineLayout::new("InWorldz.Phlox"),
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let probe_sleep = match &probe {
+        RegionScriptOutcome::Started { sleep, .. } => *sleep,
+        other => panic!("the wake probe did not start: {other:?}"),
+    };
     assert_eq!(
-        (wake * 1000.0).round() as u32,
+        (probe_sleep * 1000.0).round() as u32,
         expected,
         "the capped call's wake is not the recording's"
     );
-    // Release: the ten held sends go out and the script wakes to say its marks.
+    // Release: the ten held sends go out and the worker answers them, which is
+    // the recording's `released 10`.
     for _ in 0..10 {
         release.0.send(()).unwrap();
     }
     drop(release);
-    let mut notes = Notes::default();
-    collect_into(&run.rx, &mut notes, |got| {
+    collect_into(&run.rx, &mut run.notes, |got| {
         got.says.len() >= section.lines.len()
     });
-    run.notes.says.extend(notes.says);
     let wires_answered = wait_for_sends(&seen, section.requests).to_string();
     assert_eq!(
         wires_answered.as_str(),
