@@ -8,7 +8,7 @@
 //!
 //! This file is the recording's own guard. It checks the fixture is the file
 //! its digest names — the check that stops a hand-edited recording passing as
-//! the pin's output — that the seven sections come in the order the run records
+//! the pin's output — that the eight sections come in the order the run records
 //! them, that every section's `config` line is one the run names, and the
 //! load-bearing one: that each script in `notecard-sync.lsl` hashes to the
 //! `script` line the recording carries, so the replay is pinned to the exact
@@ -28,7 +28,11 @@
 //! ceiling, a count, a start, a pattern that does not parse and the missing
 //! card's NAK; `llFindNotecardTextCount` (10435-10457) with its event's count
 //! and its three NULL_KEYs; the three `os` reads (13971-14000) at VeryHigh and
-//! the shipped configuration's refusal of one of them.
+//! the shipped configuration's refusal of one of them; and the two pattern
+//! walks over the card whose stored lines each end in a `'\r'` — `NotecardMatches`
+//! matching `card.Line(line)` (10374 over `PhloxNotecardCache.cs` 94) and the
+//! count body reaching the same helper (10449), against the integer find's
+//! stored line (5875) in the same section as its control.
 
 pub(super) const NOTECARD_SYNC_TXT: &str =
     include_str!("../../../../../fixtures/script-oracle/notecard-sync.txt");
@@ -42,8 +46,8 @@ const NOTECARD_SYNC_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 /// The row's key space, the prefix every id the run rez's or stores carries.
 pub(super) const NOTECARD_SYNC_PREFIX: &str = "00000000-0000-0000-0000-00000376";
 
-/// The seven sections in `RunNotecardSync`' order.
-const NOTECARD_SYNC_SECTIONS: [&str; 7] = [
+/// The eight sections in `RunNotecardSync`' order.
+const NOTECARD_SYNC_SECTIONS: [&str; 8] = [
     "line",
     "line-miss",
     "find-int",
@@ -51,15 +55,17 @@ const NOTECARD_SYNC_SECTIONS: [&str; 7] = [
     "count",
     "os",
     "os-denied",
+    "find-crlf",
 ];
 
-/// The three cards every section's prim carries, in the order the run adds
-/// them: the name each read uses, and the tail of the row's key space its asset
-/// and item carry.
-const NOTECARD_SYNC_CARDS: [(&str, &str, &str); 3] = [
+/// The four cards every section's prim carries, in the order the run adds them:
+/// the name each read uses, and the tail of the row's key space its asset and
+/// item carry.
+const NOTECARD_SYNC_CARDS: [(&str, &str, &str); 4] = [
     ("card", "0001", "0301"),
     ("long", "0002", "0302"),
     ("many", "0003", "0303"),
+    ("crlf", "0005", "0304"),
 ];
 
 fn notecard_sync_sha256(bytes: &[u8]) -> String {
@@ -215,7 +221,7 @@ fn the_notecard_sync_recording_opens_with_its_pin_engine_and_cards() {
         );
         assert_eq!(i, expected_item, "the {name} card's item is not a Q376 key");
     }
-    // The seven `script` lines follow the cards; the hash test below holds
+    // The eight `script` lines follow the cards; the hash test below holds
     // every one of them against the source in notecard-sync.lsl, and this one
     // only holds the count and the key space here.
     let scripts: Vec<&str> = NOTECARD_SYNC_TXT
@@ -225,7 +231,7 @@ fn the_notecard_sync_recording_opens_with_its_pin_engine_and_cards() {
     assert_eq!(
         scripts.len(),
         NOTECARD_SYNC_SECTIONS.len(),
-        "the recording carries {} script lines for seven scripts",
+        "the recording carries {} script lines for eight scripts",
         scripts.len()
     );
     for line in scripts {
@@ -235,7 +241,7 @@ fn the_notecard_sync_recording_opens_with_its_pin_engine_and_cards() {
             .expect("a script line carries a tag");
         assert!(
             NOTECARD_SYNC_SECTIONS.contains(&tag),
-            "script {tag} is not one of the run's seven"
+            "script {tag} is not one of the run's eight"
         );
     }
 }
@@ -248,7 +254,7 @@ fn every_notecard_sync_section_comes_in_the_recorded_order() {
         .collect();
     assert_eq!(
         sections, NOTECARD_SYNC_SECTIONS,
-        "the sections are not the run's seven, in order"
+        "the sections are not the run's eight, in order"
     );
 }
 
@@ -286,14 +292,14 @@ fn every_notecard_sync_script_hashes_to_its_recorded_line() {
 }
 
 #[test]
-fn every_notecard_sync_section_ran_one_of_the_seven_scripts() {
+fn every_notecard_sync_section_ran_one_of_the_eight_scripts() {
     let ran: Vec<&str> = NOTECARD_SYNC_TXT
         .lines()
         .filter_map(|line| line.strip_prefix("ran "))
         .collect();
     assert_eq!(
         ran, NOTECARD_SYNC_SECTIONS,
-        "the sections ran scripts other than the run's seven, or in another order"
+        "the sections ran scripts other than the run's eight, or in another order"
     );
 }
 

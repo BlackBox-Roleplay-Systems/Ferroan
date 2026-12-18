@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // notecard-sync.txt: Q376's seven synchronous and os notecard reads (P4.F3.12),
-// seven sections, each one run on the pin's engine under its own configuration.
+// eight sections, each one run on the pin's engine under its own configuration.
 //
 // `pin` names the revision and `engine` the engine every section ran on. Each
 // `section <name>` opens one run: `config` the configuration the section's
@@ -79,6 +79,20 @@
 //                    osslDefaultEnable.ini 33): the gate refuses osGetNotecard
 //                    before its body runs (13982), so the script stops with the
 //                    threat-level text and "after" is never said.
+//   find-crlf        the two pattern walks over a card whose every stored line
+//                    ends in '\r's, which is the text they and the line reader
+//                    part company over. `NotecardMatches` (10369-10381) matches
+//                    `card.Line(line)` (10374) — the stored line trimmed of its
+//                    trailing '\r's, PhloxNotecardCache.cs 94 — and the count
+//                    body counts through the same helper (10449), so `a$`
+//                    matches all three trimmed lines and no stored one, `\r$`
+//                    matches no trimmed line and the stored ones' last carriage
+//                    return, and `.+` measures 5, 4 and 5 where a stored walk
+//                    would measure 6, 7 and 6. The section's two integer-find
+//                    says are the control on the other side: that reader keeps
+//                    the stored line (5875). Every other section's card is
+//                    '\n'-only, so without this one the recording holds no case
+//                    the two texts answer differently.
 //
 // Every script is rezzed under a fixed item and asset key of the row's key
 // space (00000000-0000-0000-0000-00000376NNNN) and recorded with its source's
@@ -130,19 +144,31 @@ internal static partial class Program
 
     // The cards the reads name: the three-line card, the card whose first line
     // runs past the 1024-byte cut, the seventy-line card the match ceiling is
-    // read off, and the UUID a miss reads by id and finds no item under.
+    // read off, the UUID a miss reads by id and finds no item under, and the
+    // card whose every line ends in '\r's the two pattern walks read.
     private static readonly UUID SyncCardAsset = NotecardSyncKey("0001");
     private static readonly UUID SyncLongCardAsset = NotecardSyncKey("0002");
     private static readonly UUID SyncManyCardAsset = NotecardSyncKey("0003");
     private static readonly UUID SyncUuidMissName = NotecardSyncKey("0004");
+    private static readonly UUID SyncCrlfCardAsset = NotecardSyncKey("0005");
 
     // The card items, one per card, so `FindInventoryItem`'s name search (19519)
     // is unambiguous in every section.
     private static readonly UUID SyncCardItem = NotecardSyncKey("0301");
     private static readonly UUID SyncLongCardItem = NotecardSyncKey("0302");
     private static readonly UUID SyncManyCardItem = NotecardSyncKey("0303");
+    private static readonly UUID SyncCrlfCardItem = NotecardSyncKey("0304");
 
     private const string SyncCardText = "alpha\nbeta\ngamma\n";
+
+    /// <summary>
+    /// The card whose stored lines each end in a carriage return: `SplitLines`
+    /// keeps them, so the stored lines are "alpha\r", "beta\r\r" and "gamma\r"
+    /// and `Card.Line` (PhloxNotecardCache.cs 94) trims them to "alpha", "beta"
+    /// and "gamma". The second line's two '\r's are the case where a pattern
+    /// anchored at the end matches neither carriage return but the last one.
+    /// </summary>
+    private const string SyncCrlfCardText = "alpha\r\nbeta\r\r\ngamma\r\n";
 
     /// <summary>
     /// <summary>
@@ -293,6 +319,41 @@ internal static partial class Program
         + "        llSay(0, \"after \" + s);\n"
         + "    }\n}\n";
 
+    /// <summary>
+    /// The two pattern walks over the CR-ending card, and the integer find over
+    /// the same card as the control that stays on the stored line.
+    /// `NotecardMatches` (10369-10381) matches `card.Line(line)` (10374), which
+    /// is the stored line without its trailing '\r's (PhloxNotecardCache.cs 94),
+    /// and the count body counts through the same helper (10449), so each case
+    /// answers differently than a walk over the stored lines would: `a$` matches
+    /// the trimmed line and never the stored one, `\r$` matches the stored one
+    /// and never the trimmed, and `.+` measures the tail on the stored text. The
+    /// integer find (5875) reads the stored line, and its two cases say so on a
+    /// card the patterns cannot reach. The carriage return reaches the engine as
+    /// the regex escape `\\r` and not as an LSL string escape, which the pin's
+    /// grammar (LSL.g's ESC_SEQ) does not carry.
+    /// </summary>
+    private static readonly string SyncFindCrlfScript =
+        SyncListHelper + "key gQ;\n"
+        + "default\n{\n    state_entry()\n    {\n"
+        + "        llSay(0, \"dollar=\" + items(llFindNotecardTextSync(\"crlf\", \"a$\", 0, 0, [])));\n"
+        + "        llSay(0, \"dollar-len=\" + (string)llGetListLength(llFindNotecardTextSync(\"crlf\", \"a$\", 0, 0, [])));\n"
+        + "        llSay(0, \"cr=\" + items(llFindNotecardTextSync(\"crlf\", \"\\\\r$\", 0, 0, [])));\n"
+        + "        llSay(0, \"cr-len=\" + (string)llGetListLength(llFindNotecardTextSync(\"crlf\", \"\\\\r$\", 0, 0, [])));\n"
+        + "        llSay(0, \"any=\" + items(llFindNotecardTextSync(\"crlf\", \".+\", 0, 0, [])));\n"
+        + "        llSay(0, \"any-len=\" + (string)llGetListLength(llFindNotecardTextSync(\"crlf\", \".+\", 0, 0, [])));\n"
+        + "        llSay(0, \"int-a=\" + (string)llFindNotecardTextSync(\"crlf\", \"a\", 0, 1));\n"
+        + "        llSay(0, \"int-from1=\" + (string)llFindNotecardTextSync(\"crlf\", \"a\", 1, 1));\n"
+        + "        gQ = llFindNotecardTextCount(\"crlf\", \"a$\", []);\n"
+        + "        if (gQ == NULL_KEY) llSay(0, \"key null\");\n"
+        + "        else llSay(0, \"key set\");\n"
+        + "        llSay(0, \"done\");\n"
+        + "    }\n"
+        + "    dataserver(key q, string data)\n    {\n"
+        + "        if (q == gQ) llSay(0, \"count=\" + data);\n"
+        + "        else llSay(0, \"stray\");\n"
+        + "    }\n}\n";
+
     private static readonly NotecardScript[] SyncScriptList =
     {
         new("line", NotecardSyncKey("0201"), NotecardSyncKey("0101"), "line", SyncLineScript),
@@ -302,6 +363,7 @@ internal static partial class Program
         new("count", NotecardSyncKey("0205"), NotecardSyncKey("0105"), "count", SyncCountScript),
         new("os", NotecardSyncKey("0206"), NotecardSyncKey("0106"), "os", SyncOsslScript),
         new("os-denied", NotecardSyncKey("0207"), NotecardSyncKey("0107"), "os-denied", SyncOsslDeniedScript),
+        new("find-crlf", NotecardSyncKey("0208"), NotecardSyncKey("0108"), "find-crlf", SyncFindCrlfScript),
     };
 
     private static NotecardScript SyncScriptBy(string tag)
@@ -355,6 +417,13 @@ internal static partial class Program
                     tap => tap.Dones.Any(d => d.Type == SupportedEventList.Events.DATASERVER)),
                 new("os", SyncScriptBy("os"), "ChatThrottle false, OSFunctionThreatLevel VeryHigh", SyncVeryHigh, false, null),
                 new("os-denied", SyncScriptBy("os-denied"), "ChatThrottle false, the shipped [OSSL] stance", SyncPlain, true, null),
+                new(
+                    "find-crlf",
+                    SyncScriptBy("find-crlf"),
+                    "ChatThrottle false",
+                    SyncPlain,
+                    false,
+                    tap => tap.Dones.Any(d => d.Type == SupportedEventList.Events.DATASERVER)),
             };
 
             var sections = new StringBuilder();
@@ -368,7 +437,7 @@ internal static partial class Program
             Require(engine == "InWorldz.Phlox", "the notecard-sync run engine is " + engine);
 
             // The top matter the replay reads back: the pin, the engine, the
-            // three cards every section's prim carried and the seven scripts
+            // four cards every section's prim carried and the eight scripts
             // with the source hashes the .lsl file is pinned to.
             var sb = new StringBuilder();
             Line(sb, "pin " + revision);
@@ -376,6 +445,7 @@ internal static partial class Program
             SyncCard(sb, "card", SyncCardAsset, SyncCardItem);
             SyncCard(sb, "long", SyncLongCardAsset, SyncLongCardItem);
             SyncCard(sb, "many", SyncManyCardAsset, SyncManyCardItem);
+            SyncCard(sb, "crlf", SyncCrlfCardAsset, SyncCrlfCardItem);
             foreach (NotecardScript s in SyncScriptList)
                 Line(sb, "script " + s.Tag + " " + s.Item + " " + s.Asset + " " + s.Name + " "
                     + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(s.Source))));
@@ -408,12 +478,16 @@ internal static partial class Program
             cfg.AddConfig("OSSL").Set("OSFunctionThreatLevel", "VeryHigh");
         };
 
-    /// <summary>The three cards every section's prim carries: the plain one, the long one and the many-line one.</summary>
+    /// <summary>
+    /// The four cards every section's prim carries: the plain one, the long one,
+    /// the many-line one and the one whose every stored line ends in '\r's.
+    /// </summary>
     private static void SyncSetup(SchedulerHarness h)
     {
         AddNotecardCard(h, "card", SyncCardItem, SyncCardAsset, SyncCardText);
         AddNotecardCard(h, "long", SyncLongCardItem, SyncLongCardAsset, SyncLongCardText);
         AddNotecardCard(h, "many", SyncManyCardItem, SyncManyCardAsset, SyncManyCardText);
+        AddNotecardCard(h, "crlf", SyncCrlfCardItem, SyncCrlfCardAsset, SyncCrlfCardText);
     }
 
     /// <summary>One top-matter `card` line: the name a read uses and the item and asset the run stored it under.</summary>

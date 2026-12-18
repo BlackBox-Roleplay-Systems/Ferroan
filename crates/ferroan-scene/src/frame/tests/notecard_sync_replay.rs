@@ -64,21 +64,30 @@ const CARD_TEXT: &str = "alpha\nbeta\ngamma\n";
 /// The character count of the line the no-cut case reads (`SyncLongLine`).
 const LONG_LINE_CHARS: usize = 1400;
 
-/// The run's three cards, in the order the set adds them, and the item and asset
+/// The CR-ending card's text, as the set's `SyncCrlfCardText` holds it: every
+/// stored line ends in a carriage return and the second ends in two, so the
+/// stored lines are "alpha\r", "beta\r\r" and "gamma\r" where `Card.Line`
+/// (`PhloxNotecardCache.cs` 94) answers "alpha", "beta" and "gamma".
+const CRLF_CARD_TEXT: &str = "alpha\r\nbeta\r\r\ngamma\r\n";
+
+/// The run's four cards, in the order the set adds them, and the item and asset
 /// ids each is stored under in the row's key space.
-const CARDS: [(&str, &str, u128, u128); 3] = [
+const CARDS: [(&str, &str, u128, u128); 4] = [
     ("card", CARD_TEXT, 0x376_0301, 0x376_0001),
     ("long", "", 0x376_0302, 0x376_0002),
     ("many", "", 0x376_0303, 0x376_0003),
+    ("crlf", CRLF_CARD_TEXT, 0x376_0304, 0x376_0005),
 ];
 
-/// The 1400-character line the run's `long` card carries, and the seventy-line
-/// card the match ceiling is read off (`SyncLongCardText`, `SyncManyCardText`).
+/// The 1400-character line the run's `long` card carries, the seventy-line
+/// card the match ceiling is read off (`SyncLongCardText`, `SyncManyCardText`)
+/// and the CR-ending card the two pattern walks read (`SyncCrlfCardText`).
 fn card_text(name: &str) -> String {
     match name {
         "card" => CARD_TEXT.to_owned(),
         "long" => format!("head\nL{}W\ntail\n", "z".repeat(LONG_LINE_CHARS - 2)),
         "many" => (0..70).map(|i| format!("line{i}\n")).collect(),
+        "crlf" => CRLF_CARD_TEXT.to_owned(),
         other => panic!("the run stores no card named {other}"),
     }
 }
@@ -386,6 +395,70 @@ fn the_count_is_the_number_the_pin_recorded() {
     for key in ["bad-key=", "miss-key=", "miss-and-bad-key="] {
         assert_eq!(recorded("count", key), "1", "{key} is not NULL_KEY");
     }
+}
+
+#[test]
+fn the_crlf_section_is_the_trimmed_walk_the_pin_recorded() {
+    // The card whose every stored line ends in a carriage return, and the two
+    // pattern walks over it. `NotecardMatches` (10369-10381) matches
+    // `card.Line(line)` (10374) — the stored line without its trailing `'\r'`s,
+    // `PhloxNotecardCache.cs` 94 — and the count body counts through the same
+    // helper (10449). Every say here is one a walk over the **stored** lines
+    // answers differently: `a$` matches the three trimmed lines and no stored
+    // one, `\r$` matches the stored lines' last carriage return and no trimmed
+    // line, and `.+` measures a tail the trimmed text does not hold. The
+    // section's two integer-find says are the control on the other side: that
+    // reader keeps the stored line (5875), and a needle both texts hold answers
+    // the same in either — which is why the section carries the patterns too.
+    let card = Card::new(CRLF_CARD_TEXT);
+    let cap = notecard_match_cap(0);
+
+    for (pattern, key, len_key) in [
+        ("a$", "dollar=", "dollar-len="),
+        ("\\r$", "cr=", "cr-len="),
+        (".+", "any=", "any-len="),
+    ] {
+        let strided = notecard_matches(&card, pattern, 0, cap).expect("the pattern parses");
+        assert_eq!(
+            items_csv(&strided),
+            recorded("find-crlf", key),
+            "the {pattern} walk over the CR-ending card is not the value the pin recorded"
+        );
+        assert_eq!(
+            recorded_int("find-crlf", len_key) as usize,
+            strided.len(),
+            "the {pattern} walk's length is not its stride"
+        );
+    }
+
+    // The count body over the same card, through the event the pin posted.
+    assert_eq!(
+        notecard_match_count(&card, "a$").expect("the pattern parses"),
+        recorded("find-crlf", "count="),
+        "the count the event carried is not the number of matches of the trimmed lines"
+    );
+    assert_eq!(
+        recorded("find-crlf", "key set"),
+        "",
+        "a real query is not NULL_KEY"
+    );
+
+    // The integer find's two controls: the stored-line reader over the same
+    // card, from line 0 and from line 1.
+    for (from, key) in [(0, "int-a="), (1, "int-from1=")] {
+        assert_eq!(
+            notecard_find_line(&card, "a", from, true),
+            recorded_int("find-crlf", key),
+            "the integer find from {from} is not the line the pin recorded"
+        );
+    }
+
+    // The card is there and every pattern parses, so the section shouts nothing.
+    assert!(
+        shouts("find-crlf").is_empty(),
+        "the find-crlf section shouted {:?}",
+        shouts("find-crlf")
+    );
 }
 
 #[test]
@@ -806,6 +879,46 @@ fn the_remaining_synchronous_arms_answer_through_the_frame() {
         }
         Ok(other) => panic!("the list find answered {other:?}"),
         Err(error) => panic!("the list find was never answered: {error}"),
+    }
+
+    // The same arm over the CR-ending card and a pattern the two texts answer
+    // differently over: the binding's dispatch id, the frame's deferral, the
+    // worker's card and the walk's subject together, compared with the say the
+    // pin's engine made (10374 over `PhloxNotecardCache.cs` 94). A walk that
+    // kept the stored line answers the empty list here and fails on the
+    // recording's own `dollar=`.
+    let rx = scene_call_send(
+        &frame,
+        SCENE_FIND_NOTECARD_TEXT_SYNC_LIST,
+        SceneArgs {
+            ints: vec![0, 0],
+            texts: vec![b"crlf".to_vec(), b"a$".to_vec()],
+            ..SceneArgs::default()
+        },
+    );
+    let job = poll_job(&mut inbox);
+    assert!(
+        matches!(job.q376, Some(NotecardQ376Read::FindList { .. })),
+        "the CR card's list find's payload is not the call's own"
+    );
+    answer_with_run_card(&frame, job);
+    match rx.recv_timeout(NC_WAIT) {
+        Ok(SceneAnswer::Value(SceneValue::List(found))) => {
+            let got: Vec<i32> = found
+                .into_iter()
+                .map(|element| match element {
+                    ListValue::Int(number) => number,
+                    other => panic!("the list's element is not an integer: {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                items_csv(&got),
+                recorded("find-crlf", "dollar="),
+                "the frame's walk of the CR-ending card is not the value the pin recorded"
+            );
+        }
+        Ok(other) => panic!("the CR card's list find answered {other:?}"),
+        Err(error) => panic!("the CR card's list find was never answered: {error}"),
     }
 
     // The count find: the key inline, the pause the pin's 10432 refuses and

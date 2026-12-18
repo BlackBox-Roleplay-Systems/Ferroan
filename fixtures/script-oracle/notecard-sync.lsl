@@ -126,3 +126,41 @@ default
         llSay(0, "after " + s);
     }
 }
+// == find-crlf ==
+string items(list v)
+{
+    integer n = llGetListLength(v);
+    string s = "";
+    integer i;
+    for (i = 0; i < n; i++)
+    {
+        if (i > 0) s = s + ", ";
+        s = s + llList2String(v, i);
+    }
+    return s;
+}
+
+key gQ;
+default
+{
+    state_entry()
+    {
+        llSay(0, "dollar=" + items(llFindNotecardTextSync("crlf", "a$", 0, 0, [])));
+        llSay(0, "dollar-len=" + (string)llGetListLength(llFindNotecardTextSync("crlf", "a$", 0, 0, [])));
+        llSay(0, "cr=" + items(llFindNotecardTextSync("crlf", "\\r$", 0, 0, [])));
+        llSay(0, "cr-len=" + (string)llGetListLength(llFindNotecardTextSync("crlf", "\\r$", 0, 0, [])));
+        llSay(0, "any=" + items(llFindNotecardTextSync("crlf", ".+", 0, 0, [])));
+        llSay(0, "any-len=" + (string)llGetListLength(llFindNotecardTextSync("crlf", ".+", 0, 0, [])));
+        llSay(0, "int-a=" + (string)llFindNotecardTextSync("crlf", "a", 0, 1));
+        llSay(0, "int-from1=" + (string)llFindNotecardTextSync("crlf", "a", 1, 1));
+        gQ = llFindNotecardTextCount("crlf", "a$", []);
+        if (gQ == NULL_KEY) llSay(0, "key null");
+        else llSay(0, "key set");
+        llSay(0, "done");
+    }
+    dataserver(key q, string data)
+    {
+        if (q == gQ) llSay(0, "count=" + data);
+        else llSay(0, "stray");
+    }
+}
